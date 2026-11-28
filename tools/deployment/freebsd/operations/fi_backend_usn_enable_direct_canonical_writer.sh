@@ -42,7 +42,7 @@ fi
 mark "VERIFY EXACT FI POSTGRESQL 18 CLUSTER AND ZERO DATA"
 [ "$(scalar 'SHOW data_directory')" = /var/db/fi/sor/postgres ] ||
     fail "unexpected PostgreSQL data directory"
-[ "$(scalar 'SELECT current_setting('"'server_version_num'"')::integer BETWEEN 180000 AND 189999')" = t ] ||
+[ "$(scalar "SELECT current_setting('server_version_num')::integer BETWEEN 180000 AND 189999")" = t ] ||
     fail "not PostgreSQL 18"
 [ "$(scalar "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 53 ] ||
     fail "canonical schema is not exactly 53 tables"
