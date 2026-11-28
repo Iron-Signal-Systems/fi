@@ -741,6 +741,16 @@ func discoverACLStates(
 		},
 	}
 
+	// This is the installed-configuration discovery used by the post-write
+	// Approval 2 convergence gate. Keep the source custody target aligned with
+	// proposed-state discovery and the mutation contract.
+	if report.Config.USNMode == "volume-source-v1" {
+		targets = append(targets, aclTarget{
+			Label: "FI USN capture directory",
+			Path:  report.Config.USNCaptureDir,
+		})
+	}
+
 	if info, err := os.Stat(installedReleaseTrustRoot); err == nil && info.IsDir() {
 		targets = append(
 			targets,
