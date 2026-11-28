@@ -121,7 +121,7 @@ func executeApproval1ControllerWithBackend(
 	)
 	fmt.Fprintln(
 		writer,
-		"FI WINDOWS INSTALLER - APPROVAL 1 CONTROLLER",
+		"FI WINDOWS INSTALLER - PHASE 1: AD / PKI",
 	)
 	fmt.Fprintln(
 		writer,
@@ -129,7 +129,7 @@ func executeApproval1ControllerWithBackend(
 	)
 	fmt.Fprintf(
 		writer,
-		"Approved Approval 1 SHA256: %s\n",
+		"Validated Phase 1 SHA256: %s\n",
 		approval.BoundarySHA256,
 	)
 	fmt.Fprintln(
@@ -407,12 +407,12 @@ func executeApproval1ControllerWithBackend(
 	if result.Approval2Required {
 		fmt.Fprintf(
 			writer,
-			"New Approval 2 SHA256: %s\n",
+			"Prepared local-phase SHA256: %s\n",
 			result.Approval2SHA256,
 		)
 		fmt.Fprintln(
 			writer,
-			"STOP: explicit Approval 2 is required before any local FI mutation.",
+			"LOCAL PHASE GATE: enforce an authorized post-PKI digest before any local FI mutation.",
 		)
 	} else {
 		fmt.Fprintln(
