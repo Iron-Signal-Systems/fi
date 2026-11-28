@@ -196,10 +196,10 @@ func TestApproval1ControllerInvalidatesOldPlanAndProducesNewApproval2Digest(
 
 	if !strings.Contains(
 		output.String(),
-		"STOP: explicit Approval 2 is required",
+		"LOCAL PHASE GATE: enforce an authorized post-PKI digest",
 	) {
 		testingT.Fatalf(
-			"missing Approval 2 stop boundary:\n%s",
+			"missing post-PKI local phase authorization gate:\n%s",
 			output.String(),
 		)
 	}
