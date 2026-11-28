@@ -35,6 +35,10 @@ func main() {
 		err = runSignPackage(
 			os.Args[2:],
 		)
+	case "refresh-signing-crl":
+		err = runRefreshSigningCRL(
+			os.Args[2:],
+		)
 	case "sign-installer":
 		err = runSignInstaller(
 			os.Args[2:],
@@ -177,6 +181,33 @@ func runSign(
 	fmt.Println(
 		"Private keys were not copied to the output directory.",
 	)
+	return nil
+}
+
+func runRefreshSigningCRL(args []string) error {
+	flags := flag.NewFlagSet("refresh-signing-crl", flag.ContinueOnError)
+	keys := flags.String("keys", "", "existing FI development release private-key directory")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*keys) == "" {
+		return fmt.Errorf("-keys is required")
+	}
+	result, err := releaselab.RefreshDevelopmentSigningCRL(*keys)
+	if err != nil {
+		return err
+	}
+	if result.Changed {
+		fmt.Printf("FI DEVELOPMENT CODE-SIGNING CRL REFRESHED (existing root/key only)\\n")
+		fmt.Printf("Old CRL SHA256: %s\\n", result.OldSHA256)
+		fmt.Printf("New CRL SHA256: %s\\n", result.NewSHA256)
+		fmt.Printf("NextUpdate UTC: %s\\n", result.NewNextUpdate.UTC().Format("2006-01-02T15:04:05Z"))
+		fmt.Printf("Previous signed CRL backup: %s\\n", result.BackupPath)
+		fmt.Println("Install the renewed CRL in the authorized development trust stores before relying on revocation verification.")
+	} else {
+		fmt.Printf("FI DEVELOPMENT CODE-SIGNING CRL CURRENT: %s next_update=%s\\n",
+			result.NewSHA256, result.NewNextUpdate.UTC().Format("2006-01-02T15:04:05Z"))
+	}
 	return nil
 }
 
@@ -467,6 +498,6 @@ func runUntrustRoot(
 func usage() {
 	fmt.Fprintln(
 		os.Stderr,
-		"usage: fi-release-lab <init|sign|sign-package|sign-installer|trust-root|untrust-root> [options]",
+		"usage: fi-release-lab <init|sign|sign-package|refresh-signing-crl|sign-installer|trust-root|untrust-root> [options]",
 	)
 }
