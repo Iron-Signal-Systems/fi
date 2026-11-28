@@ -8,6 +8,9 @@ package main
 
 import (
     "bytes"
+    "go/ast"
+    "go/parser"
+    "go/token"
     "os"
     "path/filepath"
     "strings"
@@ -101,5 +104,75 @@ func TestWholeInstallAcceptanceDetectsConfigSourceDrift(t *testing.T) {
     }
     if err := verifyApprovedConfigUnchanged(proposal); err == nil {
         t.Fatal("incorrect approved source SHA256 accepted")
+    }
+}
+
+func TestInstallerEntrypointHasExactlyOneAcceptancePath(t *testing.T) {
+    syntax, err := parser.ParseFile(token.NewFileSet(), "main_windows.go", nil, 0)
+    if err != nil {
+        t.Fatal(err)
+    }
+    forbidden := map[string]bool{
+        "PromptApprovals": true,
+        "PromptApproval1Boundary": true,
+        "PromptApproval2Boundary": true,
+        "PromptDeploymentConfigApproval": true,
+        "PromptCATemplatePublicationApproval": true,
+        "FirstRunDevelopmentSigningTrust": true,
+        "resolveApproval1ReceiverActivation": true,
+        "resolveInstalledReceiverActivation": true,
+    }
+    approvals := 0
+    for _, declaration := range syntax.Decls {
+        fn, ok := declaration.(*ast.FuncDecl)
+        if !ok || fn.Body == nil {
+            continue
+        }
+        if fn.Name.Name != "main" &&
+            fn.Name.Name != "executeNewInstall" &&
+            fn.Name.Name != "executeLocalApproval2" {
+            continue
+        }
+        ast.Inspect(fn.Body, func(n ast.Node) bool {
+            call, ok := n.(*ast.CallExpr)
+            if !ok {
+                return true
+            }
+            switch c := call.Fun.(type) {
+            case *ast.Ident:
+                if c.Name == "approveWholeInstall" {
+                    approvals++
+                }
+                if forbidden[c.Name] {
+                    t.Errorf("live installer path calls secondary prompt %s", c.Name)
+                }
+            case *ast.SelectorExpr:
+                if forbidden[c.Sel.Name] {
+                    t.Errorf("live installer path calls secondary approval %s", c.Sel.Name)
+                }
+            }
+            return true
+        })
+    }
+    if approvals != 1 {
+        t.Fatalf("whole-install acceptance sites=%d want exactly 1", approvals)
+    }
+}
+
+func TestWholeInstallRejectsPostPKIActionDetailsDrift(t *testing.T) {
+    before := install.InstallPlan{Actions: []install.PlanAction{
+        {Action: "CREATE", Authority: "SCM", Target: "FIUSNReader", Detail: "Manual/Stopped"},
+    }}
+    accepted, err := approveWholeInstall(
+        strings.NewReader("APPROVE\n"), &bytes.Buffer{}, install.Report{}, before, nil,
+    )
+    if err != nil {
+        t.Fatal(err)
+    }
+    after := install.InstallPlan{Actions: []install.PlanAction{
+        {Action: "CREATE", Authority: "SCM", Target: "FIUSNReader", Detail: "Automatic/Running"},
+    }}
+    if err := accepted.verifyPostPKIPlan(after); err == nil {
+        t.Fatal("post-PKI change to service startup behavior was silently accepted")
     }
 }
