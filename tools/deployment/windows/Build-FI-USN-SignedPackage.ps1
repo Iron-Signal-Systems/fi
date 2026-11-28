@@ -37,8 +37,8 @@ $head = (& git -C $RepoRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -ine $ExpectedCommit) {
     throw "Checkout HEAD $head differs from approved source commit $ExpectedCommit"
 }
-$branch = ([string](& git -C $RepoRoot branch --show-current)).Trim()
-if ($LASTEXITCODE -ne 0 -or ($branch -ne 'windows-usn' -and $branch -ne '')) {
+$branch = (& git -C $RepoRoot rev-parse --abbrev-ref HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or ($branch -ne 'windows-usn' -and $branch -ne 'HEAD')) {
     throw "Source must be on windows-usn or an isolated, detached worktree at the exact reviewed commit; found $branch"
 }
 $changes = @(& git -C $RepoRoot status --porcelain --untracked-files=all)
