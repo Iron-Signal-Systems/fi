@@ -62,7 +62,7 @@ $policySHA = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $KeysDirect
 if ($policySHA -ine $ExpectedReleasePolicySHA256) {
     throw "Refusing unexpected development release policy: $policySHA expected $ExpectedReleasePolicySHA256"
 }
-if ($ReleaseID -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]+
+if ($ReleaseID -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]+$') {
     throw 'ReleaseID must contain only letters, numbers, dash, underscore or period.'
 }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
