@@ -67,6 +67,17 @@ func LoadDeploymentConfigProposal(
 	report Report,
 	path string,
 ) (DeploymentConfigProposal, error) {
+	return loadDeploymentConfigProposalWithIsolation(report, path, usn.VerifyVolumeSourceStorageIsolation)
+}
+
+// The injected validator is only for isolated configuration-contract tests.
+// Production always uses actual Windows volume GUID identity checks.
+func loadDeploymentConfigProposalWithIsolation(
+	report Report, path string, validateIsolation func(config.Config) error,
+) (DeploymentConfigProposal, error) {
+	if validateIsolation == nil {
+		return DeploymentConfigProposal{}, errors.New("FI deployment storage isolation validator is required")
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return DeploymentConfigProposal{}, errors.New(
@@ -116,7 +127,7 @@ func LoadDeploymentConfigProposal(
 			err,
 		)
 	}
-	if err := usn.VerifyVolumeSourceStorageIsolation(parsed); err != nil {
+	if err := validateIsolation(parsed); err != nil {
 		return DeploymentConfigProposal{}, fmt.Errorf("FI new-install storage isolation: %w", err)
 	}
 	if parsed.VersionID != config.Version11 {
@@ -149,12 +160,13 @@ func LoadDeploymentConfigProposal(
 	}
 
 	digest := sha256.Sum256(raw)
-	proposal, err := buildDeploymentConfigProposal(
+	proposal, err := buildDeploymentConfigProposalWithIsolation(
 		report,
 		inputs,
 		deploymentConfigSourceFile,
 		absolutePath,
 		hex.EncodeToString(digest[:]),
+		validateIsolation,
 	)
 	if err != nil {
 		return DeploymentConfigProposal{}, err
@@ -297,6 +309,23 @@ func buildDeploymentConfigProposal(
 	sourcePath string,
 	sourceSHA256 string,
 ) (DeploymentConfigProposal, error) {
+	return buildDeploymentConfigProposalWithIsolation(
+		report, inputs, sourceMode, sourcePath, sourceSHA256,
+		usn.VerifyVolumeSourceStorageIsolation,
+	)
+}
+
+func buildDeploymentConfigProposalWithIsolation(
+	report Report,
+	inputs PlanInputs,
+	sourceMode string,
+	sourcePath string,
+	sourceSHA256 string,
+	validateIsolation func(config.Config) error,
+) (DeploymentConfigProposal, error) {
+	if validateIsolation == nil {
+		return DeploymentConfigProposal{}, errors.New("FI deployment storage isolation validator is required")
+	}
 	if report.Config.Presence != presenceAbsent {
 		return DeploymentConfigProposal{}, fmt.Errorf(
 			"deployment configuration input is supported only for a new install with FI operational configuration presence=%s; observed=%s",
@@ -324,7 +353,7 @@ func buildDeploymentConfigProposal(
 	if err != nil {
 		return DeploymentConfigProposal{}, err
 	}
-	if err := usn.VerifyVolumeSourceStorageIsolation(value); err != nil {
+	if err := validateIsolation(value); err != nil {
 		return DeploymentConfigProposal{}, fmt.Errorf("FI deployment storage isolation: %w", err)
 	}
 	normalized, err := renderApproval2OperationalConfig(value)

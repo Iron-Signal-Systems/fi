@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
     "time"
 )
 
@@ -187,12 +189,16 @@ func TestFreshSourceModeFileApprovalRoundTripsEveryExactCustodySetting(t *testin
     inputs.USNCaptureMinFreeBytes=8<<30
     inputs.USNObservationEvery=2*time.Second
     inputs.USNObservationMaxObjectsPerSegment=2048
-    proposal,err:=BuildManualDeploymentConfigProposal(report,inputs)
-    if err!=nil{t.Fatalf("fresh source installer config not valid: %v",err)}
+    // Contract roundtrip is independent of the live runner's disk topology.
+    // Production entrypoints MUST enforce the real NTFS-volume isolation gate.
+    contractOnly:=func(config.Config)error{return nil}
+    proposal,err:=buildDeploymentConfigProposalWithIsolation(
+        report,inputs,deploymentConfigSourceManual,"","",contractOnly)
+    if err!=nil{t.Fatalf("fresh source config contract not valid: %v",err)}
     path:=filepath.Join(t.TempDir(),"fresh-fi.conf")
     if err:=os.WriteFile(path,proposal.Normalized,0600);err!=nil{t.Fatal(err)}
-    loaded,err:=LoadDeploymentConfigProposal(report,path)
-    if err!=nil{t.Fatalf("installer rejected its own approved source contract: %v",err)}
+    loaded,err:=loadDeploymentConfigProposalWithIsolation(report,path,contractOnly)
+    if err!=nil{t.Fatalf("installer rejected its own source normalization contract: %v",err)}
     if !strings.Contains(string(loaded.Normalized),"collector.usn_mode = volume-source-v1") ||
         !strings.Contains(string(loaded.Normalized),"collector.usn_capture_every = 100ms") ||
         !strings.Contains(string(loaded.Normalized),"storage.usn_capture_dir = D:\\FI\\volume-source") ||
@@ -211,7 +217,12 @@ func TestFreshSourceModeFileApprovalRoundTripsEveryExactCustodySetting(t *testin
         "collector.usn_capture_every = 100ms",
         "collector.usn_capture_every = 10m",1)
     if err:=os.WriteFile(path,[]byte(mutated),0600);err!=nil{t.Fatal(err)}
-    if _,err:=LoadDeploymentConfigProposal(report,path);err==nil{
+    if _,err:=loadDeploymentConfigProposalWithIsolation(report,path,contractOnly);err==nil{
         t.Fatal("unsafe legacy source capture interval accepted in exact installer file")
+    }
+    // The real installer must not approve the original C: spool/state paths
+    // when the C: NTFS journal is among the governed source volumes.
+    if _,err:=BuildManualDeploymentConfigProposal(report,inputs);err==nil{
+        t.Fatal("production installer approved C: source self-feedback")
     }
 }
