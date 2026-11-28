@@ -53,7 +53,7 @@ func startInstallTranscript() error {
 
 type wholeInstallAcceptance struct {
     Digest string
-    ApprovedLocal map[string]string
+    ApprovedLocal map[string]install.PlanAction
     InfrastructureApproved bool
     ConfigDigest string
 }
@@ -84,7 +84,7 @@ func approveWholeInstall(reader io.Reader, writer io.Writer, report install.Repo
     }
     digest := sha256.Sum256([]byte("FI-WHOLE-INSTALL-V1\n" + planHash + "\n" + result.ConfigDigest + "\n"))
     result.Digest = strings.ToUpper(hex.EncodeToString(digest[:]))
-    result.ApprovedLocal = make(map[string]string)
+    result.ApprovedLocal = make(map[string]install.PlanAction)
     count := 0
     for _, action := range plan.Actions {
         if !isMutation(action) {
@@ -95,7 +95,7 @@ func approveWholeInstall(reader io.Reader, writer io.Writer, report install.Repo
         case "AD", "PKI":
             result.InfrastructureApproved = true
         default:
-            result.ApprovedLocal[actionKey(action)] = action.Action
+            result.ApprovedLocal[actionKey(action)] = action
         }
     }
 
@@ -182,8 +182,13 @@ func (accepted wholeInstallAcceptance) verifyPostPKIPlan(plan install.InstallPla
         if action.Authority == "AD" || action.Authority == "PKI" {
             return fmt.Errorf("unexpected post-PKI infrastructure mutation: %s %s", action.Authority, action.Target)
         }
-        if prior, ok := accepted.ApprovedLocal[actionKey(action)]; ok && prior == action.Action {
-            continue
+        if prior, ok := accepted.ApprovedLocal[actionKey(action)]; ok {
+            // The operator approved the printed action details as well as the
+            // target. Do not silently authorize different local semantics.
+            if prior.Action == action.Action && prior.Detail == action.Detail {
+                continue
+            }
+            return fmt.Errorf("post-PKI action drift for %s %s: approved=%q observed=%q", action.Authority, action.Target, prior.Detail, action.Detail)
         }
         if accepted.InfrastructureApproved && approvedDerivedPKILocalAction(action) {
             continue
