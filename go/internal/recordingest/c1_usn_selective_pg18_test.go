@@ -100,6 +100,13 @@ RETURNING source_record_id
     if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err!=nil{
         t.Fatalf("independent B could not verify exact source-bound outcome: %v",err)
     }
+    // The actual direct C1 Accepted path must invoke this same read-only
+    // signed-generation gate, not merely rely on a projector unit test.
+    if err:=c1VerifyDirectCanonicalUSNInSnapshot(
+        ctx,tx,sourceID,"ci-disposable-usn-later-observation",
+    );err!=nil{
+        t.Fatalf("real direct C1 source-bound USN acceptance gate rejected valid evidence: %v",err)
+    }
     var status,reason string
     var triggers int64
     err=tx.QueryRow(ctx,`
@@ -152,6 +159,11 @@ WHERE source_record_id=$1
 `,observedRecordID);err!=nil{t.Fatal(err)}
     if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err==nil{
         t.Fatal("independent B accepted forged original NTFS USN trigger")
+    }
+    if err:=c1VerifyDirectCanonicalUSNInSnapshot(
+        ctx,tx,sourceID,"ci-disposable-usn-later-observation",
+    );err==nil{
+        t.Fatal("direct C1 would publish Accepted with forged original USN evidence")
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_trigger_tamper");err!=nil{t.Fatal(err)}
 
