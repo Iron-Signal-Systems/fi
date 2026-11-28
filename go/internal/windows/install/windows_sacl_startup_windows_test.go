@@ -55,6 +55,9 @@ func TestWindowsSACLStartupInstallLogOnlyAfterFailedFreshInstall(t *testing.T) {
 	if err := RecoverPendingWindowsSACLTransactions(); err != nil {
 		t.Fatalf("installer-owned logs alone must not block a fresh retry: %v", err)
 	}
+	if err := fiSACLEnsureNoPending(); err != nil {
+		t.Fatalf("SACL mutation preflight must accept the same verified log-only retry: %v", err)
+	}
 	if _, err := os.Lstat(filepath.Join(dir, "FI", "state")); !os.IsNotExist(err) {
 		t.Fatalf("recovery preflight must not create FI/state; got %v", err)
 	}
@@ -71,6 +74,9 @@ func TestWindowsSACLStartupOtherFIArtifactsWithoutStateStayBlocked(t *testing.T)
 			if err := os.Mkdir(filepath.Join(dir, "FI", extra), 0o700); err != nil { t.Fatal(err) }
 			if err := RecoverPendingWindowsSACLTransactions(); err == nil {
 				t.Fatalf("unrelated FI %q left without state must block", extra)
+			}
+			if err := fiSACLEnsureNoPending(); err == nil {
+				t.Fatalf("SACL apply preflight accepted unrelated FI %q left without state", extra)
 			}
 		})
 	}
