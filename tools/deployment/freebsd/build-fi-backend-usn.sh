@@ -1,6 +1,6 @@
 #!/bin/sh
 # Copyright (c) 2026 John Joseph Wood. All rights reserved.
-# FI backend-usn TWO-JAIL DEVELOPMENT BUILD: fi-receiver and fi-c1-sor-local.
+# FI backend-usn TWO-JAIL DEVELOPMENT BUILD: receiver, SoR and offline admin.
 # Build/stage only. Never install binaries, touch PostgreSQL, alter custody,
 # reload jails, enable services, or change the live C220.
 set -eu
@@ -42,7 +42,7 @@ stage=$(mktemp -d "$destination.tmp.XXXXXXXX") ||
 cleanup(){ [ -z "${stage:-}" ] || rm -rf "$stage"; }
 trap cleanup EXIT HUP INT TERM
 cd "$root/go"
-for component in fi-receiver fi-c1-sor-local; do
+for component in fi-receiver fi-c1-sor-local fi-c1-private-schema; do
     echo "FI BACKEND-USN BUILD component=$component commit=$commit"
     CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
         go build -trimpath -tags fi_c1_sor_dev -o "$stage/$component" "./cmd/$component" ||
@@ -60,7 +60,7 @@ done
     printf 'FI_BACKEND_BRANCH=backend-usn\n'
     printf 'FI_BACKEND_COMMIT=%s\n' "$commit"
     printf 'FI_BACKEND_TOOLCHAIN=%s\n' "$version"
-    for component in fi-receiver fi-c1-sor-local; do
+    for component in fi-receiver fi-c1-sor-local fi-c1-private-schema; do
         printf 'SHA256_%s=%s\n' "$component" "$(sha256 -q "$stage/$component")"
     done
     printf 'BUILD_ONLY=true\nSERVICES_STARTED=false\nC220_SO_R_UNCHANGED=true\n'
