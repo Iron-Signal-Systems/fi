@@ -79,7 +79,7 @@ func validateUSNSelectiveObservation(scopeID string,v usnSelectiveObservationPay
     var last uint64
     for i,trigger:=range v.TriggerUSNs{
         n,err:=strictScopedDecimal(trigger)
-        if err!=nil||n<start||n>=end||i>0&&n<=last{
+        if err!=nil||n<start||n>=end||i>0&&n<last{
             return fmt.Errorf("FI independent observation trigger %d outside ordered source interval",i)
         }
         last=n
