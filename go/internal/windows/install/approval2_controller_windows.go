@@ -304,7 +304,7 @@ func executeApproval2ControllerWithBackend(
 	)
 	fmt.Fprintln(
 		writer,
-		"FI WINDOWS INSTALLER - APPROVAL 2 CONTROLLER",
+		"FI WINDOWS INSTALLER - PHASE 2: LOCAL SYSTEM",
 	)
 	fmt.Fprintln(
 		writer,
@@ -312,7 +312,7 @@ func executeApproval2ControllerWithBackend(
 	)
 	fmt.Fprintf(
 		writer,
-		"Approved Approval 2 SHA256: %s\n",
+		"Validated Phase 2 SHA256: %s\n",
 		approval.BoundarySHA256,
 	)
 	fmt.Fprintln(
