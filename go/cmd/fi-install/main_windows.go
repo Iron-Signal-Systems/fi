@@ -916,58 +916,12 @@ func executeLocalApproval2(
 
 	receiverPending := false
 	if install.RequiresReceiverActivation(plan) {
-		_, err := install.ProbeInstalledReceiverActivation(report)
-		selectedPending := false
+		fmt.Fprintln(installOutput, "RECEIVER mTLS ACTIVATION CHECK")
+		probe, err := install.ProbeInstalledReceiverActivation(report)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("receiver mTLS activation failed: %w", err)
 		}
-		if selectedPending {
-			plan, inputs, err =
-				install.RebuildInstalledApproval2ForReceiverPending(
-					report,
-					inputs,
-				)
-			if err != nil {
-				return false, err
-			}
-			receiverPending = true
-
-			fmt.Fprintln(installOutput, "RECEIVER ACTIVATION RESULT: PENDING")
-			fmt.Fprintln(installOutput, "Approval 2 has been rebuilt so the installed FISender will converge to Manual/Stopped; all other approved FI local state may converge normally.")
-			if err := plan.WriteText(installOutput); err != nil {
-				return false, err
-			}
-			if plan.HasBlockers() {
-				return false, fmt.Errorf(
-					"receiver-pending local repair plan contains blockers",
-				)
-			}
-			if plan.HasQuestions() {
-				return false, fmt.Errorf(
-					"receiver-pending local repair plan contains unanswered questions",
-				)
-			}
-
-			approval1Pending, approval2Pending :=
-				install.ApprovalRequirements(
-					plan,
-				)
-			if approval1Pending {
-				return false, fmt.Errorf(
-					"receiver-pending local repair unexpectedly requires Approval 1",
-				)
-			}
-			if !approval2Pending {
-				return true, nil
-			}
-			if !install.RequiresApproval2Controller(
-				plan,
-			) {
-				return false, fmt.Errorf(
-					"receiver-pending plan does not require the local Approval 2 repair controller",
-				)
-			}
-		}
+		writeReceiverActivationPass(probe)
 	}
 
 	if err := accepted.verifyPostPKIPlan(plan); err != nil {
