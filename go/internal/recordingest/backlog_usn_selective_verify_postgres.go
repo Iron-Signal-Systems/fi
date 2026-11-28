@@ -71,6 +71,7 @@ LEFT JOIN fi.usn_selective_observation_trigger t ON t.source_record_id=o.source_
 WHERE sb.recorded_generation_id=$1
 GROUP BY o.source_record_id,o.trigger_count
 HAVING count(t.trigger_ordinal)<>o.trigger_count
+   OR count(DISTINCT t.usn)<>o.trigger_count
    OR min(t.trigger_ordinal)<>1
    OR max(t.trigger_ordinal)<>o.trigger_count
 LIMIT 1
