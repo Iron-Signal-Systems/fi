@@ -71,6 +71,7 @@ VALUES ($1,'ci-usn-later.manifest.json','ci-usn-later.jsonl','fi-spool-manifest/
 RETURNING source_batch_id
 `,observationGenerationID,secondDigest[:],time.Now().UTC()).Scan(&batchID);err!=nil{t.Fatal(err)}
     payload:=testUSNSelectiveSourceOutcome()
+    payload.TriggerUSNs=[]string{payload.TriggerUSNs[0],payload.TriggerUSNs[0]}
     // The source fixture uses a fresh timestamp for each signed record.
     // Bind the independently observed outcome to the EXACT original
     // already-projected USN source, not a new logically similar batch.
@@ -116,7 +117,7 @@ JOIN fi.usn_selective_observation_trigger t ON t.source_record_id=o.source_recor
 WHERE o.source_record_id=$1
 GROUP BY o.observation_status,o.reason_code
 `,observedRecordID).Scan(&status,&reason,&triggers)
-    if err!=nil||status!="Unavailable"||reason!="OriginalFileIDNoLongerExists"||triggers!=1{
+    if err!=nil||status!="Unavailable"||reason!="OriginalFileIDNoLongerExists"||triggers!=2{
         t.Fatalf("real postgres18 outcome not durable: status=%s reason=%s triggers=%d err=%v",
             status,reason,triggers,err)
     }
@@ -184,17 +185,17 @@ WHERE source_record_id=$1
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_trigger_tamper");err!=nil{t.Fatal(err)}
 
-    // A malicious child may repeat a real USN with a second ordinal and
-    // adjust the count. B must reject that even when ordinals and totals match.
+    // A malicious child may claim a THIRD same-value USN where original
+    // signed custody has only TWO. Matching ordinals and total cannot hide it.
     if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_trigger_duplicate");err!=nil{t.Fatal(err)}
     if _,err:=tx.Exec(ctx,`
 INSERT INTO fi.usn_selective_observation_trigger(source_record_id,trigger_ordinal,usn)
-SELECT source_record_id,2,usn
+SELECT source_record_id,3,usn
 FROM fi.usn_selective_observation_trigger
 WHERE source_record_id=$1 AND trigger_ordinal=1
 `,observedRecordID);err!=nil{t.Fatal(err)}
     if _,err:=tx.Exec(ctx,`
-UPDATE fi.usn_selective_observation SET trigger_count=2
+UPDATE fi.usn_selective_observation SET trigger_count=3
 WHERE source_record_id=$1
 `,observedRecordID);err!=nil{t.Fatal(err)}
     if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err==nil{
