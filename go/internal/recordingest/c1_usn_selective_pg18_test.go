@@ -30,12 +30,44 @@ func proveSelectiveUSNPostgres18Outcome(
             t.Fatal("disposable PostgreSQL18 selective outcome savepoint: ",err)
         }
     }()
+    // The independent Windows observer publishes LATER than raw capture,
+    // commonly in a separate signed generation. Prove that real PostgreSQL
+    // links across generations only when the enrolled source identity agrees.
+    var sourceID string
+    if err:=tx.QueryRow(ctx,`
+SELECT g.source_id
+FROM fi.source_record sr
+JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+JOIN fi.recorded_generation g ON g.recorded_generation_id=sb.recorded_generation_id
+WHERE sr.source_record_id=$1 AND g.recorded_generation_id=$2
+`,originalRecordID,signedGenerationID).Scan(&sourceID);err!=nil{t.Fatal(err)}
+    secondDigest:=sha256.Sum256([]byte("fi distinct signed NTFS observation generation"))
+    var observationGenerationID int64
+    if err:=tx.QueryRow(ctx,`
+INSERT INTO fi.recorded_generation (
+ receipt_version,descriptor_version,source_id,generation_id,
+ canonical_version,data_encoding,artifact_count,source_bytes,
+ canonical_bytes,canonical_sha256,encoded_data_bytes,encoded_data_sha256,
+ metadata_bytes,metadata_sha256,transfer_bytes,transfer_sha256,
+ batch_count,data_bytes,record_count,receipt_bytes,receipt_sha256,ingest_version)
+VALUES ('ci/1','ci/1',$1,'ci-disposable-usn-later-observation',
+ 'fi-canonical/0.1','none',2,128,
+ 128,$2,64,$2,32,$2,116,$2,
+ 1,64,1,120,$2,'ci-only')
+RETURNING recorded_generation_id
+`,sourceID,secondDigest[:]).Scan(&observationGenerationID);err!=nil{t.Fatal(err)}
     var batchID int64
     if err:=tx.QueryRow(ctx,`
-SELECT source_batch_id
-FROM fi.source_record
-WHERE source_record_id=$1
-`,originalRecordID).Scan(&batchID);err!=nil{t.Fatal(err)}
+INSERT INTO fi.source_batch (
+ recorded_generation_id,manifest_artifact_name,data_artifact_name,manifest_version,
+ batch_id,target_batch_size,record_count,data_bytes,data_sha256,data_file,
+ collector_executable_path,collector_executable_sha256,created_at,completed_at,
+ manifest_bytes,manifest_sha256)
+VALUES ($1,'ci-usn-later.manifest.json','ci-usn-later.jsonl','fi-spool-manifest/0.1',
+ 'ci-usn-later',512,1,64,$2,'ci-usn-later.jsonl',
+ 'CI-FICollector.exe',$2,$3,$3,120,$2)
+RETURNING source_batch_id
+`,observationGenerationID,secondDigest[:],time.Now().UTC()).Scan(&batchID);err!=nil{t.Fatal(err)}
     payload:=testUSNSelectiveSourceOutcome()
     // The source fixture uses a fresh timestamp for each signed record.
     // Bind the independently observed outcome to the EXACT original
@@ -59,11 +91,11 @@ RETURNING source_record_id
         digest[:],IngestVersion).Scan(&observedRecordID)
     if err!=nil{t.Fatalf("create disposable signed selective source: %v",err)}
 
-    if err:=projectUSNSelectiveObservation(ctx,tx,"ci-disposable-usn-source",
+    if err:=projectUSNSelectiveObservation(ctx,tx,sourceID,
         observedRecordID,payload.GovernedScopeID,payload);err!=nil{
         t.Fatalf("real postgres18 source-bound selective outcome rejected: %v",err)
     }
-    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,signedGenerationID);err!=nil{
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err!=nil{
         t.Fatalf("independent B could not verify exact source-bound outcome: %v",err)
     }
     var status,reason string
@@ -86,7 +118,7 @@ GROUP BY o.observation_status,o.reason_code
 UPDATE fi.usn_selective_observation_trigger SET usn=105
 WHERE source_record_id=$1
 `,observedRecordID);err!=nil{t.Fatal(err)}
-    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,signedGenerationID);err==nil{
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err==nil{
         t.Fatal("independent B accepted forged original NTFS USN trigger")
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_trigger_tamper");err!=nil{t.Fatal(err)}
@@ -104,7 +136,7 @@ WHERE source_record_id=$1 AND trigger_ordinal=1
 UPDATE fi.usn_selective_observation SET trigger_count=2
 WHERE source_record_id=$1
 `,observedRecordID);err!=nil{t.Fatal(err)}
-    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,signedGenerationID);err==nil{
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err==nil{
         t.Fatal("independent B accepted repeated original USN trigger with forged count/ordinals")
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_trigger_duplicate");err!=nil{t.Fatal(err)}
@@ -118,11 +150,11 @@ SET observation_status='Observed',reason_code='',error_text='',
     has_ntfs_observation=true,has_content_hashes=true
 WHERE source_record_id=$1
 `,observedRecordID);err!=nil{t.Fatal(err)}
-    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,signedGenerationID);err==nil{
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err==nil{
         t.Fatal("independent B accepted invented NTFS file/hash observation")
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_snapshot_tamper");err!=nil{t.Fatal(err)}
-    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,signedGenerationID);err!=nil{
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err!=nil{
         t.Fatalf("valid original outcome not restored after injection: %v",err)
     }
 }
