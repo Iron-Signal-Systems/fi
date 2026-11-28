@@ -114,6 +114,36 @@ GROUP BY o.observation_status,o.reason_code
             status,reason,triggers,err)
     }
 
+    // The new set-based insert MUST fail closed when one member of an
+    // otherwise real original File-ID trigger set never existed. The entire
+    // returned error is handled by rolling back the owning SQL transaction.
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_missing_trigger");err!=nil{t.Fatal(err)}
+    var rejectedRecordID int64
+    if err:=tx.QueryRow(ctx,`
+INSERT INTO fi.source_record(
+ source_batch_id,record_ordinal,version,record_kind,scope_id,
+ written_at,record_bytes,record_sha256,ingest_version)
+VALUES ($1,2,$2,'USNSelectiveObservation',$3,$4,512,$5,$6)
+RETURNING source_record_id
+`,batchID,SpoolRecordVersion,payload.GovernedScopeID,time.Now().UTC(),
+        digest[:],IngestVersion).Scan(&rejectedRecordID);err!=nil{t.Fatal(err)}
+    missing:=payload
+    missing.TriggerUSNs=[]string{payload.TriggerUSNs[0],"105"}
+    if err:=projectUSNSelectiveObservation(ctx,tx,sourceID,
+        rejectedRecordID,missing.GovernedScopeID,missing);err==nil{
+        t.Fatal("set-based SQL admitted an original USN trigger absent from signed source")
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_missing_trigger");err!=nil{t.Fatal(err)}
+    var remaining int64
+    if err:=tx.QueryRow(ctx,`
+SELECT count(*) FROM fi.usn_selective_observation
+WHERE source_record_id=$1
+`,rejectedRecordID).Scan(&remaining);err!=nil{t.Fatal(err)}
+    if remaining!=0{t.Fatal("rejected partial observation survived owning transaction rollback")}
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err!=nil{
+        t.Fatalf("rejected trigger poisoned legitimate signed observation: %v",err)
+    }
+
     // Not even an exact total can hide a changed historical trigger.
     if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_trigger_tamper");err!=nil{t.Fatal(err)}
     if _,err:=tx.Exec(ctx,`
