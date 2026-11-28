@@ -34,6 +34,7 @@ sor=/fast/jails/roots/fi-sor
 source=$host/custody/verified-cache
 rw=$receiver/var/db/fi/verified-cache
 ro=$sor/var/db/fi/verified-cache
+blockers=0
 echo '===== EXACT TWO-JAIL ARCHITECTURE ====='
 for jail in fi-receiver fi-sor;do
  jls -j "$jail" >/dev/null 2>&1||fail "required $jail jail not running"
