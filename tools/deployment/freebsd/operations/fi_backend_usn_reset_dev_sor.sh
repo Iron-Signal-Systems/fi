@@ -116,8 +116,18 @@ AND NOT (
 say "STAGE MIGRATIONS IN FI-SOR ONLY"
 DST=$(mktemp -d /fast/jails/roots/fi-sor/var/tmp/fi-usn-schema.XXXXXXXX) ||
     fail "cannot create FI-only SQL staging directory"
+# The physical C220 host may NOT have a named postgres group/user:
+# resolve the numeric IDs inside fi-sor, then chown by number on the host.
+POSTGRES_UID=$(jexec -U postgres fi-sor id -u) ||
+    fail "cannot resolve fi-sor postgres UID"
+POSTGRES_GID=$(jexec -U postgres fi-sor id -g) ||
+    fail "cannot resolve fi-sor postgres GID"
+case "$POSTGRES_UID:$POSTGRES_GID" in
+    *[!0-9:]*|:*|*:) fail "invalid fi-sor postgres numeric owner IDs" ;;
+esac
 chmod 0750 "$DST"
-chown postgres:postgres "$DST"
+chown "$POSTGRES_UID:$POSTGRES_GID" "$DST" ||
+    fail "cannot set fi-sor postgres directory owner"
 for name in \
     0001_relational.sql \
     0002_source_families.sql \
