@@ -198,14 +198,14 @@ func runRefreshSigningCRL(args []string) error {
 		return err
 	}
 	if result.Changed {
-		fmt.Printf("FI DEVELOPMENT CODE-SIGNING CRL REFRESHED (existing root/key only)\\n")
-		fmt.Printf("Old CRL SHA256: %s\\n", result.OldSHA256)
-		fmt.Printf("New CRL SHA256: %s\\n", result.NewSHA256)
-		fmt.Printf("NextUpdate UTC: %s\\n", result.NewNextUpdate.UTC().Format("2006-01-02T15:04:05Z"))
-		fmt.Printf("Previous signed CRL backup: %s\\n", result.BackupPath)
+		fmt.Printf("FI DEVELOPMENT CODE-SIGNING CRL REFRESHED (existing root/key only)\n")
+		fmt.Printf("Old CRL SHA256: %s\n", result.OldSHA256)
+		fmt.Printf("New CRL SHA256: %s\n", result.NewSHA256)
+		fmt.Printf("NextUpdate UTC: %s\n", result.NewNextUpdate.UTC().Format("2006-01-02T15:04:05Z"))
+		fmt.Printf("Previous signed CRL backup: %s\n", result.BackupPath)
 		fmt.Println("Install the renewed CRL in the authorized development trust stores before relying on revocation verification.")
 	} else {
-		fmt.Printf("FI DEVELOPMENT CODE-SIGNING CRL CURRENT: %s next_update=%s\\n",
+		fmt.Printf("FI DEVELOPMENT CODE-SIGNING CRL CURRENT: %s next_update=%s\n",
 			result.NewSHA256, result.NewNextUpdate.UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	return nil
