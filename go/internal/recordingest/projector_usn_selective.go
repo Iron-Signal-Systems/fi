@@ -83,30 +83,45 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::numeric,$10::numeric,$11,$12,$13,$1
         digest,when,value.Status,value.ReasonCode,value.Error,
         value.NTFS!=nil,value.ContentHashes!=nil,len(value.TriggerUSNs))
     if err!=nil{return fmt.Errorf("insert independently observed original USN source: %w",err)}
-    // The input array is bounded (<=65536), strictly increasing, and
-    // decimal-canonical before reaching SQL. WITH ORDINALITY preserves the
-    // exact original event order; EXISTS admits only real source events for
-    // this parent capture and File-ID, without multiplying duplicate joins.
-    // An incomplete insertion is an ERROR: the owning ingest transaction
-    // must roll back the parent plus every partial child.
+    // Windows preserves original journal-event multiplicity, including
+    // repeated numeric USNs. The source has an independently stored child
+    // ordinal for each event; one original event must not justify two
+    // purported observation triggers. Admit the entire ordered vector only
+    // when EVERY claimed (File-ID,USN) multiplicity is present in custody.
+    // One SQL statement/round trip is bounded by the verified 65,536 limit.
     inserted,err:=tx.Exec(ctx,`
-INSERT INTO fi.usn_selective_observation_trigger(
- source_record_id,trigger_ordinal,usn)
-SELECT $1, source_usn.ordinality::integer, source_usn.usn::numeric
-FROM unnest($4::text[]) WITH ORDINALITY AS source_usn(usn,ordinality)
-WHERE EXISTS (
- SELECT 1 FROM fi.usn_scoped_change original
+WITH requested AS (
+ SELECT source_usn.usn::numeric AS usn,
+        source_usn.ordinality::integer AS ordinal
+ FROM unnest($4::text[]) WITH ORDINALITY AS source_usn(usn,ordinality)
+),
+requested_counts AS (
+ SELECT usn,count(*) AS claimed FROM requested GROUP BY usn
+),
+original_counts AS (
+ SELECT original.usn,count(*) AS available
+ FROM fi.usn_scoped_change original
+ JOIN requested_counts r ON r.usn=original.usn
  WHERE original.source_record_id=$2
    AND original.file_ntfs_object_id=$3
-   AND original.usn=source_usn.usn::numeric
+ GROUP BY original.usn
+),
+all_proven AS (
+ SELECT bool_and(COALESCE(o.available,0)>=r.claimed) AS ok
+ FROM requested_counts r LEFT JOIN original_counts o USING (usn)
 )
+INSERT INTO fi.usn_selective_observation_trigger(
+ source_record_id,trigger_ordinal,usn)
+SELECT $1, requested.ordinal, requested.usn
+FROM requested
+WHERE (SELECT ok FROM all_proven)
 `,sourceRecordID,captureRecordID,objectID,value.TriggerUSNs)
     if err!=nil{
         return fmt.Errorf("insert original source-bound USN triggers: %w",err)
     }
     if inserted.RowsAffected()!=int64(len(value.TriggerUSNs)){
         return fmt.Errorf(
-            "FI independent observation triggers missing from original signed source: inserted=%d expected=%d",
+            "FI independent observation trigger multiplicity absent from original signed source: inserted=%d expected=%d",
             inserted.RowsAffected(),len(value.TriggerUSNs),
         )
     }
