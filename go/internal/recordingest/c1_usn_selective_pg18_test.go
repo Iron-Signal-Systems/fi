@@ -51,9 +51,9 @@ INSERT INTO fi.recorded_generation (
  metadata_bytes,metadata_sha256,transfer_bytes,transfer_sha256,
  batch_count,data_bytes,record_count,receipt_bytes,receipt_sha256,ingest_version)
 VALUES ('ci/1','ci/1',$1,'ci-disposable-usn-later-observation',
- 'fi-canonical/0.1','none',2,128,
- 128,$2,64,$2,32,$2,116,$2,
- 1,64,1,120,$2,'ci-only')
+ 'fi-canonical/0.1','none',2,512,
+ 512,$2,512,$2,120,$2,640,$2,
+ 1,512,1,120,$2,'ci-only')
 RETURNING recorded_generation_id
 `,sourceID,secondDigest[:]).Scan(&observationGenerationID);err!=nil{t.Fatal(err)}
     var batchID int64
@@ -64,7 +64,7 @@ INSERT INTO fi.source_batch (
  collector_executable_path,collector_executable_sha256,created_at,completed_at,
  manifest_bytes,manifest_sha256)
 VALUES ($1,'ci-usn-later.manifest.json','ci-usn-later.jsonl','fi-spool-manifest/0.1',
- 'ci-usn-later',512,1,64,$2,'ci-usn-later.jsonl',
+ 'ci-usn-later',512,1,512,$2,'ci-usn-later.jsonl',
  'CI-FICollector.exe',$2,$3,$3,120,$2)
 RETURNING source_batch_id
 `,observationGenerationID,secondDigest[:],time.Now().UTC()).Scan(&batchID);err!=nil{t.Fatal(err)}
@@ -85,7 +85,7 @@ WHERE source_record_id=$1
 INSERT INTO fi.source_record(
  source_batch_id,record_ordinal,version,record_kind,scope_id,
  written_at,record_bytes,record_sha256,ingest_version)
-VALUES ($1,2,$2,'USNSelectiveObservation',$3,$4,512,$5,$6)
+VALUES ($1,1,$2,'USNSelectiveObservation',$3,$4,512,$5,$6)
 RETURNING source_record_id
 `,batchID,SpoolRecordVersion,payload.GovernedScopeID,time.Now().UTC(),
         digest[:],IngestVersion).Scan(&observedRecordID)
