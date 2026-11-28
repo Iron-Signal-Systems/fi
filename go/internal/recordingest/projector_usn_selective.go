@@ -66,18 +66,9 @@ LIMIT 2
         return errors.New("FI independently observed NTFS object has no unique matching original USN scope/custody")
     }
 
-    for i,trigger:=range value.TriggerUSNs{
-        var present bool
-        err:=tx.QueryRow(ctx,`
-SELECT EXISTS (
- SELECT 1 FROM fi.usn_scoped_change
- WHERE source_record_id=$1 AND file_ntfs_object_id=$2 AND usn=$3::numeric
-)`,captureRecordID,objectID,trigger).Scan(&present)
-        if err!=nil{return err}
-        if !present{
-            return fmt.Errorf("FI independent observation trigger %d is absent from original source journal",i+1)
-        }
-    }
+    // The original signed trigger set is admitted with the child rows in
+    // one SQL statement below. Never issue O(events) query/insert round trips:
+    // large NTFS batches must remain bounded by SQL set operations.
     when,err:=time.Parse(time.RFC3339Nano,value.ObservedAt)
     if err!=nil{return err}
     _,err=tx.Exec(ctx,`
@@ -92,12 +83,32 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::numeric,$10::numeric,$11,$12,$13,$1
         digest,when,value.Status,value.ReasonCode,value.Error,
         value.NTFS!=nil,value.ContentHashes!=nil,len(value.TriggerUSNs))
     if err!=nil{return fmt.Errorf("insert independently observed original USN source: %w",err)}
-    for i,trigger:=range value.TriggerUSNs{
-        _,err=tx.Exec(ctx,`
-INSERT INTO fi.usn_selective_observation_trigger(source_record_id,trigger_ordinal,usn)
-VALUES ($1,$2,$3::numeric)
-`,sourceRecordID,i+1,trigger)
-        if err!=nil{return fmt.Errorf("insert independent USN trigger %d: %w",i+1,err)}
+    // The input array is bounded (<=65536), strictly increasing, and
+    // decimal-canonical before reaching SQL. WITH ORDINALITY preserves the
+    // exact original event order; EXISTS admits only real source events for
+    // this parent capture and File-ID, without multiplying duplicate joins.
+    // An incomplete insertion is an ERROR: the owning ingest transaction
+    // must roll back the parent plus every partial child.
+    inserted,err:=tx.Exec(ctx,`
+INSERT INTO fi.usn_selective_observation_trigger(
+ source_record_id,trigger_ordinal,usn)
+SELECT $1, source_usn.ordinality::integer, source_usn.usn::numeric
+FROM unnest($4::text[]) WITH ORDINALITY AS source_usn(usn,ordinality)
+WHERE EXISTS (
+ SELECT 1 FROM fi.usn_scoped_change original
+ WHERE original.source_record_id=$2
+   AND original.file_ntfs_object_id=$3
+   AND original.usn=source_usn.usn::numeric
+)
+`,sourceRecordID,captureRecordID,objectID,value.TriggerUSNs)
+    if err!=nil{
+        return fmt.Errorf("insert original source-bound USN triggers: %w",err)
+    }
+    if inserted.RowsAffected()!=int64(len(value.TriggerUSNs)){
+        return fmt.Errorf(
+            "FI independent observation triggers missing from original signed source: inserted=%d expected=%d",
+            inserted.RowsAffected(),len(value.TriggerUSNs),
+        )
     }
     if value.Status=="Observed"{
         nested:=*value.NTFS
