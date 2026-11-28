@@ -108,10 +108,13 @@ try {
         $buildArgs += @('-o', (Join-Path $unsigned $entry.Key), $entry.Value)
         Invoke-Checked 'go' $buildArgs
     }
-    $installerMeta = (& go version -m (Join-Path $unsigned 'fi-install.exe')) -join "`n"
-    if ($LASTEXITCODE -ne 0 -or
-        -not $installerMeta.Contains($ExpectedPolicyAuthoritySPKISHA256)) {
-        throw 'FI installer build metadata does not contain the expected release-policy authority SPKI.'
+    # Go build-info can omit linker -X settings. Prove the pinned value
+    # exists in the actual compiled PE, independently of build-info formatting.
+    $installerPath = Join-Path $unsigned 'fi-install.exe'
+    $installerBytes = [IO.File]::ReadAllBytes($installerPath)
+    $pinEmbedded = [Text.Encoding]::ASCII.GetString($installerBytes).Contains($ExpectedPolicyAuthoritySPKISHA256)
+    if (-not $pinEmbedded) {
+        throw 'FI installer executable does not contain the pinned release-policy authority SPKI.'
     }
     Write-Host "INSTALLER POLICY AUTHORITY SPKI SHA256: $ExpectedPolicyAuthoritySPKISHA256"
     $releaseTool = Join-Path $unsigned 'fi-release-lab.exe'
