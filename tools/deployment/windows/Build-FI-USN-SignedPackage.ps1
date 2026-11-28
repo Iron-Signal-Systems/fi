@@ -38,12 +38,12 @@ if ($LASTEXITCODE -ne 0 -or $head -ine $ExpectedCommit) {
     throw "Checkout HEAD $head differs from approved source commit $ExpectedCommit"
 }
 $branch = (& git -C $RepoRoot branch --show-current).Trim()
-if ($LASTEXITCODE -ne 0 -or $branch -ne 'windows-usn') {
-    throw "Source must be on windows-usn; found $branch"
+if ($LASTEXITCODE -ne 0 -or ($branch -ne 'windows-usn' -and $branch -ne '')) {
+    throw "Source must be on windows-usn or an isolated, detached worktree at the exact reviewed commit; found $branch"
 }
 $changes = @(& git -C $RepoRoot status --porcelain --untracked-files=all)
 if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 0) {
-    throw 'Source checkout contains uncommitted or untracked changes. Refusing to sign.'
+    throw 'Signing source is not clean. Run the one-step Prepare-FI-USN-22B-Test.ps1 wrapper to build an isolated worktree without changing local development files.'
 }
 $requiredKeys = @(
     'iss-lab-code-signing-root.cer',
