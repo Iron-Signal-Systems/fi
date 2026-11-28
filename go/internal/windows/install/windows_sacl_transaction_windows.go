@@ -455,7 +455,9 @@ func RecoverPendingWindowsSACLTransactions() error {
 				return fmt.Errorf("enumerate FI installation logs: %w", listErr)
 			}
 			for _, item := range logs {
-				if item.IsDir() || !strings.EqualFold(item.Name(), "install.log") && !strings.HasPrefix(strings.ToLower(item.Name()), "install-") {
+				logName := strings.ToLower(item.Name())
+				allowedLog := logName == "install.log" || strings.HasPrefix(logName, "install-") && strings.HasSuffix(logName, ".json")
+				if item.IsDir() || !allowedLog {
 					return fmt.Errorf("FI persistent state is absent, but unexpected install-log entry %q exists; installation blocked", item.Name())
 				}
 				if strings.HasPrefix(strings.ToLower(item.Name()), fiSACLJournalPrefix) {
