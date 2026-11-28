@@ -338,7 +338,7 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(
 				installError,
-				"\nFI APPROVAL-1/2 INSTALL FAILED: %v\n",
+				"\nFI INSTALL FAILED: %v\n",
 				err,
 			)
 			os.Exit(1)
@@ -789,7 +789,7 @@ func executeNewInstall(
 	approval1, err := sealedBoundary(report, plan, 1)
 	if err != nil {
 		return false, fmt.Errorf(
-			"Approval 1 failed: %w",
+			"AD / PKI phase authorization failed: %w",
 			err,
 		)
 	}
@@ -849,7 +849,7 @@ func executeNewInstall(
 	)
 	if err != nil {
 		return false, fmt.Errorf(
-			"Approval 2 failed: %w",
+			"Local installation phase authorization failed: %w",
 			err,
 		)
 	}
@@ -859,7 +859,7 @@ func executeNewInstall(
 		approval1Result.Approval2SHA256,
 	) {
 		return false, fmt.Errorf(
-			"Approval 2 digest=%s does not match Approval 1 sealed digest=%s",
+			"Local installation plan digest=%s differs from authenticated AD/PKI handoff digest=%s",
 			approval2.BoundarySHA256,
 			approval1Result.Approval2SHA256,
 		)
@@ -911,7 +911,7 @@ func executeLocalApproval2(
 	)
 	fmt.Fprintln(
 		installOutput,
-		"Approval 1: NOT REQUIRED - authoritative discovery contains no AD/PKI mutations.",
+		"AD / PKI: NO CHANGES REQUIRED - authoritative discovery confirms existing identity and certificates.",
 	)
 
 	receiverPending := false
@@ -930,7 +930,7 @@ func executeLocalApproval2(
 	approval2, err := sealedBoundary(report, plan, 2)
 	if err != nil {
 		return false, fmt.Errorf(
-			"Approval 2 failed: %w",
+			"Local installation phase authorization failed: %w",
 			err,
 		)
 	}
@@ -945,127 +945,6 @@ func executeLocalApproval2(
 		)
 
 	return receiverPending, err
-}
-
-func resolveApproval1ReceiverActivation(
-	result install.Approval1ControllerResult,
-	inputs install.PlanInputs,
-) (install.Approval1ControllerResult, install.PlanInputs, bool, error) {
-	for {
-		fmt.Fprintln(installOutput, "")
-		fmt.Fprintln(installOutput, "============================================================")
-		fmt.Fprintln(installOutput, "FI WINDOWS INSTALLER - RECEIVER mTLS ACTIVATION CHECK")
-		fmt.Fprintln(installOutput, "============================================================")
-		fmt.Fprintf(installOutput, "Receiver: %s (%s)\n", inputs.ReceiverName, inputs.ReceiverAddress)
-		fmt.Fprintln(installOutput, "Probe behavior: authenticated TLS handshake only; no FI payload is transmitted.")
-
-		probe, err := install.ProbeApproval1ReceiverActivation(result, inputs)
-		if err == nil {
-			writeReceiverActivationPass(probe)
-			return result, inputs, false, nil
-		}
-
-		fmt.Fprintf(installOutput, "RESULT: FAIL\nReason: %v\n", err)
-		choice, choiceErr := promptReceiverActivationFailure(
-			os.Stdin,
-			installOutput,
-			"Install with Receiver Pending",
-		)
-		if choiceErr != nil {
-			return result, inputs, false, choiceErr
-		}
-		switch choice {
-		case "abort":
-			return result, inputs, false, fmt.Errorf(
-				"receiver mTLS activation failed; operator selected Abort: %w",
-				err,
-			)
-		case "retry":
-			continue
-		case "pending":
-			pendingResult, pendingInputs, rebuildErr :=
-				install.RebuildApproval2ForReceiverPending(result, inputs)
-			if rebuildErr != nil {
-				return result, inputs, false, rebuildErr
-			}
-			fmt.Fprintln(installOutput, "RECEIVER ACTIVATION RESULT: PENDING")
-			fmt.Fprintln(installOutput, "Approval 2 has been re-sealed so FISender will be installed Manual/Stopped; all other approved FI local state may converge normally.")
-			return pendingResult, pendingInputs, true, nil
-		}
-	}
-}
-
-func resolveInstalledReceiverActivation(
-	report install.Report,
-) (bool, error) {
-	for {
-		fmt.Fprintln(installOutput, "")
-		fmt.Fprintln(installOutput, "============================================================")
-		fmt.Fprintln(installOutput, "FI WINDOWS INSTALLER - RECEIVER mTLS ACTIVATION CHECK")
-		fmt.Fprintln(installOutput, "============================================================")
-		fmt.Fprintf(installOutput, "Receiver: %s (%s)\n", report.Config.ReceiverName, report.Config.ReceiverAddress)
-		fmt.Fprintln(installOutput, "Probe behavior: authenticated TLS handshake only; no FI payload is transmitted.")
-
-		probe, err := install.ProbeInstalledReceiverActivation(report)
-		if err == nil {
-			writeReceiverActivationPass(probe)
-			return false, nil
-		}
-
-		fmt.Fprintf(installOutput, "RESULT: FAIL\nReason: %v\n", err)
-		choice, choiceErr := promptReceiverActivationFailure(
-			os.Stdin,
-			installOutput,
-			"Install/keep Receiver Pending (FISender Manual/Stopped)",
-		)
-		if choiceErr != nil {
-			return false, choiceErr
-		}
-		switch choice {
-		case "abort":
-			return false, fmt.Errorf(
-				"receiver mTLS activation failed; operator selected Abort: %w",
-				err,
-			)
-		case "retry":
-			continue
-		case "pending":
-			return true, nil
-		}
-	}
-}
-
-func promptReceiverActivationFailure(
-	reader io.Reader,
-	writer io.Writer,
-	pendingLabel string,
-) (string, error) {
-	if reader == nil || writer == nil {
-		return "", fmt.Errorf("receiver activation choice requires input and output")
-	}
-	fmt.Fprintln(writer, "")
-	fmt.Fprintln(writer, "Receiver activation did not succeed.")
-	fmt.Fprintln(writer, "[A] Abort")
-	fmt.Fprintln(writer, "[R] Retry")
-	fmt.Fprintf(writer, "[P] %s\n> ", pendingLabel)
-
-	scanner := bufio.NewScanner(reader)
-	if !scanner.Scan() {
-		if scanner.Err() != nil {
-			return "", fmt.Errorf("read receiver activation choice: %w", scanner.Err())
-		}
-		return "", fmt.Errorf("receiver activation choice was not provided")
-	}
-	switch strings.ToLower(strings.TrimSpace(scanner.Text())) {
-	case "a", "abort":
-		return "abort", nil
-	case "r", "retry":
-		return "retry", nil
-	case "p", "pending":
-		return "pending", nil
-	default:
-		return "", fmt.Errorf("receiver activation choice must be A, R, or P")
-	}
 }
 
 func writeReceiverActivationPass(result install.ReceiverActivationResult) {
