@@ -21,6 +21,7 @@ on:
       - 'go/internal/recordingest/projector_usn_selective*.go'
       - 'go/internal/recordingest/backlog_usn_selective_verify_postgres.go'
       - 'go/internal/recordingest/backlog_window_coverage.go'
+      - 'go/internal/recordingest/backlog_typed_*.go'
       - 'go/internal/recordingest/projector.go'
       - 'go/internal/recordingest/private_continuous_family_router*.go'
       - 'go/internal/recordingest/backlog_bootstrap_promote_plan.go'
