@@ -293,6 +293,16 @@ func plannedACLTargets(
 		},
 	}
 
+	// The source-custody queue has its own protected ACL contract in
+	// volume-source mode. It must participate in physical rediscovery, not
+	// only in the mutation plan, or Approval 2 cannot prove convergence.
+	if report.Config.USNMode == "volume-source-v1" {
+		targets = append(targets, aclTarget{
+			Label: "FI USN capture directory",
+			Path:  report.Config.USNCaptureDir,
+		})
+	}
+
 	if report.ReleaseTrust.Installed.Present {
 		targets = append(
 			targets,
@@ -1748,6 +1758,16 @@ func evaluateDesiredACLContractsForAccounts(
 		report,
 		collector,
 	)
+
+	if report.Config.USNMode == "volume-source-v1" {
+		evaluateWritableRoot(
+			report,
+			"FI USN capture directory",
+			true,
+			true,
+			collector,
+		)
+	}
 
 	evaluatePKITrustRoot(
 		report,
