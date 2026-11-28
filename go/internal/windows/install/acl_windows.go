@@ -48,6 +48,7 @@ func aclTargetAbsenceRepairable(
 	case collectorWorkDirectoryACLLabel,
 		generationRawDirectoryACLLabel,
 		spoolParentDirectoryACLLabel,
+		"FI USN capture directory",
 		"FI CRL activation directory",
 		"FI CRL active file",
 		"FI CRL refresher executable file",
