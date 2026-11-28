@@ -41,6 +41,7 @@ for jail in fi-receiver fi-sor;do
 done
 if jls -j fi-ingest >/dev/null 2>&1;then
  echo 'BLOCKER: obsolete fi-ingest jail is still running'
+ blockers=$((blockers+1))
 fi
 jls -h jid name path|awk '$2=="fi-receiver"||$2=="fi-sor"{print}'
 for path in "$host/custody/generation" "$host/custody/recorded";do
@@ -57,31 +58,39 @@ if [ -d "$source" ]&&[ ! -L "$source" ];then
  find "$source" -type d -name 'receipt-*' -prune|wc -l
 else
  echo "BLOCKER: RECEIVER_CACHE_NOT_STAGED=$source"
+ blockers=$((blockers+1))
 fi
 echo '===== LIVE VERIFIED CACHE MOUNTS ====='
 if mount -p|mount_match "$source" "$rw" rw;then
  echo 'RECEIVER_VERIFIED_CACHE_RW_MOUNT=PASS'
 else
  echo "BLOCKER: RECEIVER_VERIFIED_CACHE_RW_MOUNT_MISSING=$rw"
+ blockers=$((blockers+1))
 fi
 if mount -p|mount_match "$source" "$ro" ro;then
  echo 'SOR_VERIFIED_CACHE_RO_MOUNT=PASS'
 else
  echo "BLOCKER: SOR_VERIFIED_CACHE_RO_MOUNT_MISSING=$ro"
+ blockers=$((blockers+1))
 fi
 echo '===== FI-SOR SERVICE ACCOUNT READ-ONLY ACCESS ====='
 if jexec -U fi-sor fi-sor /bin/sh -c 'test -r /var/db/fi/verified-cache && test -x /var/db/fi/verified-cache';then
  echo 'SOR_CACHE_READ_ACCESS=PASS'
 else
  echo 'BLOCKER: FI_SOR_CANNOT_READ_RECEIVER_CACHE'
+ blockers=$((blockers+1))
 fi
 echo '===== PERSISTENCE MOUNT REFERENCES (INSPECTION ONLY) ====='
 for file in /etc/jail.fstab.d/fi-c1-fi-receiver.fstab /etc/jail.fstab.d/fi-c1-fi-sor.fstab;do
  if [ -f "$file" ]&&[ ! -L "$file" ];then
   echo "PERSISTENT_FSTAB=$file"
-  grep -F '/verified-cache ' "$file" || echo "BLOCKER: no verified-cache line in $file"
+  grep -F '/verified-cache ' "$file" || {
+   echo "BLOCKER: no verified-cache line in $file"
+   blockers=$((blockers+1))
+  }
  else
-  echo "PERSISTENT_FSTAB_NOT_PRESENT=$file"
+  echo "BLOCKER: PERSISTENT_FSTAB_NOT_PRESENT=$file"
+  blockers=$((blockers+1))
  fi
 done
 echo '===== REAL SOR INTEGRITY (READ ONLY) ====='
@@ -98,7 +107,15 @@ echo '===== DISABLED SINGLE-JAIL SERVICE ====='
 f=$sor/etc/rc.conf.d/fi_c1_sor_local
 if [ -f "$f" ]&&[ ! -L "$f" ];then
  grep -E '^fi_c1_sor_local_(enable|receiver_cache_root|sources|ready_root)=' "$f"||:
+ if ! grep -Eq '^fi_c1_sor_local_enable="?([Nn][Oo])"?$' "$f";then
+  echo 'BLOCKER: FI_SOR_LOCAL_SERVICE_NOT_DISABLED'
+  blockers=$((blockers+1))
+ fi
 else
  echo 'BLOCKER: fi-sor local service configuration missing'
+ blockers=$((blockers+1))
 fi
-echo 'FI C1 RECEIVER-SOR AUDIT FINISHED read_only=true postgres_unchanged=true no_service_started=true'
+if [ "$blockers" -ne 0 ];then
+ fail "$blockers readiness blockers; read-only audit refused acceptance"
+fi
+echo 'FI C1 RECEIVER-SOR AUDIT PASS read_only=true postgres_unchanged=true no_service_started=true'
