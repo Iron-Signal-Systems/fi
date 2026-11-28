@@ -125,14 +125,51 @@ try {
     Write-Host 'VERIFY / REFRESH DEVELOPMENT SIGNING CRL'
     Invoke-Checked $releaseTool @('refresh-signing-crl', '-keys', $KeysDirectory)
     
-    Write-Host "SIGN PACKAGE: $ReleaseID (existing keys only)"
-    Invoke-Checked $releaseTool @(
-        'sign-package', '-keys', $KeysDirectory,
-        '-release-id', $ReleaseID,
-        '-installer', (Join-Path $unsigned 'fi-install.exe'),
-        '-bin', $unsigned,
-        '-out', $pkg
-    )
+    # SignerSignEx2 requires a locally trusted chain. This is a DEVELOPMENT
+    # signing root, not the AD CS transport authority or a production CA.
+    # Its key material is retained; trust is temporarily installed only for
+    # this signing transaction. Do not silently install a new trust authority.
+    $rootCertFile = Join-Path $KeysDirectory 'iss-lab-code-signing-root.cer'
+    $crlFile = Join-Path $KeysDirectory 'iss-lab-code-signing-root.crl'
+    $developmentRoot = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($rootCertFile)
+    $rootWasPresent = @(
+        Get-ChildItem -Path Cert:\LocalMachine\Root |
+            Where-Object { $_.Thumbprint -eq $developmentRoot.Thumbprint }
+    ).Count -gt 0
+    $trustedForSign = $false
+    $crlSHA = (Get-FileHash -Algorithm SHA256 -LiteralPath $crlFile).Hash
+    try {
+        Write-Host 'DEVELOPMENT SIGNING: verify/install existing code-signing root and current CRL on AdminBox'
+        Invoke-Checked $releaseTool @(
+            'trust-root',
+            '-cert', $rootCertFile,
+            '-crl', $crlFile,
+            '-confirm-lab-root-install'
+        )
+        $trustedForSign = $true
+
+        Write-Host "SIGN PACKAGE: $ReleaseID (existing keys only)"
+        Invoke-Checked $releaseTool @(
+            'sign-package', '-keys', $KeysDirectory,
+            '-release-id', $ReleaseID,
+            '-installer', (Join-Path $unsigned 'fi-install.exe'),
+            '-bin', $unsigned,
+            '-out', $pkg
+        )
+    } finally {
+        if ($trustedForSign -and -not $rootWasPresent) {
+            Write-Host 'DEVELOPMENT SIGNING: remove transaction-installed code-signing root and CRL'
+            Invoke-Checked $releaseTool @(
+                'untrust-root',
+                '-cert-sha256', $ExpectedSigningRootSHA256,
+                '-crl-sha256', $crlSHA,
+                '-confirm-lab-root-remove'
+            )
+            Write-Host 'DEVELOPMENT SIGNING: temporary LocalMachine root/CRL trust removed'
+        } elseif ($rootWasPresent) {
+            Write-Host 'DEVELOPMENT SIGNING: root was trusted before this build; preserving existing host trust'
+        }
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $pkg 'manifest.p7s'))) {
         throw 'Signed manifest missing.'
     }
