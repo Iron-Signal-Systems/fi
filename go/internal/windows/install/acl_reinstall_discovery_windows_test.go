@@ -7,6 +7,7 @@
 package install
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -282,5 +283,16 @@ func TestPlannedACLTargetsVolumeSourceCustodyDiscovery(t *testing.T) {
 				t.Fatalf("non-volume custody ACL targets=%d want=0", count)
 			}
 		})
+	}
+}
+
+func TestUSNCaptureACLAbsentDuringFreshInstallIsRepairable(t *testing.T) {
+	t.Parallel()
+
+	if !aclTargetAbsenceRepairable("FI USN capture directory") {
+		t.Fatal("new volume-source custody root must be repairable before config installation")
+	}
+	if got := aclDiscoveryFailureStatus("FI USN capture directory", os.ErrNotExist); got != checkInfo {
+		t.Fatalf("missing source custody root discovery status=%q want=%q", got, checkInfo)
 	}
 }
