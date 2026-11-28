@@ -114,10 +114,11 @@ jobs:
           $pin = 'D524AFD8581C237F131FC4BB351BE9345FFDB08323DFB03EC6B950A0FF6C0A51'
           go build -trimpath -ldflags "-X github.com/Iron-Signal-Systems/fi/go/internal/windows/install.bootstrapReleasePolicyAuthoritySPKISHA256=$pin" -o fi-install-pinned-ci.exe ./cmd/fi-install
           if ($LASTEXITCODE -ne 0) { throw 'Pinned installer build failed' }
-          $metadata = (& go version -m fi-install-pinned-ci.exe) -join "`n"
-          if ($LASTEXITCODE -ne 0 -or -not $metadata.Contains($pin)) {
-            throw 'FI installer metadata lacks the release-policy authority pin'
+          $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'fi-install-pinned-ci.exe'))
+          if (-not [Text.Encoding]::ASCII.GetString($bytes).Contains($pin)) {
+            throw 'Compiled FI installer PE lacks the pinned release-policy authority'
           }
+          Write-Host "Installer PE embeds the trusted release-policy authority SPKI SHA256: $pin"
       - name: Test actual Windows collector and sender packages
         run: >-
           go test -count=1
