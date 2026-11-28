@@ -14,7 +14,7 @@ import (
 )
 
 // Check the actual entrypoint, not a substitute mock: recovery must run only
-// inside the apply branch and before first-run trust or discovery.
+// inside the apply branch and before discovery. The one-acceptance installer\n// must not call a separate interactive first-run trust approval.
 func TestMainSACLRecoveryPrecedesTrustAndDiscovery(t *testing.T) {
 	fs := token.NewFileSet()
 	f, err := parser.ParseFile(fs, "main_windows.go", nil, 0)
@@ -76,7 +76,10 @@ func TestMainSACLRecoveryPrecedesTrustAndDiscovery(t *testing.T) {
 	recovery := names["RecoverPendingWindowsSACLTransactions"]
 	trust := names["FirstRunDevelopmentSigningTrust"]
 	discovery := names["Discover"]
-	if !hasApplyGuard || !recovery.IsValid() || !trust.IsValid() || !discovery.IsValid() || !(recovery < trust && recovery < discovery) {
-		t.Fatalf("SACL recovery must be apply-only and before trust/discovery: guarded=%t recovery=%v trust=%v discovery=%v", hasApplyGuard, recovery, trust, discovery)
+	if !hasApplyGuard || !recovery.IsValid() || !discovery.IsValid() || !(recovery < discovery) {
+		t.Fatalf("SACL recovery must be apply-only and before discovery: guarded=%t recovery=%v discovery=%v", hasApplyGuard, recovery, discovery)
+	}
+	if trust.IsValid() {
+		t.Fatal("one-acceptance installer must not call a separate first-run trust approval")
 	}
 }
