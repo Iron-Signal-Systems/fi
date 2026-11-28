@@ -31,8 +31,10 @@ func proveSelectiveUSNPostgres18Outcome(
         }
     }()
     // The independent Windows observer publishes LATER than raw capture,
-    // commonly in a separate signed generation. Prove that real PostgreSQL
-    // links across generations only when the enrolled source identity agrees.
+    // commonly in a separate signed generation. This disposable relational
+    // fixture models two distinct generations; cryptographic signed intake
+    // is proved by the separate receiver/C1 acceptance tests.
+    // PostgreSQL must link these only when the source identity agrees.
     var sourceID string
     if err:=tx.QueryRow(ctx,`
 SELECT g.source_id
