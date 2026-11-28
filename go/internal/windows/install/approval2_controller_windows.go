@@ -679,9 +679,21 @@ func executeApproval2ControllerWithBackend(
 	result.PostPlan = postPlan
 
 	if post.HasFailures() {
+		// The persistent install record retains the complete check set.
+		// Emit the actual failures to the operator transcript *before*
+		// rollback so the failure is actionable without guessing.
+		for _, check := range post.Checks {
+			if check.Status != checkFail {
+				continue
+			}
+			fmt.Fprintf(writer,
+				"POST-APPROVAL-2 DISCOVERY FAIL: %s: %s\n",
+				check.Name, check.Detail,
+			)
+		}
 		return rollbackAll(
 			errors.New(
-				"post-Approval-2 discovery contains failures",
+				"post-Approval-2 discovery contains failures (see individual check failures above and install record)",
 			),
 		)
 	}
