@@ -41,29 +41,38 @@ func TestSourceModeInstallerStagesCollectorAndSenderWithSeparateReaderService(t 
         }
     }
 }
-func TestSourceModeInstallerOwnsSeparateProtectedQueueRoot(t *testing.T){
-    sourceRoot:=`D:\FI\capture-source`
-    value:=ConfigState{
-        Path:`C:\ProgramData\FI\config\fi.conf`,
-        SpoolDir:`D:\FI\spool`,
-        StageDir:`C:\ProgramData\FI\stage`,
-        StateDir:`C:\ProgramData\FI\state`,
-        USNMode:"volume-source-v1",
-        USNCaptureDir:sourceRoot,
-    }
-    directories,err:=approval2OperationalDirectoryPaths(value,approval1PKIHandoff{})
-    if err!=nil{t.Fatal(err)}
-    found:=false
-    for _,dir:=range directories{
-        if filepath.Clean(dir)==filepath.Clean(sourceRoot){found=true}
-    }
-    if !found{t.Fatal("installer did not prepare protected original NTFS source queue root")}
-    value.USNMode=""
-    directories,err=approval2OperationalDirectoryPaths(value,approval1PKIHandoff{})
-    if err!=nil{t.Fatal(err)}
-    for _,dir:=range directories{
-        if filepath.Clean(dir)==filepath.Clean(sourceRoot){
-            t.Fatal("legacy installer mutated source-mode custody path")
-        }
-    }
+func TestSourceModeInstallerOwnsSeparateProtectedQueueRoot(t *testing.T) {
+	root := t.TempDir()
+	sourceRoot := filepath.Join(root, "capture-source")
+	value := ConfigState{
+		Path:          filepath.Join(root, "config", "fi.conf"),
+		SpoolDir:      filepath.Join(root, "spool"),
+		StageDir:      filepath.Join(root, "stage"),
+		StateDir:      filepath.Join(root, "state"),
+		USNMode:       "volume-source-v1",
+		USNCaptureDir: sourceRoot,
+	}
+	directories, err := approval2OperationalDirectoryPaths(value, approval1PKIHandoff{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, dir := range directories {
+		if filepath.Clean(dir) == filepath.Clean(sourceRoot) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("installer did not prepare protected original NTFS source queue root")
+	}
+	value.USNMode = ""
+	directories, err = approval2OperationalDirectoryPaths(value, approval1PKIHandoff{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range directories {
+		if filepath.Clean(dir) == filepath.Clean(sourceRoot) {
+			t.Fatal("legacy installer mutated source-mode custody path")
+		}
+	}
 }
