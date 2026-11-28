@@ -71,7 +71,6 @@ LEFT JOIN fi.usn_selective_observation_trigger t ON t.source_record_id=o.source_
 WHERE sb.recorded_generation_id=$1
 GROUP BY o.source_record_id,o.trigger_count
 HAVING count(t.trigger_ordinal)<>o.trigger_count
-   OR count(DISTINCT t.usn)<>o.trigger_count
    OR min(t.trigger_ordinal)<>1
    OR max(t.trigger_ordinal)<>o.trigger_count
 LIMIT 1
@@ -79,24 +78,55 @@ LIMIT 1
     if err==nil{return fmt.Errorf("FI verifier B: incomplete selective observation %d triggers=%d/%d",id,got,expected)}
     if !errors.Is(err,pgx.ErrNoRows){return err}
 
-    // Every observation trigger must correspond to a REAL original USN
-    // child of the SAME File-ID and parent capture. The original source
-    // digest already verified by A is not inferred from these counters.
+    // Signed source events can legitimately repeat the same numeric USN.
+    // B must independently prove the COMPLETE per-(File-ID,USN) occurrence
+    // count against the original child rows, not use EXISTS (which could
+    // incorrectly let a single original event justify several claims).
     err=tx.QueryRow(ctx,`
-SELECT o.source_record_id
-FROM fi.usn_selective_observation o
-JOIN fi.source_record sr ON sr.source_record_id=o.source_record_id
-JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
-JOIN fi.usn_selective_observation_trigger t ON t.source_record_id=o.source_record_id
-WHERE sb.recorded_generation_id=$1 AND NOT EXISTS (
- SELECT 1 FROM fi.usn_scoped_change c
- WHERE c.source_record_id=o.original_capture_source_record_id
-   AND c.file_ntfs_object_id=o.file_ntfs_object_id
-   AND c.usn=t.usn
+WITH claimed AS (
+ SELECT t.source_record_id,t.usn,count(*) AS occurrences
+ FROM fi.usn_selective_observation_trigger t
+ JOIN fi.usn_selective_observation o ON o.source_record_id=t.source_record_id
+ JOIN fi.source_record sr ON sr.source_record_id=o.source_record_id
+ JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+ WHERE sb.recorded_generation_id=$1
+ GROUP BY t.source_record_id,t.usn
+)
+SELECT claimed.source_record_id
+FROM claimed
+JOIN fi.usn_selective_observation o ON o.source_record_id=claimed.source_record_id
+WHERE claimed.occurrences > (
+ SELECT count(*)
+ FROM fi.usn_scoped_change original
+ WHERE original.source_record_id=o.original_capture_source_record_id
+   AND original.file_ntfs_object_id=o.file_ntfs_object_id
+   AND original.usn=claimed.usn
 )
 LIMIT 1
 `,generationID).Scan(&id)
-    if err==nil{return fmt.Errorf("FI verifier B: observation %d cites an event absent from original USN source",id)}
+    if err==nil{
+        return fmt.Errorf("FI verifier B: observation %d claims more USN events than original signed journal",id)
+    }
+    if !errors.Is(err,pgx.ErrNoRows){return err}
+
+    // Child ordinals must also retain Windows' original nondecreasing
+    // journal order. Swapping entries cannot become a plausible source.
+    err=tx.QueryRow(ctx,`
+WITH ordered AS (
+ SELECT t.source_record_id,t.usn,
+        lag(t.usn) OVER (
+          PARTITION BY t.source_record_id ORDER BY t.trigger_ordinal
+        ) AS previous_usn
+ FROM fi.usn_selective_observation_trigger t
+ JOIN fi.source_record sr ON sr.source_record_id=t.source_record_id
+ JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+ WHERE sb.recorded_generation_id=$1
+)
+SELECT source_record_id FROM ordered WHERE previous_usn>usn LIMIT 1
+`,generationID).Scan(&id)
+    if err==nil{
+        return fmt.Errorf("FI verifier B: observation %d reorders original USN trigger values",id)
+    }
     if !errors.Is(err,pgx.ErrNoRows){return err}
 
     // A second signed generation may legitimately observe the SAME file
