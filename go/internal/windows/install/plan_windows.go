@@ -96,8 +96,7 @@ func BuildPlanWithInputs(
 			"Create a new FI PKI with explicit CA-key custody/export handling",
 		},
 		Approvals: []string{
-			"Approval 1: AD / KDS / gMSA / PKI changes",
-			"Approval 2: local FI configuration / Windows audit policy / binaries / privileges / ACLs / services",
+			"ONE operator acceptance of the complete displayed configuration and plan; AD/PKI and local Windows changes run as separately verified internal phases",
 		},
 	}
 
@@ -221,7 +220,7 @@ func (plan InstallPlan) WriteText(writer io.Writer) error {
 	}
 
 	fmt.Fprintln(writer, "")
-	fmt.Fprintln(writer, "===== APPROVAL BOUNDARIES =====")
+	fmt.Fprintln(writer, "===== INSTALLATION ACCEPTANCE SCOPE =====")
 	for _, approval := range plan.Approvals {
 		fmt.Fprintf(writer, "- %s\n", approval)
 	}
@@ -245,7 +244,7 @@ func (plan InstallPlan) WriteText(writer io.Writer) error {
 	}
 	fmt.Fprintln(
 		writer,
-		"No changes were made. This milestone is planning-only.",
+		"No installation mutations were made during this inspection.",
 	)
 
 	return nil
