@@ -44,6 +44,17 @@ func TestUSNIndependentOutcomeExplicitUnavailableIsNotCurrentFileObservation(t *
         t.Fatalf("explicit real observation failure was silently dropped: %v",err)
     }
 }
+// The Windows journal may legitimately carry multiple records at the
+// same numeric USN. Do not lose those originals at the JSON-contract gate.
+// SQL must then prove each claimed occurrence against original custody.
+func TestUSNIndependentOutcomePreservesRepeatedUSNValues(t *testing.T){
+    p:=testUSNSelectiveSourceOutcome()
+    p.TriggerUSNs=[]string{p.TriggerUSNs[0],p.TriggerUSNs[0]}
+    if err:=validateUSNSelectiveObservation(p.GovernedScopeID,p);err!=nil{
+        t.Fatalf("legitimate repeated Windows USN evidence rejected: %v",err)
+    }
+}
+
 func TestUSNIndependentOutcomeNeverForgesSourceOrObservedFile(t *testing.T){
     baseline:=testUSNSelectiveSourceOutcome()
     negatives:=map[string]func(*usnSelectiveObservationPayload){
@@ -52,7 +63,6 @@ func TestUSNIndependentOutcomeNeverForgesSourceOrObservedFile(t *testing.T){
         "wrong-source-sha":func(v *usnSelectiveObservationPayload){v.SourceBatchSHA256=strings.Repeat("F",64)},
         "wrong-origin-usn":func(v *usnSelectiveObservationPayload){v.TriggerUSNs=[]string{v.NextUSN}},
         "missing-trigger":func(v *usnSelectiveObservationPayload){v.TriggerUSNs=nil},
-        "duplicate-trigger":func(v *usnSelectiveObservationPayload){v.TriggerUSNs=[]string{v.TriggerUSNs[0],v.TriggerUSNs[0]}},
         "unreviewed-status":func(v *usnSelectiveObservationPayload){v.Status="Complete"},
         "invented-success":func(v *usnSelectiveObservationPayload){v.Status="Observed";v.ReasonCode=""},
         "invented-unavailable-hash":func(v *usnSelectiveObservationPayload){v.NTFS=&ntfs.Observation{}},
