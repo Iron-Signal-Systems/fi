@@ -91,6 +91,24 @@ WHERE source_record_id=$1
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_trigger_tamper");err!=nil{t.Fatal(err)}
 
+    // A malicious child may repeat a real USN with a second ordinal and
+    // adjust the count. B must reject that even when ordinals and totals match.
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_trigger_duplicate");err!=nil{t.Fatal(err)}
+    if _,err:=tx.Exec(ctx,`
+INSERT INTO fi.usn_selective_observation_trigger(source_record_id,trigger_ordinal,usn)
+SELECT source_record_id,2,usn
+FROM fi.usn_selective_observation_trigger
+WHERE source_record_id=$1 AND trigger_ordinal=1
+`,observedRecordID);err!=nil{t.Fatal(err)}
+    if _,err:=tx.Exec(ctx,`
+UPDATE fi.usn_selective_observation SET trigger_count=2
+WHERE source_record_id=$1
+`,observedRecordID);err!=nil{t.Fatal(err)}
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,signedGenerationID);err==nil{
+        t.Fatal("independent B accepted repeated original USN trigger with forged count/ordinals")
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_trigger_duplicate");err!=nil{t.Fatal(err)}
+
     // Database CHECK permits an observed row with booleans; B must require
     // an actual relational NTFS FileObservation, not just a status label.
     if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_snapshot_tamper");err!=nil{t.Fatal(err)}
