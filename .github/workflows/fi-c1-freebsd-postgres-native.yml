@@ -51,6 +51,8 @@ jobs:
         run: |
           sh -n tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
           sh -n tools/deployment/freebsd/build-fi-c1-dev.sh
+          sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
+          sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
       - name: Build and test disposable PG18 recovery/DDL on real FreeBSD 15.1
         uses: vmactions/freebsd-vm@v1
         with:
@@ -66,4 +68,5 @@ jobs:
             export PATH="/usr/local/go127/bin:$PATH"
             go version
             (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
+            (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
             GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
