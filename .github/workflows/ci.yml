@@ -122,6 +122,11 @@ jobs:
             throw 'Compiled FI installer PE lacks the pinned release-policy authority'
           }
           Write-Host "Installer PE embeds the trusted release-policy authority SPKI SHA256: $pin"
+          $env:FI_TEST_EXPECTED_RELEASE_POLICY_SPKI = $pin
+          go test -count=1 -ldflags "-X github.com/Iron-Signal-Systems/fi/go/internal/windows/install.bootstrapReleasePolicyAuthoritySPKISHA256=$pin" ./internal/windows/install -run '^TestReleasePolicyAuthorityLinkPinFromBuild$'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Compiled release-policy authority value did not match the approved pin'
+          }
       - name: Test actual Windows collector and sender packages
         run: >-
           go test -count=1
