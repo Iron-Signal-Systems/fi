@@ -109,6 +109,40 @@ jobs:
               exit 1
             }
           }
+      - name: Verify dirty development checkout stays intact during isolated build
+        shell: pwsh
+        working-directory: .
+        run: |
+          $repo = $PWD.Path
+          $commit = (& git -C $repo rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve test commit' }
+          $marker = Join-Path $repo 'fi-untracked-dev-file.tmp'
+          $tempWorktree = Join-Path $env:RUNNER_TEMP ('fi-isolated-gate-' + [guid]::NewGuid().ToString('N'))
+          [IO.File]::WriteAllText($marker, 'developer file must remain untouched')
+          try {
+            $sourceStatus = @(& git -C $repo status --porcelain --untracked-files=all)
+            if ($LASTEXITCODE -ne 0 -or $sourceStatus.Count -eq 0) {
+              throw 'Test checkout is not dirty as expected'
+            }
+            & git -C $repo worktree add --detach $tempWorktree $commit
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create isolated source worktree' }
+            try {
+              $actual = (& git -C $tempWorktree rev-parse HEAD).Trim()
+              $branch = (& git -C $tempWorktree branch --show-current).Trim()
+              $status = @(& git -C $tempWorktree status --porcelain --untracked-files=all)
+              if ($LASTEXITCODE -ne 0 -or $actual -ne $commit -or $branch -ne '' -or $status.Count -ne 0) {
+                throw 'Isolated source is not the clean detached approved commit'
+              }
+            } finally {
+              & git -C $repo worktree remove $tempWorktree
+              if ($LASTEXITCODE -ne 0) { throw 'Isolated test worktree cleanup failed' }
+            }
+            if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+              throw 'Isolation incorrectly deleted a developer file'
+            }
+          } finally {
+            Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+          }
       - name: Compile complete Windows package and release signer
         run: go build ./cmd/fi ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh ./cmd/fi-usn ./cmd/fi-obj ./cmd/fi-release-lab ./cmd/usnprobe
       - name: Prove FI installer is built with pinned release-policy authority
