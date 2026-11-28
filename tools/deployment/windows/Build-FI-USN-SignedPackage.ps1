@@ -129,6 +129,11 @@ try {
     # signing root, not the AD CS transport authority or a production CA.
     # Its key material is retained; trust is temporarily installed only for
     # this signing transaction. Do not silently install a new trust authority.
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+    if (-not $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Development Authenticode signing requires an elevated AdminBox PowerShell session to temporarily trust the existing signing root and CRL.'
+    }
     $rootCertFile = Join-Path $KeysDirectory 'iss-lab-code-signing-root.cer'
     $crlFile = Join-Path $KeysDirectory 'iss-lab-code-signing-root.crl'
     $developmentRoot = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($rootCertFile)
