@@ -1,0 +1,72 @@
+#!/bin/sh
+# Copyright (c) 2026 John Joseph Wood. All rights reserved.
+# FI backend-usn TWO-JAIL DEVELOPMENT BUILD: fi-receiver and fi-c1-sor-local.
+# Build/stage only. Never install binaries, touch PostgreSQL, alter custody,
+# reload jails, enable services, or change the live C220.
+set -eu
+umask 077
+fail(){ echo "FI BACKEND-USN BUILD STOP: $*" >&2; exit 1; }
+
+[ "$#" -eq 1 ] || fail "usage: sh tools/deployment/freebsd/build-fi-backend-usn.sh /absolute/new/staging-dir"
+destination=$1
+case "$destination" in /*) ;; *) fail "staging destination must be absolute";; esac
+[ "$destination" != / ] && [ ! -e "$destination" ] && [ ! -L "$destination" ] ||
+    fail "staging destination must not already exist"
+parent=$(dirname "$destination")
+[ -d "$parent" ] && [ ! -L "$parent" ] || fail "staging parent must exist and must not be a symlink"
+[ "$(uname -s)" = FreeBSD ] && [ "$(uname -m)" = amd64 ] ||
+    fail "native FreeBSD/amd64 host required"
+
+root=$(CDPATH= cd "$(dirname "$0")/../../.." && pwd -P) ||
+    fail "cannot locate FI source root"
+[ -f "$root/go/go.mod" ] && [ -f "$root/LICENSE" ] ||
+    fail "complete FI Git source checkout required"
+git -C "$root" rev-parse --is-inside-work-tree | grep -qx true ||
+    fail "Git source checkout required"
+commit=$(git -C "$root" rev-parse HEAD) || fail "missing source commit"
+[ -z "$(git -C "$root" status --porcelain)" ] ||
+    fail "dirty checkout prohibited for controlled test build"
+branch=$(git -C "$root" symbolic-ref --short HEAD 2>/dev/null || :)
+if [ "$branch" != backend-usn ]; then
+    [ "${GITHUB_ACTIONS:-}" = true ] &&
+    [ "${GITHUB_REF_NAME:-}" = backend-usn ] &&
+    [ "${GITHUB_SHA:-}" = "$commit" ] ||
+        fail "backend-usn branch (or exact authenticated CI commit) required"
+fi
+version=$(go version) || fail "Go compiler unavailable"
+printf '%s\n' "$version" | grep -Eq '^go version go1[.]27[.]' ||
+    fail "Go 1.27.x required"
+
+stage=$(mktemp -d "$destination.tmp.XXXXXXXX") ||
+    fail "could not create private binary staging directory"
+cleanup(){ [ -z "${stage:-}" ] || rm -rf "$stage"; }
+trap cleanup EXIT HUP INT TERM
+cd "$root/go"
+for component in fi-receiver fi-c1-sor-local; do
+    echo "FI BACKEND-USN BUILD component=$component commit=$commit"
+    CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
+        go build -trimpath -tags fi_c1_sor_dev -o "$stage/$component" "./cmd/$component" ||
+        fail "cannot compile $component"
+    chmod 0555 "$stage/$component"
+    go version -m "$stage/$component" | grep -q 'GOOS=freebsd' ||
+        fail "$component GOOS mismatch"
+    go version -m "$stage/$component" | grep -q 'GOARCH=amd64' ||
+        fail "$component GOARCH mismatch"
+done
+[ "$(git -C "$root" rev-parse HEAD)" = "$commit" ] &&
+[ -z "$(git -C "$root" status --porcelain)" ] ||
+    fail "source changed during controlled build"
+{
+    printf 'FI_BACKEND_BRANCH=backend-usn\n'
+    printf 'FI_BACKEND_COMMIT=%s\n' "$commit"
+    printf 'FI_BACKEND_TOOLCHAIN=%s\n' "$version"
+    for component in fi-receiver fi-c1-sor-local; do
+        printf 'SHA256_%s=%s\n' "$component" "$(sha256 -q "$stage/$component")"
+    done
+    printf 'BUILD_ONLY=true\nSERVICES_STARTED=false\nC220_SO_R_UNCHANGED=true\n'
+} > "$stage/BUILD-MANIFEST.txt"
+chmod 0444 "$stage/BUILD-MANIFEST.txt"
+chmod 0750 "$stage"
+mv "$stage" "$destination" || fail "could not publish atomic staged binaries"
+stage=
+echo "FI BACKEND-USN BINARY STAGE PASS path=$destination commit=$commit live_services_unchanged=true"
