@@ -33,6 +33,7 @@ on:
       - 'go/internal/spool/**'
       - 'go/internal/usncapture/**'
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
+      - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
       - '.github/workflows/ci.yml'
   pull_request:
     paths:
@@ -64,6 +65,7 @@ on:
       - 'go/internal/spool/**'
       - 'go/internal/usncapture/**'
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
+      - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -89,13 +91,20 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'),
-            [ref]$tokens, [ref]$errors
-          ) | Out-Null
-          if ($errors.Count -ne 0) {
-            $errors | ForEach-Object { Write-Error $_.Message }
-            exit 1
+          @(
+            'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1',
+            'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
+          ) | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD $_),
+              [ref]$tokens, [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -ne 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              exit 1
+            }
           }
       - name: Compile complete Windows package and release signer
         run: go build ./cmd/fi ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh ./cmd/fi-usn ./cmd/fi-obj ./cmd/fi-release-lab ./cmd/usnprobe
