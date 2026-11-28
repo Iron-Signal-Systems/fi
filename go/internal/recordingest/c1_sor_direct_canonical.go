@@ -255,17 +255,32 @@ func c1VerifyDirectCanonicalUSN(
     })
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
+    if err=c1VerifyDirectCanonicalUSNInSnapshot(ctx,tx,sourceID,generationID);err!=nil{
+        return err
+    }
+    return tx.Commit(ctx)
+}
+
+// The same read-only verifier runs against the REAL canonical SQL snapshot.
+// Tests exercise missing/altered USN children here; no source change or
+// unverified NTFS outcome can be accepted via the publisher.
+func c1VerifyDirectCanonicalUSNInSnapshot(
+    ctx context.Context,tx pgx.Tx,sourceID,generationID string,
+) error {
+    if ctx==nil||tx==nil||sourceID==""||generationID==""{
+        return errors.New("C1 direct USN proof: exact signed SQL identity required")
+    }
     var id int64
-    if err=tx.QueryRow(ctx,`
+    if err:=tx.QueryRow(ctx,`
 SELECT recorded_generation_id FROM fi.recorded_generation
 WHERE source_id=$1 AND generation_id=$2
 `,sourceID,generationID).Scan(&id);err!=nil{
         return fmt.Errorf("C1 direct USN proof: original signed SQL generation missing: %w",err)
     }
-    if err=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
+    if err:=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
         return fmt.Errorf("C1 direct USN proof: refuse Accepted on incomplete source or selective NTFS evidence: %w",err)
     }
-    return tx.Commit(ctx)
+    return nil
 }
 
 // The publisher writes ONLY a compact journal row. All approved canonical tables
