@@ -34,6 +34,59 @@ func TestWindowsSACLStartupExistingFIRootWithoutStateFailsClosed(t *testing.T) {
 	}
 }
 
+// Approval-2 rollback leaves durable install diagnostics but may remove FI/state.
+// The next installation must not mistake its own preflight transcript for an
+// unresolved SACL rollback transaction.
+func TestWindowsSACLStartupInstallLogOnlyAfterFailedFreshInstall(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ProgramData", dir)
+	logs := filepath.Join(dir, "FI", "install")
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"install.log",
+		"install-20261128T214750.763349900Z.json",
+	} {
+		if err := os.WriteFile(filepath.Join(logs, name), []byte("prior install diagnostic"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RecoverPendingWindowsSACLTransactions(); err != nil {
+		t.Fatalf("installer-owned logs alone must not block a fresh retry: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "FI", "state")); !os.IsNotExist(err) {
+		t.Fatalf("recovery preflight must not create FI/state; got %v", err)
+	}
+}
+
+func TestWindowsSACLStartupOtherFIArtifactsWithoutStateStayBlocked(t *testing.T) {
+	for _, extra := range []string{"config", "usn-capture", "state-old", "fi-sacl-rollback-untouched.json"} {
+		t.Run(extra, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("ProgramData", dir)
+			logs := filepath.Join(dir, "FI", "install")
+			if err := os.MkdirAll(logs, 0o700); err != nil { t.Fatal(err) }
+			if err := os.WriteFile(filepath.Join(logs, "install.log"), []byte("diagnostic"), 0o600); err != nil { t.Fatal(err) }
+			if err := os.Mkdir(filepath.Join(dir, "FI", extra), 0o700); err != nil { t.Fatal(err) }
+			if err := RecoverPendingWindowsSACLTransactions(); err == nil {
+				t.Fatalf("unrelated FI %q left without state must block", extra)
+			}
+		})
+	}
+}
+
+func TestWindowsSACLStartupUnexpectedLogEntryWithoutStateStayBlocked(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ProgramData", dir)
+	logs := filepath.Join(dir, "FI", "install")
+	if err := os.MkdirAll(logs, 0o700); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(logs, "arbitrary.dat"), []byte("unknown"), 0o600); err != nil { t.Fatal(err) }
+	if err := RecoverPendingWindowsSACLTransactions(); err == nil {
+		t.Fatal("unrecognized FI install diagnostic artifact must block")
+	}
+}
+
 func TestWindowsSACLStartupEmptyStateIsSafe(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ProgramData", dir)
