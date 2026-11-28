@@ -240,3 +240,47 @@ func TestDesiredACLAccountsDoNotDependOnSCMServicePresence(
 		)
 	}
 }
+
+func TestPlannedACLTargetsVolumeSourceCustodyDiscovery(t *testing.T) {
+	t.Parallel()
+
+	captureDir := `C:\ProgramData\FI\usn-capture`
+	for _, tc := range []struct {
+		name string
+		mode string
+		want bool
+	}{
+		{name: "volume source", mode: "volume-source-v1", want: true},
+		{name: "legacy", mode: "legacy", want: false},
+		{name: "unspecified", mode: "", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := Report{Config: ConfigState{
+				Path:          `C:\ProgramData\FI\config\fi.conf`,
+				SpoolDir:      `C:\ProgramData\FI\spool`,
+				StageDir:      `C:\ProgramData\FI\transport-v2-drain\stage`,
+				StateDir:      `C:\ProgramData\FI\state`,
+				USNMode:       tc.mode,
+				USNCaptureDir: captureDir,
+			}}
+
+			var count int
+			for _, target := range plannedACLTargets(report) {
+				if target.Label != "FI USN capture directory" {
+					continue
+				}
+				count++
+				if !strings.EqualFold(filepath.Clean(target.Path), filepath.Clean(captureDir)) {
+					t.Fatalf("custody discovery path=%q want=%q", target.Path, captureDir)
+				}
+			}
+
+			if tc.want && count != 1 {
+				t.Fatalf("volume source custody ACL targets=%d want=1", count)
+			}
+			if !tc.want && count != 0 {
+				t.Fatalf("non-volume custody ACL targets=%d want=0", count)
+			}
+		})
+	}
+}
