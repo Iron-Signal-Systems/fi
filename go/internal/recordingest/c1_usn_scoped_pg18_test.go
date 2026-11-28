@@ -30,7 +30,7 @@ func proveScopedUSNPostgres18Projection(t *testing.T, ctx context.Context, admin
     // retain both original child ordinals and permit a bound outcome that
     // cites each occurrence. Recompute the true SHA of these raw facts.
     secondChange:=first.Included[0]
-    secondChange.Source.ReasonRaw="512"
+    secondChange.Source.SourceInfoRaw="1"
     first.Included=append(first.Included,secondChange)
     first.SourceRecordCount=2
     first.IncludedRecordCount=2
