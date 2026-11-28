@@ -174,6 +174,12 @@ func fiSACLPendingJournalPaths() ([]string, error) {
 // The installer startup must recover pending complete journals BEFORE planning.
 func fiSACLEnsureNoPending() error {
 	paths, err := fiSACLPendingJournalPaths()
+	if errors.Is(err, fs.ErrNotExist) {
+		// A failed fresh install may retain its own install.log after
+		// removing FI/state. Reuse the same strict read-only root audit as
+		// installer startup rather than failing later during SACL apply.
+		return RecoverPendingWindowsSACLTransactions()
+	}
 	if err != nil {
 		return err
 	}
