@@ -1330,11 +1330,44 @@ func runningProcessIDsByName(name string) ([]uint32, error) {
 	return ids, nil
 }
 
+func verifyStagedSenderOwnership(sender ServiceState, processIDs []uint32) error {
+	if sender.Presence != presencePresent ||
+		sender.StartType != "Manual" ||
+		sender.State != "Stopped" ||
+		sender.ProcessID != 0 {
+		return fmt.Errorf(
+			"staged sender requires a present Manual/Stopped service with PID 0; presence=%s start=%s state=%s pid=%d",
+			sender.Presence, sender.StartType, sender.State, sender.ProcessID,
+		)
+	}
+	if len(processIDs) != 0 {
+		return fmt.Errorf("staged sender has unauthorized fi-sender.exe process(es): %v", processIDs)
+	}
+	return nil
+}
+
 func discoverSenderOwnership(
 	report *Report,
 	states map[string]ServiceState,
 ) {
 	sender := states["FISender"]
+
+	if report.Config.USNMode == "volume-source-v1" {
+		processIDs, err := runningProcessIDsByName("fi-sender.exe")
+		if err == nil {
+			err = verifyStagedSenderOwnership(sender, processIDs)
+		}
+		if err != nil {
+			report.addCheck(checkFail, "FISender singleton ownership", err.Error())
+			return
+		}
+		report.addCheck(
+			checkPass,
+			"FISender singleton ownership",
+			"volume-source-v1 staged sender is SCM Manual/Stopped with PID 0 and no fi-sender.exe processes",
+		)
+		return
+	}
 
 	if sender.State != "Running" || sender.ProcessID == 0 {
 		report.addCheck(
@@ -1490,6 +1523,17 @@ func discoverService(
 	return state, nil
 }
 
+// expectedFIServiceDiscoveryRuntime must agree with planServices and the
+// Approval-2 SCM contract. Only volume-source-v1 stages collector and sender;
+// the USN/object reader and CRL refresher must still be Automatic/Running.
+func expectedFIServiceDiscoveryRuntime(usnMode, serviceName string) (string, string) {
+	if usnMode == "volume-source-v1" &&
+		(serviceName == "FICollector" || serviceName == "FISender") {
+		return "Manual", "Stopped"
+	}
+	return "Automatic", "Running"
+}
+
 func discoverServices(report *Report) {
 	contracts := []serviceContract{
 		{
@@ -1616,17 +1660,34 @@ func discoverServices(report *Report) {
 				),
 			)
 		}
-		if state.StartType != "Automatic" {
+		expectedStartType, expectedState := expectedFIServiceDiscoveryRuntime(
+			report.Config.USNMode, contract.Name,
+		)
+		if state.StartType != expectedStartType {
 			failures = append(
 				failures,
-				"start_type="+state.StartType,
+				"start_type="+state.StartType+" expected="+expectedStartType,
 			)
 		}
-		if state.State != "Running" {
+		if state.State != expectedState {
 			failures = append(
 				failures,
-				"state="+state.State,
+				"state="+state.State+" expected="+expectedState,
 			)
+		}
+		if expectedState == "Stopped" && state.ProcessID != 0 {
+			failures = append(
+				failures,
+				fmt.Sprintf("staged service has unexpected SCM pid=%d", state.ProcessID),
+			)
+		}
+		if expectedState == "Stopped" && contract.Name == "FICollector" {
+			processIDs, err := runningProcessIDsByName("fi-collector.exe")
+			if err != nil {
+				failures = append(failures, "cannot verify staged collector process absence: "+err.Error())
+			} else if len(processIDs) != 0 {
+				failures = append(failures, fmt.Sprintf("staged collector has unauthorized fi-collector.exe process(es): %v", processIDs))
+			}
 		}
 		if strings.TrimSpace(state.Account) == "" {
 			failures = append(
