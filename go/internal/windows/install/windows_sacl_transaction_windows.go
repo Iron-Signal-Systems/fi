@@ -405,14 +405,60 @@ func RecoverPendingWindowsSACLTransactions() error {
 		if programData == "" || !filepath.IsAbs(programData) {
 			return err
 		}
-		_, rootErr := os.Lstat(filepath.Join(programData, "FI"))
+		root := filepath.Join(programData, "FI")
+		rootInfo, rootErr := os.Lstat(root)
 		if errors.Is(rootErr, fs.ErrNotExist) {
 			return nil
 		}
 		if rootErr != nil {
 			return fmt.Errorf("inspect FI persistent root before SACL recovery: %w", rootErr)
 		}
-		return fmt.Errorf("FI data root exists but SACL state is unavailable; installation blocked: %w", err)
+		// Installer diagnostics are written before recovery validation. They
+		// must not make an otherwise fresh FI installation look like a
+		// previous deployment with missing persistent state. Only a real
+		// install-logs directory is allowed without FI/state; all other
+		// persistent content still blocks. No directory is created or
+		// modified during this recovery check.
+		if !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("FI persistent root is not a normal directory: %s", root)
+		}
+		if err := fiSACLRejectReparse(root); err != nil {
+			return fmt.Errorf("inspect FI root for SACL recovery: %w", err)
+		}
+		entries, readErr := os.ReadDir(root)
+		if readErr != nil {
+			return fmt.Errorf("enumerate FI root before SACL recovery: %w", readErr)
+		}
+		for _, entry := range entries {
+			if !strings.EqualFold(entry.Name(), "install") {
+				return fmt.Errorf("FI state is missing but unrelated persistent entry %q exists; installation blocked: %w", entry.Name(), err)
+			}
+			logDir := filepath.Join(root, entry.Name())
+			logInfo, statErr := os.Lstat(logDir)
+			if statErr != nil || !logInfo.IsDir() || logInfo.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("FI install-log path is unavailable or not a normal directory: %s: %v", logDir, statErr)
+			}
+			if err := fiSACLRejectReparse(logDir); err != nil {
+				return fmt.Errorf("inspect FI installation logs for reparse point: %w", err)
+			}
+			logs, listErr := os.ReadDir(logDir)
+			if listErr != nil {
+				return fmt.Errorf("enumerate FI installation logs: %w", listErr)
+			}
+			for _, item := range logs {
+				if item.IsDir() || !strings.EqualFold(item.Name(), "install.log") && !strings.HasPrefix(strings.ToLower(item.Name()), "install-") {
+					return fmt.Errorf("FI persistent state is absent, but unexpected install-log entry %q exists; installation blocked", item.Name())
+				}
+				if strings.HasPrefix(strings.ToLower(item.Name()), fiSACLJournalPrefix) {
+					return fmt.Errorf("SACL rollback artifact cannot be ignored: %s", item.Name())
+				}
+				info, itemErr := os.Lstat(filepath.Join(logDir, item.Name()))
+				if itemErr != nil || !info.Mode().IsRegular() {
+					return fmt.Errorf("FI install-log entry %q is not a regular file: %v", item.Name(), itemErr)
+				}
+			}
+		}
+		return nil
 	}
 	if len(paths) == 0 {
 		return nil
