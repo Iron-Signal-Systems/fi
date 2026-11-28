@@ -429,6 +429,9 @@ func RecoverPendingWindowsSACLTransactions() error {
 		if readErr != nil {
 			return fmt.Errorf("enumerate FI root before SACL recovery: %w", readErr)
 		}
+		if len(entries) != 1 {
+			return fmt.Errorf("FI state is missing and root contains %d entries instead of the single install-log directory; installation blocked: %w", len(entries), err)
+		}
 		for _, entry := range entries {
 			if !strings.EqualFold(entry.Name(), "install") {
 				return fmt.Errorf("FI state is missing but unrelated persistent entry %q exists; installation blocked: %w", entry.Name(), err)
