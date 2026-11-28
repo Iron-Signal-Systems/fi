@@ -151,6 +151,23 @@ WHERE source_record_id=$1
         t.Fatalf("rejected trigger poisoned legitimate signed observation: %v",err)
     }
 
+    // Changing the apparent sender of the later signed generation must
+    // not launder a valid original USN into a different source identity.
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_wrong_source");err!=nil{t.Fatal(err)}
+    if _,err:=tx.Exec(ctx,`
+UPDATE fi.recorded_generation SET source_id='ci-forged-other-usn-source'
+WHERE recorded_generation_id=$1
+`,observationGenerationID);err!=nil{t.Fatal(err)}
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err==nil{
+        t.Fatal("independent B accepted USN observation from a different signed sender")
+    }
+    if err:=c1VerifyDirectCanonicalUSNInSnapshot(
+        ctx,tx,"ci-forged-other-usn-source","ci-disposable-usn-later-observation",
+    );err==nil{
+        t.Fatal("direct C1 accepted cross-source USN observation masquerading as a new sender")
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_wrong_source");err!=nil{t.Fatal(err)}
+
     // Not even an exact total can hide a changed historical trigger.
     if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_trigger_tamper");err!=nil{t.Fatal(err)}
     if _,err:=tx.Exec(ctx,`
