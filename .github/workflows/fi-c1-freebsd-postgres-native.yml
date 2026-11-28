@@ -65,7 +65,7 @@ jobs:
           sync: rsync
           prepare: |
             set -eu
-            env ASSUME_ALWAYS_YES=yes pkg install -y go127 postgresql18-server postgresql18-client
+            env ASSUME_ALWAYS_YES=yes pkg install -y go127 postgresql18-server postgresql18-client git
           run: |
             set -eu
             export PATH="/usr/local/go127/bin:$PATH"
