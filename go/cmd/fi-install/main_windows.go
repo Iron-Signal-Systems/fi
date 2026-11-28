@@ -98,6 +98,11 @@ func main() {
 
 	flag.Parse()
 
+	if err := startInstallTranscript(); err != nil {
+		fmt.Fprintf(installError, "FI INSTALL LOG FAILED: %v\n", err)
+		os.Exit(1)
+	}
+
 	doApply :=
 		*apply &&
 			!*planOnly
@@ -108,7 +113,7 @@ func main() {
 	// Planning-only mode remains strictly read-only.
 	if doApply {
 		if err := install.RecoverPendingWindowsSACLTransactions(); err != nil {
-			fmt.Fprintf(os.Stderr, "\nFI SACL LEGACY TRANSACTION BLOCKED: %v\n", err)
+			fmt.Fprintf(installError, "\nFI SACL LEGACY TRANSACTION BLOCKED: %v\n", err)
 			os.Exit(1)
 		}
 	}
@@ -128,7 +133,7 @@ func main() {
 			inputs.PKIChoice,
 		); err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI INSTALLER INPUT BLOCKED: %v\n",
 				err,
 			)
@@ -136,20 +141,9 @@ func main() {
 		}
 	}
 
-	if doApply {
-		if err := install.FirstRunDevelopmentSigningTrust(
-			os.Stdin,
-			os.Stdout,
-		); err != nil {
-			fmt.Fprintf(
-				os.Stderr,
-				"\nFI FIRST-RUN RELEASE TRUST BLOCKED: %v\n",
-				err,
-			)
-			os.Exit(1)
-		}
-	}
-
+	// Trust must already be authenticated before ONE installation approval.
+	// Do not trigger a separate machine-wide root-trust authorization prompt.
+	// Discovery will fail closed if the signed installer is not trusted.
 	report := install.Discover()
 
 	environmentPrerequisites :=
@@ -158,12 +152,12 @@ func main() {
 		)
 
 	if err := report.WriteText(
-		os.Stdout,
+		installOutput,
 	); err != nil {
 		os.Exit(2)
 	}
 	if err := environmentPrerequisites.WriteText(
-		os.Stdout,
+		installOutput,
 	); err != nil {
 		os.Exit(2)
 	}
@@ -173,82 +167,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	if doApply &&
-		environmentPrerequisites.HasApprovals() {
-		publicationPlan, required, err :=
-			install.BuildCATemplatePublicationPlan(
-				report,
-			)
-		if err != nil {
-			fmt.Fprintf(
-				os.Stderr,
-				"\nFI CA TEMPLATE PUBLICATION PLANNING FAILED: %v\n",
-				err,
-			)
-			os.Exit(1)
-		}
-		if !required {
-			fmt.Fprintln(
-				os.Stderr,
-				"\nFI CA TEMPLATE PUBLICATION BLOCKED: prerequisite report requested approval but rediscovery found no publication mutation",
-			)
-			os.Exit(1)
-		}
-
-		publicationApproval, err :=
-			install.PromptCATemplatePublicationApproval(
-				os.Stdin,
-				os.Stdout,
-				publicationPlan,
-			)
-		if err != nil {
-			fmt.Fprintf(
-				os.Stderr,
-				"\nFI CA TEMPLATE PUBLICATION APPROVAL FAILED: %v\n",
-				err,
-			)
-			os.Exit(1)
-		}
-
-		if err := install.ApplyCATemplatePublication(
-			os.Stdout,
-			report,
-			publicationPlan,
-			publicationApproval,
-		); err != nil {
-			fmt.Fprintf(
-				os.Stderr,
-				"\nFI CA TEMPLATE PUBLICATION FAILED: %v\n",
-				err,
-			)
-			os.Exit(1)
-		}
-
-		fmt.Fprintln(
-			os.Stdout,
-			"\nPOST-CA-TEMPLATE-PUBLICATION REDISCOVERY",
-		)
-		report = install.Discover()
-		environmentPrerequisites =
-			install.EvaluateEnvironmentPrerequisites(
-				report,
-			)
-		if err := environmentPrerequisites.WriteText(
-			os.Stdout,
-		); err != nil {
-			os.Exit(2)
-		}
-		if environmentPrerequisites.HasFailures() ||
-			environmentPrerequisites.HasApprovals() {
-			os.Exit(1)
-		}
+	if doApply && environmentPrerequisites.HasApprovals() {
+		fmt.Fprintln(installError, "FI INSTALL BLOCKED: CA template publication requires an external prerequisite repair; the installer will not request a second acceptance or modify the CA outside the whole-install plan.")
+		os.Exit(1)
 	}
 
 	var deploymentConfigProposal *install.DeploymentConfigProposal
 	if strings.TrimSpace(*configPath) != "" {
 		if !inputs.ConfigEmpty() {
 			fmt.Fprintln(
-				os.Stderr,
+				installError,
 				"\nFI INSTALLER CONFIG BLOCKED: -config cannot be combined with -receiver-address, -receiver-name, -spool-dir, -stage-dir, -state-dir, or -governed-root",
 			)
 			os.Exit(1)
@@ -260,7 +188,7 @@ func main() {
 		)
 		if err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI INSTALLER CONFIG FILE BLOCKED: %v\n",
 				err,
 			)
@@ -284,13 +212,13 @@ func main() {
 		inputs, err =
 			promptMissingInstallInputs(
 				os.Stdin,
-				os.Stdout,
+				installOutput,
 				plan,
 				inputs,
 			)
 		if err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI INSTALLER INPUT FAILED: %v\n",
 				err,
 			)
@@ -312,7 +240,7 @@ func main() {
 		)
 		if err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI INSTALLER MANUAL CONFIG BLOCKED: %v\n",
 				err,
 			)
@@ -322,39 +250,23 @@ func main() {
 	}
 
 	if deploymentConfigProposal != nil {
-		if doApply {
-			if _, err := install.PromptDeploymentConfigApproval(
-				os.Stdin,
-				os.Stdout,
-				*deploymentConfigProposal,
-			); err != nil {
-				fmt.Fprintf(
-					os.Stderr,
-					"\nFI INSTALLER CONFIG APPROVAL FAILED: %v\n",
-					err,
-				)
-				os.Exit(1)
-			}
-		} else {
-			if err := install.WriteDeploymentConfigProposal(
-				os.Stdout,
-				*deploymentConfigProposal,
-			); err != nil {
-				fmt.Fprintf(
-					os.Stderr,
-					"\nFI INSTALLER CONFIG DISPLAY FAILED: %v\n",
-					err,
-				)
-				os.Exit(1)
-			}
+		// The complete normalized configuration participates in the ONE
+		// whole-install consent, instead of requiring APPROVE-CONFIG first.
+		if err := install.WriteDeploymentConfigProposal(
+			installOutput,
+			*deploymentConfigProposal,
+		); err != nil {
+			fmt.Fprintf(installError, "FI CONFIG DISPLAY FAILED: %v\n", err)
+			os.Exit(1)
 		}
 	}
+
 	if doApply {
 		if err := install.ValidateGovernedRootsForInstall(
 			inputs.GovernedRoots,
 		); err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI INSTALLER INPUT BLOCKED: %v\n",
 				err,
 			)
@@ -368,7 +280,7 @@ func main() {
 			)
 
 		if err := inputPrerequisites.WriteText(
-			os.Stdout,
+			installOutput,
 		); err != nil {
 			os.Exit(2)
 		}
@@ -377,7 +289,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if err := plan.WriteText(os.Stdout); err != nil {
+	if err := plan.WriteText(installOutput); err != nil {
 		os.Exit(2)
 	}
 	if plan.HasBlockers() {
@@ -393,6 +305,20 @@ func main() {
 		return
 	}
 
+	// ONE operator acceptance seals the full reviewed plan, configuration,
+	// release and local scope before the first AD/PKI mutation.
+	accepted, err := approveWholeInstall(
+		os.Stdin, installOutput, report, plan, deploymentConfigProposal,
+	)
+	if err != nil {
+		fmt.Fprintf(installError, "\nFI INSTALLATION NOT APPROVED: %v\n", err)
+		os.Exit(1)
+	}
+	if err := verifyApprovedConfigUnchanged(deploymentConfigProposal); err != nil {
+		fmt.Fprintf(installError, "\nFI APPROVED CONFIG DRIFT: %v\n", err)
+		os.Exit(1)
+	}
+
 	approval1Required, _ :=
 		install.ApprovalRequirements(
 			plan,
@@ -403,10 +329,12 @@ func main() {
 			report,
 			plan,
 			inputs,
+			accepted,
+			deploymentConfigProposal,
 		)
 		if err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI APPROVAL-1/2 INSTALL FAILED: %v\n",
 				err,
 			)
@@ -424,10 +352,11 @@ func main() {
 			report,
 			plan,
 			inputs,
+			accepted,
 		)
 		if err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI LOCAL REPAIR FAILED: %v\n",
 				err,
 			)
@@ -439,16 +368,24 @@ func main() {
 	}
 
 	if err := install.ValidateServer2016Apply(report, plan); err != nil {
-		fmt.Fprintf(os.Stderr, "\nFI APPLY BLOCKED: %v\n", err)
+		fmt.Fprintf(installError, "\nFI APPLY BLOCKED: %v\n", err)
 		os.Exit(1)
 	}
-	approvals, err := install.PromptApprovals(os.Stdin, os.Stdout, report, plan)
+	planHash, err := install.PlanDigest(report, plan)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "\nFI APPROVAL FAILED: %v\n", err)
+		fmt.Fprintf(installError, "\nFI PLAN DIGEST FAILED: %v\n", err)
 		os.Exit(1)
 	}
-	if _, err := install.ApplyServer2016ApprovedPlan(os.Stdout, report, plan, approvals); err != nil {
-		fmt.Fprintf(os.Stderr, "\nFI APPLY FAILED: %v\n", err)
+	required1, required2 := install.ApprovalRequirements(plan)
+	approvals := install.ApprovalState{
+		PlanSHA256: planHash,
+		Approval1Required: required1,
+		Approval2Required: required2,
+		Approval1Given: required1,
+		Approval2Given: required2,
+	}
+	if _, err := install.ApplyServer2016ApprovedPlan(installOutput, report, plan, approvals); err != nil {
+		fmt.Fprintf(installError, "\nFI APPLY FAILED: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -834,6 +771,8 @@ func executeNewInstall(
 	report install.Report,
 	plan install.InstallPlan,
 	inputs install.PlanInputs,
+	accepted wholeInstallAcceptance,
+	proposal *install.DeploymentConfigProposal,
 ) (bool, error) {
 	approval1Required, _ := install.ApprovalRequirements(
 		plan,
@@ -844,12 +783,7 @@ func executeNewInstall(
 		)
 	}
 
-	approval1, err := install.PromptApproval1Boundary(
-		os.Stdin,
-		os.Stdout,
-		report,
-		plan,
-	)
+	approval1, err := sealedBoundary(report, plan, 1)
 	if err != nil {
 		return false, fmt.Errorf(
 			"Approval 1 failed: %w",
@@ -858,7 +792,7 @@ func executeNewInstall(
 	}
 
 	approval1Result, err := install.ExecuteServer2016Approval1Controller(
-		os.Stdout,
+		installOutput,
 		report,
 		plan,
 		inputs,
@@ -868,26 +802,29 @@ func executeNewInstall(
 		return false, err
 	}
 
-	approval1Result, inputs, receiverPending, err :=
-		resolveApproval1ReceiverActivation(
-			approval1Result,
-			inputs,
-		)
+	// No second decision prompt. An unreachable receiver stops safely;
+	// the approved sender plan must not change without operator acceptance.
+	receiverProbe, err := install.ProbeApproval1ReceiverActivation(approval1Result, inputs)
+	if err != nil {
+		return false, fmt.Errorf("receiver mTLS activation failed after PKI: %w", err)
+	}
+	writeReceiverActivationPass(receiverProbe)
+	receiverPending := false
 	if err != nil {
 		return false, err
 	}
 
 	fmt.Fprintln(
-		os.Stdout,
+		installOutput,
 		"",
 	)
 	if err := approval1Result.Rediscovered.WriteText(
-		os.Stdout,
+		installOutput,
 	); err != nil {
 		return false, err
 	}
 	if err := approval1Result.Approval2Plan.WriteText(
-		os.Stdout,
+		installOutput,
 	); err != nil {
 		return false, err
 	}
@@ -896,11 +833,16 @@ func executeNewInstall(
 		return receiverPending, nil
 	}
 
-	approval2, err := install.PromptApproval2Boundary(
-		os.Stdin,
-		os.Stdout,
+	if err := verifyApprovedConfigUnchanged(proposal); err != nil {
+		return false, err
+	}
+	if err := accepted.verifyPostPKIPlan(approval1Result.Approval2Plan); err != nil {
+		return false, err
+	}
+	approval2, err := sealedBoundary(
 		approval1Result.Rediscovered,
 		approval1Result.Approval2Plan,
+		2,
 	)
 	if err != nil {
 		return false, fmt.Errorf(
@@ -921,7 +863,7 @@ func executeNewInstall(
 	}
 
 	_, err = install.ExecuteServer2016Approval2Controller(
-		os.Stdout,
+		installOutput,
 		approval1Result,
 		inputs,
 		approval2,
@@ -933,6 +875,7 @@ func executeLocalApproval2(
 	report install.Report,
 	plan install.InstallPlan,
 	inputs install.PlanInputs,
+	accepted wholeInstallAcceptance,
 ) (bool, error) {
 	approval1Required, approval2Required :=
 		install.ApprovalRequirements(
@@ -960,19 +903,18 @@ func executeLocalApproval2(
 	}
 
 	fmt.Fprintln(
-		os.Stdout,
+		installOutput,
 		"",
 	)
 	fmt.Fprintln(
-		os.Stdout,
+		installOutput,
 		"Approval 1: NOT REQUIRED - authoritative discovery contains no AD/PKI mutations.",
 	)
 
 	receiverPending := false
 	if install.RequiresReceiverActivation(plan) {
-		selectedPending, err := resolveInstalledReceiverActivation(
-			report,
-		)
+		_, err := install.ProbeInstalledReceiverActivation(report)
+		selectedPending := false
 		if err != nil {
 			return false, err
 		}
@@ -987,9 +929,9 @@ func executeLocalApproval2(
 			}
 			receiverPending = true
 
-			fmt.Fprintln(os.Stdout, "RECEIVER ACTIVATION RESULT: PENDING")
-			fmt.Fprintln(os.Stdout, "Approval 2 has been rebuilt so the installed FISender will converge to Manual/Stopped; all other approved FI local state may converge normally.")
-			if err := plan.WriteText(os.Stdout); err != nil {
+			fmt.Fprintln(installOutput, "RECEIVER ACTIVATION RESULT: PENDING")
+			fmt.Fprintln(installOutput, "Approval 2 has been rebuilt so the installed FISender will converge to Manual/Stopped; all other approved FI local state may converge normally.")
+			if err := plan.WriteText(installOutput); err != nil {
 				return false, err
 			}
 			if plan.HasBlockers() {
@@ -1025,12 +967,10 @@ func executeLocalApproval2(
 		}
 	}
 
-	approval2, err := install.PromptApproval2Boundary(
-		os.Stdin,
-		os.Stdout,
-		report,
-		plan,
-	)
+	if err := accepted.verifyPostPKIPlan(plan); err != nil {
+		return false, err
+	}
+	approval2, err := sealedBoundary(report, plan, 2)
 	if err != nil {
 		return false, fmt.Errorf(
 			"Approval 2 failed: %w",
@@ -1040,7 +980,7 @@ func executeLocalApproval2(
 
 	_, err =
 		install.ExecuteServer2016LocalApproval2Controller(
-			os.Stdout,
+			installOutput,
 			report,
 			plan,
 			inputs,
@@ -1055,12 +995,12 @@ func resolveApproval1ReceiverActivation(
 	inputs install.PlanInputs,
 ) (install.Approval1ControllerResult, install.PlanInputs, bool, error) {
 	for {
-		fmt.Fprintln(os.Stdout, "")
-		fmt.Fprintln(os.Stdout, "============================================================")
-		fmt.Fprintln(os.Stdout, "FI WINDOWS INSTALLER - RECEIVER mTLS ACTIVATION CHECK")
-		fmt.Fprintln(os.Stdout, "============================================================")
-		fmt.Fprintf(os.Stdout, "Receiver: %s (%s)\n", inputs.ReceiverName, inputs.ReceiverAddress)
-		fmt.Fprintln(os.Stdout, "Probe behavior: authenticated TLS handshake only; no FI payload is transmitted.")
+		fmt.Fprintln(installOutput, "")
+		fmt.Fprintln(installOutput, "============================================================")
+		fmt.Fprintln(installOutput, "FI WINDOWS INSTALLER - RECEIVER mTLS ACTIVATION CHECK")
+		fmt.Fprintln(installOutput, "============================================================")
+		fmt.Fprintf(installOutput, "Receiver: %s (%s)\n", inputs.ReceiverName, inputs.ReceiverAddress)
+		fmt.Fprintln(installOutput, "Probe behavior: authenticated TLS handshake only; no FI payload is transmitted.")
 
 		probe, err := install.ProbeApproval1ReceiverActivation(result, inputs)
 		if err == nil {
@@ -1068,10 +1008,10 @@ func resolveApproval1ReceiverActivation(
 			return result, inputs, false, nil
 		}
 
-		fmt.Fprintf(os.Stdout, "RESULT: FAIL\nReason: %v\n", err)
+		fmt.Fprintf(installOutput, "RESULT: FAIL\nReason: %v\n", err)
 		choice, choiceErr := promptReceiverActivationFailure(
 			os.Stdin,
-			os.Stdout,
+			installOutput,
 			"Install with Receiver Pending",
 		)
 		if choiceErr != nil {
@@ -1091,8 +1031,8 @@ func resolveApproval1ReceiverActivation(
 			if rebuildErr != nil {
 				return result, inputs, false, rebuildErr
 			}
-			fmt.Fprintln(os.Stdout, "RECEIVER ACTIVATION RESULT: PENDING")
-			fmt.Fprintln(os.Stdout, "Approval 2 has been re-sealed so FISender will be installed Manual/Stopped; all other approved FI local state may converge normally.")
+			fmt.Fprintln(installOutput, "RECEIVER ACTIVATION RESULT: PENDING")
+			fmt.Fprintln(installOutput, "Approval 2 has been re-sealed so FISender will be installed Manual/Stopped; all other approved FI local state may converge normally.")
 			return pendingResult, pendingInputs, true, nil
 		}
 	}
@@ -1102,12 +1042,12 @@ func resolveInstalledReceiverActivation(
 	report install.Report,
 ) (bool, error) {
 	for {
-		fmt.Fprintln(os.Stdout, "")
-		fmt.Fprintln(os.Stdout, "============================================================")
-		fmt.Fprintln(os.Stdout, "FI WINDOWS INSTALLER - RECEIVER mTLS ACTIVATION CHECK")
-		fmt.Fprintln(os.Stdout, "============================================================")
-		fmt.Fprintf(os.Stdout, "Receiver: %s (%s)\n", report.Config.ReceiverName, report.Config.ReceiverAddress)
-		fmt.Fprintln(os.Stdout, "Probe behavior: authenticated TLS handshake only; no FI payload is transmitted.")
+		fmt.Fprintln(installOutput, "")
+		fmt.Fprintln(installOutput, "============================================================")
+		fmt.Fprintln(installOutput, "FI WINDOWS INSTALLER - RECEIVER mTLS ACTIVATION CHECK")
+		fmt.Fprintln(installOutput, "============================================================")
+		fmt.Fprintf(installOutput, "Receiver: %s (%s)\n", report.Config.ReceiverName, report.Config.ReceiverAddress)
+		fmt.Fprintln(installOutput, "Probe behavior: authenticated TLS handshake only; no FI payload is transmitted.")
 
 		probe, err := install.ProbeInstalledReceiverActivation(report)
 		if err == nil {
@@ -1115,10 +1055,10 @@ func resolveInstalledReceiverActivation(
 			return false, nil
 		}
 
-		fmt.Fprintf(os.Stdout, "RESULT: FAIL\nReason: %v\n", err)
+		fmt.Fprintf(installOutput, "RESULT: FAIL\nReason: %v\n", err)
 		choice, choiceErr := promptReceiverActivationFailure(
 			os.Stdin,
-			os.Stdout,
+			installOutput,
 			"Install/keep Receiver Pending (FISender Manual/Stopped)",
 		)
 		if choiceErr != nil {
@@ -1172,10 +1112,10 @@ func promptReceiverActivationFailure(
 }
 
 func writeReceiverActivationPass(result install.ReceiverActivationResult) {
-	fmt.Fprintln(os.Stdout, "RESULT: PASS")
-	fmt.Fprintf(os.Stdout, "TLS: %s / %s\n", result.TLSVersion, result.CipherSuite)
-	fmt.Fprintf(os.Stdout, "Receiver certificate SHA256: %s\n", result.PeerCertificateSHA256)
-	fmt.Fprintln(os.Stdout, "No FI payload was transmitted by the activation probe.")
+	fmt.Fprintln(installOutput, "RESULT: PASS")
+	fmt.Fprintf(installOutput, "TLS: %s / %s\n", result.TLSVersion, result.CipherSuite)
+	fmt.Fprintf(installOutput, "Receiver certificate SHA256: %s\n", result.PeerCertificateSHA256)
+	fmt.Fprintln(installOutput, "No FI payload was transmitted by the activation probe.")
 }
 
 func writeFinalState(receiverPending bool) {
@@ -1186,7 +1126,7 @@ func writeFinalState(receiverPending bool) {
 		post, err = install.NormalizeReceiverPendingReport(post)
 		if err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI RECEIVER-PENDING FINAL STATE INVALID: %v\n",
 				err,
 			)
@@ -1195,7 +1135,7 @@ func writeFinalState(receiverPending bool) {
 		postPlan, err = install.BuildReceiverPendingPlan(post)
 		if err != nil {
 			fmt.Fprintf(
-				os.Stderr,
+				installError,
 				"\nFI RECEIVER-PENDING FINAL PLAN INVALID: %v\n",
 				err,
 			)
@@ -1203,11 +1143,11 @@ func writeFinalState(receiverPending bool) {
 		}
 	}
 
-	fmt.Fprintln(os.Stdout, "")
-	if err := post.WriteText(os.Stdout); err != nil {
+	fmt.Fprintln(installOutput, "")
+	if err := post.WriteText(installOutput); err != nil {
 		os.Exit(2)
 	}
-	if err := postPlan.WriteText(os.Stdout); err != nil {
+	if err := postPlan.WriteText(installOutput); err != nil {
 		os.Exit(2)
 	}
 	if post.HasFailures() ||
@@ -1219,16 +1159,16 @@ func writeFinalState(receiverPending bool) {
 
 	if receiverPending {
 		fmt.Fprintln(
-			os.Stdout,
+			installOutput,
 			"FI INSTALLER RESULT: PASS_WITH_RECEIVER_PENDING",
 		)
 		fmt.Fprintln(
-			os.Stdout,
+			installOutput,
 			"FISender is installed but intentionally Manual/Stopped. Correct the receiver, rerun fi-install, and the receiver activation probe must pass before FISender is enabled.",
 		)
 		return
 	}
-	fmt.Fprintln(os.Stdout, "FI INSTALLER RESULT: PASS")
+	fmt.Fprintln(installOutput, "FI INSTALLER RESULT: PASS")
 }
 
 func planHasMutation(
