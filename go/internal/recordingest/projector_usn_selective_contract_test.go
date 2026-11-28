@@ -52,6 +52,7 @@ func TestUSNIndependentOutcomeNeverForgesSourceOrObservedFile(t *testing.T){
         "wrong-source-sha":func(v *usnSelectiveObservationPayload){v.SourceBatchSHA256=strings.Repeat("F",64)},
         "wrong-origin-usn":func(v *usnSelectiveObservationPayload){v.TriggerUSNs=[]string{v.NextUSN}},
         "missing-trigger":func(v *usnSelectiveObservationPayload){v.TriggerUSNs=nil},
+        "duplicate-trigger":func(v *usnSelectiveObservationPayload){v.TriggerUSNs=[]string{v.TriggerUSNs[0],v.TriggerUSNs[0]}},
         "unreviewed-status":func(v *usnSelectiveObservationPayload){v.Status="Complete"},
         "invented-success":func(v *usnSelectiveObservationPayload){v.Status="Observed";v.ReasonCode=""},
         "invented-unavailable-hash":func(v *usnSelectiveObservationPayload){v.NTFS=&ntfs.Observation{}},
