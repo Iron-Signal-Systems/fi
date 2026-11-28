@@ -128,9 +128,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Could not create isolated source worktree' }
             try {
               $actual = (& git -C $tempWorktree rev-parse HEAD).Trim()
-              $branch = ([string](& git -C $tempWorktree branch --show-current)).Trim()
+              $branch = (& git -C $tempWorktree rev-parse --abbrev-ref HEAD).Trim()
               $status = @(& git -C $tempWorktree status --porcelain --untracked-files=all)
-              if ($LASTEXITCODE -ne 0 -or $actual -ne $commit -or $branch -ne '' -or $status.Count -ne 0) {
+              if ($LASTEXITCODE -ne 0 -or $actual -ne $commit -or $branch -ne 'HEAD' -or $status.Count -ne 0) {
                 throw 'Isolated source is not the clean detached approved commit'
               }
             } finally {
