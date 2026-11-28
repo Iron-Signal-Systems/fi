@@ -34,6 +34,7 @@ on:
       - 'go/internal/usncapture/**'
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
       - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
+      - 'tools/deployment/windows/Prepare-FI-USN-22B-Test.ps1'
       - '.github/workflows/ci.yml'
   pull_request:
     paths:
@@ -66,6 +67,7 @@ on:
       - 'go/internal/usncapture/**'
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
       - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
+      - 'tools/deployment/windows/Prepare-FI-USN-22B-Test.ps1'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -93,7 +95,8 @@ jobs:
           $errors = $null
           @(
             'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1',
-            'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
+            'tools/deployment/windows/Transfer-FI-USN-To22B.ps1',
+            'tools/deployment/windows/Prepare-FI-USN-22B-Test.ps1'
           ) | ForEach-Object {
             $tokens = $null
             $errors = $null
