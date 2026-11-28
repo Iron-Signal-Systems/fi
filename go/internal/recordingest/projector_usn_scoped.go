@@ -170,29 +170,27 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::numeric,$10::numeric,
         v.SourceRecordCount,v.IncludedRecordCount,v.GovernedRecordCount,
         v.UnresolvedRecordCount,v.ProvenOutsideRecordCount)
     if err!=nil{return fmt.Errorf("insert FI scoped USN capture: %w",err)}
-    // The signed source preserves every original event ordinal and child.
-    // Queue SQL inserts in bounded groups instead of doing one network
-    // round trip per event. Identity lookup remains strict and source-bound.
-    const scopedUSNBatchMax=512
-    var batch pgx.Batch
+    // A single journal capture may contain many original change events.
+    // Use C1's existing schema-routed COPY path, which is also allowed by
+    // the private/Pending projector. Never issue SQL per original event.
+    // Bounded chunks cap RAM while preserving original source ordinals.
+    const scopedUSNCopyChunk=512
+    columns:=[]string{
+        "source_record_id","change_ordinal","file_ntfs_object_id",
+        "parent_ntfs_object_id","usn","event_timestamp","major_version",
+        "minor_version","scope_class","scope_reason","reason_raw",
+        "source_info_raw","security_id","file_attributes_raw","file_name_utf16le",
+    }
+    rows:=make([][]any,0,scopedUSNCopyChunk)
     flush:=func()error{
-        if batch.Len()==0{return nil}
-        results:=tx.SendBatch(ctx,&batch)
-        for i:=0;i<batch.Len();i++{
-            tag,e:=results.Exec()
-            if e!=nil{
-                _=results.Close()
-                return fmt.Errorf("insert FI scoped USN child batch row %d: %w",i+1,e)
-            }
-            if tag.RowsAffected()!=1{
-                _=results.Close()
-                return errors.New("FI scoped USN child insert did not commit exactly one original event")
-            }
+        if len(rows)==0{return nil}
+        committed,e:=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_scoped_change"},
+            columns,pgx.CopyFromRows(rows))
+        if e!=nil{return fmt.Errorf("COPY source-bound FI scoped USN events: %w",e)}
+        if committed!=int64(len(rows)){
+            return errors.New("FI scoped USN COPY lost original source-event rows")
         }
-        if e:=results.Close();e!=nil{
-            return fmt.Errorf("finish FI scoped USN child batch: %w",e)
-        }
-        batch=pgx.Batch{}
+        rows=rows[:0]
         return nil
     }
     for index,entry:=range v.Included{
@@ -209,16 +207,12 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::numeric,$10::numeric,
         sourceInfo,err:=strconv.ParseUint(entry.Source.SourceInfoRaw,10,32);if err!=nil{return err}
         security,err:=strconv.ParseUint(entry.Source.SecurityID,10,32);if err!=nil{return err}
         attributes,err:=strconv.ParseUint(entry.Source.FileAttributesRaw,10,32);if err!=nil{return err}
-        batch.Queue(`
-INSERT INTO fi.usn_scoped_change
- (source_record_id,change_ordinal,file_ntfs_object_id,parent_ntfs_object_id,
-  usn,event_timestamp,major_version,minor_version,scope_class,scope_reason,
-  reason_raw,source_info_raw,security_id,file_attributes_raw,file_name_utf16le)
-VALUES ($1,$2,$3,$4,$5::numeric,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        rows=append(rows,[]any{
             sourceRecordID,index+1,fileID,parentID,entry.Source.USN,timestamp,
             2,int(minor),entry.Class,entry.Reason,int64(reason),int64(sourceInfo),
-            int64(security),int64(attributes),filename)
-        if batch.Len()==scopedUSNBatchMax{
+            int64(security),int64(attributes),filename,
+        })
+        if len(rows)==scopedUSNCopyChunk{
             if err:=flush();err!=nil{return err}
         }
     }
