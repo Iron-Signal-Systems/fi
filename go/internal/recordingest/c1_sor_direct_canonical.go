@@ -213,7 +213,15 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     plan:=s.verifier.plan
     s.mu.Unlock()
 
-    err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
+    // The independently signed B result is necessary but not sufficient
+    // for the newly introduced source-bound USN family. Require a fresh,
+    // read-only relational completion check before publishing Accepted.
+    // This uses the confined fi_ingest SQL worker role, not the privileged
+    // publisher role. Nothing here mutates canonical tables or custody.
+    err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)
+    if err==nil{
+        err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
+    }
     var status c1handoff.FinalStatus
     if err==nil {status,err=c1PostPublicationReadback(ctx,worker,f.SourceID,f.GenerationID,f.ReceiptSHA256)}
     s.mu.Lock()
@@ -229,7 +237,38 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     return status,nil
 }
 
-// The publisher writes ONLY a compact journal row. All 49 canonical tables
+// c1VerifyDirectCanonicalUSN is a final fail-closed USN completeness
+// barrier for the live receiver -> single fi-sor C1 path. It checks the
+// committed canonical SQL with the least-privileged worker before the
+// separate, independently authorized publisher writes Accepted.
+func c1VerifyDirectCanonicalUSN(
+    ctx context.Context,dsn,sourceID,generationID string,
+) error {
+    if ctx==nil||dsn==""||sourceID==""||generationID==""{
+        return errors.New("C1 direct USN proof: signed source identity and local SQL required")
+    }
+    conn,_,err:=openC1SoRLocalSQL(ctx,dsn,"")
+    if err!=nil{return fmt.Errorf("C1 direct USN proof: open confined SQL: %w",err)}
+    defer conn.Close(context.Background())
+    tx,err:=conn.BeginTx(ctx,pgx.TxOptions{
+        IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly,
+    })
+    if err!=nil{return err}
+    defer tx.Rollback(context.Background())
+    var id int64
+    if err=tx.QueryRow(ctx,`
+SELECT recorded_generation_id FROM fi.recorded_generation
+WHERE source_id=$1 AND generation_id=$2
+`,sourceID,generationID).Scan(&id);err!=nil{
+        return fmt.Errorf("C1 direct USN proof: original signed SQL generation missing: %w",err)
+    }
+    if err=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
+        return fmt.Errorf("C1 direct USN proof: refuse Accepted on incomplete source or selective NTFS evidence: %w",err)
+    }
+    return tx.Commit(ctx)
+}
+
+// The publisher writes ONLY a compact journal row. All approved canonical tables
 // were already populated by C1's original SQL workers and proved by B.
 // Hold canonical SHARE locks to prevent in-flight writes while finalizing.
 func c1DirectWriteAccepted(ctx context.Context,dsn string,
