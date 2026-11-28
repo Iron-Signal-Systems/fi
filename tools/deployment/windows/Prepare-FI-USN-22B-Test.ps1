@@ -5,7 +5,7 @@
 [CmdletBinding()]
 param(
     [string]$RepoRoot = 'C:\Users\jwood.admin\src\fi',
-    [string]$KeysDirectory = 'C:\FI-Release-Lab\keys',
+    [string]$KeysDirectory = "$env:LOCALAPPDATA\ISS\FI\dev-signing-20261128",
     [string]$ComputerName = 'ISS-FS-22B.iss.local',
     [string]$ApprovedPriorPackage = 'C:\FI-USN-install-2e02201',
     [string]$OutputRoot
@@ -49,7 +49,7 @@ if ([string]$approvedHash -notmatch '^[A-Fa-f0-9]{64}$') {
 }
 $localPolicy = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $KeysDirectory 'release-trust.json')).Hash
 if ($approvedHash -ine $localPolicy) {
-    throw "Development signing policy differs from the accepted 22B reference: accepted=$approvedHash local=$localPolicy"
+    throw "Development signing policy differs from the accepted 22B reference: accepted=$approvedHash local=$localPolicy keys_directory=$KeysDirectory. Use the EXISTING signing directory that produced the accepted 22B package; do not generate new signing keys or overwrite a policy."
 }
 
 $buildScript = Join-Path $RepoRoot 'tools\deployment\windows\Build-FI-USN-SignedPackage.ps1'
