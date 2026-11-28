@@ -25,6 +25,28 @@ import (
 func proveScopedUSNPostgres18Projection(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Helper()
 	first := testUSNScopedCapturePayload()
+    // Real NTFS journal source order and multiplicity are authoritative.
+    // Two distinct source events may share a numeric USN; the FI SoR must
+    // retain both original child ordinals and permit a bound outcome that
+    // cites each occurrence. Recompute the true SHA of these raw facts.
+    secondChange:=first.Included[0]
+    secondChange.Source.ReasonRaw="512"
+    first.Included=append(first.Included,secondChange)
+    first.SourceRecordCount=2
+    first.IncludedRecordCount=2
+    first.GovernedRecordCount=2
+    firstRaw:=records.USNReadBatch{
+        ObservedAt:first.CapturedAt,CollectionMethod:first.CollectionMethod,
+        ScopeID:first.CaptureScopeID,VolumeIdentity:first.VolumeIdentity,
+        JournalID:first.JournalID,StartUSN:first.StartUSN,NextUSN:first.NextUSN,
+        Records:[]records.USNChangeObservation{
+            first.Included[0].Source,first.Included[1].Source,
+        },
+    }
+    firstJSON,err:=json.Marshal(firstRaw)
+    if err!=nil{t.Fatal(err)}
+    firstDigest:=sha256.Sum256(firstJSON)
+    first.SourceBatchSHA256=hex.EncodeToString(firstDigest[:])
 	second := testUSNScopedCapturePayload()
 	second.StartUSN = first.NextUSN
 	second.NextUSN = "300"
@@ -115,7 +137,9 @@ SELECT (SELECT count(*) FROM fi.usn_scoped_capture WHERE source_record_id=$1),
        (SELECT count(*) FROM fi.usn_scoped_change WHERE source_record_id=$1 AND scope_class='Governed'),
        (SELECT count(*) FROM fi.usn_scoped_change WHERE source_record_id=$1 AND scope_class='Unresolved')`,
 			recordID).Scan(&captures, &changes, &governed, &unresolved)
-		if err != nil || captures != 1 || changes != 1 || governed != 1 || unresolved != 0 {
+		if err != nil || captures != 1 ||
+            changes != int64(fixtures[i].IncludedRecordCount) ||
+            governed != int64(fixtures[i].GovernedRecordCount) || unresolved != 0 {
 			t.Fatalf("USN batch %d source rows incomplete: capture=%d child=%d governed=%d unresolved=%d err=%v",
 				i, captures, changes, governed, unresolved, err)
 		}
