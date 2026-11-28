@@ -1,0 +1,195 @@
+#!/bin/sh
+# Copyright (c) 2026 John Joseph Wood. All rights reserved.
+# Use of this source code is governed by the File Intelligence (FI)
+# Source Review License, Version 1.0, found in the repository root LICENSE file.
+#
+# Development-only, intentionally DESTRUCTIVE reset of the isolated FI database.
+# Run as root ON THE C220 HOST, with fi_receiver and fi_c1_sor_live stopped.
+# Does not reset the PG cluster, other databases, signed receiver custody,
+# verified cache, benchmark clusters, Pathfinder, or any other service.
+# This script remains fail-closed and never starts FI services.
+set -eu
+
+fail() { echo "FI BACKEND-USN RESET STOP: $*" >&2; exit 1; }
+say() { echo "===== $* ====="; }
+
+[ "$(id -u)" = 0 ] || fail "requires C220 root"
+[ "$(hostname -s)" = c220 ] || fail "wrong host; requires c220"
+
+COMPILED_COMMIT=3683198102fd2c46fcd70d31bc84388dc82b52e7
+SRC_HOST=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-dev
+SRC_DEV=/home/jwood/fi-backend-usn-dev
+STAGE=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test-build
+RECEIVER=/fast/jails/roots/fi-receiver/usr/local/sbin/fi-receiver
+SOR=/fast/jails/roots/fi-sor/usr/local/sbin/fi-c1-sor-live
+ADMIN=/fast/jails/roots/fi-sor/usr/local/sbin/fi-c1-private-schema
+
+pg() {
+    jexec -U postgres fi-sor psql -X -w -v ON_ERROR_STOP=1 \
+        -P pager=off -h /var/db/fi/sor/run -p 5432 "$@"
+}
+scalar() { pg -d postgres -At -c "$1"; }
+hash_is() {
+    [ -f "$1" ] && [ "$(sha256 -q "$1")" = "$2" ] ||
+        fail "SHA-256 check failed for $1"
+}
+
+say "REQUIRED JAILS AND STOPPED SERVICES"
+jls -j fi-dev >/dev/null || fail "fi-dev jail not running"
+jls -j fi-receiver >/dev/null || fail "fi-receiver jail not running"
+jls -j fi-sor >/dev/null || fail "fi-sor jail not running"
+if jexec fi-receiver service fi_receiver status >/dev/null 2>&1; then
+    fail "receiver service still running"
+fi
+if jexec fi-sor service fi_c1_sor_live status >/dev/null 2>&1; then
+    fail "SoR live worker still running"
+fi
+if jexec fi-sor service fi_c1_sor_local status >/dev/null 2>&1; then
+    fail "SoR local worker still running"
+fi
+if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1; then
+    fail "FI C1 worker process still running"
+fi
+if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1; then
+    fail "receiver process still running"
+fi
+
+say "EXACT INSTALLED BINARIES"
+hash_is "$RECEIVER" 14c6d6414b3899d70ddc3bb69272a1bc27f19e6bbdeef6c276901321ea2c17de
+hash_is "$SOR" 4bee4c6a4fc2d89af80df2867d71ce7e0df3f173bf672c64904ec8e31732951a
+hash_is "$ADMIN" 54f8e40e9b65106a4159f31af384aef5d5f5e592c9568ab50d26b4be87933132
+grep -qx "FI_BACKEND_COMMIT=$COMPILED_COMMIT" "$STAGE/BUILD-MANIFEST.txt" ||
+    fail "compiled binary manifest mismatch"
+
+say "GIT CHECK INSIDE FI-DEV (NOT C220 HOST)"
+BRANCH=$(jexec -U jwood fi-dev git -C "$SRC_DEV" branch --show-current) ||
+    fail "cannot identify fi-dev checkout"
+[ "$BRANCH" = backend-usn ] || fail "checkout is not backend-usn"
+jexec -U jwood fi-dev git -C "$SRC_DEV" merge-base --is-ancestor \
+    "$COMPILED_COMMIT" HEAD || fail "compiled source commit is not in backend-usn ancestry"
+CLEAN=$(jexec -U jwood fi-dev git -C "$SRC_DEV" status --porcelain) ||
+    fail "cannot check fi-dev worktree"
+[ -z "$CLEAN" ] || fail "source checkout contains uncommitted changes"
+echo "SOURCE_BRANCH=$BRANCH"
+echo "SOURCE_HEAD=$(jexec -U jwood fi-dev git -C "$SRC_DEV" rev-parse HEAD)"
+echo "COMPILED_COMMIT=$COMPILED_COMMIT"
+
+say "VERIFY IMMUTABLE MIGRATION CONTENTS"
+SCHEMA="$SRC_HOST/database/schema"
+hash_is "$SCHEMA/0001_relational.sql" f83ffb7754e22eef6230300b38ff6d1cf039791fd08f356c77efa2e30b462ebf
+hash_is "$SCHEMA/0002_source_families.sql" 82050818f1424b7870a1b992b182abeb5497fe52c5a6f84d08fdefc76c496439
+hash_is "$SCHEMA/0003_usn_relational_identity.sql" 906dccf64eaf13a0a008bc870801beefb2d372f71574d10fe40ae5f1ba5a174c
+hash_is "$SCHEMA/0004_security_field_name_index.sql" 9a2a54875828e82eed9dbbb36ddaa0b6886bdc43789f1a220f41bf40cd1460dc
+hash_is "$SCHEMA/0005_usn_capture_binding.sql" 687f45c9229e7c3cfd9edca51b565e17b8c3f3b9ca3d674a44787b632d438fab
+hash_is "$SCHEMA/0006_usn_scoped_capture.sql" 0afc7fb2229062bbf91c8d749f1956cdc3f40f2257a314c8605d52f12f3d953e
+hash_is "$SCHEMA/0007_usn_selective_observation.sql" 1285c6e9f4aacfcf2c1d68f89182ca096c7a75d1e23f355857b5c148baf5a3d3
+
+say "VERIFY EXACT POSTGRESQL CLUSTER AND FI DATABASE"
+PGDATA=$(scalar "SHOW data_directory")
+[ "$PGDATA" = /var/db/fi/sor/postgres ] ||
+    fail "unexpected data_directory: $PGDATA"
+[ "$(scalar "SELECT current_setting('server_version_num')::integer >= 180000 AND current_setting('server_version_num')::integer < 190000")" = t ] ||
+    fail "expected PostgreSQL 18"
+[ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
+    fail "active connections to fi database"
+[ "$(scalar "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='fi'")" = fi_owner ] ||
+    fail "unexpected FI database owner"
+[ "$(scalar "SELECT pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype FROM pg_database WHERE datname='fi'")" = 'UTF8|C.UTF-8|C.UTF-8' ] ||
+    fail "unexpected FI database encoding/locale"
+for role in fi_owner fi_ingest fi_c1_publisher; do
+    [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='$role' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
+        fail "missing or privileged role: $role"
+done
+
+say "CHECK PUBLISHER DEPENDENCIES OUTSIDE FI"
+OTHER_DEPS=$(scalar "
+SELECT count(*) FROM pg_shdepend s
+WHERE s.refobjid=(SELECT oid FROM pg_roles WHERE rolname='fi_c1_publisher')
+AND NOT (
+  s.dbid=(SELECT oid FROM pg_database WHERE datname='fi')
+  OR (s.dbid=0 AND s.classid='pg_database'::regclass
+      AND s.objid=(SELECT oid FROM pg_database WHERE datname='fi'))
+)") || fail "publisher dependency preflight failed"
+[ "$OTHER_DEPS" = 0 ] ||
+    fail "fi_c1_publisher has $OTHER_DEPS dependencies outside FI"
+
+say "STAGE MIGRATIONS IN FI-SOR ONLY"
+DST=$(mktemp -d /fast/jails/roots/fi-sor/var/tmp/fi-usn-schema.XXXXXXXX) ||
+    fail "cannot create FI-only SQL staging directory"
+chmod 0750 "$DST"
+chown postgres:postgres "$DST"
+for name in \
+    0001_relational.sql \
+    0002_source_families.sql \
+    0003_usn_relational_identity.sql \
+    0004_security_field_name_index.sql \
+    0005_usn_capture_binding.sql \
+    0006_usn_scoped_capture.sql \
+    0007_usn_selective_observation.sql
+do
+    cp "$SCHEMA/$name" "$DST/$name" || fail "cannot stage $name"
+    chmod 0644 "$DST/$name"
+done
+JAIL_DST="/var/tmp/$(basename "$DST")"
+echo "MIGRATIONS_STAGED=$JAIL_DST"
+
+# DESTRUCTIVE FI-ONLY SECTION: services remain stopped throughout.
+say "DROP DISPOSABLE FI DATABASE ONLY"
+pg -d postgres -c 'DROP DATABASE fi'
+
+say "DROP OBSOLETE FI PUBLISHER ROLE"
+[ "$(scalar "SELECT count(*) FROM pg_shdepend WHERE refobjid=(SELECT oid FROM pg_roles WHERE rolname='fi_c1_publisher')")" = 0 ] ||
+    fail "publisher still has dependencies after dropping fi; DO NOT rerun"
+pg -d postgres -c 'DROP ROLE fi_c1_publisher'
+
+say "CREATE EMPTY FI DATABASE"
+pg -d postgres -c "CREATE DATABASE fi WITH OWNER=fi_owner TEMPLATE=template0 ENCODING='UTF8' LC_COLLATE='C.UTF-8' LC_CTYPE='C.UTF-8'"
+
+say "INSTALL EXACT SEVEN CANONICAL MIGRATIONS AS FI OWNER"
+# One psql session: SET ROLE remains active for each -f. Migration 0004
+# deliberately uses DROP INDEX CONCURRENTLY outside any transaction.
+pg -d fi -c 'SET ROLE fi_owner' \
+    -f "$JAIL_DST/0001_relational.sql" \
+    -f "$JAIL_DST/0002_source_families.sql" \
+    -f "$JAIL_DST/0003_usn_relational_identity.sql" \
+    -f "$JAIL_DST/0004_security_field_name_index.sql" \
+    -f "$JAIL_DST/0005_usn_capture_binding.sql" \
+    -f "$JAIL_DST/0006_usn_scoped_capture.sql" \
+    -f "$JAIL_DST/0007_usn_selective_observation.sql"
+
+CANONICAL=$(pg -d fi -At -c "
+SELECT count(*) FROM information_schema.tables
+WHERE table_schema='fi' AND table_type='BASE TABLE'")
+[ "$CANONICAL" = 53 ] ||
+    fail "unexpected canonical table count: $CANONICAL; DO NOT rerun"
+
+say "INSTALL GOVERNED PENDING AND RESTRICTED PUBLISHER ROLE"
+jexec -U postgres fi-sor env \
+    FI_C1_GOVERNED_PENDING_INSTALL_APPROVED=OFFLINE_EXISTING_FI_PENDING_AND_SQL_ROLES \
+    /usr/local/sbin/fi-c1-private-schema \
+    -governed-pending \
+    -postgres-admin-local \
+    'host=/var/db/fi/sor/run port=5432 dbname=fi user=postgres' ||
+    fail "Pending SQL installer failed; leave services stopped; DO NOT rerun"
+
+say "FINAL FI-ONLY ACCEPTANCE"
+pg -d fi -c "
+SELECT table_schema, count(*) AS tables
+FROM information_schema.tables
+WHERE table_schema IN ('fi','fi_c1_pending')
+  AND table_type='BASE TABLE'
+GROUP BY table_schema ORDER BY table_schema;
+SELECT (SELECT count(*) FROM fi.recorded_generation) AS recorded_generations,
+       (SELECT count(*) FROM fi.ingest_journal WHERE outcome='Accepted') AS accepted,
+       (SELECT count(*) FROM fi_c1_pending.generation_control) AS pending;
+"
+PENDING=$(pg -d fi -At -c "
+SELECT count(*) FROM information_schema.tables
+WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")
+[ "$PENDING" = 54 ] || fail "unexpected Pending table count: $PENDING"
+[ "$(pg -d fi -At -c "SELECT count(*) FROM fi.recorded_generation")" = 0 ] ||
+    fail "new canonical database contains generations"
+[ "$(pg -d fi -At -c "SELECT count(*) FROM fi_c1_pending.generation_control")" = 0 ] ||
+    fail "new Pending schema contains generations"
+echo "FI BACKEND-USN RESET PASS canonical=53 pending=54"
+echo "FI SERVICES STOPPED; DO NOT RESTART BEFORE CUSTODY/READY REPLAY CHECK"
