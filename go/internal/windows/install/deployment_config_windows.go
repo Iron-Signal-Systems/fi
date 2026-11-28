@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 )
 
 const (
@@ -114,6 +115,9 @@ func LoadDeploymentConfigProposal(
 			absolutePath,
 			err,
 		)
+	}
+	if err := usn.VerifyVolumeSourceStorageIsolation(parsed); err != nil {
+		return DeploymentConfigProposal{}, fmt.Errorf("FI new-install storage isolation: %w", err)
 	}
 	if parsed.VersionID != config.Version11 {
 		return DeploymentConfigProposal{}, fmt.Errorf(
@@ -319,6 +323,9 @@ func buildDeploymentConfigProposal(
 	value, err := approval2OperationalConfigValue(working.Config)
 	if err != nil {
 		return DeploymentConfigProposal{}, err
+	}
+	if err := usn.VerifyVolumeSourceStorageIsolation(value); err != nil {
+		return DeploymentConfigProposal{}, fmt.Errorf("FI deployment storage isolation: %w", err)
 	}
 	normalized, err := renderApproval2OperationalConfig(value)
 	if err != nil {

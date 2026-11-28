@@ -1,0 +1,138 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+//go:build windows
+
+package usn
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+)
+
+// SourceWriterPath identifies a durable FI write path that must NOT reside on
+// any NTFS volume whose complete journal the volume-source collector captures.
+// Suppressing FI-generated journal records would silently violate source custody.
+type SourceWriterPath struct {
+	Name string
+	Path string
+}
+
+// VerifyVolumeSourceStorageIsolation refuses source-to-custody feedback before
+// any new USN source cursor, baseline, or processing worker is activated.
+// Checked writer paths include ALL source-sensitive durable writers: raw
+// capture, verified spool (including parent-derived generation/work dirs),
+// processing state and telemetry, and sender transport staging.
+func VerifyVolumeSourceStorageIsolation(value config.Config) error {
+	if value.Collector.USNMode != "volume-source-v1" {
+		return nil
+	}
+	return verifyVolumeSourceWriteIsolation(value.GovernedRoots, []SourceWriterPath{
+		{Name: "raw USN capture custody", Path: value.Storage.USNCaptureDir},
+		{Name: "verified spool and derived generation custody", Path: value.Storage.SpoolDir},
+		{Name: "sender transport staging", Path: value.Storage.StageDir},
+		{Name: "runtime state, receipts and telemetry", Path: value.Storage.StateDir},
+	}, sourceStorageVolumeGUID)
+}
+
+type sourceVolumeResolver func(string) (string, error)
+
+// Identity comparison is by the actual resolved on-disk volume GUID, not drive
+// letters or a string prefix. It also detects alternate mount paths and aliases.
+func verifyVolumeSourceWriteIsolation(governedRoots []string, writers []SourceWriterPath, resolve sourceVolumeResolver) error {
+	if len(governedRoots) == 0 || len(writers) == 0 || resolve == nil {
+		return errors.New("FI original NTFS source isolation requires governed volumes and durable writer paths")
+	}
+	volumes := make(map[string]string, len(governedRoots))
+	for _, root := range governedRoots {
+		if !filepath.IsAbs(root) {
+			return fmt.Errorf("FI volume source governed root must be absolute: %q", root)
+		}
+		id, err := resolve(root)
+		if err != nil || strings.TrimSpace(id) == "" {
+			return fmt.Errorf("resolve governed NTFS volume for %q: %v", root, err)
+		}
+		volumes[strings.ToLower(id)] = root
+	}
+	for _, writer := range writers {
+		if writer.Name == "" || !filepath.IsAbs(writer.Path) {
+			return fmt.Errorf("FI source writer %q requires an absolute durable directory: %q", writer.Name, writer.Path)
+		}
+		id, err := resolve(writer.Path)
+		if err != nil || strings.TrimSpace(id) == "" {
+			return fmt.Errorf("resolve FI source writer %q volume (%q): %v", writer.Name, writer.Path, err)
+		}
+		if governedRoot, captured := volumes[strings.ToLower(id)]; captured {
+			return fmt.Errorf("FI VOLUME SOURCE FEEDBACK BLOCKED: %s at %q is on captured NTFS volume %s (governed root %q); durable FI writes would recapture their own USN events. Place all FI capture/spool/stage/state writers on an independently journaled, non-captured local volume; original source records must never be filtered or silently dropped",
+				writer.Name, writer.Path, id, governedRoot)
+		}
+	}
+	return nil
+}
+
+// sourceStorageVolumeGUID follows existing junctions/mount points via a real
+// directory handle, then derives the NTFS volume GUID from the kernel handle.
+// For a not-yet-created destination only an existing parent can prove a
+// volume. Startup repeats the check after installer-created paths exist.
+// Unknown storage, inaccessible paths, or non-local/non-NTFS volumes fail.
+func sourceStorageVolumeGUID(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("FI source volume resolution requires absolute path %q", path)
+	}
+	probe := filepath.Clean(path)
+	for {
+		info, err := os.Stat(probe)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("FI source volume path %q is not a directory", probe)
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect FI source volume path %q: %w", probe, err)
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", fmt.Errorf("no existing parent volume for %q", path)
+		}
+		probe = parent
+	}
+	wide, err := syscall.UTF16PtrFromString(probe)
+	if err != nil {
+		return "", err
+	}
+	handle, err := syscall.CreateFile(wide, 0x0080,
+		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE,
+		nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", fmt.Errorf("open actual FI NTFS storage volume for %q: %w", probe, err)
+	}
+	defer syscall.CloseHandle(handle)
+	var fsName [32]uint16
+	ok, _, callErr := procGetVolumeInformationByHandleW.Call(
+		uintptr(handle), 0, 0, 0, 0, 0,
+		uintptr(unsafe.Pointer(&fsName[0])), uintptr(len(fsName)))
+	if ok == 0 {
+		return "", fmt.Errorf("query FI storage filesystem %q: %w", probe, callErr)
+	}
+	if !strings.EqualFold(syscall.UTF16ToString(fsName[:]), "NTFS") {
+		return "", fmt.Errorf("FI source storage %q requires a locally identified NTFS volume, not %q", probe, syscall.UTF16ToString(fsName[:]))
+	}
+	finalPath, err := finalVolumePath(handle)
+	if err != nil {
+		return "", fmt.Errorf("resolve FI source storage actual volume %q: %w", probe, err)
+	}
+	id, err := volumeGUIDFromFinalPath(finalPath)
+	if err != nil {
+		return "", fmt.Errorf("derive FI source storage NTFS volume GUID %q: %w", probe, err)
+	}
+	return strings.ToLower(id), nil
+}

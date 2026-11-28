@@ -98,6 +98,9 @@ func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSumma
     value,_,err:=config.LoadDefault()
     if err!=nil{return result,err}
     if err:=preflightFreshUSNVolumeBootstrap(value);err!=nil{return result,err}
+    if err:=usn.VerifyVolumeSourceStorageIsolation(value);err!=nil{
+        return result,fmt.Errorf("FI original journal-anchor isolation before mutation: %w",err)
+    }
     if err:=applyConfiguredSpoolPolicy(value);err!=nil{return result,err}
     groups,err:=resolveServiceUSNVolumeCaptures(ctx,value.GovernedRoots,usn.QueryJournal)
     if err!=nil{return result,err}

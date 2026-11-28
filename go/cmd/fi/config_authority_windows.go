@@ -16,6 +16,7 @@ import (
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 )
 
 type serviceOperationalSnapshot struct {
@@ -70,6 +71,9 @@ func resolveServiceConfiguration(
 			"FI service requires configuration version %s",
 			config.Version11,
 		)
+	}
+	if err := usn.VerifyVolumeSourceStorageIsolation(value); err != nil {
+		return serviceOperationalSnapshot{}, 0, 0, fmt.Errorf("FI source-service volume isolation: %w", err)
 	}
 	if err := applyConfiguredSpoolPolicy(value); err != nil {
 		return serviceOperationalSnapshot{}, 0, 0, err
