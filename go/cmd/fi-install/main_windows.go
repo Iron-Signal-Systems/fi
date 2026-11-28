@@ -98,14 +98,17 @@ func main() {
 
 	flag.Parse()
 
-	if err := startInstallTranscript(); err != nil {
-		fmt.Fprintf(installError, "FI INSTALL LOG FAILED: %v\n", err)
-		os.Exit(1)
-	}
-
 	doApply :=
 		*apply &&
 			!*planOnly
+
+	// -plan-only remains strictly read-only, including no transcript files.
+	if doApply {
+		if err := startInstallTranscript(); err != nil {
+			fmt.Fprintf(installError, "FI INSTALL LOG FAILED: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	// Legacy Approval 2 SACL rollback artifacts require operator review.
 	// Never attempt unsafe automatic security descriptor restoration.
