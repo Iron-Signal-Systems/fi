@@ -52,29 +52,71 @@ if ($approvedHash -ine $localPolicy) {
     throw "Development signing policy differs from the accepted 22B reference: accepted=$approvedHash local=$localPolicy keys_directory=$KeysDirectory. Use the EXISTING signing directory that produced the accepted 22B package; do not generate new signing keys or overwrite a policy."
 }
 
-$buildScript = Join-Path $RepoRoot 'tools\deployment\windows\Build-FI-USN-SignedPackage.ps1'
-$transferScript = Join-Path $RepoRoot 'tools\deployment\windows\Transfer-FI-USN-To22B.ps1'
-Write-Host "APPROVED SOURCE COMMIT: $commit"
-Write-Host "ACCEPTED RELEASE POLICY SHA256: $approvedHash"
-Write-Host "RELEASE ID: $releaseID"
-$buildArgs = @{
-    RepoRoot = $RepoRoot
-    KeysDirectory = $KeysDirectory
-    ExpectedCommit = $commit
-    ReleaseID = $releaseID
-    OutputRoot = $OutputRoot
-    ExpectedReleasePolicySHA256 = $approvedHash
+# Always compile from a clean, detached view of the exact committed source.
+# A developer may have edited files, test artifacts, or untracked builds in
+# the active checkout. None are deleted, staged, reset, copied, or signed.
+$branch = (& git -C $RepoRoot branch --show-current).Trim()
+if ($LASTEXITCODE -ne 0 -or $branch -ne 'windows-usn') {
+    throw "Expected an active windows-usn development checkout; found '$branch'"
 }
-& $buildScript @buildArgs
-if (-not $?) { throw 'Signed package creation failed. Nothing is being staged.' }
-$packagePath = Join-Path $OutputRoot 'signed-package'
-& $transferScript -SignedPackageRoot $packagePath -Destination $destination -ComputerName $ComputerName
-if (-not $?) { throw 'Signed package transfer or 22B verification failed.' }
+$remoteHead = (& git -C $RepoRoot rev-parse refs/remotes/origin/windows-usn).Trim()
+if ($LASTEXITCODE -ne 0 -or $remoteHead -ine $commit) {
+    throw "Local windows-usn commit $commit differs from fetched origin/windows-usn $remoteHead. Fetch and fast-forward first."
+}
 
-Write-Host ''
-Write-Host "STAGED AND VERIFIED ON $ComputerName : $destination"
-Write-Host 'Installation did NOT run, and no FI service was activated.'
-Write-Host 'On 22B, in an ELEVATED local PowerShell session, run:'
-Write-Host "  & '$destination\fi-install.exe' -config 'C:\FI-USN-new-install-2e02201.conf' -pki-choice enroll"
-Write-Host 'Review the full installation plan; enter APPROVE exactly ONCE.'
-Write-Host 'The install transcript is C:\ProgramData\FI\install\install.log'
+$sourceStatus = @(& git -C $RepoRoot status --porcelain --untracked-files=all)
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect active development checkout' }
+if ($sourceStatus.Count -ne 0) {
+    Write-Host "ACTIVE DEVELOPMENT CHECKOUT HAS $($sourceStatus.Count) LOCAL/UNTRACKED CHANGES."
+    Write-Host 'They will be preserved. Only the committed Git source will be built.'
+}
+$tempSource = Join-Path $env:TEMP ("fi-usn-source-$short-" + [guid]::NewGuid().ToString('N'))
+Write-Host "CREATE ISOLATED SOURCE: $tempSource"
+& git -C $RepoRoot worktree add --detach $tempSource $commit
+if ($LASTEXITCODE -ne 0) { throw 'Could not create isolated source worktree; nothing was signed.' }
+
+try {
+    $sourceHead = (& git -C $tempSource rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $sourceHead -ine $commit) {
+        throw "Isolated source commit differs from approved commit: $sourceHead"
+    }
+    $isolatedStatus = @(& git -C $tempSource status --porcelain --untracked-files=all)
+    if ($LASTEXITCODE -ne 0 -or $isolatedStatus.Count -ne 0) {
+        throw 'Isolated signing source is not clean; refusing to sign.'
+    }
+
+    $buildScript = Join-Path $tempSource 'tools\deployment\windows\Build-FI-USN-SignedPackage.ps1'
+    $transferScript = Join-Path $tempSource 'tools\deployment\windows\Transfer-FI-USN-To22B.ps1'
+    Write-Host "APPROVED SOURCE COMMIT: $commit"
+    Write-Host "ACCEPTED RELEASE POLICY SHA256: $approvedHash"
+    Write-Host "RELEASE ID: $releaseID"
+    $buildArgs = @{
+        RepoRoot = $tempSource
+        KeysDirectory = $KeysDirectory
+        ExpectedCommit = $commit
+        ReleaseID = $releaseID
+        OutputRoot = $OutputRoot
+        ExpectedReleasePolicySHA256 = $approvedHash
+    }
+    & $buildScript @buildArgs
+    if (-not $?) { throw 'Signed package creation failed. Nothing is being staged.' }
+
+    $packagePath = Join-Path $OutputRoot 'signed-package'
+    & $transferScript -SignedPackageRoot $packagePath -Destination $destination -ComputerName $ComputerName
+    if (-not $?) { throw 'Signed package transfer or 22B verification failed.' }
+
+    Write-Host ''
+    Write-Host "STAGED AND VERIFIED ON $($ComputerName): $destination"
+    Write-Host 'Installation did NOT run, and no FI service was activated.'
+    Write-Host 'On 22B, in an ELEVATED local PowerShell session, run:'
+    Write-Host "  & '$destination\fi-install.exe' -config 'C:\FI-USN-new-install-2e02201.conf' -pki-choice enroll"
+    Write-Host 'Review the full installation plan; enter APPROVE exactly ONCE.'
+    Write-Host 'The install transcript is C:\ProgramData\FI\install\install.log'
+} finally {
+    # Never force-clean the developer checkout. Worktree removal only touches
+    # the isolated, generated source, and refuses a modified worktree.
+    & git -C $RepoRoot worktree remove $tempSource
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Isolated source could not be safely removed: $tempSource. Inspect it separately; original development checkout is unchanged."
+    }
+}
