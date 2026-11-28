@@ -147,6 +147,14 @@ func sealedBoundary(report install.Report, plan install.InstallPlan, boundary in
     }, nil
 }
 
+func validPKIFingerprint(value string) bool {
+    if len(value) != 64 {
+        return false
+    }
+    _, err := hex.DecodeString(value)
+    return err == nil
+}
+
 func approvedDerivedPKILocalAction(action install.PlanAction) bool {
     target := strings.ToLower(strings.TrimSpace(action.Target))
     switch {
@@ -158,10 +166,10 @@ func approvedDerivedPKILocalAction(action install.PlanAction) bool {
         return true
     case action.Authority == "ACL" &&
         strings.HasPrefix(target, "fi batch-signing cng private key sha256="):
-        return len(strings.TrimPrefix(target, "fi batch-signing cng private key sha256=")) == 64
+        return validPKIFingerprint(strings.TrimPrefix(target, "fi batch-signing cng private key sha256="))
     case action.Authority == "ACL" &&
         strings.HasPrefix(target, "fi transport cng private key sha256="):
-        return len(strings.TrimPrefix(target, "fi transport cng private key sha256=")) == 64
+        return validPKIFingerprint(strings.TrimPrefix(target, "fi transport cng private key sha256="))
     }
     return false
 }
