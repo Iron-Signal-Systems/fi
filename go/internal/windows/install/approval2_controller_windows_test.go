@@ -491,6 +491,9 @@ func TestApproval2ControllerPostMutationFailureRollsBackInReverseOrder(
 			"post-mutation failure did not trigger rollback",
 		)
 	}
+	if !strings.Contains(output.String(), "POST-APPROVAL-2 DISCOVERY FAIL: synthetic Approval 2 convergence: synthetic post-mutation failure") {
+		t.Fatalf("operator transcript hid actual post-install discovery failure: %s", output.String())
+	}
 
 	wantTail :=
 		"apply:config" +
