@@ -62,7 +62,7 @@ func processCapturedUSNVolumeOnceWithHistory(
         if buildErr!=nil{return false,buildErr}
         published,recoverErr:=findPublishedScopedUSNBatches(ctx,spoolDir,expected)
         if recoverErr!=nil{return false,recoverErr}
-        proof,proofErr:=usncapture.VerifyScopedPublication(expected,published)
+        proof,proofErr:=usncapture.VerifyVolumeSourcePublication(pending,expected,published)
         if proofErr!=nil{
             return false,fmt.Errorf("%w: published source cannot be proven: %v",
                 usncapture.ErrAmbiguousPublication,proofErr)
@@ -88,8 +88,25 @@ func processCapturedUSNVolumeOnceWithHistory(
         _ = writer.Abandon()
         return false,fmt.Errorf("begin fail-closed scoped USN publication: %w",err)
     }
-    // No source cursor is touched until every governed root is written
-    // to immutable FI custody and independently proven.
+    // The unfiltered ORIGINAL source is always published first, even when
+    // a File ID cannot be resolved into ANY governed-root ancestry. Do not
+    // create one oversized batch payload: every USN_RECORD_V2 gets its own
+    // bounded FI transport record with exact order/duplicate preservation.
+    header,err:=usncapture.OriginalVolumeHeader(seg)
+    if err!=nil{_ =writer.Abandon();return false,err}
+    if err:=writer.Append("USNVolumeHeader",seg.Batch.ScopeID,header);err!=nil{
+        _ =writer.Abandon();return false,fmt.Errorf("publish original volume USN interval: %w",err)
+    }
+    for index:=range seg.Batch.Records{
+        if err:=ctx.Err();err!=nil{_ =writer.Abandon();return false,err}
+        event,err:=usncapture.OriginalVolumeChange(seg,index)
+        if err!=nil{_ =writer.Abandon();return false,err}
+        if err:=writer.Append("USNVolumeChange",seg.Batch.ScopeID,event);err!=nil{
+            _ =writer.Abandon();return false,fmt.Errorf("publish original USN event %d: %w",index,err)
+        }
+    }
+    // No source cursor is touched until ALL original records and every
+    // governed projection are independently verified in immutable FI custody.
     for _,p:=range projections{
         if err:=ctx.Err();err!=nil{
             _ = writer.Abandon() // retain .open work without publishing partial source
@@ -102,7 +119,7 @@ func processCapturedUSNVolumeOnceWithHistory(
     }
     if err:=writer.Close();err!=nil{return false,fmt.Errorf("finalize scoped USN custody: %w",err)}
     batches:=writer.FinalizedBatches()
-    proof,err:=usncapture.VerifyScopedPublication(projections,batches)
+    proof,err:=usncapture.VerifyVolumeSourcePublication(seg,projections,batches)
     if err!=nil{return false,fmt.Errorf("verify scoped source custody: %w",err)}
     if err:=ctx.Err();err!=nil{return false,err}
     if err:=store.CommitProcessed(seg,proof);err!=nil{
