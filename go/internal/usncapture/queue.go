@@ -555,7 +555,7 @@ func (s *Store) recoverProcessedReceiptsLocked() error {
         if err!=nil{return err}
         if receipt.Version!=SchemaVersion ||
             receipt.SourceBatchSHA256!=seg.SHA256 ||
-            !validScopedSpoolProof(receipt.SpoolProof) ||
+            !validVolumeSpoolProof(receipt.SpoolProof) ||
             receipt.StartUSN!=s.processed.NextUSN ||
             receipt.StartUSN!=seg.Batch.StartUSN ||
             receipt.NextUSN!=seg.Batch.NextUSN {
@@ -707,7 +707,7 @@ func (s *Store) ReclaimAcknowledged() (int, uint64, error) {
 		if err := json.Unmarshal(raw, &receipt); err != nil {
 			return 0,0,fmt.Errorf("%w: processing receipt invalid JSON", ErrCorrupt)
 		}
-		if receipt.Version != SchemaVersion || receipt.SourceBatchSHA256 != seg.SHA256 || !validScopedSpoolProof(receipt.SpoolProof) || receipt.StartUSN != seg.Batch.StartUSN || receipt.NextUSN != seg.Batch.NextUSN {
+		if receipt.Version != SchemaVersion || receipt.SourceBatchSHA256 != seg.SHA256 || !validVolumeSpoolProof(receipt.SpoolProof) || receipt.StartUSN != seg.Batch.StartUSN || receipt.NextUSN != seg.Batch.NextUSN {
 			return 0,0,fmt.Errorf("%w: processing receipt mismatch for %s", ErrCorrupt, name)
 		}
 		if err := s.requirePublicationIntentLocked(seg); err != nil {
