@@ -26,18 +26,28 @@ const (
 // journal anchor and per-root baseline passed. A partial/malformed marker is
 // never permission for FISender to publish an unanchored generation.
 // The FICollector independently checks live journal/root identity at startup.
-func VerifyVolumeBootstrapReady(custodyRoot string)error{
+func VerifyVolumeBootstrapReady(custodyRoot string) error {
+    _, err := VerifiedVolumeBootstrapIdentities(custodyRoot)
+    return err
+}
+
+// VerifiedVolumeBootstrapIdentities returns a checked source-volume set for
+// FISender storage safety. It never opens governed roots: the independently
+// privileged collector already bound their identities to this immutable
+// witness. The complete original cursors are validated before ANY identities
+// are returned.
+func VerifiedVolumeBootstrapIdentities(custodyRoot string) ([]records.VolumeIdentity,error) {
     if !filepath.IsAbs(custodyRoot){
-        return errors.New("FI volume source sender requires absolute owned capture root")
+        return nil, errors.New("FI volume source sender requires absolute owned capture root")
     }
     path:=filepath.Join(custodyRoot,VerifiedVolumeBootstrapFile)
     info,err:=os.Lstat(path)
-    if err!=nil{return fmt.Errorf("FI sender awaiting completed original USN baseline: %w",err)}
+    if err!=nil{return nil, fmt.Errorf("FI sender awaiting completed original USN baseline: %w",err)}
     if !info.Mode().IsRegular()||info.Size()<1||info.Size()>1<<20{
-        return errors.New("FI sender original volume bootstrap witness must be bounded regular file")
+        return nil, errors.New("FI sender original volume bootstrap witness must be bounded regular file")
     }
     raw,err:=os.ReadFile(path)
-    if err!=nil{return err}
+    if err!=nil{return nil,err}
     dec:=json.NewDecoder(bytes.NewReader(raw))
     dec.DisallowUnknownFields()
     var witness struct{
@@ -54,52 +64,54 @@ func VerifyVolumeBootstrapReady(custodyRoot string)error{
             } `json:"roots"`
         } `json:"volumes"`
     }
-    if err:=dec.Decode(&witness);err!=nil{return fmt.Errorf("decode completed original NTFS source witness: %w",err)}
+    if err:=dec.Decode(&witness);err!=nil{return nil, fmt.Errorf("decode completed original NTFS source witness: %w",err)}
     var extra any
     if err:=dec.Decode(&extra);err!=io.EOF{
-        return errors.New("FI source witness trailing data")
+        return nil, errors.New("FI source witness trailing data")
     }
     if witness.Version!=VerifiedVolumeBootstrapVersion||len(witness.Volumes)==0{
-        return errors.New("FI source witness missing complete versioned journal volume set")
+        return nil, errors.New("FI source witness missing complete versioned journal volume set")
     }
     volumes:=make(map[string]struct{},len(witness.Volumes))
     roots:=make(map[string]struct{})
+    identities:=make([]records.VolumeIdentity,0,len(witness.Volumes))
     for _,v:=range witness.Volumes{
         derived,err:=VolumeCaptureScopeID(v.VolumeIdentity)
         if err!=nil||derived!=v.CaptureScopeID||!canonicalDecimal(v.JournalID)||
             !canonicalDecimal(v.OriginalNextUSN)||len(v.Roots)==0{
-            return errors.New("FI sender witness has an invalid original NTFS volume/journal")
+            return nil, errors.New("FI sender witness has an invalid original NTFS volume/journal")
         }
         if _,duplicate:=volumes[derived];duplicate{
-            return errors.New("FI sender witness duplicates original NTFS volume")
+            return nil, errors.New("FI sender witness duplicates original NTFS volume")
         }
         volumes[derived]=struct{}{}
+        identities=append(identities,v.VolumeIdentity)
         for _,root:=range v.Roots{
             if root.Path==""||root.ScopeID==""{
-                return errors.New("FI sender witness missing original governed root")
+                return nil, errors.New("FI sender witness missing original governed root")
             }
-            if err:=records.ValidateNTFSObjectIdentity(root.Identity);err!=nil{return err}
+            if err:=records.ValidateNTFSObjectIdentity(root.Identity);err!=nil{return nil,err}
             if _,duplicate:=roots[root.ScopeID];duplicate{
-                return errors.New("FI sender witness duplicates original governed root")
+                return nil, errors.New("FI sender witness duplicates original governed root")
             }
             roots[root.ScopeID]=struct{}{}
         }
         cursor,err:=readCursor(filepath.Join(custodyRoot,derived,captureName))
-        if err!=nil{return fmt.Errorf("FI sender requires captured volume cursor after successful baseline: %w",err)}
+        if err!=nil{return nil, fmt.Errorf("FI sender requires captured volume cursor after successful baseline: %w",err)}
         if cursor.ScopeID!=derived||cursor.JournalID!=v.JournalID||
             cursor.VolumeIdentity!=v.VolumeIdentity{
-            return fmt.Errorf("%w: captured source differs from immutable bootstrap witness",ErrConflict)
+            return nil, fmt.Errorf("%w: captured source differs from immutable bootstrap witness",ErrConflict)
         }
         processed,err:=readCursor(filepath.Join(custodyRoot,derived,processedName))
         if err!=nil{
-            return fmt.Errorf("FI sender original volume has no durable processing cursor: %w",err)
+            return nil, fmt.Errorf("FI sender original volume has no durable processing cursor: %w",err)
         }
         observed,err:=readCursor(filepath.Join(custodyRoot,derived,observationCursorName))
         if err!=nil{
-            return fmt.Errorf("FI sender original volume has no separate NTFS observation cursor: %w",err)
+            return nil, fmt.Errorf("FI sender original volume has no separate NTFS observation cursor: %w",err)
         }
         if !sameIdentity(cursor,processed)||!sameIdentity(cursor,observed){
-            return fmt.Errorf("%w: collector source and observation cursors belong to different NTFS journals",ErrConflict)
+            return nil, fmt.Errorf("%w: collector source and observation cursors belong to different NTFS journals",ErrConflict)
         }
         capUSN,_:=strictDecimalUSN(cursor.NextUSN)
         procUSN,_:=strictDecimalUSN(processed.NextUSN)
@@ -107,8 +119,8 @@ func VerifyVolumeBootstrapReady(custodyRoot string)error{
         originalUSN,_:=strictDecimalUSN(v.OriginalNextUSN)
         if originalUSN>capUSN||procUSN>capUSN||obsUSN>capUSN||
             procUSN<originalUSN||obsUSN<originalUSN{
-            return fmt.Errorf("%w: FI sender cursor sequence is outside original pre-baseline USN custody",ErrConflict)
+            return nil, fmt.Errorf("%w: FI sender cursor sequence is outside original pre-baseline USN custody",ErrConflict)
         }
     }
-    return nil
+    return identities,nil
 }

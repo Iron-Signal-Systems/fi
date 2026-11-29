@@ -95,3 +95,35 @@ func TestVolumeSourceStorageIsolationRealNTFSDirectory(t *testing.T) {
 		t.Fatalf("real same-volume source writer not blocked: %v",err)
 	}
 }
+
+func TestSenderWriterIsolationUsesVerifiedBootstrapGUIDs(t *testing.T) {
+    const captured = `\\?\Volume{11111111-1111-1111-1111-111111111111}\`
+    const safe = `\\?\Volume{22222222-2222-2222-2222-222222222222}\`
+    resolver:=func(path string)(string,error){
+        if strings.HasPrefix(path,`H:\`) {return safe,nil}
+        if strings.HasPrefix(path,`C:\`) || strings.HasPrefix(path,`X:\`) {return captured,nil}
+        return "",errors.New("unrecognized writer volume")
+    }
+    writers:=[]SourceWriterPath{
+        {Name:"capture",Path:`H:\FI\usn-capture`},
+        {Name:"spool",Path:`H:\FI\spool`},
+        {Name:"stage",Path:`H:\FI\stage`},
+        {Name:"state",Path:`H:\FI\state`},
+    }
+    if err:=verifySourceWritersAgainstCapturedGUIDs([]string{captured},writers,resolver);err!=nil{
+        t.Fatalf("safe sender writer topology rejected: %v",err)
+    }
+    for _,p:=range []string{`C:\ProgramData\FI\spool`,`X:\alias\spool`} {
+        variant:=append([]SourceWriterPath(nil),writers...)
+        variant[1].Path=p
+        if err:=verifySourceWritersAgainstCapturedGUIDs([]string{captured},variant,resolver);err==nil{
+            t.Fatalf("sender override on original captured NTFS source %q accepted",p)
+        }
+    }
+    if err:=verifySourceWritersAgainstCapturedGUIDs(nil,writers,resolver);err==nil{
+        t.Fatal("sender accepted missing original source-volume witness")
+    }
+    if err:=verifySourceWritersAgainstCapturedGUIDs([]string{captured,captured},writers,resolver);err==nil{
+        t.Fatal("sender accepted duplicate bootstrap identities")
+    }
+}

@@ -43,6 +43,44 @@ func VerifyVolumeSourceStorageIsolation(value config.Config) error {
 	}, sourceStorageVolumeGUID)
 }
 
+// VerifySourceWritersAgainstCapturedGUIDs enforces the same self-feedback
+// prohibition for FISender. The GUIDs must come from its already-validated,
+// original gMSA bootstrap witness; this path does not require FISender to
+// obtain any read permission to the governed NTFS file trees.
+func VerifySourceWritersAgainstCapturedGUIDs(sourceGUIDs []string, writers []SourceWriterPath) error {
+    return verifySourceWritersAgainstCapturedGUIDs(sourceGUIDs,writers,sourceStorageVolumeGUID)
+}
+
+func verifySourceWritersAgainstCapturedGUIDs(sourceGUIDs []string, writers []SourceWriterPath,resolve sourceVolumeResolver) error {
+    if len(sourceGUIDs)==0 || len(writers)==0 || resolve==nil {
+        return errors.New("FI sender source storage isolation requires verified bootstrap volumes and durable writers")
+    }
+    captured:=make(map[string]struct{},len(sourceGUIDs))
+    for _,id:=range sourceGUIDs {
+        if !strings.HasPrefix(strings.ToLower(id),`\\?\volume{`) || !strings.HasSuffix(id,`}\`) {
+            return fmt.Errorf("FI sender source storage isolation received untrusted NTFS GUID %q",id)
+        }
+        key:=strings.ToLower(id)
+        if _,exists:=captured[key];exists{
+            return errors.New("FI sender source storage isolation received duplicate source NTFS volume identity")
+        }
+        captured[key]=struct{}{}
+    }
+    for _,writer:=range writers {
+        if writer.Name=="" || !filepath.IsAbs(writer.Path) {
+            return fmt.Errorf("FI sender source writer %q requires an absolute directory: %q",writer.Name,writer.Path)
+        }
+        volume,err:=resolve(writer.Path)
+        if err!=nil || volume=="" {
+            return fmt.Errorf("FI sender could not resolve writer %q NTFS volume at %q: %v",writer.Name,writer.Path,err)
+        }
+        if _,exists:=captured[strings.ToLower(volume)];exists{
+            return fmt.Errorf("FI VOLUME SOURCE FEEDBACK BLOCKED: sender writer %q at %q is on captured NTFS volume %s",writer.Name,writer.Path,volume)
+        }
+    }
+    return nil
+}
+
 type sourceVolumeResolver func(string) (string, error)
 
 // Identity comparison is by the actual resolved on-disk volume GUID, not drive

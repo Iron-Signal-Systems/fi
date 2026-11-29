@@ -56,6 +56,10 @@ func TestSenderStaysStoppedUntilEverySourceVolumeBootstrapVerified(t *testing.T)
     if err:=VerifyVolumeBootstrapReady(root);err!=nil{
         t.Fatalf("sender rejected complete gMSA-original source custody: %v",err)
     }
+    identities,err:=VerifiedVolumeBootstrapIdentities(root)
+    if err!=nil || len(identities)!=1 || identities[0].VolumeGUID==""{
+        t.Fatalf("verified sender source identities missing or invalid: identities=%+v err=%v",identities,err)
+    }
     if err:=os.WriteFile(path,[]byte(`{"version":"fi-volume-bootstrap-verified/1"}`),0600);err!=nil{t.Fatal(err)}
     if err:=VerifyVolumeBootstrapReady(root);err==nil{
         t.Fatal("sender accepted witness with no journal or governed roots")
