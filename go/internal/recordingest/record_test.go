@@ -75,6 +75,7 @@ func TestSupportedRecordKindsExact(t *testing.T) {
         "USNSelectiveObservation": true,
         "USNVolumeHeader": true,
         "USNVolumeChange": true,
+        "USNCustodyExclusion": true,
         "ServerBaselineObservation": true,
         "ServerBaselineCollectionError": true,
         "ServerBaselineReceipt": true,
