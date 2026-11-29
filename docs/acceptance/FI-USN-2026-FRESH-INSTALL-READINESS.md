@@ -1,18 +1,16 @@
 # FI volume-first USN: fresh-install acceptance gate
 
-**Status: NOT READY / NOT ACCEPTED / PRE-ALPHA — development branches only.**
+**Status: FI first-release v1 — NOT READY / NOT ACCEPTED / PRE-ALPHA. No FI version has ever been published.**
 
-### November 29 current v2 design — this supersedes separate-volume deployment directions below
+### November 29 FI v1 first-release design — replaces obsolete unreleased storage experiments
 
-**NO GO for AdminBox signed staging or 22B installation.** The active new design is
-`collector.usn_mode = volume-source-v2` with one configurable FI custody root
+**NO GO for AdminBox signed staging or 22B installation.** The first-release FI v1 design uses one configurable FI custody root
 on an **existing** local NTFS volume, for example
 `C:\\ProgramData\\FI\\custody`. Its exact children are
 `volumes`, `spool`, `stage`, and `state`. There is **no requirement**
 to attach an extra NTFS/VHDX drive, and no authority to erase an existing
 disk. Both C: and G: remain eligible raw source volumes. The independently
-journaled dedicated writer volume and explicit gap in **v1** are retained
-only as historical evidence; **do not apply that plan to this v2 acceptance**.
+journaled dedicated writer volume and explicit gap were an **unreleased, abandoned development experiment**; they are not a product v1 or a compatibility target.
 
 FI-generated changes to C:'s own custody may be excluded **only** with
 native NTFS object and ancestor File-ID proof, a reviewed protected DACL
@@ -26,14 +24,14 @@ restart MUST replay from the last durable USN cursor or report a continuity
 gap. A hard link, reparse alias, changed root, full queue, inaccessible source
 or unsupported ACL fails closed.
 
-The code now contains v2 original/retained/exclusion receipt structures,
+The development code contains the original/retained/exclusion receipt structures for FI v1,
 a durable per-volume segment with recoverable classifier state, a bounded
 native FILE_ID and DACL inventory, a quiet-journal source-seed preflight,
 and a separate deferred Windows capture adapter. The signed receipt's
 PostgreSQL table/view and FreeBSD native acceptance are green on
 `backend-usn@acf441eceae5b3b0536ffa3b18f9e3f12a75f79e`.
-**These pieces are not yet an installed v2 product.** Windows service,
-FISender and FI installer currently **block v2 activation** until native
+**These pieces are not yet an installable FI v1 product.** Windows service,
+FISender and FI installer currently **block activation of the incomplete native custody path** until native
 seed mutation/rollback, signed transport admission, automatic startup
 and end-to-end acceptance are proven. Source code compiling on GitHub is
 not Windows 22B/C220 physical acceptance.
@@ -58,7 +56,7 @@ not a substitute for either independent baseline worker. Both baseline
 families must run and fail independently of live USN capture, selective
 NTFS observation, Windows Security, and FISender.
 
-**Historical v1 custody limitation, SUPERSEDED for v2:** Windows discovers every local NTFS volume,
+**Abandoned, never-released dedicated-volume custody experiment (NOT the FI v1 design):** Windows discovers every local NTFS volume,
 but a single independently journaled writer volume containing *all*
 raw-capture, spool, stage, and state/receipt writers is intentionally excluded
 from original USN capture and server-wide baseline. This exclusion is explicitly
@@ -77,11 +75,11 @@ discovery and available-capacity evidence.
 2. Build/sign on AdminBox from an immutable clean `windows-usn` HEAD,
    under the already approved signing authority. Verify all ten package
    executables and Authenticode signatures on the staged, untouched 22B host.
-3. For v2 verify a **single** existing-volume custody root (C: is an
+3. For first-release FI v1 verify a **single** existing-volume custody root (C: is an
    allowed captured NTFS volume), four exact FI child paths, native NTFS
    directory File-IDs, exclusive FI gMSA DACL, capacity and crash cursor
-   recovery. Do **not** add a VHDX or separate disk to satisfy the retired
-   v1 design. Preserve 22B's original FI evidence and a verified rollback
+   recovery. Do **not** add a VHDX or separate disk to satisfy the discarded
+   separate-volume experiment. Preserve 22B's original FI evidence and a verified rollback
    point before an explicitly approved FI-only fresh replacement.
 4. Verify backend `backend-usn` migration/schema and the approved
    controlled FI-only database reset plan **without touching the running
@@ -200,7 +198,7 @@ test, with corresponding complete CI evidence.
 
 **Not a filtering problem:** The complete original source journal must remain unmodified and auditable. The fix may not quietly discard FI's internal USN records, claim a missing baseline, adopt a new NextUSN, or rewrite the captured record ordering. `G:\FI-Test` is also a captured volume: simply moving queue/spool from C: to G: repeats the defect.
 
-**Historical v1 isolation design, NOT APPROVED for the current v2 test:** Every high-rate durable FI writer (raw capture queues, verified spool and its sibling generation/work directories, transport staging, state/receipts/telemetry) must reside on a *different NTFS volume* from every captured journal. A dedicated NTFS partition on the **same physical disk** can provide a distinct journal, but has shared physical-failure risk; a separate VM virtual disk backed directly by a Proxmox datastore also works. A Windows VHD/VHDX **file stored on captured C: or G:** does **not** isolate the underlying USN writes even if the mounted image has its own volume GUID. Do not use it. Disk capacity, low-water headroom, gMSA ACLs, rollback, path aliases and mounting must be reviewed. The single FI product/installer remains configuration-driven; none of this permits silent volume creation, shrink, reset or migration.
+**Abandoned isolation experiment — never released, NOT APPROVED for FI v1:** Every high-rate durable FI writer (raw capture queues, verified spool and its sibling generation/work directories, transport staging, state/receipts/telemetry) must reside on a *different NTFS volume* from every captured journal. A dedicated NTFS partition on the **same physical disk** can provide a distinct journal, but has shared physical-failure risk; a separate VM virtual disk backed directly by a Proxmox datastore also works. A Windows VHD/VHDX **file stored on captured C: or G:** does **not** isolate the underlying USN writes even if the mounted image has its own volume GUID. Do not use it. Disk capacity, low-water headroom, gMSA ACLs, rollback, path aliases and mounting must be reviewed. The single FI product/installer remains configuration-driven; none of this permits silent volume creation, shrink, reset or migration.
 
 **Current branch safeguards:** `e4f39fcc` rejects captured-volume write placement at deployment configuration approval, collector service startup and before initial bootstrap mutation. `ac29a8f8` separates pure config tests from actual physical safety tests. `f786abaa` extends the protection to FISender using fully validated bootstrap-witness identities rather than requiring sender rights to the governed directories. Each candidate needs its own green Windows CI, CodeQL, and Security Validation plus a physical no-feedback baseline and full SoR readback.
 
