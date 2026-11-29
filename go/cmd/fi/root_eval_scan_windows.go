@@ -1,0 +1,139 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+//go:build windows
+
+package main
+
+import (
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "errors"
+ "fmt"
+ "os"
+ "path/filepath"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+ "github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
+)
+
+const rootEvaluationCheckpointEvery=512
+// runRootEvaluationQueue is a SEPARATE-process evidence writer. The original
+// USN capture, independent USN processor and FISender do not depend on its
+// checkpoint or completion. The persistent task queue is evaluator staging:
+// it is NEVER an FI source cursor and cannot rebase a journal.
+func runRootEvaluationQueue(ctx context.Context,root,scope string,
+ j *rooteval.Journal,gate func(context.Context)error,
+ minFreeBytes uint64)(rooteval.Progress,error){
+ if ctx==nil||j==nil||gate==nil||root==""||scope==""{
+  return rooteval.Progress{},errors.New("root evaluator requires explicit independent workload authority")
+ }
+ dir,err:=spool.DefaultDir()
+ if err!=nil{return j.Status(),err}
+ exe,err:=runtimeidentity.CurrentExecutable()
+ if err!=nil{return j.Status(),err}
+ writer,err:=spool.NewWriter(dir,spool.DefaultBatchSize,spool.CollectorIdentity{
+  ExecutablePath:exe.Path,ExecutableSHA256:exe.SHA256,
+ })
+ if err!=nil{return j.Status(),err}
+ finished:=false
+ defer func(){if !finished{_ =writer.Abandon()}}()
+ lastPublished:=0
+ // A checkpoint is written only AFTER all of its FI batches are durably
+ // published and their content/manifests cryptographically verified.
+ commit:=func(cursor int64,counts rooteval.Counters)error{
+  if err:=writer.Flush();err!=nil{return err}
+  all:=writer.FinalizedBatches()
+  if lastPublished>len(all){return errors.New("root evaluation spool publication count regressed")}
+  var batches []rooteval.Batch
+  for _,item:=range all[lastPublished:]{
+   if err:=gate(ctx);err!=nil{return err}
+   verified,err:=spool.VerifyManifest(item.ManifestPath)
+   if err!=nil{return fmt.Errorf("verify baseline spool batch %q: %w",item.ManifestPath,err)}
+   if !verified.Verified{return fmt.Errorf("baseline spool batch %q was not verified",item.ManifestPath)}
+   raw,err:=os.ReadFile(item.ManifestPath)
+   if err!=nil{return err}
+   digest:=sha256.Sum256(raw)
+   batches=append(batches,rooteval.Batch{
+    ManifestPath:item.ManifestPath,ManifestSHA256:hex.EncodeToString(digest[:]),
+    DataSHA256:verified.Manifest.DataSHA256,RecordCount:verified.Manifest.RecordCount,
+   })
+  }
+  if err:=j.Commit(cursor,counts,batches);err!=nil{return err}
+  lastPublished=len(all)
+  return nil
+ }
+ for{
+  if err:=ctx.Err();err!=nil{return j.Status(),err}
+  progress:=j.Status()
+  if progress.Head==progress.Tail{break}
+  cursor:=progress.Head
+  var counts rooteval.Counters
+  for n:=0;n<rootEvaluationCheckpointEvery;n++{
+   path,next,ok,err:=j.NextAt(cursor)
+   if err!=nil{return j.Status(),err}
+   if !ok{break}
+   if err:=gate(ctx);err!=nil{return j.Status(),err}
+   counts.Entries++
+   observation,collectErr:=ntfs.CollectPath(
+       ntfs.WithBackgroundIOGate(ctx,gate),scope,root,path)
+   if collectErr!=nil{
+    exact,encErr:=pathUTF16LEBase64URL(path)
+    if encErr!=nil{return j.Status(),encErr}
+    counts.CollectionErrors++
+    if err:=writer.Append("NTFSCollectionError",scope,spooledCollectionError{
+       PathDisplay:path,PathUTF16LEBase64URL:exact,
+       Error:collectErr.Error(),
+    });err!=nil{return j.Status(),err}
+   }else{
+    if observation.ContentHashes==nil{
+     return j.Status(),fmt.Errorf("root evaluation observation %q lacks integrated content result",path)
+    }
+    hashes:=*observation.ContentHashes
+    if err:=records.ValidateContentHashObservation(hashes);err!=nil{return j.Status(),err}
+    if hashes.State==records.ContentHashError{counts.HashErrors++}
+    spooled:=observation
+    spooled.ContentHashes=nil
+    if err:=writer.Append("FileObservation",scope,spooledFileObservation{
+      NTFS:spooled,ContentHashes:hashes,
+    });err!=nil{return j.Status(),err}
+    counts.FileObservations++
+    if observation.SubjectKind==records.SubjectDirectory &&
+       observation.Reparse.State!=records.ReparseStatePresent{
+      // Stage paths on disk; never hold millions of names in RAM. The parent
+      // cursor is not committed until ALL children are enqueued and synced.
+      childCount:=0
+      enumerateErr:=ntfs.EnumerateObservedDirectory(
+       ntfs.WithBackgroundIOGate(ctx,gate),path,observation,func(child string)error{
+        childCount++
+        // The FI state volume may be different from the governed data
+        // volume. Preserve a reserve for the OS, capture queue and sender.
+        if childCount%128==1{
+         free,err:=volumeSourceAvailableFreeBytes(filepath.Dir(j.Dir()))
+         if err!=nil{return fmt.Errorf("baseline queue free-space check: %w",err)}
+         if free<=minFreeBytes+(64<<20){
+          return fmt.Errorf("baseline evaluator queue paused: insufficient state volume free space (%d)",free)
+         }
+        }
+        return j.AppendChild(child)
+       })
+      if enumerateErr!=nil{
+       return j.Status(),fmt.Errorf("directory %q could not be fully enumerated; no checkpoint advanced: %w",path,enumerateErr)
+      }
+    }
+   }
+   cursor=next
+   if cursor==progress.Tail{break}
+  }
+  if counts.Entries==0{return j.Status(),errors.New("root evaluation queue made no forward progress")}
+  if err:=commit(cursor,counts);err!=nil{return j.Status(),err}
+ }
+ if err:=writer.Close();err!=nil{return j.Status(),err}
+ finished=true
+ return j.Status(),nil
+}

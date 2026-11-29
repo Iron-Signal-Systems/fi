@@ -104,6 +104,10 @@ func Open(dir,root,runID,started string)(*Journal,error){
  }
  return &Journal{dir:dir,queue:f,progress:p,pendingTail:p.Tail},nil
 }
+func (j *Journal) Dir()string{
+ if j==nil{return ""}
+ return j.dir
+}
 func (j *Journal) Close()error{
  if j==nil||j.queue==nil{return nil}
  return j.queue.Close()
