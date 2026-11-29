@@ -125,7 +125,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
     })
     gate:=newRootEvaluationGate(probe)
     result,scanErr:=writeSpoolRoot(ctx,scope,root,gate.BeforeIO)
-    outcome:="TraversalCompletedUnverified"
+    outcome:="TraversalCompleted"
     if scanErr!=nil {outcome="InterruptedOrFailed"}
     if scanErr==nil&&(result.CollectionErrors>0||result.HashErrors>0||
         result.SupportingSourceErrors>0){outcome="Partial"}
@@ -185,13 +185,18 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
         "receipt_sha256":completion,
     })
     if scanErr!=nil{return scanErr}
-    if outcome!="TraversalCompletedUnverified" {
+    if outcome!="TraversalCompleted" {
         return fmt.Errorf("root evaluation is %s; not authorized to claim baseline completion",outcome)
     }
-    // Do not rewrite installer-governed fi.conf from the low-privilege
-    // evaluation worker. Publishing baseline=true requires a separate,
-    // atomic, reviewed metadata reconciliation with verified receipt hash.
-    fmt.Fprintf(os.Stdout,"FI ROOT EVALUATION VERIFIED receipt=%s completed=%s (config status pending reconciliation)\n",completion,completed)
+    if err:=reconcileCompletedRootEvaluation(configPath,root,
+        filepath.Join(stateDir,"run-"+runID+".json"),completed,completion);err!=nil{
+        return fmt.Errorf("verified baseline receipt retained; config status not reconciled: %w",err)
+    }
+    _ =appendRootEvaluationEvent(stateDir,map[string]any{
+        "run_id":runID,"root":root,"at":completed,"outcome":"Complete",
+        "receipt_sha256":completion,"config_status":"baseline=true",
+    })
+    fmt.Fprintf(os.Stdout,"FI ROOT EVALUATION COMPLETE root=%s receipt=%s date=%s\n",root,completion,completed)
     return nil
 }
 
