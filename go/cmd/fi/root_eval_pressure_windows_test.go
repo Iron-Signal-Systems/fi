@@ -33,3 +33,22 @@ func TestIdleServerGateAllowsEvaluation(t *testing.T){
  gate:=newRootEvaluationGate(testPressureProbe{})
  if err:=gate.BeforeIO(context.Background());err!=nil{t.Fatal(err)}
 }
+
+func TestMountedServerNTFSVolumeNeverMeasuresHostingDriveAsIdle(t *testing.T){
+ tests:=[]struct{root string;serverVolumeRoot bool;want string}{
+  {`G:\`,true,`\LogicalDisk(G:)\`},
+  {`G:\FI-Test`,false,`\LogicalDisk(G:)\`},
+  {`C:\Mount\OtherVolume\`,true,`\PhysicalDisk(_Total)\`},
+  {`D:\Subfolder\`,true,`\PhysicalDisk(_Total)\`},
+ }
+ for _,tt:=range tests{
+  got,err:=baselineDiskCounterPrefix(tt.root,tt.serverVolumeRoot)
+  if err!=nil||got!=tt.want{t.Fatalf("%q server=%t measured=%q want=%q err=%v",
+   tt.root,tt.serverVolumeRoot,got,tt.want,err)}
+ }
+ for _,bad:=range []string{`\\server\share\`,`not-an-absolute-drive`,`Z:relative`} {
+  if _,err:=baselineDiskCounterPrefix(bad,true);err==nil{
+   t.Fatalf("nonlocal/relative source %q could produce fabricated load evidence",bad)
+  }
+ }
+}
