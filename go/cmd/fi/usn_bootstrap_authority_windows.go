@@ -21,7 +21,7 @@ import (
 )
 
 const (
-    volumeBootstrapWitnessVersion = "fi-volume-source-anchor/1"
+    volumeBootstrapWitnessVersion = "fi-volume-source-anchor/2"
     volumeBootstrapWitnessFile = "volume-source-anchor.json"
     maxVolumeBootstrapWitnessBytes = 1 << 20
 )
@@ -62,6 +62,11 @@ func validateVolumeBootstrapWitness(w volumeBootstrapWitness) error {
             return errors.New("FI verified volume bootstrap duplicated volume")
         }
         visited[v.CaptureScopeID]=struct{}{}
+        // A source witness ALWAYS contains the physical NTFS volume root as
+        // the first identity. Governed roots are optional downstream scopes.
+        if v.Roots[0].ScopeID!=v.CaptureScopeID {
+            return errors.New("physical NTFS source root missing from original bootstrap witness")
+        }
         for _,root:=range v.Roots{
             if root.Path==""||root.ScopeID==""{
                 return errors.New("FI verified volume bootstrap missing governed root")
@@ -143,12 +148,18 @@ func verifyVolumeBootstrapServiceAuthority(
         if v.CaptureScopeID!=group.CaptureScopeID ||
             v.JournalID!=group.JournalID ||
             !reflect.DeepEqual(v.VolumeIdentity,group.VolumeIdentity)||
-            len(v.Roots)!=len(group.GovernedRoots){
+            len(v.Roots)!=len(group.GovernedRoots)+1{
             return fmt.Errorf("%w: source volume/journal/root count differs from completed baseline",
                 usncapture.ErrConflict)
         }
+        sourceRoot:=v.Roots[0]
+        sourceIdentity,sourceOK:=currentRootIdentities[group.RepresentativeRoot]
+        if !sourceOK || sourceRoot.ScopeID!=group.CaptureScopeID ||
+            sourceRoot.Path!=group.RepresentativeRoot || sourceIdentity!=sourceRoot.Identity{
+            return fmt.Errorf("%w: physical NTFS source root identity or mount path changed",usncapture.ErrConflict)
+        }
         for j,path:=range group.GovernedRoots{
-            r:=v.Roots[j]
+            r:=v.Roots[j+1]
             current,ok:=currentRootIdentities[path]
             if !ok || path!=r.Path || r.ScopeID!=configuredScopeID(path) ||
                 current!=r.Identity{
