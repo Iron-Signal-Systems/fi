@@ -18,6 +18,7 @@ import (
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
@@ -116,8 +117,13 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   "outcome":map[bool]string{true:"ResumedFromDurableCheckpoint",false:"Started"}[resumed],
   "observed_utc":time.Now().UTC().Format(time.RFC3339Nano),
  });err!=nil{return err}
+ // FI's state, raw-capture queue and spool change as collection runs.
+ // We never recursively enumerate them or silently call the scan exhaustive.
+ spoolDir,err:=spool.DefaultDir()
+ if err!=nil{return err}
+ excluded:=[]string{current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir}
  progress,scanErr:=runServerEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
-  journal,gate.BeforeIO,current.Collector.USNCaptureMinFreeBytes)
+  journal,gate.BeforeIO,current.Collector.USNCaptureMinFreeBytes,excluded)
  if scanErr!=nil{
   _=appendRootEvaluationEvent(stateDir,map[string]any{
    "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
