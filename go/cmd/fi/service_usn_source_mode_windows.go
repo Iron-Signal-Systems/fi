@@ -47,8 +47,14 @@ func runServiceUSNVolumeSourceLoop(
         snapshot.USNObservationMaxObjectsPerSegment<=0 {
         return errors.New("FI volume source service requires explicit and complete configuration")
     }
-    groups,err:=resolveServiceUSNVolumeCaptures(ctx,snapshot.GovernedRoots,usn.QueryJournal)
+    groups,gaps,err:=discoverLiveHostUSNSourceGroups(ctx,snapshot.GovernedRoots)
     if err!=nil{return fmt.Errorf("discover original NTFS volume source ownership: %w",err)}
+    for _,gap:=range gaps{
+        if err:=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+            RecordKind:"HostVolumeCoverageGap",ObservedAt:serviceNow(),
+            ScopeID:gap.NativeVolumeName,Outcome:serviceOutcomePartial,
+            Error:gap.Code+": "+gap.Detail});err!=nil{return err}
+    }
     // The only startup prerequisite is a VERIFIED original NTFS source anchor.
     // A separate root inventory NEVER controls source capture or processing.
     if _,err:=loadVolumeBootstrapWitness(snapshot.USNCaptureDir);err!=nil{return err}
@@ -60,7 +66,7 @@ func runServiceUSNVolumeSourceLoop(
         ExecutablePath:executable.Path,ExecutableSHA256:executable.SHA256,
     }
     bundles:=make([]serviceUSNSourceBundle,0,len(groups))
-    currentRoots:=make(map[string]records.NTFSObjectIdentity,len(snapshot.GovernedRoots))
+    currentRoots:=make(map[string]records.NTFSObjectIdentity,len(snapshot.GovernedRoots)+len(groups))
     defer func(){
         for _,bundle:=range bundles{_ =bundle.owner.Close()}
     }()
@@ -91,7 +97,20 @@ func runServiceUSNVolumeSourceLoop(
         item.store=store
         item.history=index
         item.observations=observations
-        plans:=make([]usncapture.GovernedProcessingPlan,0,len(group.GovernedRoots))
+        plans:=make([]usncapture.GovernedProcessingPlan,0,1+len(group.GovernedRoots))
+        physical,err:=ntfs.CollectPathStructural(ctx,group.CaptureScopeID,
+            group.RepresentativeRoot,group.RepresentativeRoot)
+        if err!=nil{return fmt.Errorf("resolve physical NTFS volume root %q: %w",group.RepresentativeRoot,err)}
+        if !reflect.DeepEqual(physical.GovernedRoot.VolumeIdentity,group.VolumeIdentity){
+            return fmt.Errorf("%w: physical NTFS volume root changed since original anchor",usncapture.ErrConflict)
+        }
+        currentRoots[group.RepresentativeRoot]=physical.GovernedRoot.ObjectIdentity
+        plans=append(plans,usncapture.GovernedProcessingPlan{
+            ScopeID:group.CaptureScopeID,
+            RootIdentity:physical.GovernedRoot.ObjectIdentity,
+            Resolve:index.Resolver(group.CaptureScopeID,group.JournalID,
+                physical.GovernedRoot.ObjectIdentity),
+        })
         for _,root:=range group.GovernedRoots{
             scope:=configuredScopeID(root)
             observation,err:=ntfs.CollectPath(ctx,scope,root,root)
@@ -114,7 +133,7 @@ func runServiceUSNVolumeSourceLoop(
     workers,stop:=context.WithCancel(ctx)
     defer stop()
     count:=len(bundles)*3
-    if count==0{return errors.New("volume source service requires governed volumes")}
+    if count==0{return errors.New("volume source service requires one or more proven local NTFS source volumes")}
     exits:=make(chan serviceUSNSourceWorkerExit,count)
     for _,bundle:=range bundles{
         item:=bundle
@@ -133,7 +152,8 @@ func runServiceUSNVolumeSourceLoop(
                     appendRecord,item.history)}
         }()
         go func(){
-            paths:=make(map[string]string,len(item.group.GovernedRoots))
+            paths:=make(map[string]string,1+len(item.group.GovernedRoots))
+            paths[item.group.CaptureScopeID]=item.group.RepresentativeRoot
             for _,root:=range item.group.GovernedRoots{
                 paths[configuredScopeID(root)]=root
             }
