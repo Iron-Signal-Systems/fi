@@ -43,6 +43,9 @@ type serviceRuntimeRecord struct {
 	Outcome                    string `json:"outcome,omitempty"`
 	ScopeID                    string `json:"scope_id,omitempty"`
 	CapturedBatches            int    `json:"captured_batches,omitempty"`
+    RawJournalReadWindows     int    `json:"raw_journal_read_windows,omitempty"`
+    DeferredFIOnlyWindows     int    `json:"deferred_fi_only_windows,omitempty"`
+    VolatileNextUSN           string `json:"volatile_next_usn,omitempty"`
 	CaptureNextUSN             string `json:"capture_next_usn,omitempty"`
 	ProcessedNextUSN           string `json:"processed_next_usn,omitempty"`
 	CaptureQueueBytes          uint64 `json:"capture_queue_bytes,omitempty"`
