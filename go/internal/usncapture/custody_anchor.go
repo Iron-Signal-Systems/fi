@@ -1,0 +1,121 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package usncapture
+
+import(
+    "crypto/sha256"
+    "encoding/hex"
+    "encoding/json"
+    "errors"
+    "fmt"
+    "os"
+    "path/filepath"
+)
+
+// custodyAnchorFile is created only for a NEW volume-source-v2 queue,
+// *after* the original NTFS anchor has been durably initialized, but BEFORE
+// its first source reader starts. An interrupted partial setup is a hard
+// installer failure; it is never silently reinitialized from today's USN.
+const custodyAnchorFile="custody-initial-anchor.json"
+const custodyAnchorVersion="fi-custody-initial-source-anchor/1"
+
+type CustodyAnchor struct{
+    Version string `json:"version"`
+    Source Cursor `json:"source"`
+    InitialState json.RawMessage `json:"initial_state"`
+    InitialStateSHA256 string `json:"initial_state_sha256"`
+    NativeWitnessSHA256 string `json:"native_witness_sha256"`
+}
+
+// InitializeCustodyAnchor records native-verified initial ancestry bytes for
+// deterministic crash replay; no filtering ever starts without this witness.
+// The caller must own the exclusive per-volume queue and must not call this
+// for an existing FI queue. It does NOT modify any NTFS journal cursor.
+func InitializeCustodyAnchor(dir string,source Cursor,
+    state json.RawMessage,nativeWitnessSHA256 string)error{
+    if err:=validateCursor(source);err!=nil{return err}
+    if !json.Valid(state)||len(state)==0||len(state)>4<<20{
+        return errors.New("FI custody anchor requires bounded, nonempty canonical snapshot JSON")
+    }
+    if !validCaptureSHA256(nativeWitnessSHA256){
+        return errors.New("FI custody anchor requires a native identity SHA256")
+    }
+    if !filepath.IsAbs(dir){return errors.New("FI custody anchor path must be absolute")}
+    cursor,err:=readCursor(filepath.Join(dir,captureName))
+    if err!=nil{return err}
+    processed,err:=readCursor(filepath.Join(dir,processedName))
+    if err!=nil{return err}
+    if !sameIdentity(source,cursor)||!sameIdentity(source,processed)||
+        source.NextUSN!=cursor.NextUSN||source.NextUSN!=processed.NextUSN{
+        return errors.New("FI custody initial anchor differs from both original source cursors")
+    }
+    path:=filepath.Join(dir,custodyAnchorFile)
+    if _,err:=os.Lstat(path);err==nil{
+        return errors.New("FI custody anchor already exists; never silently replace")
+    }else if !errors.Is(err,os.ErrNotExist){return err}
+    digest:=sha256.Sum256(state)
+    anchor:=CustodyAnchor{
+        Version:custodyAnchorVersion,Source:source,
+        InitialState:append(json.RawMessage(nil),state...),
+        InitialStateSHA256:hex.EncodeToString(digest[:]),
+        NativeWitnessSHA256:nativeWitnessSHA256,
+    }
+    return atomicWrite(path,mustJSON(anchor))
+}
+func validCaptureSHA256(value string)bool{
+    if len(value)!=64{return false}
+    data,err:=hex.DecodeString(value)
+    return err==nil&&len(data)==32&&hex.EncodeToString(data)==value
+}
+func loadCustodyAnchor(dir string)(CustodyAnchor,error){
+    raw,err:=os.ReadFile(filepath.Join(dir,custodyAnchorFile))
+    if err!=nil{return CustodyAnchor{},err}
+    var a CustodyAnchor
+    if err:=json.Unmarshal(raw,&a);err!=nil{return CustodyAnchor{},err}
+    if a.Version!=custodyAnchorVersion{return CustodyAnchor{},errors.New("FI custody initial anchor version mismatch")}
+    if err:=validateCursor(a.Source);err!=nil{return CustodyAnchor{},err}
+    if !json.Valid(a.InitialState)||len(a.InitialState)==0 ||
+        !validCaptureSHA256(a.InitialStateSHA256)||
+        !validCaptureSHA256(a.NativeWitnessSHA256){
+        return CustodyAnchor{},errors.New("FI custody initial source witness corrupt")
+    }
+    digest:=sha256.Sum256(a.InitialState)
+    if hex.EncodeToString(digest[:])!=a.InitialStateSHA256{
+        return CustodyAnchor{},errors.New("FI custody initial state SHA256 mismatch")
+    }
+    return a,nil
+}
+
+// RecoverCustodySnapshot obtains only previously fsynced source-bound ancestry
+// state. It never accepts a CURRENT native tree scan as proof of an older
+// journal interval after restart. This read is intentionally startup-only.
+func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
+    if s==nil{return nil,"",errors.New("FI custody source store missing")}
+    s.mu.Lock()
+    defer s.mu.Unlock()
+    anchor,err:=loadCustodyAnchor(s.dir)
+    if err!=nil{return nil,"",err}
+    if !sameIdentity(anchor.Source,s.capture)||!sameIdentity(anchor.Source,s.processed){
+        return nil,"",errors.New("FI custody native seed/journal identity changed")
+    }
+    files,err:=s.listLocked()
+    if err!=nil{return nil,"",err}
+    if len(files)==0{
+        if s.capture.NextUSN!=anchor.Source.NextUSN{
+            return nil,"",errors.New("FI custody capture moved without attested original source segment")
+        }
+        return append(json.RawMessage(nil),anchor.InitialState...),anchor.NativeWitnessSHA256,nil
+    }
+    last,err:=s.loadSegmentLocked(files[len(files)-1])
+    if err!=nil{return nil,"",err}
+    if last.Exclusion==nil||len(last.CustodyState)==0||
+        last.Batch.NextUSN!=s.capture.NextUSN{
+        return nil,"",errors.New("FI custody latest cursor has no attested source-classifier snapshot")
+    }
+    if last.Exclusion.Policy=="VerifiedNTFSCustodyAncestryV1" &&
+        last.Exclusion.NativeWitnessSHA256!=anchor.NativeWitnessSHA256{
+        return nil,"",fmt.Errorf("FI custody source anchor witness changed across attested records")
+    }
+    return append(json.RawMessage(nil),last.CustodyState...),anchor.NativeWitnessSHA256,nil
+}
