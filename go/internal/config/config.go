@@ -594,6 +594,13 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
     // Do not normalize it to a nonempty string: installer approval requires
     // lossless round-tripping of the original immutable config values.
     if value.Collector.USNMode=="volume-source-v1" {
+        // Unreleased volume-source-v1 uses one strict, current configuration.
+        // Missing per-root lifecycle fields are invalid, not a migration case.
+        for _,meta:=range value.RootBaselines{
+            if meta.BaselineDate==""||meta.BaselineCompletion==""{
+                return fmt.Errorf("volume-source-v1 governed root %q must explicitly configure baseline, baselineDate and baselineCompletion",meta.Root)
+            }
+        }
         for _,key:=range []string{"storage.usn_capture_dir",
             "collector.usn_capture_max_bytes","collector.usn_capture_min_free_bytes",
             "collector.usn_capture_every",
