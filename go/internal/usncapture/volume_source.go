@@ -70,11 +70,18 @@ func OriginalVolumeChange(seg Segment,ordinal int)(VolumeSourceChange,error){
  if ordinal<0||ordinal>=header.SourceRecordCount{
   return VolumeSourceChange{},fmt.Errorf("original source change ordinal %d not in [0,%d)",ordinal,header.SourceRecordCount)
  }
+ return OriginalVolumeChangeAt(header,ordinal,seg.Batch.Records[ordinal]),nil
+}
+// OriginalVolumeChangeAt is O(1); the original segment digest is verified
+// ONCE by OriginalVolumeHeader before streaming potentially millions of
+// records. A verifier separately checks every index and exact change.
+func OriginalVolumeChangeAt(header VolumeSourceHeader,ordinal int,
+ change records.USNChangeObservation)VolumeSourceChange{
  return VolumeSourceChange{Version:header.Version,CaptureScopeID:header.CaptureScopeID,
   JournalID:header.JournalID,StartUSN:header.StartUSN,NextUSN:header.NextUSN,
   SourceBatchSHA256:header.SourceBatchSHA256,
   SourceRecordCount:header.SourceRecordCount,
-  RecordOrdinal:ordinal,Change:seg.Batch.Records[ordinal]},nil
+  RecordOrdinal:ordinal,Change:change}
 }
 // ValidateRawSourceConservation never trusts a claimed record count alone.
 // No filtering by ancestry, file ID, name, or change reason is authorized.
@@ -89,8 +96,7 @@ func ValidateRawSourceConservation(seg Segment,header VolumeSourceHeader,
   if item.RecordOrdinal<0||item.RecordOrdinal>=len(changes)||seen[item.RecordOrdinal]{
    return errors.New("original USN event ordinal missing, duplicated or invalid")
   }
-  want,err:=OriginalVolumeChange(seg,item.RecordOrdinal)
-  if err!=nil{return err}
+  want:=OriginalVolumeChangeAt(expected,item.RecordOrdinal,seg.Batch.Records[item.RecordOrdinal])
   if !reflect.DeepEqual(item,want){return fmt.Errorf("original USN event %d altered",item.RecordOrdinal)}
   seen[item.RecordOrdinal]=true
  }
