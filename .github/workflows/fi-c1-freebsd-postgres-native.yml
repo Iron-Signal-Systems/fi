@@ -54,6 +54,12 @@ jobs:
     steps:
       - name: Checkout FI C1 development branch
         uses: actions/checkout@v4
+      - name: Checkout exact Windows baseline issuer for cross-branch wire acceptance
+        uses: actions/checkout@v4
+        with:
+          ref: 'f62961a6cec1d195cc7b8eb76bbbc73a20eb5298'
+          path: windows-issuer
+          persist-credentials: false
       - name: Reject malformed FreeBSD PostgreSQL and C220 read-only gate shell syntax
         run: |
           sh -n tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
@@ -102,7 +108,30 @@ jobs:
             # different UID. Trust only this disposable VM's exact checkout,
             # not arbitrary paths or the live C220.
             git config --global --add safe.directory "$(pwd -P)"
+            git config --global --add safe.directory "$(pwd -P)/windows-issuer"
             [ "$(git rev-parse --is-inside-work-tree)" = true ]
+            [ "$(git -C windows-issuer rev-parse HEAD)" = 'f62961a6cec1d195cc7b8eb76bbbc73a20eb5298' ]
+            # The JSON must be marshaled by the real Windows source branch
+            # types, then independently parsed and verified by backend-usn.
+            # This is not a signed Windows-to-C220 physical acceptance test.
+            fixture="$(mktemp /var/tmp/fi-windows-baseline-wire.XXXXXXXX)"
+            trap 'rm -f "$fixture"' EXIT
+            (cd windows-issuer/go && FI_WINDOWS_BASELINE_FIXTURE="$fixture" go test -count=1 -run '^TestExportExactWindowsBaselineWireContract
+            (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
+            (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^(TestC1RealUSNCanonicalRecordPrepare|TestC1SoRReadOnlyRecordKindPreflight)$' -v ./internal/recordingest)
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1FullVolumeUSNAndServerBaselineP5P6KindParity$' -v ./internal/recordingest)
+            sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
+            GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
+ ./internal/serverbaseline)
+            (cd go && FI_WINDOWS_BASELINE_FIXTURE="$fixture" go test -count=1 -run '^TestPinnedWindowsBaselineIssuerToBackendWire
+            (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
+            (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^(TestC1RealUSNCanonicalRecordPrepare|TestC1SoRReadOnlyRecordKindPreflight)$' -v ./internal/recordingest)
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1FullVolumeUSNAndServerBaselineP5P6KindParity$' -v ./internal/recordingest)
+            sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
+            GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
+ ./internal/recordingest)
             (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
             (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
             (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)
