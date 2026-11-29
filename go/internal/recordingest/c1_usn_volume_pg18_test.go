@@ -1,0 +1,161 @@
+//go:build fi_c1_sor_dev && fi_c1_schema_pg_integration
+
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+package recordingest
+
+import(
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "fmt"
+ "testing"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/jackc/pgx/v5"
+)
+
+// The disposable native PostgreSQL18 acceptance runner calls this immediately
+// after applying all canonical SHA-pinned migrations. No row survives: this
+// entire fixture belongs to a transaction rolled back on completion.
+func proveOriginalVolumeUSNPostgres18(t *testing.T,ctx context.Context,admin *pgx.Conn){
+ t.Helper()
+ tx,err:=admin.Begin(ctx)
+ if err!=nil{t.Fatal(err)}
+ defer tx.Rollback(context.Background())
+ fixture:=testUSNScopedCapturePayload()
+ second:=fixture.Included[0].Source
+ second.SourceInfoRaw="1"
+ original:=records.USNReadBatch{
+  ObservedAt:fixture.CapturedAt,CollectionMethod:fixture.CollectionMethod,
+  ScopeID:fixture.CaptureScopeID,VolumeIdentity:fixture.VolumeIdentity,
+  JournalID:fixture.JournalID,StartUSN:fixture.StartUSN,
+  NextUSN:fixture.NextUSN,Records:[]records.USNChangeObservation{
+   fixture.Included[0].Source,second,
+  },
+ }
+ buf,err:=json.Marshal(original)
+ if err!=nil{t.Fatal(err)}
+ digest:=sha256.Sum256(buf)
+ h:=usnVolumeHeaderPayload{
+  Version:usnOriginalVolumeVersion,ObservedAt:original.ObservedAt,
+  CollectionMethod:original.CollectionMethod,CaptureScopeID:original.ScopeID,
+  JournalID:original.JournalID,VolumeIdentity:original.VolumeIdentity,
+  StartUSN:original.StartUSN,NextUSN:original.NextUSN,
+  SourceBatchSHA256:hex.EncodeToString(digest[:]),SourceRecordCount:2,
+ }
+ // Two independent "generations" under the identical source identity.
+ // Their rows can be committed in either order; verified interval coverage
+ // must never be confused with single-transaction header visibility.
+ sourceID:="ci-disposable-volume-usn-original"
+ stamp:=time.Now().UTC()
+ fake:=sha256.Sum256([]byte("fi native original volume USN test"))
+ addBatch:=func(label string,recordCount int)int64{
+  t.Helper()
+  var generationID int64
+  err:=tx.QueryRow(ctx,`
+INSERT INTO fi.recorded_generation
+ (receipt_version,descriptor_version,source_id,generation_id,canonical_version,
+  data_encoding,artifact_count,source_bytes,canonical_bytes,canonical_sha256,
+  encoded_data_bytes,encoded_data_sha256,metadata_bytes,metadata_sha256,
+  transfer_bytes,transfer_sha256,batch_count,data_bytes,record_count,
+  receipt_bytes,receipt_sha256,ingest_version)
+VALUES ('ci/1','ci/1',$1,$2,'fi-canonical/0.1','none',2,2048,2048,$3,
+        2048,$3,120,$3,2168,$3,1,2048,$4,120,$3,'ci-only')
+RETURNING recorded_generation_id
+`,sourceID,label,fake[:],recordCount).Scan(&generationID)
+  if err!=nil{t.Fatal(err)}
+  var batchID int64
+  err=tx.QueryRow(ctx,`
+INSERT INTO fi.source_batch
+ (recorded_generation_id,manifest_artifact_name,data_artifact_name,
+  manifest_version,batch_id,target_batch_size,record_count,data_bytes,
+  data_sha256,data_file,collector_executable_path,collector_executable_sha256,
+  created_at,completed_at,manifest_bytes,manifest_sha256)
+VALUES ($1,$2,$3,'fi-spool-manifest/0.1',$4,512,$5,2048,$6,
+        $3,'CI-FICollector.exe',$6,$7,$7,120,$6)
+RETURNING source_batch_id
+`,generationID,label+".manifest.json",label+".jsonl",
+   label,recordCount,fake[:],stamp).Scan(&batchID)
+  if err!=nil{t.Fatal(err)}
+  return batchID
+ }
+ headerBatch:=addBatch("ci-volume-source-header",1)
+ eventBatch:=addBatch("ci-volume-source-events",3)
+ sourceRecord:=func(batchID int64,ordinal int,kind string)int64{
+  t.Helper()
+  var id int64
+  err:=tx.QueryRow(ctx,`
+INSERT INTO fi.source_record
+ (source_batch_id,record_ordinal,version,record_kind,scope_id,
+  written_at,record_bytes,record_sha256,ingest_version)
+VALUES ($1,$2,$3,$4,$5,$6,512,$7,$8)
+RETURNING source_record_id
+`,batchID,ordinal,SpoolRecordVersion,kind,h.CaptureScopeID,
+   stamp,fake[:],IngestVersion).Scan(&id)
+  if err!=nil{t.Fatal(err)}
+  return id
+ }
+ headRecord:=sourceRecord(headerBatch,1,"USNVolumeHeader")
+ eventRecord1:=sourceRecord(eventBatch,1,"USNVolumeChange")
+ eventRecord0:=sourceRecord(eventBatch,2,"USNVolumeChange")
+ duplicate:=sourceRecord(eventBatch,3,"USNVolumeChange")
+ makeEvent:=func(ordinal int,change records.USNChangeObservation)usnVolumeChangePayload{
+  return usnVolumeChangePayload{
+   Version:usnOriginalVolumeVersion,CaptureScopeID:h.CaptureScopeID,
+   JournalID:h.JournalID,StartUSN:h.StartUSN,NextUSN:h.NextUSN,
+   SourceBatchSHA256:h.SourceBatchSHA256,SourceRecordCount:h.SourceRecordCount,
+   RecordOrdinal:ordinal,Change:change,
+  }
+ }
+ // Deliberately project an event from the later source generation BEFORE
+ // its earlier header exists in the private snapshot.
+ if err:=projectUSNVolumeChange(ctx,tx,sourceID,eventRecord1,h.CaptureScopeID,
+  makeEvent(1,second));err!=nil{
+  t.Fatalf("original source event required unavailable prior header: %v",err)
+ }
+ var unmatched int64
+ err=tx.QueryRow(ctx,`SELECT coalesce(sum(observed_changes),0)
+   FROM fi.usn_volume_unmatched_changes
+   WHERE source_id=$1 AND capture_scope_id=$2`,sourceID,h.CaptureScopeID).Scan(&unmatched)
+ if err!=nil||unmatched!=1{t.Fatalf("orphan source event invisibly lost: %d %v",unmatched,err)}
+ if err:=projectUSNVolumeHeader(ctx,tx,sourceID,headRecord,h.CaptureScopeID,h);err!=nil{
+  t.Fatalf("native PostgreSQL18 cannot project signed original USN header: %v",err)
+ }
+ var count int64
+ var complete bool
+ check:=func(want int64,expected bool){
+  t.Helper()
+  err=tx.QueryRow(ctx,`
+ SELECT committed_event_records,all_source_ordinals_present
+ FROM fi.usn_volume_interval_coverage WHERE source_record_id=$1
+ `,headRecord).Scan(&count,&complete)
+  if err!=nil||count!=want||complete!=expected{
+   t.Fatalf("native SoR incorrectly claimed original USN interval coverage %d/%d complete=%t expected=%t err=%v",
+    count,want,complete,expected,err)
+  }
+ }
+ check(1,false)
+ if err:=projectUSNVolumeChange(ctx,tx,sourceID,eventRecord0,h.CaptureScopeID,
+  makeEvent(0,fixture.Included[0].Source));err!=nil{t.Fatal(err)}
+ check(2,true)
+ if _,err:=tx.Exec(ctx,"SAVEPOINT fi_original_duplicate");err!=nil{t.Fatal(err)}
+ if err:=projectUSNVolumeChange(ctx,tx,sourceID,duplicate,h.CaptureScopeID,
+  makeEvent(1,second));err==nil{
+  t.Fatal("duplicate source ordinal inserted as a second original NTFS event")
+ }
+ if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_original_duplicate");err!=nil{t.Fatal(err)}
+ check(2,true)
+ var distinct int64
+ if err:=tx.QueryRow(ctx,`
+SELECT count(*) FROM fi.usn_volume_change
+WHERE source_id=$1 AND capture_scope_id=$2 AND usn=$3::numeric
+`,sourceID,h.CaptureScopeID,fixture.Included[0].Source.USN).Scan(&distinct);err!=nil||distinct!=2{
+  t.Fatalf("original USN duplicate numeric timestamp/USN events were improperly collapsed: %d %v",distinct,err)
+ }
+ _=fmt.Sprintf // keep independent fixture without framework output
+}
