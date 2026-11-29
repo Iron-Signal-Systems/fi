@@ -5,6 +5,9 @@
 package usncapture
 
 import (
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
  "errors"
  "fmt"
  "reflect"
@@ -45,6 +48,14 @@ type VolumeSourceChange struct {
 func OriginalVolumeHeader(seg Segment)(VolumeSourceHeader,error){
  if err:=validateBatch(seg.Batch);err!=nil{return VolumeSourceHeader{},err}
  if seg.SHA256==""||len(seg.SHA256)!=64{return VolumeSourceHeader{},errors.New("volume source original SHA-256 missing")}
+ payload,err:=json.Marshal(seg.Batch)
+ if err!=nil{return VolumeSourceHeader{},err}
+ digest:=sha256.Sum256(payload)
+ if hex.EncodeToString(digest[:])!=seg.SHA256{
+  return VolumeSourceHeader{},errors.New("original raw USN batch no longer matches immutable capture SHA-256")
+ }
+ scope,err:=VolumeCaptureScopeID(seg.Batch.VolumeIdentity)
+ if err!=nil||scope!=seg.Batch.ScopeID{return VolumeSourceHeader{},errors.New("original USN segment scope differs from physical NTFS volume")}
  if seg.Name!=segmentNameMust(seg.Batch.StartUSN){return VolumeSourceHeader{},errors.New("original USN segment filename mismatch")}
  return VolumeSourceHeader{Version:VolumeSourceRecordVersion,
   ObservedAt:seg.Batch.ObservedAt,CollectionMethod:seg.Batch.CollectionMethod,
