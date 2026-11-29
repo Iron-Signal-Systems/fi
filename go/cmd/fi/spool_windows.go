@@ -76,7 +76,10 @@ func writeSpoolRoot(
         ctx=ntfs.WithBackgroundIOGate(ctx,optionalBackgroundGate[0])
     }
 
-	// Gather the slower-changing supporting sources before opening the baseline
+	if len(optionalBackgroundGate)>0 && optionalBackgroundGate[0]!=nil{
+        if err:=optionalBackgroundGate[0](ctx);err!=nil{return spoolRunSummary{},err}
+    }
+    // Gather the slower-changing supporting sources before opening the baseline
 	// batch writer. Collector identity is required. SMB/local failures remain
 	// explicit source errors and do not silently discard the NTFS baseline.
 	supporting, err := collectSupportingSourceContext(ctx)
@@ -177,7 +180,10 @@ func writeSpoolRoot(
 
 	var directoryErr error
 	if walkErr == nil {
-		directorySource := collectDirectorySource(
+		if len(optionalBackgroundGate)>0&&optionalBackgroundGate[0]!=nil{
+            if err:=optionalBackgroundGate[0](ctx);err!=nil{return summary,err}
+        }
+        directorySource := collectDirectorySource(
 			ctx,
 			supporting.CollectorIdentity,
 			supporting.ObservedSIDs,

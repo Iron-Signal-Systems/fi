@@ -63,6 +63,8 @@ func main() {
 	shares := flag.Bool("shares", false, "show local SMB share state and share security")
 	collectorIdentity := flag.Bool("collector-identity", false, "show FI process identity and token facts")
 	baselineRoot := flag.Bool("baseline-root", false, "collect FI process identity, local SMB shares, and one governed NTFS root")
+    rootEvaluationMode:=flag.Bool("root-evaluation",false,"run one governed-root evaluation in a SEPARATE background process")
+    rootReevaluationMode:=flag.Bool("root-reevaluation",false,"explicitly request a NEW governed-root evaluation run")
 	freshVolumeSourceMode := flag.Bool("usn-volume-bootstrap", false, "initialize new one-owner-per-volume raw USN source anchors after all governed verified baselines on an FI-free host")
 	baselineSpoolRootMode := flag.Bool("baseline-spool-root", false, "capture a pre-baseline USN anchor, write a verified hashed baseline, then initialize the checkpoint to that anchor")
 	usnStateMode := flag.Bool("usn-state", false, "show current NTFS USN journal state for the governed-root volume")
@@ -99,6 +101,8 @@ func main() {
 		*shares,
 		*collectorIdentity,
 		*baselineRoot,
+        *rootEvaluationMode,
+        *rootReevaluationMode,
 		*baselineSpoolRootMode,
         *freshVolumeSourceMode,
 		*usnStateMode,
@@ -362,7 +366,14 @@ func main() {
 		writeIndentedJSON(batch)
 		return
 
-	case *baselineRoot:
+	case *rootEvaluationMode,*rootReevaluationMode:
+        if flag.NArg()!=1 {printUsage();os.Exit(2)}
+        if err:=runOneShotRootEvaluation(context.Background(),flag.Arg(0),*rootReevaluationMode);err!=nil{
+            fmt.Fprintln(os.Stderr,"ERROR: one-shot root evaluation:",err)
+            os.Exit(1)
+        }
+        return
+    case *baselineRoot:
 		if flag.NArg() != 1 {
 			printUsage()
 			os.Exit(2)
@@ -568,6 +579,8 @@ func printUsage() {
 	fmt.Println(`  fi-collector.exe -shares`)
 	fmt.Println(`  fi-collector.exe -collector-identity`)
 	fmt.Println(`  fi-collector.exe -baseline-root      <governed-root>`)
+    fmt.Println(`  fi-collector.exe -root-evaluation    <governed-root> # service-owned, initial one-shot`)
+    fmt.Println(`  fi-collector.exe -root-reevaluation  <governed-root> # explicitly requested new run`)
     fmt.Println(`  fi-collector.exe -usn-volume-bootstrap   # ONLY on FI-free, authorized fresh install`)
 	fmt.Println(`  fi-collector.exe -baseline-spool-root <governed-root>`)
 	fmt.Println(`  fi-collector.exe -usn-state          <governed-root>`)

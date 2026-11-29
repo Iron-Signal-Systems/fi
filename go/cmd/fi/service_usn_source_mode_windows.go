@@ -142,6 +142,10 @@ func runServiceUSNVolumeSourceLoop(
                 },item.group.CaptureScopeID,appendRecord)
         }()
     }
+    // Run one-shot governed-root evaluation in separate child OS process.
+    // This goroutine is not counted as a source worker and its failure cannot
+    // terminate raw NTFS capture, processing, observation or Windows security.
+    go launchGovernedRootEvaluations(workers,snapshot,appendRecord)
     var failures error
     for n:=0;n<count;n++ {
         failure:=<-done
