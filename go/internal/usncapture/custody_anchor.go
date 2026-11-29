@@ -107,15 +107,34 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
         }
         return append(json.RawMessage(nil),anchor.InitialState...),anchor.NativeWitnessSHA256,nil
     }
-    last,err:=s.loadSegmentLocked(files[len(files)-1])
-    if err!=nil{return nil,"",err}
-    if last.Exclusion==nil||len(last.CustodyState)==0||
-        last.Batch.NextUSN!=s.capture.NextUSN{
-        return nil,"",errors.New("FI custody latest cursor has no attested source-classifier snapshot")
+    // Every original source segment since the native seed must remain
+    // present and attested. Merely verifying the LAST snapshot could let
+    // a changed previous ancestry silently authorize false FI-only gaps.
+    // This is startup-only O(number of retained segments), never per read.
+    expectedUSN:=anchor.Source.NextUSN
+    beforeSHA:=anchor.InitialStateSHA256
+    var latest json.RawMessage
+    for _,name:=range files{
+        seg,readErr:=s.loadSegmentLocked(name)
+        if readErr!=nil{return nil,"",readErr}
+        if seg.Batch.StartUSN!=expectedUSN ||
+            seg.Exclusion==nil || len(seg.CustodyState)==0{
+            return nil,"",fmt.Errorf("%w: unproven v2 source segment/ancestry at %s",ErrGap,name)
+        }
+        if seg.Exclusion.Policy=="VerifiedNTFSCustodyAncestryV1"{
+            if seg.Exclusion.NativeWitnessSHA256!=anchor.NativeWitnessSHA256||
+                seg.Exclusion.BeforeStateSHA256!=beforeSHA{
+                return nil,"",fmt.Errorf("%w: native custody seed or previous-state commitment changed at %s",ErrCorrupt,name)
+            }
+        }
+        after:=sha256.Sum256(seg.CustodyState)
+        beforeSHA=hex.EncodeToString(after[:])
+        expectedUSN=seg.Batch.NextUSN
+        latest=seg.CustodyState
     }
-    if last.Exclusion.Policy=="VerifiedNTFSCustodyAncestryV1" &&
-        last.Exclusion.NativeWitnessSHA256!=anchor.NativeWitnessSHA256{
-        return nil,"",fmt.Errorf("FI custody source anchor witness changed across attested records")
+    if expectedUSN!=s.capture.NextUSN{
+        return nil,"",fmt.Errorf("%w: v2 source ancestry ends at %s but capture cursor is %s",
+            ErrGap,expectedUSN,s.capture.NextUSN)
     }
-    return append(json.RawMessage(nil),last.CustodyState...),anchor.NativeWitnessSHA256,nil
+    return append(json.RawMessage(nil),latest...),anchor.NativeWitnessSHA256,nil
 }
