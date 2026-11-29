@@ -108,3 +108,22 @@ func rehashObservationPolicyFixture(t *testing.T,seg *Segment){
     hash:=sha256.Sum256(raw)
     seg.SHA256=hex.EncodeToString(hash[:])
 }
+
+func TestOrdinaryNTFSVolumeNeverForgesGovernedObservation(t *testing.T){
+    seg:=exampleScopedSegment(t)
+    policy:=ObservationPolicy{Version:ObservationPolicyVersion,MaxObjectsPerSegment:256}
+    selected,err:=SelectPolicyObservations(seg,nil,policy)
+    if err!=nil{t.Fatal(err)}
+    if len(selected.Requests)!=0||selected.CandidateEvents!=0{
+        t.Fatalf("ordinary NTFS source created imaginary governed observation: %+v",selected)
+    }
+    receipt,err:=VerifyNoWorkObservationProof(seg,nil,policy)
+    if err!=nil||!validObservationProof(receipt.Receipt()){
+        t.Fatalf("ordinary source cursor lacks verified no-policy receipt: %v",err)
+    }
+    bad:=seg
+    bad.SHA256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    if _,err:=VerifyNoWorkObservationProof(bad,nil,policy);err==nil{
+        t.Fatal("no-policy proof advanced an altered source journal interval")
+    }
+}
