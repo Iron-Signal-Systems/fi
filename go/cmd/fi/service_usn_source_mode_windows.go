@@ -96,7 +96,7 @@ func runServiceUSNVolumeSourceLoop(
         item.store=store
         item.history=index
         item.observations=observations
-        plans:=make([]usncapture.GovernedProcessingPlan,0,1+len(group.GovernedRoots))
+        plans:=make([]usncapture.GovernedProcessingPlan,0,len(group.GovernedRoots))
         physical,err:=ntfs.CollectPathStructural(ctx,group.CaptureScopeID,
             group.RepresentativeRoot,group.RepresentativeRoot)
         if err!=nil{return fmt.Errorf("resolve physical NTFS volume root %q: %w",group.RepresentativeRoot,err)}
@@ -104,12 +104,8 @@ func runServiceUSNVolumeSourceLoop(
             return fmt.Errorf("%w: physical NTFS volume root changed since original anchor",usncapture.ErrConflict)
         }
         currentRoots[group.RepresentativeRoot]=physical.GovernedRoot.ObjectIdentity
-        plans=append(plans,usncapture.GovernedProcessingPlan{
-            ScopeID:group.CaptureScopeID,
-            RootIdentity:physical.GovernedRoot.ObjectIdentity,
-            Resolve:index.Resolver(group.CaptureScopeID,group.JournalID,
-                physical.GovernedRoot.ObjectIdentity),
-        })
+        // A physical volume root establishes original source custody;
+        // it does not create a fictitious governed-root projection.
         for _,root:=range group.GovernedRoots{
             scope:=configuredScopeID(root)
             observation,err:=ntfs.CollectPath(ctx,scope,root,root)
@@ -131,7 +127,8 @@ func runServiceUSNVolumeSourceLoop(
 
     workers,stop:=context.WithCancel(ctx)
     defer stop()
-    count:=len(bundles)*3
+    count:=len(bundles)*2
+    for _,b:=range bundles{if len(b.roots)>0{count++}}
     if count==0{return errors.New("volume source service requires one or more proven local NTFS source volumes")}
     exits:=make(chan serviceUSNSourceWorkerExit,count)
     for _,bundle:=range bundles{
@@ -150,9 +147,8 @@ func runServiceUSNVolumeSourceLoop(
                     item.store,item.roots,spoolDir,collector,item.group.CaptureScopeID,
                     appendRecord,item.history)}
         }()
-        go func(){
-            paths:=make(map[string]string,1+len(item.group.GovernedRoots))
-            paths[item.group.CaptureScopeID]=item.group.RepresentativeRoot
+        if len(item.roots)>0 {go func(){
+            paths:=make(map[string]string,len(item.group.GovernedRoots))
             for _,root:=range item.group.GovernedRoots{
                 paths[configuredScopeID(root)]=root
             }
@@ -165,7 +161,7 @@ func runServiceUSNVolumeSourceLoop(
                         Version:usncapture.ObservationPolicyVersion,
                         MaxObjectsPerSegment:snapshot.USNObservationMaxObjectsPerSegment,
                     },item.group.CaptureScopeID,appendRecord)}
-        }()
+        }()}
     }
     // Two separate child-process families, neither a source journal owner.
     // Failures are recorded independently and NEVER cancel live USN workers.
@@ -188,9 +184,9 @@ func runServiceUSNSourceProcessingLoop(
 ) error {
     var history *usncapture.DirectoryHistoryIndex
     if len(optionalHistory)>0{history=optionalHistory[0]}
-    if ctx==nil||store==nil||interval<=0||len(roots)==0||
+    if ctx==nil||store==nil||interval<=0||
         spoolDir==""||volumeScopeID==""||appendRecord==nil{
-        return errors.New("FI scoped processing worker requires independent source and custody")
+        return errors.New("FI physical volume processing worker requires independent source and custody")
     }
     ticker:=time.NewTicker(interval)
     defer ticker.Stop()
