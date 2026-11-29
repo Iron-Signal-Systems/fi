@@ -66,6 +66,8 @@ func main() {
 	baselineRoot := flag.Bool("baseline-root", false, "collect FI process identity, local SMB shares, and one governed NTFS root")
     rootEvaluationMode:=flag.Bool("root-evaluation",false,"run one governed-root evaluation in a SEPARATE background process")
     rootReevaluationMode:=flag.Bool("root-reevaluation",false,"explicitly request a NEW governed-root evaluation run")
+    serverBaselineMode:=flag.Bool("server-baseline",false,"run independent server-wide NTFS volume baseline in a separate OS process")
+    serverReevaluationMode:=flag.Bool("server-reevaluation",false,"explicit new server-wide volume re-evaluation; does not affect live USN cursor")
 	freshVolumeSourceMode := flag.Bool("usn-volume-bootstrap", false, "initialize new one-owner-per-volume raw USN source anchors after all governed verified baselines on an FI-free host")
 	baselineSpoolRootMode := flag.Bool("baseline-spool-root", false, "capture a pre-baseline USN anchor, write a verified hashed baseline, then initialize the checkpoint to that anchor")
 	usnStateMode := flag.Bool("usn-state", false, "show current NTFS USN journal state for the governed-root volume")
@@ -105,6 +107,8 @@ func main() {
 		*baselineRoot,
         *rootEvaluationMode,
         *rootReevaluationMode,
+        *serverBaselineMode,
+        *serverReevaluationMode,
 		*baselineSpoolRootMode,
         *freshVolumeSourceMode,
 		*usnStateMode,
@@ -375,6 +379,13 @@ func main() {
 		writeIndentedJSON(batch)
 		return
 
+    case *serverBaselineMode,*serverReevaluationMode:
+        if flag.NArg()!=1 {printUsage();os.Exit(2)}
+        if err:=runOneShotServerBaseline(context.Background(),flag.Arg(0),*serverReevaluationMode);err!=nil{
+            fmt.Fprintln(os.Stderr,"ERROR: independent server baseline:",err)
+            os.Exit(1)
+        }
+        return
 	case *rootEvaluationMode,*rootReevaluationMode:
         if flag.NArg()!=1 {printUsage();os.Exit(2)}
         if err:=runOneShotRootEvaluation(context.Background(),flag.Arg(0),*rootReevaluationMode);err!=nil{
@@ -590,6 +601,8 @@ func printUsage() {
 	fmt.Println(`  fi-collector.exe -baseline-root      <governed-root>`)
     fmt.Println(`  fi-collector.exe -root-evaluation    <governed-root> # service-owned, initial one-shot`)
     fmt.Println(`  fi-collector.exe -root-reevaluation  <governed-root> # explicitly requested new run`)
+    fmt.Println(`  fi-server-baseline.exe -server-baseline <volume-root> # independently verified initial server scan`)
+    fmt.Println(`  fi-server-baseline.exe -server-reevaluation <volume-root> # explicit new server scan`)
     fmt.Println(`  fi-collector.exe -usn-volume-bootstrap   # ONLY on FI-free, authorized fresh install`)
 	fmt.Println(`  fi-collector.exe -baseline-spool-root <governed-root>`)
 	fmt.Println(`  fi-collector.exe -usn-state          <governed-root>`)
