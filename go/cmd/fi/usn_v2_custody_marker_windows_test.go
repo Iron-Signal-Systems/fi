@@ -31,7 +31,7 @@ func exampleNativeV2Marker(t *testing.T)(nativeV2Seed,serviceUSNVolumeCapture){
  scope,err:=usncapture.VolumeCaptureScopeID(volume)
  if err!=nil{t.Fatal(err)}
  seed:=nativeV2Seed{
-  Version:"fi-native-v2-source-seed/1",
+  Version:"fi-native-source-seed/1",
   CaptureScopeID:scope,JournalID:"20",NextUSN:"100",
   VolumeIdentity:volume,
   NativeDirectorySnapshot:ficustody.Snapshot{
