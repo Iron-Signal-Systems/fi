@@ -242,6 +242,8 @@ func discoverBinaries(report *Report) {
 		path string
 	}{
 		{name: "FICollector", path: `C:\Program Files\FI\fi-collector.exe`},
+		{name: "FIRootEvaluation", path: `C:\Program Files\FI\fi-root-evaluation.exe`},
+		{name: "FIRootConfigUpdater", path: `C:\Program Files\FI\fi-root-config-updater.exe`},
 		{name: "FIUSNReader", path: `C:\Program Files\FI\fi-usn-reader.exe`},
 		{name: "FIObjReader", path: `C:\Program Files\FI\fi-obj-reader.exe`},
 		{name: "FICRLRefresher", path: `C:\Program Files\FI\fi-crl-refresher.exe`},
