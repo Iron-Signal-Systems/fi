@@ -21,7 +21,7 @@ import(
 
 )
 
-const nativeV2SeedFilename="native-v2-protected-custody.json"
+const nativeV2SeedFilename="native-source-seed-v1.json"
 const nativeV2SeedMaxBytes=4<<20
 
 // persistNativeV2SourceSeed seals the EXACT native seed already checked under
