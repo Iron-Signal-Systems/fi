@@ -13,7 +13,6 @@ import (
     "os"
     "path/filepath"
     "reflect"
-    "strconv"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -97,10 +96,10 @@ func verifyFreshSourceReserve(free, reserve uint64) error {
 }
 
 // initializeFreshUSNVolumeSources establishes durable, original NTFS journal
-// anchors only. No tree walk, content hash, inventory, or sender dependency
-// belongs in this time-critical path. Each configured volume gets exactly one
-// capture/processing/observation cursor at its current journal head. Capture
-// workers then begin immediately; root inventory is a separate one-shot job.
+// anchors only. No inferred historical root evidence is permitted after interruption.
+// This retired pre-native initializer remains blocked by the first-release
+// storage activation gate until the native protected custody seed, capture
+// supervisor and signed sender admission are integrated and accepted.
 func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSummary,error){
     result:=freshUSNBootstrapSummary{Status:"Rejected",
         Version:"fi-usn-volume-anchor/1",Volumes:[]freshVolumeBootstrap{}}
@@ -204,94 +203,5 @@ func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSumma
         return result,fmt.Errorf("publish verified ORIGINAL source anchor: %w",err)
     }
     result.Status="SourceAnchorsInitialized"
-    return result,nil
-}
-
-// recoverInterruptedVolumeSourceBootstrap NEVER initializes or rebases an
-// existing queue. It accepts only matching original capture, processed and
-// independent observation cursors and fully verified immutable segments.
-// Governed-root identity is observed NOW after the interruption; its earlier
-// identity cannot be claimed from a missing prior bootstrap marker.
-func recoverInterruptedVolumeSourceBootstrap(ctx context.Context,
-    snapshot serviceOperationalSnapshot)(freshUSNBootstrapSummary,error){
-    result:=freshUSNBootstrapSummary{Status:"Rejected",
-        Version:"fi-usn-volume-anchor/1",Volumes:[]freshVolumeBootstrap{}}
-    groups,_,err:=discoverLiveHostUSNSourceGroups(ctx,snapshot.GovernedRoots)
-    if err!=nil{return result,err}
-    witness:=volumeBootstrapWitness{Version:volumeBootstrapWitnessVersion,
-        Volumes:make([]volumeBootstrapWitnessVolume,0,len(groups))}
-    for _,group:=range groups{
-        dir:=filepath.Join(snapshot.USNCaptureDir,group.CaptureScopeID)
-        owner,err:=usncapture.AcquireCaptureOwner(dir)
-        if err!=nil{return result,fmt.Errorf("recover existing original owner: %w",err)}
-        store,err:=usncapture.Open(dir,snapshot.USNCaptureMaxBytes)
-        if err!=nil{_ =owner.Close();return result,fmt.Errorf("read existing immutable source queue: %w",err)}
-        observation,err:=usncapture.OpenObservationLedger(store)
-        if err!=nil{_ =owner.Close();return result,fmt.Errorf("read original observation cursor: %w",err)}
-        captured:=store.CaptureCursor()
-        processed:=store.ProcessingCursor()
-        observed:=observation.Cursor()
-        if captured.ScopeID!=group.CaptureScopeID ||
-            captured.JournalID!=group.JournalID ||
-            !reflect.DeepEqual(captured.VolumeIdentity,group.VolumeIdentity) ||
-            processed.NextUSN!=observed.NextUSN{
-            _ =owner.Close()
-            return result,fmt.Errorf("%w: interrupted original source identity or observation position differs",usncapture.ErrConflict)
-        }
-        current,err:=usn.QueryJournal(ctx,group.CaptureScopeID,group.RepresentativeRoot)
-        if err!=nil{_ =owner.Close();return result,err}
-        first,err:=strconv.ParseUint(current.FirstUSN,10,64)
-        if err!=nil{_ =owner.Close();return result,err}
-        next,err:=strconv.ParseUint(current.NextUSN,10,64)
-        if err!=nil{_ =owner.Close();return result,err}
-        capUSN,err:=strconv.ParseUint(captured.NextUSN,10,64)
-        if err!=nil{_ =owner.Close();return result,err}
-        lowest,err:=strconv.ParseUint(current.LowestValidUSN,10,64)
-        if err!=nil{_ =owner.Close();return result,err}
-        if capUSN<first||(lowest!=0&&capUSN<lowest)||capUSN>next{
-            _ =owner.Close()
-            return result,fmt.Errorf("%w: interrupted source cursor outside surviving NTFS journal; original state retained",usncapture.ErrGap)
-        }
-        if err:=owner.Close();err!=nil{return result,err}
-        entry:=volumeBootstrapWitnessVolume{
-            CaptureScopeID:group.CaptureScopeID,JournalID:group.JournalID,
-            VolumeIdentity:group.VolumeIdentity,OriginalNextUSN:processed.NextUSN,
-            RecoveredFromInterruptedCapture:true,
-            Roots:make([]volumeBootstrapRoot,0,1+len(group.GovernedRoots)),
-        }
-        physical,err:=captureBaselineAnchor(ctx,group.CaptureScopeID,group.RepresentativeRoot)
-        if err!=nil{return result,fmt.Errorf("recover physical NTFS source root %q: %w",group.RepresentativeRoot,err)}
-        if physical.JournalState.JournalID!=group.JournalID ||
-            !reflect.DeepEqual(physical.JournalState.VolumeIdentity,group.VolumeIdentity){
-            return result,fmt.Errorf("%w: physical volume identity changed during original recovery",usncapture.ErrConflict)
-        }
-        entry.Roots=append(entry.Roots,volumeBootstrapRoot{
-            Path:group.RepresentativeRoot,ScopeID:group.CaptureScopeID,
-            Identity:physical.GovernedRoot.ObjectIdentity,
-        })
-        for _,root:=range group.GovernedRoots{
-            identity,err:=captureBaselineAnchor(ctx,configuredScopeID(root),root)
-            if err!=nil{return result,fmt.Errorf("recover CURRENT governed root %q: %w",root,err)}
-            if identity.JournalState.JournalID!=group.JournalID ||
-                !reflect.DeepEqual(identity.JournalState.VolumeIdentity,group.VolumeIdentity){
-                return result,fmt.Errorf("%w: root identity changed during source recovery",usncapture.ErrConflict)
-            }
-            entry.Roots=append(entry.Roots,volumeBootstrapRoot{
-                Path:root,ScopeID:configuredScopeID(root),
-                Identity:identity.GovernedRoot.ObjectIdentity,
-            })
-        }
-        witness.Volumes=append(witness.Volumes,entry)
-        result.Volumes=append(result.Volumes,freshVolumeBootstrap{
-            VolumeScopeID:group.CaptureScopeID,JournalID:group.JournalID,
-            OriginalNextUSN:processed.NextUSN,QueueDir:dir,
-            RootCount:len(group.GovernedRoots),Initialized:true,
-            CapturedNextUSN:captured.NextUSN,
-        })
-    }
-    if err:=commitVolumeBootstrapWitness(snapshot.USNCaptureDir,witness);err!=nil{
-        return result,fmt.Errorf("persist recovery provenance without rebasing: %w",err)
-    }
-    result.Status="SourceAnchorsRecoveredFromCustody"
     return result,nil
 }
