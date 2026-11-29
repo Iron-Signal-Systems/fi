@@ -126,7 +126,9 @@ func reconcileCompletedRootEvaluation(configPath,root,receiptPath,date,completio
     if _,err:=stage.Write(modified);err!=nil{_ =stage.Close();return err}
     if err:=stage.Sync();err!=nil{_ =stage.Close();return err}
     if err:=stage.Close();err!=nil{return err}
-    backup:=configPath+".pre-root-eval-"+date[:10]+".bak"
+    // Every root evaluation keeps its own original-config backup. Multiple
+    // governed roots can legitimately finish on the same UTC day.
+    backup:=configPath+".pre-root-eval-"+strings.TrimSuffix(filepath.Base(receiptPath),".json")+".bak"
     if _,err:=os.Lstat(backup);err==nil{
         return errors.New("protected baseline config backup already exists; refuse replacement")
     }else if !errors.Is(err,os.ErrNotExist){return err}
