@@ -1,0 +1,35 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+//go:build windows
+
+package main
+import("context";"errors";"testing";"time")
+func TestBaselinePressurePrioritizesProductionFileServer(t *testing.T){
+ for _,v:=range []struct{p rootPressure;want rootPressureState}{
+  {rootPressure{},rootPressureIdle},
+  {rootPressure{SMBBytesPerSecond:400*1024},rootPressureThrottle},
+  {rootPressure{SMBBytesPerSecond:100*1024*1024},rootPressurePause},
+  {rootPressure{DiskLatencySeconds:.055},rootPressurePause},
+  {rootPressure{CPUPercent:70},rootPressureThrottle},
+  {rootPressure{CPUPercent:92},rootPressurePause},
+  {rootPressure{DiskQueue:4},rootPressurePause},
+ }{
+  if got:=classifyRootPressure(v.p);got!=v.want{t.Errorf("pressure=%+v got=%v want=%v",v.p,got,v.want)}
+ }
+}
+type testPressureProbe struct{err error;p rootPressure}
+func (p testPressureProbe) Sample()(rootPressure,error){return p.p,p.err}
+func TestBaselinePressureFailsSafeWhenSensorsUnavailable(t *testing.T){
+ gate:=newRootEvaluationGate(testPressureProbe{err:errors.New("SMB measurements unavailable")})
+ ctx,cancel:=context.WithTimeout(context.Background(),30*time.Millisecond)
+ defer cancel()
+ if err:=gate.BeforeIO(ctx);!errors.Is(err,context.DeadlineExceeded){
+  t.Fatalf("unmeasured load was treated as idle: %v",err)
+ }
+}
+func TestIdleServerGateAllowsEvaluation(t *testing.T){
+ gate:=newRootEvaluationGate(testPressureProbe{})
+ if err:=gate.BeforeIO(context.Background());err!=nil{t.Fatal(err)}
+}
