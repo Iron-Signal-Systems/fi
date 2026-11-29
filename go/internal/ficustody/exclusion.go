@@ -23,6 +23,7 @@ const (
     reasonRenameNew uint64 = 0x2000
     reasonHardLink uint64 = 0x10000
     reasonReparse uint64 = 0x100000
+    reasonSecurity uint64 = 0x800
 )
 
 // DirectoryEdge is a NATIVE-VERIFIED directory relationship at the source
@@ -102,15 +103,21 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
             return rejected,errors.New("FI custody root itself changed: identity witness must be re-established")
         }
         linkEvent:=reason&(reasonHardLink|reasonReparse)!=0
+        securityChange:=reason&reasonSecurity!=0
         directory:=attrs&attrDirectory!=0
         reparsed:=attrs&attrReparse!=0
         parentInside:=inCustody(change.ParentIdentity)
         // We cannot prove that a hardlinked object has no alias outside the
         // custody tree from FILE_ID alone. Any such event permanently taints
         // this identity until a separately verified native reseed.
-        if linkEvent || reparsed {tainted[change.FileIdentity]=true}
+        // DACL/SACL mutation is a possible privilege boundary change.
+        // It is never silently excluded. A changed FI directory loses
+        // authorizing edges for its descendants until a new NATIVE proof.
+        if linkEvent || reparsed || (securityChange && parentInside) {
+            tainted[change.FileIdentity]=true
+        }
         trusted:=parentInside && !tainted[change.FileIdentity] &&
-            !linkEvent && !reparsed
+            !linkEvent && !reparsed && !securityChange
         if trusted{
             out.Excluded=append(out.Excluded,change)
         }else{
