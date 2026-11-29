@@ -47,7 +47,7 @@ type signedPackageManifest struct {
 // any source executable. The output directory must not already exist.
 //
 // Authenticode changes PE bytes, so the sequencing is deliberate:
-//  1. copy fi-install.exe and the four runtime binaries;
+//  1. copy fi-install.exe and all seven runtime binaries;
 //  2. Authenticode-sign the copies;
 //  3. hash the signed runtime binaries;
 //  4. build manifest.json from those signed hashes;
@@ -135,6 +135,14 @@ func BuildSignedPackage(
 		{
 			Name: "fi-collector.exe",
 			Role: "FICollector",
+		},
+		{
+			Name: "fi-root-evaluation.exe",
+			Role: "FIRootEvaluation",
+		},
+		{
+			Name: "fi-root-config-updater.exe",
+			Role: "FIRootConfigUpdater",
 		},
 		{
 			Name: "fi-usn-reader.exe",
