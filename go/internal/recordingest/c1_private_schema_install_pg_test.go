@@ -67,6 +67,7 @@ func TestC1PrivateSchemaRealPostgres18AtomicDDL(t *testing.T){
     // projection under the disposable PostgreSQL 18 engine. The helper
     // rolls back all source rows and asserts no canonical residue.
     proveScopedUSNPostgres18Projection(t,ctx,admin)
+    proveOriginalVolumeUSNPostgres18(t,ctx,admin)
 
     // A signed generation that has not been published must remain
     // FinalVerified, not FinalAccepted. Exercise the SAME read-only SQL
