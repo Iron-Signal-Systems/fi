@@ -52,7 +52,29 @@ func InspectNativeCustodyDirectories(ctx context.Context,root string,maxDirector
             if info.Mode()&os.ModeSymlink!=0{
                 return fmt.Errorf("FI custody reparse/symlink item is not authorized: %q",child)
             }
-            if !info.IsDir(){return nil}
+            if !info.IsDir(){
+                // USN source records name an NTFS object, not a path.
+                // A hard-linked FI file could also have a name outside
+                // the custody root. Seed such FILE_IDs as permanently
+                // tainted instead of hiding its unrelated server changes.
+                if !info.Mode().IsRegular(){
+                    return fmt.Errorf("FI custody contains unsupported file type %q",child)
+                }
+                if len(snapshot.Tainted)>=maxDirectories{
+                    return errors.New("FI custody native hardlink-taint inventory limit reached")
+                }
+                observed,err:=ntfs.CollectPathStructural(ctx,scope,root,child)
+                if err!=nil{return fmt.Errorf("FI custody file identity %q: %w",child,err)}
+                if observed.SubjectKind!=records.SubjectFile ||
+                    observed.Reparse.State!=records.ReparseStateNotPresent ||
+                    observed.VolumeIdentity!=anchor.VolumeIdentity{
+                    return fmt.Errorf("FI custody file changed type/reparse/volume: %q",child)
+                }
+                if observed.Metadata.LinkCount>1{
+                    snapshot.Tainted=append(snapshot.Tainted,observed.ObjectIdentity)
+                }
+                return nil
+            }
             if len(entries)>=maxDirectories{
                 return errors.New("FI custody native directory limit reached; incomplete witness refused")
             }
