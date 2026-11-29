@@ -12,7 +12,6 @@ import (
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
- "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
 
 // Construct the exact Windows serverbaseline.PublishSealedReceipt wire shape:
@@ -23,8 +22,12 @@ func serverBaselineWindowsPublication(t *testing.T)(string,serverBaselinePublica
  volume:=records.VolumeIdentity{MethodVersion:"windows-file-id-info-ntfs/0.1",
   VolumeGUID:`\\?\Volume{11111111-2222-3333-4444-555555555555}\`,
   VolumeSerial:"88888"}
- scope,err:=usncapture.VolumeCaptureScopeID(volume)
- if err!=nil{t.Fatal(err)}
+ // Independent Windows wire-contract computation. Deliberately avoid a
+ // dependency on the Windows-only capture package in backend-usn.
+ canonical:="fi-volume-usn-capture/1\\x00"+volume.MethodVersion+"\\x00"+
+  strings.ToLower(volume.VolumeGUID)+"\\x00"+volume.VolumeSerial
+ scopeDigest:=sha256.Sum256([]byte(canonical))
+ scope:="volume-"+hex.EncodeToString(scopeDigest[:16])
  receipt:=serverBaselineSealedReceipt{
   Version:serverBaselineReceiptVersion,
   Attempt:serverBaselineAttempt{
