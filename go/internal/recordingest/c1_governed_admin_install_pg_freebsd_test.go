@@ -161,10 +161,11 @@ func TestC1GovernedPendingOfflineInstallerFreshPostgres18(t *testing.T){
       (SELECT count(*) FROM information_schema.tables
        WHERE table_schema='fi')`).
        Scan(&pendingTables,&canonicalTables);err!=nil{t.Fatal(err)}
-    // information_schema.tables includes the two audited USN views per schema.
-     // Migration 0009 adds a receipt table/view: canonical 58 tables + 3 views,
-     // governed pending 59 tables + 3 views (one control table).
-     if pendingTables!=62||canonicalTables!=61{
+    // information_schema.tables includes every table AND view. Exactly
+    // 59 canonical tables + four audited views (0008 two, 0009 one,
+    // 0010 USN exclusion one); governed Pending adds one control table.
+    // A missing 0010 source receipt table/view must fail this native gate.
+     if pendingTables!=64||canonicalTables!=63{
         t.Fatalf("one-shot governed install altered canonical schema or omitted Pending: pending=%d canonical=%d",
             pendingTables,canonicalTables)
     }
