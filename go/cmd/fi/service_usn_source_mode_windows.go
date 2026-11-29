@@ -127,8 +127,7 @@ func runServiceUSNVolumeSourceLoop(
 
     workers,stop:=context.WithCancel(ctx)
     defer stop()
-    count:=len(bundles)*2
-    for _,b:=range bundles{if len(b.roots)>0{count++}}
+    count:=len(bundles)*3
     if count==0{return errors.New("volume source service requires one or more proven local NTFS source volumes")}
     exits:=make(chan serviceUSNSourceWorkerExit,count)
     for _,bundle:=range bundles{
@@ -147,7 +146,7 @@ func runServiceUSNVolumeSourceLoop(
                     item.store,item.roots,spoolDir,collector,item.group.CaptureScopeID,
                     appendRecord,item.history)}
         }()
-        if len(item.roots)>0 {go func(){
+        go func(){
             paths:=make(map[string]string,len(item.group.GovernedRoots))
             for _,root:=range item.group.GovernedRoots{
                 paths[configuredScopeID(root)]=root
@@ -161,7 +160,7 @@ func runServiceUSNVolumeSourceLoop(
                         Version:usncapture.ObservationPolicyVersion,
                         MaxObjectsPerSegment:snapshot.USNObservationMaxObjectsPerSegment,
                     },item.group.CaptureScopeID,appendRecord)}
-        }()}
+        }()
     }
     // Two separate child-process families, neither a source journal owner.
     // Failures are recorded independently and NEVER cancel live USN workers.
