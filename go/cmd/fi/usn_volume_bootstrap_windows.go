@@ -85,6 +85,18 @@ func preflightFreshUSNVolumeBootstrap(value config.Config) error {
     return nil
 }
 
+// The original source must have the full configured free-space floor PLUS
+// enough headroom to initialize and fsync source cursor files before work.
+// This is intentionally independent of the configured future maximum queue
+// size; subsequent batches remain bounded by the queue's own disk policy.
+func verifyFreshSourceReserve(free, reserve uint64) error {
+    const originalAnchorHeadroom uint64=128<<20
+    if reserve==0 || free<reserve || free-reserve<originalAnchorHeadroom {
+        return fmt.Errorf("FI source custody insufficient free bytes before original anchor: free=%d reserve=%d additional_initialization_headroom=%d",free,reserve,originalAnchorHeadroom)
+    }
+    return nil
+}
+
 // initializeFreshUSNVolumeSources uses existing governed baseline collection,
 // but does NOT run or create the old root-owned USN catch-up checkpoint. A
 // successful baseline is necessary yet never sufficient. The original
@@ -100,6 +112,13 @@ func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSumma
     if err:=preflightFreshUSNVolumeBootstrap(value);err!=nil{return result,err}
     if err:=usn.VerifyVolumeSourceStorageIsolation(value);err!=nil{
         return result,fmt.Errorf("FI original journal-anchor isolation before mutation: %w",err)
+    }
+    // Capacity must be checked BEFORE Initialize writes any permanent source
+    // cursor. A failed free-space preflight must not strand a partial bootstrap.
+    free,err:=volumeSourceAvailableFreeBytes(value.Storage.USNCaptureDir)
+    if err!=nil{return result,fmt.Errorf("FI original source free-space preflight: %w",err)}
+    if err:=verifyFreshSourceReserve(free,value.Collector.USNCaptureMinFreeBytes);err!=nil{
+        return result,err
     }
     if err:=applyConfiguredSpoolPolicy(value);err!=nil{return result,err}
     groups,err:=resolveServiceUSNVolumeCaptures(ctx,value.GovernedRoots,usn.QueryJournal)

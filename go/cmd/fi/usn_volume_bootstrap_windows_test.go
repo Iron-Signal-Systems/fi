@@ -59,3 +59,17 @@ func TestFreshVolumeBootstrapRejectsNonFreshOrExistingSourceCustody(t *testing.T
         t.Fatal("nonempty FI sender spool allowed unsafe fresh initialization")
     }
 }
+
+func TestOriginalVolumeBootstrapFreeSpaceReserveBeforeMutation(t *testing.T){
+    const gib uint64=1<<30
+    for _,v:=range []struct{free,reserve uint64; ok bool}{
+        {free:10*gib,reserve:8*gib,ok:true},
+        {free:8*gib,reserve:8*gib,ok:false},
+        {free:8*gib+(64<<20),reserve:8*gib,ok:false},
+        {free:8*gib+(128<<20),reserve:8*gib,ok:true},
+        {free:10*gib,reserve:0,ok:false},
+    } {
+        err:=verifyFreshSourceReserve(v.free,v.reserve)
+        if (err==nil)!=v.ok{t.Fatalf("reserve preflight free=%d min=%d err=%v wantOK=%t",v.free,v.reserve,err,v.ok)}
+    }
+}
