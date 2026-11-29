@@ -24,31 +24,34 @@ import (
 type nativeHostVolumeSourcePlan func(context.Context)(volumecoverage.Plan,error)
 
 func discoverServiceHostVolumePlan(ctx context.Context)(volumecoverage.Plan,error){
- // Resolve all durable FI writers by real Windows volume identity before
- // opening any raw USN owner. Otherwise all-volume discovery would recapture
- // FI's own spool on an otherwise ungoverned local NTFS writer disk.
+ // This is a read-only inventory operation. v2 may inventory ALL
+ // physical NTFS sources before its native protected-ACL bootstrap exists;
+ // it must not call the separate mutation/SCM activation blocker.
  current,_,err:=config.LoadDefault()
  if err!=nil{return volumecoverage.Plan{},err}
- if err:=usn.VerifyVolumeSourceStorageIsolation(current);err!=nil{
-  return volumecoverage.Plan{},fmt.Errorf("FI source custody preflight: %w",err)
- }
- var custody string
- switch current.Collector.USNMode{
- case "volume-source-v1":
-  custody,err=usn.DedicatedFICustodyVolumeGUID(current)
- case "volume-source-v2":
-  // v2 captures the custody volume too. Native FILE_ID exclusion is
-  // separately required; a writer GUID alone cannot authorize any skip.
-  custody,err=usn.VerifyV2CustodyWriterVolume(current)
- default:
-  return volumecoverage.Plan{},errors.New("FI physical USN volume discovery requires explicit reviewed source mode")
- }
- if err!=nil{return volumecoverage.Plan{},err}
+ custody,err:=discoveryCustodyVolume(current)
+ if err!=nil{return volumecoverage.Plan{},fmt.Errorf("FI read-only source custody discovery preflight: %w",err)}
  inventory,err:=volumeinventory.Discover(ctx)
  if err!=nil{return volumecoverage.Plan{},err}
  plan,err:=volumecoverage.Build(inventory)
  if err!=nil{return volumecoverage.Plan{},err}
  return applyServiceHostCustodyPolicy(plan,current.Collector.USNMode,custody)
+}
+
+// Discovery is not authority to open queues, mutate an NTFS journal, or
+// activate FICollector. v2 intentionally allows a captured C: custody disk
+// in the inventory, while the distinct installer/service preflight stays
+// closed pending native FILE_ID/DACL and sender acceptance.
+func discoveryCustodyVolume(value config.Config)(string,error){
+ switch value.Collector.USNMode{
+ case "volume-source-v1":
+  if err:=usn.VerifyVolumeSourceStorageIsolation(value);err!=nil{return "",err}
+  return usn.DedicatedFICustodyVolumeGUID(value)
+ case "volume-source-v2":
+  return usn.VerifyV2CustodyWriterVolume(value)
+ default:
+  return "",errors.New("FI host source discovery needs explicit reviewed source mode")
+ }
 }
 
 // v1 excludes the independently journaled FI writer volume and publishes a
