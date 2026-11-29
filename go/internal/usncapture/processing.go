@@ -25,9 +25,8 @@ type GovernedProcessingPlan struct {
 // publication of the volume batch and advancement of its processed cursor.
 // The caller must durably publish ALL outputs before CommitProcessed.
 func BuildVolumeProjections(seg Segment, roots []GovernedProcessingPlan) ([]ScopedProjection,error) {
-    if len(roots)==0 {
-        return nil,errors.New("volume source processing requires governed roots")
-    }
+    // A physical NTFS volume may contain zero governed roots. Original
+    // USN changes MUST still be published; no imaginary governed scope.
     scope,err:=VolumeCaptureScopeID(seg.Batch.VolumeIdentity)
     if err!=nil || scope!=seg.Batch.ScopeID {
         return nil,errors.New("source segment does not match a unique NTFS volume")
