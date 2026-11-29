@@ -598,6 +598,8 @@ func validatePackageManifest(
 	expected := map[string]string{
 		"ficollector":    "fi-collector.exe",
 		"firootevaluation": "fi-root-evaluation.exe",
+        "fiserverbaseline": "fi-server-baseline.exe",
+        "fihostvolumeinventory": "fi-volume-inventory.exe",
 		"firootconfigupdater": "fi-root-config-updater.exe",
 		"fiobjreader":    "fi-obj-reader.exe",
 		"ficrlrefresher": "fi-crl-refresher.exe",
