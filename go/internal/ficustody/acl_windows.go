@@ -1,0 +1,138 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package ficustody
+
+import(
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "os"
+ "strings"
+ "unsafe"
+
+ "golang.org/x/sys/windows"
+)
+
+// CustodyACLWitness is an exact kernel-observed NTFS security descriptor
+// audit, not an ACL simulation or signed authorization by itself. Its SHA is
+// committed with the initial native source seed; readback must re-prove the
+// same physical volume, object identity and DACL before excluding any event.
+type CustodyACLWitness struct{
+ OwnerSID string `json:"owner_sid"`
+ Protected bool `json:"protected"`
+ Entries []CustodyACLEntry `json:"entries"`
+}
+type CustodyACLEntry struct{
+ Type uint8 `json:"type"`
+ Flags uint8 `json:"flags"`
+ Mask uint32 `json:"mask"`
+ SID string `json:"sid"`
+}
+
+const(
+ localSystemSID="S-1-5-18"
+ localAdminSID="S-1-5-32-544"
+)
+
+// ValidateExclusiveCustodyACL denies unknown/allowable inherited ACEs,
+// foreign owner, null DACL, and all identities except SYSTEM, Administrators
+// and the exact gMSA identity selected by the FI service configuration.
+// No user, authenticated-users or Everyone permission is treated as safe.
+func ValidateExclusiveCustodyACL(w CustodyACLWitness,writerSID string)error{
+ writer,err:=windows.StringToSid(writerSID)
+ if err!=nil||writer==nil{return errors.New("FI custody writer must have a verifiable SID")}
+ writerSID=writer.String()
+ trusted:=map[string]bool{localSystemSID:true,localAdminSID:true,writerSID:true}
+ if !w.Protected||!trusted[w.OwnerSID]{
+  return errors.New("FI custody DACL must be explicitly protected with a trusted owner")
+ }
+ if len(w.Entries)==0||len(w.Entries)>256{
+  return errors.New("FI custody DACL must be nonempty and bounded")
+ }
+ var writerGrant bool
+ for _,ace:=range w.Entries{
+  if ace.Type!=windows.ACCESS_ALLOWED_ACE_TYPE &&
+     ace.Type!=windows.ACCESS_DENIED_ACE_TYPE{
+   return errors.New("FI custody DACL contains unsupported ACE type")
+  }
+  if ace.Flags&windows.INHERITED_ACE!=0{
+   return errors.New("FI custody DACL includes inherited ACE")
+  }
+  if ace.SID==""{
+   return errors.New("FI custody DACL contains ACE without native SID")
+  }
+  if ace.Type==windows.ACCESS_ALLOWED_ACE_TYPE{
+   if !trusted[ace.SID]{
+    return fmt.Errorf("FI custody DACL grants foreign principal %q; source suppression blocked",ace.SID)
+   }
+   if ace.SID==writerSID &&
+       ace.Mask&(windows.FILE_GENERIC_WRITE|windows.FILE_WRITE_DATA|windows.GENERIC_ALL)!=0{
+    writerGrant=true
+   }
+  }
+ }
+ if !writerGrant{
+  return errors.New("FI custody DACL does not grant the exact FI service writer identity")
+ }
+ return nil
+}
+
+// InspectExclusiveCustodyACL reads the real named NTFS DACL once. It will
+// never modify DACL/SACL, impersonate an operator, take ownership, or repair
+// an ambiguous security descriptor. Mutations belong to the installer
+// transaction with rollback and independent ACL readback.
+func InspectExclusiveCustodyACL(path,expectedWriterSID string)(CustodyACLWitness,string,error){
+ if path==""{return CustodyACLWitness{},"",errors.New("FI custody path missing")}
+ info,err:=os.Lstat(path)
+ if err!=nil{return CustodyACLWitness{},"",err}
+ if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{
+  return CustodyACLWitness{},"",errors.New("FI custody protected root is not a real NTFS directory")
+ }
+ sd,err:=windows.GetNamedSecurityInfo(path,windows.SE_FILE_OBJECT,
+  windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+ if err!=nil{return CustodyACLWitness{},"",fmt.Errorf("FI custody native ACL read failed: %w",err)}
+ if sd==nil{return CustodyACLWitness{},"",errors.New("FI custody native security descriptor missing")}
+ owner,_,err:=sd.Owner()
+ if err!=nil||owner==nil{return CustodyACLWitness{},"",errors.New("FI custody native owner missing")}
+ control,_,err:=sd.Control()
+ if err!=nil{return CustodyACLWitness{},"",err}
+ dacl,_,err:=sd.DACL()
+ if err!=nil||dacl==nil{return CustodyACLWitness{},"",errors.New("FI custody DACL missing or null")}
+ result:=CustodyACLWitness{
+  OwnerSID:owner.String(),Protected:control&windows.SE_DACL_PROTECTED!=0,
+  Entries:make([]CustodyACLEntry,0,int(dacl.AceCount)),
+ }
+ for i:=uint16(0);i<dacl.AceCount;i++{
+  var raw *windows.ACCESS_ALLOWED_ACE
+  if err:=windows.GetAce(dacl,uint32(i),&raw);err!=nil{return CustodyACLWitness{},"",err}
+  if raw==nil{return CustodyACLWitness{},"",errors.New("FI custody ACL contains null ACE")}
+  if raw.Header.AceType!=windows.ACCESS_ALLOWED_ACE_TYPE&&
+     raw.Header.AceType!=windows.ACCESS_DENIED_ACE_TYPE{
+   return CustodyACLWitness{},"",errors.New("FI custody native ACL contains unsupported ACE")
+  }
+  sid:=(*windows.SID)(unsafe.Pointer(&raw.SidStart))
+  if sid==nil{return CustodyACLWitness{},"",errors.New("FI custody native ACE SID missing")}
+  result.Entries=append(result.Entries,CustodyACLEntry{
+   Type:raw.Header.AceType,Flags:raw.Header.AceFlags,
+   Mask:uint32(raw.Mask),SID:sid.String(),
+  })
+ }
+ if err:=ValidateExclusiveCustodyACL(result,expectedWriterSID);err!=nil{
+  return CustodyACLWitness{},"",err
+ }
+ bytes,err:=json.Marshal(result)
+ if err!=nil{return CustodyACLWitness{},"",err}
+ sha:=sha256.Sum256(bytes)
+ return result,hex.EncodeToString(sha[:]),nil
+}
+
+// The validation function is deliberately strict. It never permits a SID
+// merely because it resolves to a friendly display name.
+func isOwnedCustodyACL(w CustodyACLWitness,writerSID string)bool{
+ return ValidateExclusiveCustodyACL(w,strings.TrimSpace(writerSID))==nil
+}
