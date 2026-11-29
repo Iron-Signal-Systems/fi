@@ -132,8 +132,13 @@ func TestV1NativePreActivationRejectsLiveJournalRolloverOrReset(t *testing.T){
         }
         return live
     }
-    if err:=verifyFirstReleaseLiveSourceContinuity(groups,proofs,fresh());err!=nil{
+    if err:=verifyFirstReleaseLiveSourceContinuity(groups,proofs,custody,fresh());err!=nil{
         t.Fatalf("both native C/G source journals should be admitted: %v",err)
+    }
+    altered:=append([]firstReleaseStagedSourceProof(nil),proofs...)
+    altered[0].SourceKind=firstReleaseUnfilteredSource
+    if err:=verifyFirstReleaseLiveSourceContinuity(groups,altered,custody,fresh());err==nil{
+        t.Fatal("FI v1 live continuity accepted a custody-volume identity relabeled unfiltered")
     }
     c:=groups[0].CaptureScopeID
     g:=groups[1].CaptureScopeID
@@ -147,7 +152,7 @@ func TestV1NativePreActivationRejectsLiveJournalRolloverOrReset(t *testing.T){
         t.Run(tc.name,func(t *testing.T){
             journals:=fresh()
             tc.mutate(journals)
-            if err:=verifyFirstReleaseLiveSourceContinuity(groups,proofs,journals);err==nil{
+            if err:=verifyFirstReleaseLiveSourceContinuity(groups,proofs,custody,journals);err==nil{
                 t.Fatal("FI v1 accepted missing, reset, overwritten or unreviewed physical USN journal")
             }
         })

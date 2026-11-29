@@ -136,15 +136,20 @@ func verifyFirstReleaseStagedSources(
 func verifyFirstReleaseLiveSourceContinuity(
     groups []serviceUSNVolumeCapture,
     staged []firstReleaseStagedSourceProof,
+    custodyVolumeGUID string,
     live map[string]records.USNJournalState,
 )error{
     if len(groups)==0||len(groups)!=len(staged)||len(groups)!=len(live){
         return fmt.Errorf("%w: FI first-release live NTFS journal set incomplete or unreviewed",usncapture.ErrConflict)
     }
+    physical,err:=planFirstReleasePhysicalSources(groups,custodyVolumeGUID)
+    if err!=nil{return err}
     seen:=make(map[string]bool,len(groups))
     for i,group:=range groups{
         proof:=staged[i]
-        if proof.CaptureScopeID!=group.CaptureScopeID||seen[proof.CaptureScopeID]{
+        if proof.CaptureScopeID!=group.CaptureScopeID||
+            proof.SourceKind!=physical[i].SourceKind||
+            seen[proof.CaptureScopeID]{
             return fmt.Errorf("%w: first-release live source/queue ordering differs",usncapture.ErrConflict)
         }
         seen[proof.CaptureScopeID]=true
