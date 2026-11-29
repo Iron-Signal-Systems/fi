@@ -19,6 +19,7 @@ import (
     "strings"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
 // ScopedPublicationProof is a capability produced only by full FI spool
@@ -103,6 +104,7 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
     var rawHeader VolumeSourceHeader
     rawHeaderSeen:=false
     var rawChanges []VolumeSourceChange
+    var excludedReceipt *records.USNCustodyExclusionReceipt
     receipts:=make([]string,0,len(batches))
     for _,batch:=range batches{
         if batch.ManifestPath==""{
@@ -158,6 +160,19 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
                     if err:=decoder.Decode(&event);err!=nil{file.Close();return ScopedPublicationProof{},err}
                     if err:=decoder.Decode(&extra);err!=io.EOF{file.Close();return ScopedPublicationProof{},errors.New("trailing original USN event JSON")}
                     rawChanges=append(rawChanges,event)
+                case "USNCustodyExclusion":
+                    if original==nil||original.Exclusion==nil||
+                        record.ScopeID!=anchor.CaptureScopeID||excludedReceipt!=nil {
+                        file.Close()
+                        return ScopedPublicationProof{},errors.New("FI unreviewed, duplicate or foreign USN custody exclusion")
+                    }
+                    var r records.USNCustodyExclusionReceipt
+                    decoder=json.NewDecoder(bytes.NewReader(record.Payload))
+                    decoder.DisallowUnknownFields()
+                    if err:=decoder.Decode(&r);err!=nil{file.Close();return ScopedPublicationProof{},err}
+                    if err:=decoder.Decode(&extra);err!=io.EOF{file.Close();return ScopedPublicationProof{},errors.New("trailing exclusion receipt JSON")}
+                    if err:=records.ValidateUSNCustodyExclusionReceipt(r);err!=nil{file.Close();return ScopedPublicationProof{},err}
+                    excludedReceipt=&r
                 case "USNScopedCapture":
                 var current ScopedProjection
                 decoder=json.NewDecoder(bytes.NewReader(record.Payload))
@@ -190,6 +205,13 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
     }
     if original!=nil{
         if !rawHeaderSeen{return ScopedPublicationProof{},errors.New("verified spool omitted immutable unfiltered USN source header")}
+        if (original.Exclusion==nil)!=(excludedReceipt==nil){
+            return ScopedPublicationProof{},errors.New("FI source v2 signed exclusion receipt absent or unexpected")
+        }
+        if original.Exclusion!=nil&&
+            !reflect.DeepEqual(*original.Exclusion,*excludedReceipt){
+            return ScopedPublicationProof{},errors.New("FI published exclusion differs from immutable original source attestation")
+        }
         if err:=ValidateRawSourceConservation(*original,rawHeader,rawChanges);err!=nil{
             return ScopedPublicationProof{},fmt.Errorf("raw volume USN publication incomplete: %w",err)
         }

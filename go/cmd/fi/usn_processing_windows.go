@@ -88,7 +88,7 @@ func processCapturedUSNVolumeOnceWithHistory(
         _ = writer.Abandon()
         return false,fmt.Errorf("begin fail-closed scoped USN publication: %w",err)
     }
-    // The unfiltered ORIGINAL source is always published first, even when
+    // The original retained source interval is always published first, even when
     // a File ID cannot be resolved into ANY governed-root ancestry. Do not
     // create one oversized batch payload: every USN_RECORD_V2 gets its own
     // bounded FI transport record with exact order/duplicate preservation.
@@ -96,6 +96,15 @@ func processCapturedUSNVolumeOnceWithHistory(
     if err!=nil{_ =writer.Abandon();return false,err}
     if err:=writer.Append("USNVolumeHeader",seg.Batch.ScopeID,header);err!=nil{
         _ =writer.Abandon();return false,fmt.Errorf("publish original volume USN interval: %w",err)
+    }
+    if seg.Exclusion!=nil{
+        // The signed exclusion is source ATTESTATION, not backend-recreated
+        // evidence. It is an ordered sibling of the v2 volume header and
+        // must be present for local processed-cursor publication.
+        if err:=writer.Append("USNCustodyExclusion",seg.Batch.ScopeID,*seg.Exclusion);err!=nil{
+            _=writer.Abandon()
+            return false,fmt.Errorf("publish signed NTFS custody exclusion: %w",err)
+        }
     }
     for index:=range seg.Batch.Records{
         if err:=ctx.Err();err!=nil{_ =writer.Abandon();return false,err}
@@ -176,7 +185,7 @@ func findPublishedScopedUSNBatches(
             // Cold recovery must collect its header, ALL source events and
             // governed projections, not just the final scoped projection.
             switch record.RecordKind {
-            case "USNVolumeHeader","USNVolumeChange","USNScopedCapture":
+            case "USNVolumeHeader","USNVolumeChange","USNCustodyExclusion","USNScopedCapture":
             default: continue
             }
             var v struct{

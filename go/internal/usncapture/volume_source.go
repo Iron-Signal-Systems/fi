@@ -16,6 +16,7 @@ import (
 )
 
 const VolumeSourceRecordVersion="fi-usn-volume-source/1"
+const VolumeSourceAttestedVersion="fi-usn-volume-source/2"
 
 // VolumeSourceHeader is the canonical, immutable original volume/journal/USN
 // interval with the complete source byte digest and cardinality. It is the
@@ -57,7 +58,19 @@ func OriginalVolumeHeader(seg Segment)(VolumeSourceHeader,error){
  scope,err:=VolumeCaptureScopeID(seg.Batch.VolumeIdentity)
  if err!=nil||scope!=seg.Batch.ScopeID{return VolumeSourceHeader{},errors.New("original USN segment scope differs from physical NTFS volume")}
  if seg.Name!=segmentNameMust(seg.Batch.StartUSN){return VolumeSourceHeader{},errors.New("original USN segment filename mismatch")}
- return VolumeSourceHeader{Version:VolumeSourceRecordVersion,
+ version:=VolumeSourceRecordVersion
+ if seg.Exclusion!=nil{
+  r:=*seg.Exclusion
+  if err:=records.ValidateUSNCustodyExclusionReceipt(r);err!=nil{return VolumeSourceHeader{},err}
+  if r.CaptureScopeID!=seg.Batch.ScopeID||r.JournalID!=seg.Batch.JournalID||
+   r.VolumeIdentity!=seg.Batch.VolumeIdentity||r.StartUSN!=seg.Batch.StartUSN||
+   r.NextUSN!=seg.Batch.NextUSN||r.RetainedBatchSHA256!=seg.SHA256||
+   r.RetainedRecordCount!=len(seg.Batch.Records){
+   return VolumeSourceHeader{},errors.New("FI custody v2 source differs from immutable retained USN segment")
+  }
+  version=VolumeSourceAttestedVersion
+ }
+ return VolumeSourceHeader{Version:version,
   ObservedAt:seg.Batch.ObservedAt,CollectionMethod:seg.Batch.CollectionMethod,
   CaptureScopeID:seg.Batch.ScopeID,JournalID:seg.Batch.JournalID,
   VolumeIdentity:seg.Batch.VolumeIdentity,StartUSN:seg.Batch.StartUSN,
