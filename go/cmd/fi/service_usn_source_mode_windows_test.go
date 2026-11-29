@@ -137,7 +137,10 @@ func TestFirstReleaseNativeSourceCannotSelectRetiredVolumeWorker(t *testing.T){
             USNObservationMaxObjectsPerSegment:128,
         },
         func(serviceRuntimeRecord)error{return nil})
-    if err==nil||!strings.Contains(err.Error(),"retired"){
-        t.Fatalf("FI v1 first-release switched to old raw capture worker: %v",err)
+    if err==nil{
+        // A complete native source set plus durable custody and sender
+        // acceptance is required; this test supplies none of them. It
+        // cannot start the former pre-native worker by accident.
+        t.Fatalf("FI v1 first-release started without native source and custody evidence: %v",err)
     }
 }

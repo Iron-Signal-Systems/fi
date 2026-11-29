@@ -8,6 +8,7 @@ package main
 
 import (
     "context"
+    "strings"
     "errors"
     "fmt"
     "io"
@@ -15,7 +16,10 @@ import (
     "reflect"
     "time"
 
+    "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
     "github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -32,19 +36,14 @@ type serviceUSNSourceBundle struct {
     history *usncapture.DirectoryHistoryIndex
     observations *usncapture.ObservationLedger
     roots []usncapture.GovernedProcessingPlan
+    sourceKind string
+    nativeDeferred *ficustody.DeferredCapture
 }
 
 func runServiceUSNVolumeSourceLoop(
     ctx context.Context,snapshot serviceOperationalSnapshot,
     appendRecord serviceAppendRecordFunc,
 ) error {
-    // The pre-native, unfiltered queue supervisor was an abandoned
-    // development experiment. It must NEVER run under the same first-release
-    // mode now reserved for native FI custody exclusion and source attestations.
-    // Native activation is deliberately gated elsewhere until accepted.
-    if snapshot.USNMode=="volume-source-v1"{
-        return errors.New("FI first-release v1 retired volume source loop: native custody supervisor acceptance required")
-    }
     if ctx==nil || appendRecord==nil || snapshot.USNMode!="volume-source-v1" ||
         snapshot.USNCaptureDir=="" || snapshot.USNCaptureMaxBytes==0 ||
         snapshot.USNCaptureMinFreeBytes==0 ||
@@ -53,6 +52,15 @@ func runServiceUSNVolumeSourceLoop(
         snapshot.USNObservationMaxObjectsPerSegment<=0 {
         return errors.New("FI volume source service requires explicit and complete configuration")
     }
+    value,_,err:=config.LoadDefault()
+    if err!=nil{return fmt.Errorf("FI native first-release source config unavailable: %w",err)}
+    if value.Collector.USNMode!="volume-source-v1"||
+        !strings.EqualFold(value.Storage.USNCaptureDir,snapshot.USNCaptureDir)||
+        value.Collector.USNCaptureMaxBytes!=snapshot.USNCaptureMaxBytes{
+        return fmt.Errorf("%w: FI first-release runtime and installed native custody configuration differ",usncapture.ErrConflict)
+    }
+    custodyGUID,err:=usn.VerifyFirstReleaseCustodyWriterVolume(value)
+    if err!=nil{return err}
     groups,gaps,err:=discoverLiveHostUSNSourceGroups(ctx,snapshot.GovernedRoots)
     if err!=nil{return fmt.Errorf("discover original NTFS volume source ownership: %w",err)}
     for _,gap:=range gaps{
@@ -61,8 +69,14 @@ func runServiceUSNVolumeSourceLoop(
             ScopeID:gap.NativeVolumeName,Outcome:serviceOutcomePartial,
             Error:gap.Code+": "+gap.Detail});err!=nil{return err}
     }
-    // The only startup prerequisite is a VERIFIED original NTFS source anchor.
-    // A separate root inventory NEVER controls source capture or processing.
+    if len(gaps)!=0{
+        return fmt.Errorf("%w: FI first-release NTFS inventory contains %d unobserved physical source(s)",usncapture.ErrGap,len(gaps))
+    }
+    physicalPlans,err:=planFirstReleasePhysicalSources(groups,custodyGUID)
+    if err!=nil{return err}
+    // Source ownership and readback happen before independent worker start.
+    // No existing source cursor is initialized or reset here.
+
     if _,err:=loadVolumeBootstrapWitness(snapshot.USNCaptureDir);err!=nil{return err}
     spoolDir,err:=spool.DefaultDir()
     if err!=nil{return err}
@@ -82,7 +96,7 @@ func runServiceUSNVolumeSourceLoop(
         queueDir:=filepath.Join(snapshot.USNCaptureDir,group.CaptureScopeID)
         owner,err:=usncapture.AcquireCaptureOwner(queueDir)
         if err!=nil{return fmt.Errorf("acquire %s volume source owner: %w",group.CaptureScopeID,err)}
-        bundles=append(bundles,serviceUSNSourceBundle{group:group,owner:owner})
+        bundles=append(bundles,serviceUSNSourceBundle{group:group,owner:owner,sourceKind:physicalPlans[len(bundles)].SourceKind})
         item:=&bundles[len(bundles)-1]
         store,err:=usncapture.Open(queueDir,snapshot.USNCaptureMaxBytes)
         if err!=nil{return fmt.Errorf("open pre-established %s source anchor: %w",group.CaptureScopeID,err)}
@@ -131,6 +145,35 @@ func runServiceUSNVolumeSourceLoop(
     }
     if err:=verifyVolumeBootstrapServiceAuthority(
         snapshot.USNCaptureDir,groups,currentRoots);err!=nil{return err}
+    proof,err:=verifyFirstReleaseStagedSources(
+        snapshot.USNCaptureDir,custodyGUID,groups,currentRoots,
+        snapshot.USNCaptureMaxBytes,
+    )
+    if err!=nil{return fmt.Errorf("FI native source staged acceptance: %w",err)}
+    live:=make(map[string]records.USNJournalState,len(groups))
+    for _,group:=range groups{
+        journal,err:=usn.QueryJournal(ctx,group.CaptureScopeID,group.RepresentativeRoot)
+        if err!=nil{return err}
+        live[group.CaptureScopeID]=journal
+    }
+    if err:=verifyFirstReleaseLiveSourceContinuity(groups,proof,custodyGUID,live);err!=nil{
+        return fmt.Errorf("FI first-release native journal continuity: %w",err)
+    }
+    for i:=range bundles{
+        item:=&bundles[i]
+        if item.sourceKind==firstReleaseCustodyNeedsProof{
+            item.nativeDeferred,err=recoverNativeV2SourceAtStartup(
+                ctx,value,item.group,
+                filepath.Join(snapshot.USNCaptureDir,item.group.CaptureScopeID),
+                item.store,usn.QueryJournal,
+            )
+            if err!=nil{return fmt.Errorf("FI protected native custody recovery: %w",err)}
+        }else if item.sourceKind==firstReleaseUnfilteredSource{
+            if err:=item.store.VerifyUnfilteredSourceHistory();err!=nil{return err}
+        }else{
+            return fmt.Errorf("%w: FI first-release physical source has unknown capture lane",usncapture.ErrConflict)
+        }
+    }
 
     workers,stop:=context.WithCancel(ctx)
     defer stop()
@@ -142,9 +185,17 @@ func runServiceUSNVolumeSourceLoop(
         go func(){
             exits<-serviceUSNSourceWorkerExit{
                 Name:"USNRawCapture",ScopeID:item.group.CaptureScopeID,
-                Err:runServiceUSNRawCaptureStore(workers,snapshot.USNCaptureEvery,
-                    item.group.CaptureScopeID,item.group.RepresentativeRoot,
-                    item.store,appendRecord)}
+                Err:func()error{
+                    if item.nativeDeferred!=nil{
+                        return runServiceUSNRawCaptureDeferredStore(
+                            workers,snapshot.USNCaptureEvery,
+                            item.group.CaptureScopeID,item.group.RepresentativeRoot,
+                            item.store,item.nativeDeferred,appendRecord)
+                    }
+                    return runServiceUSNRawCaptureStore(workers,snapshot.USNCaptureEvery,
+                        item.group.CaptureScopeID,item.group.RepresentativeRoot,
+                        item.store,appendRecord)
+                }()}
         }()
         go func(){
             exits<-serviceUSNSourceWorkerExit{
