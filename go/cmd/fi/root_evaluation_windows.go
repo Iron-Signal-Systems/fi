@@ -261,11 +261,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  if err:=verifyRootEvaluationRecordedBatches(ctx,j,gate.BeforeIO);err!=nil{
   return fmt.Errorf("root evaluation final manifest validation: %w",err)
  }
- outcome:="TraversalCompleted"
- if progress.CollectionErrors!=0||progress.HashErrors!=0||
-    progress.IncompleteObservations!=0||progress.FileObservations==0{
-  outcome="Partial"
- }
+ outcome:=rooteval.TraversalOutcome(progress)
  catalogSHA,err:=j.CatalogSHA256()
  if err!=nil{return err}
  finished:=time.Now().UTC().Format(time.RFC3339Nano)
