@@ -13,6 +13,7 @@ on:
       - 'tools/deployment/freebsd/build-fi-c1-dev.sh'
       - 'tools/deployment/freebsd/build-fi-backend-usn.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh'
+      - 'tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh'
       - 'go/internal/generationrecorder/**'
       - 'go/internal/transportreceiver/**'
       - 'go/cmd/fi-receiver/**'
@@ -59,6 +60,7 @@ jobs:
           sh -n tools/deployment/freebsd/build-fi-c1-dev.sh
           sh -n tools/deployment/freebsd/build-fi-backend-usn.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
+          sh -n tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
       - name: Reject FI-only backup archive verification regressions
@@ -70,6 +72,18 @@ jobs:
           fi
           grep -Fq 'fi-sor pg_restore -l < "$BACKUP"' "$reset"
           grep -Fq 'fi-sor pg_restore -f /dev/null < "$BACKUP"' "$reset"
+      - name: Reject pre-0009 C220 direct writer activation
+        run: |
+          acl=tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh
+          grep -Fq 'fi-c1-sor-usn-ebfaf195' "$acl"
+          grep -Fq '= 58 ]' "$acl"
+          grep -Fq '= 59 ]' "$acl"
+          grep -Fq 'FI_DEV_DIRECT_ACL_APPROVED' "$acl"
+          grep -Fq 'MODE=preflight' "$acl"
+          if grep -Fq 'fi-c1-sor-live' "$acl"; then
+            echo 'FAIL: old executable cannot authorize direct canonical writes' >&2
+            exit 1
+          fi
       - name: Build and test disposable PG18 recovery/DDL on real FreeBSD 15.1
         uses: vmactions/freebsd-vm@v1
         with:
