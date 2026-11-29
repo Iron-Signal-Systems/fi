@@ -35,12 +35,55 @@ func VerifyVolumeSourceStorageIsolation(value config.Config) error {
 	if value.Collector.USNMode != "volume-source-v1" {
 		return nil
 	}
-	return verifyVolumeSourceWriteIsolation(value.GovernedRoots, []SourceWriterPath{
+	writers := fiSourceWriterPaths(value)
+	if _, err := DedicatedFICustodyVolumeGUID(value); err != nil {
+		return err
+	}
+	return verifyVolumeSourceWriteIsolation(value.GovernedRoots, writers, sourceStorageVolumeGUID)
+}
+
+
+func fiSourceWriterPaths(value config.Config) []SourceWriterPath {
+	return []SourceWriterPath{
 		{Name: "raw USN capture custody", Path: value.Storage.USNCaptureDir},
 		{Name: "verified spool and derived generation custody", Path: value.Storage.SpoolDir},
 		{Name: "sender transport staging", Path: value.Storage.StageDir},
 		{Name: "runtime state, receipts and telemetry", Path: value.Storage.StateDir},
-	}, sourceStorageVolumeGUID)
+	}
+}
+
+// DedicatedFICustodyVolumeGUID proves a SINGLE isolated FI writer volume by
+// kernel-resolved identity. An alternate mount path does not create isolation.
+// The caller must exclude that one volume from source capture and record the
+// explicit gap; all other local NTFS volumes remain eligible for capture.
+func DedicatedFICustodyVolumeGUID(value config.Config) (string, error) {
+	return resolveDedicatedFICustodyVolume(fiSourceWriterPaths(value), sourceStorageVolumeGUID)
+}
+
+func resolveDedicatedFICustodyVolume(writers []SourceWriterPath, resolve sourceVolumeResolver) (string, error) {
+	if len(writers) != 4 || resolve == nil {
+		return "", errors.New("FI all-volume source requires four proven writers on one dedicated NTFS custody volume")
+	}
+	var custody string
+	for _, writer := range writers {
+		if writer.Name == "" || !filepath.IsAbs(writer.Path) {
+			return "", fmt.Errorf("FI custody writer %q needs absolute path %q", writer.Name, writer.Path)
+		}
+		guid, err := resolve(writer.Path)
+		if err != nil || guid == "" {
+			return "", fmt.Errorf("FI custody volume for %q cannot be established: %v", writer.Name, err)
+		}
+		guid = strings.ToLower(guid)
+		if !strings.HasPrefix(guid, `\\?\volume{`) || !strings.HasSuffix(guid, `}\`) {
+			return "", fmt.Errorf("FI custody writer %q has unproven volume GUID %q", writer.Name, guid)
+		}
+		if custody == "" {
+			custody = guid
+		} else if custody != guid {
+			return "", fmt.Errorf("FI all-volume USN capture has writers on multiple NTFS volumes: %q at %s differs from custody %s; refusing recursive feedback", writer.Name, guid, custody)
+		}
+	}
+	return custody, nil
 }
 
 // VerifySourceWritersAgainstCapturedGUIDs enforces the same self-feedback
