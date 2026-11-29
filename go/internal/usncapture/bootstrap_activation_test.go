@@ -113,3 +113,18 @@ func TestSenderRejectsGovernedRootMasqueradingAsOriginalPhysicalVolume(t *testin
         t.Fatalf("sender accepted root-only source authority instead of physical NTFS source: %v",err)
     }
 }
+
+
+func TestSenderRefusesFirstReleaseInterruptedUnprovenBootstrap(t *testing.T) {
+    root,_,raw:=verifiedBootstrapActivationFixture(t)
+    var witness map[string]any
+    if err:=json.Unmarshal(raw,&witness);err!=nil{t.Fatal(err)}
+    volumes:=witness["volumes"].([]any)
+    volumes[0].(map[string]any)["recovered_from_interrupted_capture"]=true
+    unproven,err:=json.Marshal(witness)
+    if err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(root,VerifiedVolumeBootstrapFile),unproven,0600);err!=nil{t.Fatal(err)}
+    if err:=VerifyVolumeBootstrapReady(root);!errors.Is(err,ErrConflict){
+        t.Fatalf("sender accepted source identity reconstructed after interrupted bootstrap: %v",err)
+    }
+}
