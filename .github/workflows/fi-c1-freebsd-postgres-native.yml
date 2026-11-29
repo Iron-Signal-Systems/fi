@@ -20,6 +20,9 @@ on:
       - 'go/internal/recordingest/c1_*.go'
       - 'go/internal/recordingest/projector_usn_scoped*.go'
       - 'go/internal/recordingest/projector_usn_selective*.go'
+      - 'go/internal/recordingest/projector_usn_volume*.go'
+      - 'go/internal/recordingest/projector_server_baseline*.go'
+      - 'go/internal/recordingest/private_canonical_spool_dispatch*.go'
       - 'go/internal/recordingest/backlog_usn_selective_verify_postgres.go'
       - 'go/internal/recordingest/backlog_window_coverage.go'
       - 'go/internal/recordingest/backlog_typed_*.go'
@@ -77,6 +80,8 @@ jobs:
             [ "$(git rev-parse --is-inside-work-tree)" = true ]
             (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
             (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
+            (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^(TestC1RealUSNCanonicalRecordPrepare|TestC1SoRReadOnlyRecordKindPreflight)$' -v ./internal/recordingest)
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1FullVolumeUSNAndServerBaselineP5P6KindParity$' -v ./internal/recordingest)
             sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
             GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
