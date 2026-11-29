@@ -138,8 +138,10 @@ try {
         if (-not $?) { throw 'Signed package transfer or target verification failed.' }
         Write-Host "STAGED AND VERIFIED ON $($ComputerName): $destination"
         Write-Host 'Installation did NOT run, and no FI service was activated.'
-        Write-Host 'NO INSTALL COMMAND: a reviewed fresh configuration with separate'
-        Write-Host 'non-captured NTFS custody is required before physical acceptance.'
+        Write-Host 'NO INSTALL COMMAND: FI v1 requires an explicitly reviewed fresh fi.conf'
+        Write-Host 'with one protected FI custody root on an existing captured NTFS volume.'
+        Write-Host 'Install is permitted only after latest CI and signed FreeBSD SoR acceptance PASS.'
+        Write-Host 'Retired dedicated-writer-disk topology and old installed fi.conf must NOT be reused.'
     }
 } finally {
     # Never force-clean the developer checkout. Worktree removal only touches
