@@ -1213,6 +1213,13 @@ func planLocalGroups(
 			want:    true,
 		},
 		{
+			account: identities.CollectorSender.Account,
+			check:   "FICollector/FISender direct Performance Monitor Users membership",
+			detail:  "collector/sender needs read-only PDH counter access to protect SMB and disk service during independent root evaluation; grant Performance Monitor Users, not Administrators",
+			group:   "Performance Monitor Users",
+			want:    true,
+		},
+		{
 			account: identities.CRLRefresher.Account,
 			check:   "FICRLRefresher direct local Administrator membership",
 			detail:  "CRL refresher must not be a direct member of local Administrators",
