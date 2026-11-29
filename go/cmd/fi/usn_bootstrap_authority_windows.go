@@ -53,6 +53,13 @@ func validateVolumeBootstrapWitness(w volumeBootstrapWitness) error {
     visited:=map[string]struct{}{}
     roots:=map[string]struct{}{}
     for _,v:=range w.Volumes{
+        // An interrupted first start cannot invent the original NTFS
+        // governed-root identities by observing today's filesystem. Until
+        // original evidence is independently proven, no completed source
+        // activation witness may be published or accepted.
+        if v.RecoveredFromInterruptedCapture {
+            return errors.New("FI interrupted original USN bootstrap lacks proven pre-interruption root identities")
+        }
         id,err:=usncapture.VolumeCaptureScopeID(v.VolumeIdentity)
         if err!=nil || id!=v.CaptureScopeID || v.JournalID=="" ||
             v.OriginalNextUSN=="" || len(v.Roots)==0{
