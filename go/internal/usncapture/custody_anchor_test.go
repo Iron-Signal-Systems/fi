@@ -177,10 +177,32 @@ func TestNativeCustodyChainsZeroExclusionIntervalsBackToOriginalSeed(t *testing.
             if e!=nil{t.Fatal(e)}
             if e:=os.WriteFile(path,changed,0600);e!=nil{t.Fatal(e)}
             reopened,e:=Open(dir,DefaultMaxPendingBytes)
-            if e!=nil{t.Fatal(e)}
-            if _,_,e:=reopened.RecoverCustodySnapshot();e==nil{
-                t.Fatalf("unproven zero-exclusion predecessor %q accepted",tc.predecessor)
+            if e==nil{
+                _,_,e=reopened.RecoverCustodySnapshot()
+            }
+            if e==nil{
+                t.Fatalf("unproven zero-exclusion predecessor %q accepted by both queue open and recovery",tc.predecessor)
             }
         })
+    }
+}
+
+
+func TestNativeCustodyRejectsWrongPredecessorBeforeDurableAppend(t *testing.T){
+    store,dir,anchor,batch,receipt,state:=signedExcludedQueueFixture(t)
+    initial:=json.RawMessage(`{"original-custody":"native"}`)
+    original:=sha256.Sum256(initial)
+    if err:=InitializeCustodyAnchor(dir,anchor,initial,receipt.NativeWitnessSHA256);err!=nil{t.Fatal(err)}
+    // Forge a self-consistent but historically incorrect source receipt.
+    receipt.BeforeStateSHA256=strings.Repeat("f",64)
+    if receipt.BeforeStateSHA256==hex.EncodeToString(original[:]){t.Fatal("test predecessor collision")}
+    if err:=store.AppendNativeAttested(batch,receipt,state,receipt.BeforeStateSHA256);err==nil{
+        t.Fatal("FI v1 native capture advanced with an unproven predecessor")
+    }
+    if store.CaptureCursor().NextUSN!=anchor.NextUSN{
+        t.Fatal("FI v1 advanced durable capture cursor after rejecting predecessor")
+    }
+    if _,err:=os.Lstat(filepath.Join(dir,segmentName(100)));!os.IsNotExist(err){
+        t.Fatalf("invalid native history produced an immutable source segment: %v",err)
     }
 }

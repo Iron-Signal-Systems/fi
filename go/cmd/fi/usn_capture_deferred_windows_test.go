@@ -8,6 +8,7 @@ package main
 import(
  "context"
  "errors"
+ "encoding/json"
  "path/filepath"
  "strings"
  "testing"
@@ -58,6 +59,9 @@ func nativeDeferredWindowsSource(t *testing.T)(*usncapture.Store,*ficustody.Defe
    Parent:deferredWindowsIdentity("5"),
   }},
  }
+ originalState,err:=json.Marshal(initial)
+ if err!=nil{t.Fatal(err)}
+ if err:=usncapture.InitializeCustodyAnchor(dir,anchor,originalState,strings.Repeat("a",64));err!=nil{t.Fatal(err)}
  source,err:=ficustody.NewDeferredCapture(
   scope,"20","100",strings.Repeat("a",64),initial,
  )

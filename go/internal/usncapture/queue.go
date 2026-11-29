@@ -92,6 +92,11 @@ type Store struct {
     freeBytes func(string)(uint64,error)
 	capture   Cursor
 	processed Cursor
+    // Cached once from verified original native custody ancestry on Open
+    // (or first native append after newly creating its seed). Every native
+    // append compares this O(1) fingerprint before moving capture.json.
+    nativeChainReady bool
+    nativePreviousSHA256 string
 }
 
 // Open recovers after a crash, including the case in which a segment was
@@ -134,6 +139,18 @@ func Open(dir string, maxPendingBytes uint64) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+    // Native queues cannot reopen as ordinary unfiltered queues. Validate
+    // the complete predecessor chain once at startup and retain its final
+    // state fingerprint for constant-time append authorization.
+    if _,e:=os.Lstat(filepath.Join(dir,custodyAnchorFile));e==nil{
+        state,_,recoverErr:=s.RecoverCustodySnapshot()
+        if recoverErr!=nil{return nil,fmt.Errorf("recover native original ancestry at queue open: %w",recoverErr)}
+        sum:=sha256.Sum256(state)
+        s.nativePreviousSHA256=hex.EncodeToString(sum[:])
+        s.nativeChainReady=true
+    }else if !errors.Is(e,os.ErrNotExist){
+        return nil,fmt.Errorf("inspect native custody anchor: %w",e)
+    }
 	return s, nil
 }
 
@@ -225,6 +242,28 @@ func (s *Store) AppendNativeAttested(batch records.USNReadBatch,
         receipt.BeforeStateSHA256!=previousStateSHA256{
         return errors.New("FI native source segment predecessor differs from signed exclusion receipt")
     }
+    // Newly anchored stores may have been opened before their original seed
+    // was committed. Recover that seed ONCE, never once per captured batch.
+    s.mu.Lock()
+    ready:=s.nativeChainReady
+    beforeCursor:=s.capture
+    s.mu.Unlock()
+    if !ready{
+        snapshot,_,err:=s.RecoverCustodySnapshot()
+        if err!=nil{return fmt.Errorf("FI native source cannot arm unverified custody ancestry: %w",err)}
+        sum:=sha256.Sum256(snapshot)
+        previous:=hex.EncodeToString(sum[:])
+        s.mu.Lock()
+        if !s.nativeChainReady{
+            if s.capture!=beforeCursor{
+                s.mu.Unlock()
+                return fmt.Errorf("%w: source moved during native custody chain initialization",ErrConflict)
+            }
+            s.nativePreviousSHA256=previous
+            s.nativeChainReady=true
+        }
+        s.mu.Unlock()
+    }
     return s.append(batch,&receipt,state,previousStateSHA256)
 }
 func (s *Store) append(batch records.USNReadBatch,
@@ -232,6 +271,16 @@ func (s *Store) append(batch records.USNReadBatch,
     previousStateSHA256 string)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
+    // This is the authoritative pre-fsync continuity check, not just a
+    // restart-time tamper detector. Prevent a bad native caller from making
+    // an otherwise well-formed but historically unlinked checkpoint.
+    if s.nativeChainReady{
+        if previousStateSHA256==""||previousStateSHA256!=s.nativePreviousSHA256{
+            return fmt.Errorf("%w: native source predecessor differs from durable custody state",ErrConflict)
+        }
+    }else if previousStateSHA256!=""{
+        return fmt.Errorf("%w: native custody source not initialized",ErrConflict)
+    }
 	if err := validateBatch(batch); err != nil {
 		return err
 	}
@@ -303,6 +352,9 @@ func (s *Store) append(batch records.USNReadBatch,
 		return err
 	}
 	s.capture = newCursor
+    if previousStateSHA256!=""{
+        s.nativePreviousSHA256=entry.CustodyStateSHA256
+    }
 	s.bytesUsed += uint64(len(encoded))
 	return nil
 }
