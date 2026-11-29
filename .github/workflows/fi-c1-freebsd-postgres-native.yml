@@ -118,56 +118,11 @@ jobs:
             fixture="$(mktemp /var/tmp/fi-windows-baseline-wire.XXXXXXXX)"
             trap 'rm -f "$fixture"' EXIT
             (cd windows-issuer/go && FI_WINDOWS_BASELINE_FIXTURE="$fixture" go test -count=1 -run '^TestExportExactWindowsBaselineWireContract$' ./internal/serverbaseline)
-            (cd go && FI_WINDOWS_BASELINE_FIXTURE="$fixture" go test -count=1 -run '^TestPinnedWindowsBaselineIssuerToBackendWire
-            # The second checkout is temporary evidence, not an FI source
-            # change. Remove only its exact CI-owned tree after both tests,
-            # otherwise the governed backend build rejects untracked input.
-            [ -f windows-issuer/go/go.mod ]
-            [ "$(git -C windows-issuer rev-parse HEAD)" = '556f5b11ecb1462692a0b373bdcddf5cc38b6c00' ]
-            rm -rf -- windows-issuer
-            [ -z "$(git status --porcelain)" ]
-            (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
-            (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
-            (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)
-            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^(TestC1RealUSNCanonicalRecordPrepare|TestC1SoRReadOnlyRecordKindPreflight)$' -v ./internal/recordingest)
-            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1FullVolumeUSNAndServerBaselineP5P6KindParity$' -v ./internal/recordingest)
-            sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
-            GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
- ./internal/recordingest)
+            (cd go && FI_WINDOWS_BASELINE_FIXTURE="$fixture" go test -count=1 -run '^TestPinnedWindowsBaselineIssuerToBackendWire$' ./internal/recordingest)
             exclusion_fixture="$(mktemp /var/tmp/fi-windows-exclusion-wire.XXXXXXXX)"
             trap 'rm -f "$fixture" "$exclusion_fixture"' EXIT
-            (cd windows-issuer/go && FI_WINDOWS_EXCLUSION_FIXTURE="$exclusion_fixture" go test -count=1 -run '^TestEmitActualWindowsCustodyExclusionReceiptForBackend
-            # The second checkout is temporary evidence, not an FI source
-            # change. Remove only its exact CI-owned tree after both tests,
-            # otherwise the governed backend build rejects untracked input.
-            [ -f windows-issuer/go/go.mod ]
-            [ "$(git -C windows-issuer rev-parse HEAD)" = '556f5b11ecb1462692a0b373bdcddf5cc38b6c00' ]
-            rm -rf -- windows-issuer
-            [ -z "$(git status --porcelain)" ]
-            (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
-            (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
-            (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)
-            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^(TestC1RealUSNCanonicalRecordPrepare|TestC1SoRReadOnlyRecordKindPreflight)$' -v ./internal/recordingest)
-            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1FullVolumeUSNAndServerBaselineP5P6KindParity$' -v ./internal/recordingest)
-            sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
-            GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
- ./internal/ficustody)
-            (cd go && FI_WINDOWS_EXCLUSION_FIXTURE="$exclusion_fixture" go test -count=1 -run '^TestRealWindowsGoTypeExclusionWireFixture
-            # The second checkout is temporary evidence, not an FI source
-            # change. Remove only its exact CI-owned tree after both tests,
-            # otherwise the governed backend build rejects untracked input.
-            [ -f windows-issuer/go/go.mod ]
-            [ "$(git -C windows-issuer rev-parse HEAD)" = '556f5b11ecb1462692a0b373bdcddf5cc38b6c00' ]
-            rm -rf -- windows-issuer
-            [ -z "$(git status --porcelain)" ]
-            (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
-            (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
-            (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)
-            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^(TestC1RealUSNCanonicalRecordPrepare|TestC1SoRReadOnlyRecordKindPreflight)$' -v ./internal/recordingest)
-            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1FullVolumeUSNAndServerBaselineP5P6KindParity$' -v ./internal/recordingest)
-            sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
-            GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
- ./internal/recordingest)
+            (cd windows-issuer/go && FI_WINDOWS_EXCLUSION_FIXTURE="$exclusion_fixture" go test -count=1 -run '^TestEmitActualWindowsCustodyExclusionReceiptForBackend$' ./internal/ficustody)
+            (cd go && FI_WINDOWS_EXCLUSION_FIXTURE="$exclusion_fixture" go test -count=1 -run '^TestRealWindowsGoTypeExclusionWireFixture$' ./internal/recordingest)
             # The second checkout is temporary evidence, not an FI source
             # change. Remove only its exact CI-owned tree after both tests,
             # otherwise the governed backend build rejects untracked input.
