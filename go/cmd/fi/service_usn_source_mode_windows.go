@@ -38,6 +38,13 @@ func runServiceUSNVolumeSourceLoop(
     ctx context.Context,snapshot serviceOperationalSnapshot,
     appendRecord serviceAppendRecordFunc,
 ) error {
+    // The pre-native, unfiltered queue supervisor was an abandoned
+    // development experiment. It must NEVER run under the same first-release
+    // mode now reserved for native FI custody exclusion and source attestations.
+    // Native activation is deliberately gated elsewhere until accepted.
+    if snapshot.USNMode=="volume-source-v1"{
+        return errors.New("FI first-release v1 retired volume source loop: native custody supervisor acceptance required")
+    }
     if ctx==nil || appendRecord==nil || snapshot.USNMode!="volume-source-v1" ||
         snapshot.USNCaptureDir=="" || snapshot.USNCaptureMaxBytes==0 ||
         snapshot.USNCaptureMinFreeBytes==0 ||

@@ -123,3 +123,21 @@ func TestFirstReleaseV1ServiceStaysFailClosedBeforeNativeActivation(t *testing.T
         t.Fatalf("unproven FI first-release native source activated old collector: %v",err)
     }
 }
+
+func TestFirstReleaseNativeSourceCannotSelectRetiredVolumeWorker(t *testing.T){
+    err:=runServiceUSNVolumeSourceLoop(context.Background(),
+        serviceOperationalSnapshot{
+            USNMode:"volume-source-v1",
+            USNCaptureDir:`C:\ProgramData\FI\custody\volumes`,
+            USNCaptureMaxBytes:1<<30,
+            USNCaptureMinFreeBytes:128<<20,
+            USNCaptureEvery:time.Second,
+            USNProcessingEvery:time.Second,
+            USNObservationEvery:time.Second,
+            USNObservationMaxObjectsPerSegment:128,
+        },
+        func(serviceRuntimeRecord)error{return nil})
+    if err==nil||!strings.Contains(err.Error(),"retired"){
+        t.Fatalf("FI v1 first-release switched to old raw capture worker: %v",err)
+    }
+}
