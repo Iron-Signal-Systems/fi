@@ -179,6 +179,34 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		}
 		return projectUSNScopedCapture(ctx, tx, sourceID, sourceRecordID, record.Record.ScopeID, value)
 
+    case "USNVolumeHeader":
+        var value usnVolumeHeaderPayload
+        if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{
+            return projectionDecodeError(record.Record.RecordKind,err)
+        }
+        return projectUSNVolumeHeader(ctx,tx,sourceID,sourceRecordID,record.Record.ScopeID,value)
+
+    case "USNVolumeChange":
+        var value usnVolumeChangePayload
+        if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{
+            return projectionDecodeError(record.Record.RecordKind,err)
+        }
+        return projectUSNVolumeChange(ctx,tx,sourceID,sourceRecordID,record.Record.ScopeID,value)
+
+    case "ServerBaselineObservation":
+        var value serverBaselineObservationPayload
+        if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{
+            return projectionDecodeError(record.Record.RecordKind,err)
+        }
+        return projectServerBaselineObservation(ctx,tx,sourceID,sourceRecordID,record.Record.ScopeID,value)
+
+    case "ServerBaselineCollectionError":
+        var value serverBaselineCollectionErrorPayload
+        if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{
+            return projectionDecodeError(record.Record.RecordKind,err)
+        }
+        return projectServerBaselineCollectionError(ctx,tx,sourceRecordID,record.Record.ScopeID,value)
+
 	case "USNReadBoundary":
 		var value usnReadBoundaryPayload
 		if err := decodeStrictPayload(record.Record.Payload, &value); err != nil {
