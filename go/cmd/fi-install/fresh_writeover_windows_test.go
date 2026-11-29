@@ -181,3 +181,31 @@ func TestFIv1ReplacementRequiresNewExplicitConfigNotRetiredDevConfig(t *testing.
   t.Fatalf("explicit first-release FI v1 config rejected: path=%q error=%v",selected,err)
  }
 }
+
+
+func TestFIv1ReplacementRetiresEntireOwnedSingleCustodyRoot(t *testing.T){
+ old:=config.Config{Storage:config.StorageSettings{
+  CustodyRoot:`D:\FI\custody`,
+  USNCaptureDir:`D:\FI\custody\volumes`,
+  SpoolDir:`D:\FI\custody\spool`,
+  StageDir:`D:\FI\custody\stage`,
+  StateDir:`D:\FI\custody\state`,
+ }}
+ dirs,err:=writeoverOwnedTrees(`C:\ProgramData\FI`,`C:\Program Files\FI`,old,[]string{`G:\FI-Test`})
+ if err!=nil{t.Fatal(err)}
+ if len(dirs)!=3{
+  t.Fatalf("FI first-release reset left part of the original custody tree behind: %v",dirs)
+ }
+ foundCustody:=false
+ for _,path:=range dirs{
+  if strings.EqualFold(path,old.Storage.CustodyRoot){foundCustody=true}
+  if nestedFIPath(path,`G:\FI-Test`)||nestedFIPath(`G:\FI-Test`,path){
+   t.Fatalf("FI first-release reset would erase governed-root data: %s",path)
+  }
+ }
+ if !foundCustody{t.Fatalf("FI v1 root itself was never scheduled for cleanup: %v",dirs)}
+ old.Storage.CustodyRoot=`G:\FI-Test\FI\custody`
+ if _,err:=writeoverOwnedTrees(`C:\ProgramData\FI`,`C:\Program Files\FI`,old,[]string{`G:\FI-Test`});err==nil{
+  t.Fatal("FI attempted to delete governed data through a custody-root alias")
+ }
+}
