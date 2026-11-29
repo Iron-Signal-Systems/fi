@@ -61,6 +61,15 @@ jobs:
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
+      - name: Reject FI-only backup archive verification regressions
+        run: |
+          reset=tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
+          if grep -nE 'pg_restore[[:space:]]+-l[[:space:]]+-([[:space:]]|$)' "$reset"; then
+            echo 'FAIL: pg_restore treats literal - as an archive pathname, not stdin' >&2
+            exit 1
+          fi
+          grep -Fq 'fi-sor pg_restore -l < "$BACKUP"' "$reset"
+          grep -Fq 'fi-sor pg_restore -f /dev/null < "$BACKUP"' "$reset"
       - name: Build and test disposable PG18 recovery/DDL on real FreeBSD 15.1
         uses: vmactions/freebsd-vm@v1
         with:
