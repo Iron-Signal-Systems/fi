@@ -121,6 +121,12 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
             seg.Exclusion==nil || len(seg.CustodyState)==0{
             return nil,"",fmt.Errorf("%w: unproven v2 source segment/ancestry at %s",ErrGap,name)
         }
+        // Every interval needs an unbroken predecessor-state commitment.
+        // A None/zero-exclusion receipt is not a waiver of classifier-chain
+        // integrity, and cannot substitute a current snapshot for history.
+        if seg.CustodyPreviousStateSHA256!=beforeSHA{
+            return nil,"",fmt.Errorf("%w: native custody source predecessor-state chain broken at %s",ErrCorrupt,name)
+        }
         if seg.Exclusion.Policy=="VerifiedNTFSCustodyAncestryV1"{
             if seg.Exclusion.NativeWitnessSHA256!=anchor.NativeWitnessSHA256||
                 seg.Exclusion.BeforeStateSHA256!=beforeSHA{

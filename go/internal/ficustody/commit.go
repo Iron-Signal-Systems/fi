@@ -34,7 +34,9 @@ func (d *DeferredCapture) PersistPrepared(p *PreparedRead,store *usncapture.Stor
  }
  encoded,err:=json.Marshal(p.Next)
  if err!=nil{return fmt.Errorf("FI custody snapshot encode: %w",err)}
- if err:=store.AppendAttested(p.Retained,p.Receipt,encoded);err!=nil{
+ previous,err:=hashJSON(d.persistedSnapshot)
+ if err!=nil{return fmt.Errorf("FI previous native classifier state SHA256: %w",err)}
+ if err:=store.AppendNativeAttested(p.Retained,p.Receipt,encoded,previous);err!=nil{
   return fmt.Errorf("FI custody original source durable envelope: %w",err)
  }
  if err:=d.AckPersisted(p.Receipt);err!=nil{

@@ -66,7 +66,7 @@ func TestCustodyNativeRecoveryRejectsBrokenIntermediateSourceStateChain(t *testi
  seedHash:=sha256.Sum256(initial)
  firstReceipt.BeforeStateSHA256=hex.EncodeToString(seedHash[:])
  if err:=InitializeCustodyAnchor(dir,anchor,initial,firstReceipt.NativeWitnessSHA256);err!=nil{t.Fatal(err)}
- if err:=s.AppendAttested(first,firstReceipt,state1);err!=nil{t.Fatal(err)}
+ if err:=s.AppendNativeAttested(first,firstReceipt,state1,firstReceipt.BeforeStateSHA256);err!=nil{t.Fatal(err)}
  state2:=json.RawMessage(`{"state":2,"directories":[]}`)
  second:=exampleBatch(anchor,200,300)
  secondRaw,err:=json.Marshal(second)
@@ -80,7 +80,7 @@ func TestCustodyNativeRecoveryRejectsBrokenIntermediateSourceStateChain(t *testi
  secondReceipt.RetainedBatchSHA256=hex.EncodeToString(secondDigest[:])
  secondReceipt.BeforeStateSHA256=hex.EncodeToString(state1Digest[:])
  secondReceipt.AfterStateSHA256=hex.EncodeToString(state2Digest[:])
- if err:=s.AppendAttested(second,secondReceipt,state2);err!=nil{t.Fatal(err)}
+ if err:=s.AppendNativeAttested(second,secondReceipt,state2,secondReceipt.BeforeStateSHA256);err!=nil{t.Fatal(err)}
  recovered,err:=Open(dir,DefaultMaxPendingBytes)
  if err!=nil{t.Fatal(err)}
  got,_,err:=recovered.RecoverCustodySnapshot()

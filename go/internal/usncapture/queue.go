@@ -58,6 +58,9 @@ type Envelope struct {
     Exclusion *records.USNCustodyExclusionReceipt `json:"exclusion,omitempty"`
     CustodyState json.RawMessage `json:"custody_state,omitempty"`
     CustodyStateSHA256 string `json:"custody_state_sha256,omitempty"`
+    // Every native source interval, including None/zero-exclusion intervals,
+    // must link to the preceding committed classifier snapshot.
+    CustodyPreviousStateSHA256 string `json:"custody_previous_state_sha256,omitempty"`
 	Version string               `json:"version"`
 	Batch   records.USNReadBatch `json:"batch"`
 	Work    []ObjectWork         `json:"work"`
@@ -70,6 +73,7 @@ type Envelope struct {
 type Segment struct {
     Exclusion *records.USNCustodyExclusionReceipt
     CustodyState json.RawMessage
+    CustodyPreviousStateSHA256 string
 	Name   string
 	Batch  records.USNReadBatch
 	Work   []ObjectWork
@@ -198,7 +202,7 @@ func (s *Store) SetFreeSpacePolicy(minFreeBytes uint64,available func(string)(ui
 // the capture cursor. Replayed segments at the same start are accepted only
 // when every original byte agrees. No historical source record is deduplicated.
 func (s *Store) Append(batch records.USNReadBatch) error {
-    return s.append(batch,nil,nil)
+    return s.append(batch,nil,nil,"")
 }
 // AppendAttested is the v2 source boundary for a deliberately filtered NTFS
 // interval. The retained batch, counted source exclusion and current classifier
@@ -206,10 +210,26 @@ func (s *Store) Append(batch records.USNReadBatch) error {
 // No FI-only deferred interval is permitted to invoke this operation.
 func (s *Store) AppendAttested(batch records.USNReadBatch,
     receipt records.USNCustodyExclusionReceipt,state json.RawMessage)error{
-    return s.append(batch,&receipt,state)
+    return s.append(batch,&receipt,state,"")
+}
+// AppendNativeAttested binds the previous native classifier snapshot to this
+// segment even when no FI records were excluded. A standard AppendAttested
+// envelope is not sufficient to recover native custody ancestry on restart.
+func (s *Store) AppendNativeAttested(batch records.USNReadBatch,
+    receipt records.USNCustodyExclusionReceipt,state json.RawMessage,
+    previousStateSHA256 string)error{
+    if !validCaptureSHA256(previousStateSHA256){
+        return errors.New("FI native source segment requires canonical previous custody state SHA256")
+    }
+    if receipt.Policy==records.USNCustodyExclusionVerified &&
+        receipt.BeforeStateSHA256!=previousStateSHA256{
+        return errors.New("FI native source segment predecessor differs from signed exclusion receipt")
+    }
+    return s.append(batch,&receipt,state,previousStateSHA256)
 }
 func (s *Store) append(batch records.USNReadBatch,
-    receipt *records.USNCustodyExclusionReceipt,state json.RawMessage)error{
+    receipt *records.USNCustodyExclusionReceipt,state json.RawMessage,
+    previousStateSHA256 string)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := validateBatch(batch); err != nil {
@@ -238,7 +258,13 @@ func (s *Store) append(batch records.USNReadBatch,
         entry.CustodyState=append(json.RawMessage(nil),state...)
         stateDigest:=sha256.Sum256(state)
         entry.CustodyStateSHA256=hex.EncodeToString(stateDigest[:])
-    }else if len(state)!=0{
+        if previousStateSHA256!="" {
+            if !validCaptureSHA256(previousStateSHA256){
+                return errors.New("FI native custody segment has invalid previous snapshot SHA256")
+            }
+            entry.CustodyPreviousStateSHA256=previousStateSHA256
+        }
+    }else if len(state)!=0||previousStateSHA256!=""{
         return errors.New("FI raw capture state without signed exclusion receipt is not authorized")
     }
 	encoded, err := json.Marshal(entry)
@@ -488,13 +514,22 @@ func (s *Store) loadSegmentLocked(name string) (Segment, error) {
         if hex.EncodeToString(stateDigest[:])!=entry.CustodyStateSHA256{
             return Segment{},fmt.Errorf("%w: FI custody classifier state SHA mismatch",ErrCorrupt)
         }
-    }else if len(entry.CustodyState)!=0||entry.CustodyStateSHA256!=""{
+        if entry.CustodyPreviousStateSHA256!=""{
+            if !validCaptureSHA256(entry.CustodyPreviousStateSHA256){
+                return Segment{},fmt.Errorf("%w: FI native custody predecessor hash invalid",ErrCorrupt)
+            }
+            if entry.Exclusion.Policy==records.USNCustodyExclusionVerified &&
+                entry.Exclusion.BeforeStateSHA256!=entry.CustodyPreviousStateSHA256{
+                return Segment{},fmt.Errorf("%w: FI native custody predecessor differs from verified receipt",ErrCorrupt)
+            }
+        }
+    }else if len(entry.CustodyState)!=0||entry.CustodyStateSHA256!=""||entry.CustodyPreviousStateSHA256!=""{
         return Segment{},fmt.Errorf("%w: orphan FI custody state without source exclusion",ErrCorrupt)
     }
 	if name != segmentNameMust(entry.Batch.StartUSN) || !matchesBatch(s.capture, entry.Batch) {
 		return Segment{}, fmt.Errorf("%w: segment identity mismatch", ErrCorrupt)
 	}
-	return Segment{Name: name, Batch: entry.Batch, Work: entry.Work, SHA256: entry.SHA256,Exclusion:entry.Exclusion,CustodyState:append(json.RawMessage(nil),entry.CustodyState...)}, nil
+	return Segment{Name: name, Batch: entry.Batch, Work: entry.Work, SHA256: entry.SHA256,Exclusion:entry.Exclusion,CustodyState:append(json.RawMessage(nil),entry.CustodyState...),CustodyPreviousStateSHA256:entry.CustodyPreviousStateSHA256}, nil
 }
 
 func (s *Store) recoverLocked() error {
