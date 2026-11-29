@@ -84,15 +84,10 @@ func InspectNativeCustodyDirectories(ctx context.Context,root string,maxDirector
         latest,err:=ntfs.CollectPathStructural(ctx,scope,root,entry.path)
         if err!=nil{return Inspection{},err}
         if err:=verifyNativeCustodyDirectory(latest);err!=nil{return Inspection{},err}
-        if latest.ObjectIdentity!=entry.observation.ObjectIdentity||
-            latest.VolumeIdentity!=entry.observation.VolumeIdentity||
-            latest.ParentBinding!=entry.observation.ParentBinding{
-            // ParentBinding contains a pointer. Deep comparison follows.
-            if latest.ObjectIdentity!=entry.observation.ObjectIdentity ||
-                latest.VolumeIdentity!=entry.observation.VolumeIdentity ||
-                !parentBindingEqual(latest.ParentBinding,entry.observation.ParentBinding){
-                return Inspection{},fmt.Errorf("FI custody directory changed during native inspection: %q",entry.path)
-            }
+        if latest.ObjectIdentity!=entry.observation.ObjectIdentity ||
+            latest.VolumeIdentity!=entry.observation.VolumeIdentity ||
+            !parentBindingEqual(latest.ParentBinding,entry.observation.ParentBinding){
+            return Inspection{},fmt.Errorf("FI custody directory changed during native inspection: %q",entry.path)
         }
     }
     return Inspection{Snapshot:snapshot,DirectoriesVisited:len(entries)},nil
