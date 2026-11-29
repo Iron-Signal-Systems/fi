@@ -95,3 +95,19 @@ func TestVerifiedBootstrapAuthorityRejectsDuplicatedRootAndVolume(t *testing.T){
         t.Fatal("duplicate volume accepted")
     }
 }
+
+
+func TestFirstReleaseBootstrapRefusesInterruptedIdentityReconstruction(t *testing.T) {
+    witness,groups,roots:=fixtureVolumeBootstrapWitness(t)
+    witness.Volumes[0].RecoveredFromInterruptedCapture=true
+    if err:=validateVolumeBootstrapWitness(witness);err==nil{
+        t.Fatal("interrupted first-start root identities were treated as proven originals")
+    }
+    dir:=t.TempDir()
+    if err:=commitVolumeBootstrapWitness(dir,witness);err==nil{
+        t.Fatal("collector published unproven original root identities after interrupted bootstrap")
+    }
+    if err:=verifyVolumeBootstrapServiceAuthority(dir,groups,roots);err==nil{
+        t.Fatal("service activated from an unproven interrupted source")
+    }
+}
