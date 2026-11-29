@@ -187,6 +187,12 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  dirs,err:=writeoverOwnedTrees(dataRoot,programRoot,old,append(append([]string{},old.GovernedRoots...),selected.GovernedRoots...))
  if err!=nil{return "",false,err}
  for _,p:=range dirs{if err:=noReparseAncestors(p);err!=nil{return "",false,err}}
+ // Existing SACL transaction journals represent unresolved Windows security
+ // mutations. Deleting their evidence would make an unsafe rewrite look clean.
+ // Check the *old* FI state before any writeover deletes the state directory.
+ if err:=install.RecoverPendingWindowsSACLTransactions();err!=nil{
+  return "",false,fmt.Errorf("unresolved FI SACL security journal must be investigated before FI-only writeover: %w",err)
+ }
  exe,err:=os.Executable();if err!=nil{return "",false,err}
  if nestedFIPath(programRoot,exe){return "",false,errors.New("FI writeover installer cannot run from installed FI program tree")}
  release:=install.Discover().Package
