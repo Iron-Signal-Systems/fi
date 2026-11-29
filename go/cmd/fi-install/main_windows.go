@@ -102,7 +102,7 @@ func main() {
 		*apply &&
 			!*planOnly
 
-    // Development writeover takes place before install.log is opened: Windows
+    // Development replacement takes place before install.log is opened: Windows
     // cannot remove the old FI state tree while that log file is held open.
     if doApply {
         inline:=len(governedRoots)>0 || *receiverAddress!="" ||
@@ -117,7 +117,7 @@ func main() {
         }
         selected,replacing,err:=freshOverwriteFI(*configPath,inline,os.Stdin,os.Stdout)
         if err!=nil{
-            fmt.Fprintf(os.Stderr,"FI FRESH WRITEOVER BLOCKED: %v\n",err)
+            fmt.Fprintf(os.Stderr,"FI FRESH REPLACEMENT BLOCKED: %v\n",err)
             os.Exit(1)
         }
         if replacing{*configPath=selected}

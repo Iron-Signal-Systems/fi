@@ -47,9 +47,9 @@ func writeoverOwnedTrees(dataRoot,programRoot string,old config.Config,governed 
  for _,p:=range choices{
   if strings.TrimSpace(p)==""{continue}
   p=filepath.Clean(p)
-  if !protectedFIPath(p){return nil,fmt.Errorf("FI writeover refuses unowned directory %q",p)}
+  if !protectedFIPath(p){return nil,fmt.Errorf("FI replacement refuses unowned directory %q",p)}
   for _,g:=range governed{
-   if nestedFIPath(p,g)||nestedFIPath(g,p){return nil,fmt.Errorf("FI writeover directory %q overlaps governed data %q",p,g)}
+   if nestedFIPath(p,g)||nestedFIPath(g,p){return nil,fmt.Errorf("FI replacement directory %q overlaps governed data %q",p,g)}
   }
   duplicate:=false
   for _,v:=range cleaned{if strings.EqualFold(v,p){duplicate=true}}
@@ -82,7 +82,7 @@ func readInstalledWriteoverConfig(path string)([]byte,config.Config,error){
  if !info.Mode().IsRegular()||info.Size()<1||info.Size()>1<<20{return nil,config.Config{},errors.New("FI configuration must be bounded regular file")}
  b,err:=os.ReadFile(path);if err!=nil{return nil,config.Config{},err}
  c,err:=config.Parse(bytes.NewReader(b));if err!=nil{return nil,config.Config{},err}
- if c.VersionID!=config.Version11{return nil,config.Config{},errors.New("FI writeover requires version 1.1 config")}
+ if c.VersionID!=config.Version11{return nil,config.Config{},errors.New("FI replacement requires version 1.1 config")}
  return b,c,nil
 }
 func existingFIState(dataRoot,programRoot string)(bool,error){
@@ -130,7 +130,7 @@ func preflightOwnedFIServices(programRoot string)error{
   s.Close()
   if err!=nil{return fmt.Errorf("inspect %s SCM configuration: %w",name,err)}
   if !ownedFIServiceExecutable(programRoot,cfg.BinaryPathName){
-   return fmt.Errorf("FI writeover refuses service %s outside FI program tree: %q",name,cfg.BinaryPathName)
+   return fmt.Errorf("FI replacement refuses service %s outside FI program tree: %q",name,cfg.BinaryPathName)
   }
  }
  return nil
@@ -179,6 +179,10 @@ func retireOwnedFIServices(programRoot string)error{
  return nil
 }
 
+// fiReplacementConfirmed deliberately requires one exact keyword. It does
+// not accept old writeover prompts, prefixes, or casual yes/no answers.
+func fiReplacementConfirmed(input string)bool{return input=="REPLACE"}
+
 // This function is called BEFORE installation transcript creation. It reads
 // the selected config into memory, validates the NEW source-volume layout,
 // authenticates the signed replacement payload, then requests explicit FI-only
@@ -192,11 +196,11 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  if inline{return "",false,errors.New("existing FI requires a complete replacement -config or no deployment flags to reuse installed config")}
  oldPath:=filepath.Join(dataRoot,"config","fi.conf")
  oldRaw,old,err:=readInstalledWriteoverConfig(oldPath)
- if err!=nil{return "",false,fmt.Errorf("cannot locate prior FI persistent storage; writeover refused: %w",err)}
+ if err!=nil{return "",false,fmt.Errorf("cannot locate prior FI persistent storage; replacement refused: %w",err)}
  selectedPath:=strings.TrimSpace(configArgument)
  if selectedPath==""{selectedPath=oldPath}
  raw,selected,err:=readInstalledWriteoverConfig(selectedPath)
- if err!=nil{return "",false,fmt.Errorf("selected FI writeover config %q: %w",selectedPath,err)}
+ if err!=nil{return "",false,fmt.Errorf("selected FI replacement config %q: %w",selectedPath,err)}
  _=oldRaw
  if err:=usn.VerifyVolumeSourceStorageIsolation(selected);err!=nil{
   return "",false,fmt.Errorf("selected configuration would recreate volume USN capture feedback; supply corrected -config: %w",err)
@@ -209,10 +213,10 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  // mutations. Deleting their evidence would make an unsafe rewrite look clean.
  // Check the *old* FI state before any writeover deletes the state directory.
  if err:=install.RecoverPendingWindowsSACLTransactions();err!=nil{
-  return "",false,fmt.Errorf("unresolved FI SACL security journal must be investigated before FI-only writeover: %w",err)
+  return "",false,fmt.Errorf("unresolved FI SACL security journal must be investigated before FI-only replacement: %w",err)
  }
  exe,err:=os.Executable();if err!=nil{return "",false,err}
- if nestedFIPath(programRoot,exe){return "",false,errors.New("FI writeover installer cannot run from installed FI program tree")}
+ if nestedFIPath(programRoot,exe){return "",false,errors.New("FI replacement installer cannot run from installed FI program tree")}
  if err:=preflightOwnedFIServices(programRoot);err!=nil{
   return "",false,fmt.Errorf("FI-only SCM ownership preflight: %w",err)
  }
@@ -223,17 +227,17 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
   return "",false,fmt.Errorf("replacement signed FI package authentication failed: %s",release.Error)
  }
  hash:=sha256.Sum256(raw)
- fmt.Fprintf(writer,"FI FRESH WRITEOVER: prior FI found; config=%s SHA256=%s\n",selectedPath,hex.EncodeToString(hash[:]))
+ fmt.Fprintf(writer,"FI FRESH REPLACEMENT: prior FI found; config=%s SHA256=%s\n",selectedPath,hex.EncodeToString(hash[:]))
  fmt.Fprintln(writer,"FI-only services will be removed; FI capture, spool, stage, state, and program files will be deleted.")
  for _,p:=range dirs{fmt.Fprintf(writer,"DELETE FI-OWNED: %s\n",p)}
  fmt.Fprintf(writer,"GOVERNED ROOTS PRESERVED: %s\n",strings.Join(selected.GovernedRoots,", "))
  fmt.Fprintln(writer,"AD, PKI, Windows, and governed file data are not deleted.")
- fmt.Fprintln(writer,"Type WRITEOVER FI to authorize permanent FI-only deletion, or anything else to abort:")
+ fmt.Fprintln(writer,"Type REPLACE to authorize permanent deletion of the listed FI-owned state, or anything else to abort:")
  fmt.Fprint(writer,"> ")
  if reader==nil{return "",false,errors.New("operator input missing")}
  scanner:=bufio.NewScanner(reader)
- if !scanner.Scan(){return "",false,errors.New("FI writeover consent missing")}
- if scanner.Text()!="WRITEOVER FI"{return "",false,errors.New("FI writeover not approved; nothing deleted")}
+ if !scanner.Scan(){return "",false,errors.New("FI replacement consent missing")}
+ if !fiReplacementConfirmed(scanner.Text()){return "",false,errors.New("FI replacement not approved; nothing deleted")}
  staged,err:=os.CreateTemp("","fi-writeover-config-*.conf");if err!=nil{return "",false,err}
  stagedPath:=staged.Name()
  if err:=staged.Chmod(0600);err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
@@ -246,6 +250,6 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
   if err:=os.RemoveAll(p);err!=nil{return "",false,fmt.Errorf("FI-owned state cleanup at %q failed: %w",p,err)}
   fmt.Fprintf(writer,"CLEARED FI TREE: %s\n",p)
  }
- fmt.Fprintf(writer,"FI-only writeover complete; starting clean discovery with SHA-bound staged config at %s\n",stagedPath)
+ fmt.Fprintf(writer,"FI-only replacement complete; starting clean discovery with SHA-bound staged config at %s\n",stagedPath)
  return stagedPath,true,nil
 }

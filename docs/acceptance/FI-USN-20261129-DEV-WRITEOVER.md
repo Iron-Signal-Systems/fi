@@ -1,4 +1,4 @@
-## FI Windows development fresh writeover (ISS-FS-22B)
+## FI Windows development fresh replacement (ISS-FS-22B)
 
 Effective on windows-usn only. This is NOT a product upgrade. When an existing
 FI installation is discovered, the native signed installer reads its existing
@@ -9,7 +9,7 @@ must not be reused with FI durable state on C:. Supply a G:-only config for
 that test; G:\FI-Test remains intact.
 
 The installer authenticates the signed payload, inventories exact FI-owned
-trees, and requires typed WRITEOVER FI consent. It stops/deletes ONLY the five
+trees, and requires typed REPLACE consent. It stops/deletes ONLY the five
 FI-owned SCM services and removes the exact FI ProgramData, Program Files,
 and previously configured FI-owned persistent directories after rejecting
 governed-root overlap or reparse path traversal. No AD/domain/gMSA/PKI

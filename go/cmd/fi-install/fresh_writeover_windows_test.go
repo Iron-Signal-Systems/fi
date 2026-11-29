@@ -47,3 +47,20 @@ func TestFIWriteoverDoesNotRemoveUnownedServiceExecutable(t *testing.T){
   }
  }
 }
+
+func TestFIReplacementConfirmationExact(t *testing.T){
+ for _,v:=range []struct{input string;allowed bool}{
+  {"REPLACE",true},
+  {"WRITEOVER FI",false},
+  {"WRITEOVER",false},
+  {"replace",false},
+  {" REPLACE",false},
+  {"REPLACE ",false},
+  {"YES",false},
+  {"",false},
+ }{
+  if got:=fiReplacementConfirmed(v.input);got!=v.allowed {
+   t.Errorf("confirmation %q accepted=%t want=%t",v.input,got,v.allowed)
+  }
+ }
+}

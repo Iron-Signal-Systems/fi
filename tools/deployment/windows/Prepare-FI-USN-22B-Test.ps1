@@ -31,7 +31,7 @@ $releaseID = "iss-fi-usn-$short"
 
 # Staging a new *signed package* is not an installation. It must be
 # permitted on the dedicated existing FI development test server (ISS-FS-22B).
-# The installer performs authenticated destructive writeover preflight and
+# The installer performs authenticated destructive replacement preflight and
 # requires typed operator consent before touching FI-owned state.
 if (-not $BuildOnly) {
     $target = Invoke-Command -ComputerName $ComputerName -Authentication Kerberos -ScriptBlock {
@@ -132,7 +132,7 @@ try {
         Write-Host "APPROVED COMMIT: $commit"
         Write-Host 'No WinRM transfer, installation, service activation, or 22B mutation occurred.'
         Write-Host 'No package transfer has occurred. This package can be staged on existing'
-        Write-Host 'ISS-FS-22B for a separate explicitly approved FI-only development writeover.'
+        Write-Host 'ISS-FS-22B for a separate explicitly approved FI-only development replacement.'
     } else {
         & $transferScript -SignedPackageRoot $packagePath -Destination $destination -ComputerName $ComputerName
         if (-not $?) { throw 'Signed package transfer or target verification failed.' }
