@@ -30,7 +30,7 @@ var bootstrapSoRTables = []string{
 	"usn_object_observation", "usn_object_change", "usn_object_change_reason",
 	"usn_continuity_gap", "usn_scoped_capture", "usn_scoped_change",
     "usn_selective_observation", "usn_selective_observation_trigger",
-    "usn_volume_header", "usn_volume_change",
+    "usn_volume_header", "usn_volume_change", "usn_custody_exclusion",
     "server_baseline_observation", "server_baseline_collection_error",
     "server_baseline_receipt",
 }
