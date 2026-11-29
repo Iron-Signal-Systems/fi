@@ -45,7 +45,7 @@ func TestLoadPackageManifestStrict(t *testing.T) {
 			value.ReleaseID,
 		)
 	}
-	if len(value.Files) != 7 {
+	if len(value.Files) != 9 {
 		t.Fatalf(
 			"files=%d",
 			len(value.Files),
@@ -185,6 +185,8 @@ func validTestPackageManifest() PackageManifest {
                 Role:   "FIRootEvaluation",
                 SHA256: hash,
             },
+            {Name:"fi-server-baseline.exe",Role:"FIServerBaseline",SHA256:hash},
+            {Name:"fi-volume-inventory.exe",Role:"FIHostVolumeInventory",SHA256:hash},
             {
                 Name:   "fi-root-config-updater.exe",
                 Role:   "FIRootConfigUpdater",
