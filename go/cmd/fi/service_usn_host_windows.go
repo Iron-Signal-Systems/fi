@@ -11,6 +11,7 @@ import (
  "errors"
  "fmt"
  "reflect"
+ "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -31,13 +32,47 @@ func discoverServiceHostVolumePlan(ctx context.Context)(volumecoverage.Plan,erro
  if err:=usn.VerifyVolumeSourceStorageIsolation(current);err!=nil{
   return volumecoverage.Plan{},fmt.Errorf("FI source custody preflight: %w",err)
  }
- custody,err:=usn.DedicatedFICustodyVolumeGUID(current)
+ var custody string
+ switch current.Collector.USNMode{
+ case "volume-source-v1":
+  custody,err=usn.DedicatedFICustodyVolumeGUID(current)
+ case "volume-source-v2":
+  // v2 captures the custody volume too. Native FILE_ID exclusion is
+  // separately required; a writer GUID alone cannot authorize any skip.
+  custody,err=usn.VerifyV2CustodyWriterVolume(current)
+ default:
+  return volumecoverage.Plan{},errors.New("FI physical USN volume discovery requires explicit reviewed source mode")
+ }
  if err!=nil{return volumecoverage.Plan{},err}
  inventory,err:=volumeinventory.Discover(ctx)
  if err!=nil{return volumecoverage.Plan{},err}
  plan,err:=volumecoverage.Build(inventory)
  if err!=nil{return volumecoverage.Plan{},err}
- return volumecoverage.ExcludeDedicatedCustodyVolume(plan,custody)
+ return applyServiceHostCustodyPolicy(plan,current.Collector.USNMode,custody)
+}
+
+// v1 excludes the independently journaled FI writer volume and publishes a
+// gap. v2 deliberately includes it, but only if a real enumerated NTFS
+// volume proves its identity; a native protected FILE_ID root is still
+// required before allowing source filtering.
+func applyServiceHostCustodyPolicy(plan volumecoverage.Plan,mode,custody string)(volumecoverage.Plan,error){
+ if mode=="volume-source-v1"{
+  return volumecoverage.ExcludeDedicatedCustodyVolume(plan,custody)
+ }
+ if mode!="volume-source-v2"||custody==""{
+  return volumecoverage.Plan{},errors.New("FI v2 custody plan requires exact verified NTFS volume")
+ }
+ found:=false
+ for _,source:=range plan.Sources{
+  if strings.EqualFold(source.VolumeIdentity.VolumeGUID,custody){
+   found=true
+   break
+  }
+ }
+ if !found{
+  return volumecoverage.Plan{},errors.New("FI v2 custody root volume is not in the authoritative NTFS source inventory")
+ }
+ return plan,nil
 }
 
 // The raw source authority is the physical host NTFS inventory, not governed
