@@ -387,6 +387,11 @@ func reconcileServer2016GroupsWithBackend(
 			want:    true,
 		},
 		{
+			account: identities.CollectorSender.Account,
+			group:   "Performance Monitor Users",
+			want:    true,
+		},
+		{
 			account: identities.CRLRefresher.Account,
 			group:   "Administrators",
 			want:    false,
