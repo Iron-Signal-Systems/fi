@@ -17,12 +17,14 @@ const (
 	localAdministratorsSID  = "S-1-5-32-544"
 	localBackupOperatorsSID = "S-1-5-32-551"
 	localEventLogReadersSID = "S-1-5-32-573"
+	localPerformanceMonitorUsersSID = "S-1-5-32-558"
 )
 
 var builtinLocalGroupSIDs = map[string]string{
 	"administrators":    localAdministratorsSID,
 	"backup operators":  localBackupOperatorsSID,
 	"event log readers": localEventLogReadersSID,
+	"performance monitor users": localPerformanceMonitorUsersSID,
 }
 
 // resolveLocalGroupName converts FI's canonical built-in-group labels to the
