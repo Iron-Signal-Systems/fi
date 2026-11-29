@@ -99,3 +99,22 @@ func TestHostSourceRejectsUninventoriedGovernedRoot(t *testing.T){
   t.Fatal("governed root adopted by source not in host inventory")
  }
 }
+
+func TestV2HostSourceIncludesCustodyVolumeWithNativeSourceOwner(t *testing.T){
+    plan:=testHostVolumePlan(t)
+    custody:=plan.Sources[0].VolumeIdentity.VolumeGUID
+    got,err:=applyServiceHostCustodyPolicy(plan,"volume-source-v2",custody)
+    if err!=nil{t.Fatal(err)}
+    if len(got.Sources)!=2||len(got.Gaps)!=0{
+        t.Fatalf("v2 excluded the C: FI custody volume or invented a gap: %+v",got)
+    }
+    legacy,err:=applyServiceHostCustodyPolicy(plan,"volume-source-v1",custody)
+    if err!=nil{t.Fatal(err)}
+    if len(legacy.Sources)!=1||len(legacy.Gaps)==0{
+        t.Fatalf("v1 isolated custody plan unexpectedly changed: %+v",legacy)
+    }
+    if _,err:=applyServiceHostCustodyPolicy(plan,"volume-source-v2",
+        `\\?\Volume{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\`);err==nil{
+        t.Fatal("v2 accepted FI custody volume without native NTFS source anchor")
+    }
+}
