@@ -146,8 +146,9 @@ func (service *fiWindowsService) Execute(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	const workerCount = 3
-	done := make(chan error, workerCount)
+	rootDone:=make(chan error,1)
+    sourceDone:=make(chan error,1)
+    securityDone:=make(chan error,1)
     // Source setup is a short, original USN cursor operation; never scan or
     // hash a governed tree inside the FICollector service startup path.
     sourceReady:=make(chan struct{})
@@ -176,9 +177,9 @@ func (service *fiWindowsService) Execute(
 	go func() {
         select{
         case <-sourceReady:
-        case <-ctx.Done():done<-nil;return
+        case <-ctx.Done():rootDone<-nil;return
         }
-		done <- runServiceLoop(
+		rootDone <- runServiceLoop(
 			ctx,
 			service.collectionInterval,
 			service.supportingRefreshInterval,
@@ -213,14 +214,14 @@ func (service *fiWindowsService) Execute(
             // collector gMSA; root inventory is a separate, one-shot process.
             if err:=ensureServiceUSNVolumeSourceBootstrap(
                 ctx,service.operationalSnapshot,initializeFreshUSNVolumeSources);err!=nil{
-                done<-err
+                sourceDone<-err
                 return
             }
             close(sourceReady)
-            done<-runServiceUSNVolumeSourceLoop(
+            sourceDone<-runServiceUSNVolumeSourceLoop(
                 ctx,service.operationalSnapshot,appendRecord)
         }else{
-            done <- runServiceUSNLoop(
+            sourceDone <- runServiceUSNLoop(
                 ctx,service.usnInterval,
                 func(ctx context.Context)(serviceUSNCatchUpSummary,error){
                     return writeServiceUSNCatchUp(ctx,service.operationalSnapshot)
@@ -234,10 +235,10 @@ func (service *fiWindowsService) Execute(
 		select {
 		case <-serviceStarted:
 		case <-ctx.Done():
-			done <- nil
-			return
+			securityDone <- nil
+            return
 		}
-		done <- runServiceWindowsSecurityLoop(
+		securityDone <- runServiceWindowsSecurityLoop(
 			ctx,
 			service.securityInterval,
 			liveServiceWindowsSecuritySource{operationalSnapshot: service.operationalSnapshot},
@@ -251,52 +252,77 @@ func (service *fiWindowsService) Execute(
 	}
 	statuses <- runningStatus
 
-	waitForWorkers := func(first error, received int) error {
-		cancel()
-		errs := make([]error, 0, workerCount)
-		if received > 0 {
-			errs = append(errs, first)
-		}
-		for index := received; index < workerCount; index++ {
-			errs = append(errs, <-done)
-		}
-		return errors.Join(errs...)
-	}
+    rootActive:=true
+    sourceActive:=true
+    securityActive:=true
+    volumeMode:=service.operationalSnapshot.USNMode=="volume-source-v1"
+    var componentFailures error
+    drain:=func(first error)error{
+        cancel()
+        all:=[]error{first,componentFailures}
+        if rootActive{all=append(all,<-rootDone);rootActive=false}
+        if sourceActive{all=append(all,<-sourceDone);sourceActive=false}
+        if securityActive{all=append(all,<-securityDone);securityActive=false}
+        return errors.Join(all...)
+    }
+    preserveCapture:=func(name string,err error) {
+        if err==nil{err=errors.New("FI component exited without service shutdown")}
+        record:=serviceRuntimeRecord{
+            Version:serviceRuntimeVersion,RecordKind:"ServiceComponentStopped",
+            ObservedAt:serviceNow(),Outcome:serviceOutcomeFailed,
+            Error:fmt.Sprintf("component=%s; %v; original USN capture remains running",name,err),
+        }
+        if recordErr:=appendRecord(record);recordErr!=nil{
+            fmt.Fprintf(os.Stderr,"FI component failure telemetry could not persist: %v\n",recordErr)
+            err=errors.Join(err,recordErr)
+        }
+        componentFailures=errors.Join(componentFailures,err)
+    }
+    for {
+        select {
+        case err:=<-sourceDone:
+            sourceActive=false
+            statuses<-svc.Status{State:svc.StopPending}
+            if ctx.Err()==nil&&err==nil{
+                err=errors.New("FI USN source supervisor exited without service shutdown")
+            }
+            if drain(err)!=nil{return false,1}
+            return false,0
+        case err:=<-rootDone:
+            rootActive=false
+            if volumeMode&&sourceActive {
+                preserveCapture("SupportingRootCollector",err)
+                continue
+            }
+            statuses<-svc.Status{State:svc.StopPending}
+            if drain(err)!=nil{return false,1}
+            return false,0
+        case err:=<-securityDone:
+            securityActive=false
+            if volumeMode&&sourceActive {
+                preserveCapture("WindowsSecurity",err)
+                continue
+            }
+            statuses<-svc.Status{State:svc.StopPending}
+            if drain(err)!=nil{return false,1}
+            return false,0
+        case request,ok:=<-requests:
+            if !ok {
+                statuses<-svc.Status{State:svc.StopPending}
+                if drain(nil)!=nil{return false,1}
+                return false,0
+            }
+            switch request.Cmd {
+            case svc.Interrogate:
+                statuses<-runningStatus
+            case svc.Stop,svc.Shutdown:
+                statuses<-svc.Status{State:svc.StopPending}
+                if drain(nil)!=nil{return false,1}
+                return false,0
+            }
+        }
+    }
 
-	for {
-		select {
-		case err := <-done:
-			statuses <- svc.Status{State: svc.StopPending}
-			err = waitForWorkers(err, 1)
-			if err != nil {
-				return false, 1
-			}
-			return false, 0
-
-		case request, ok := <-requests:
-			if !ok {
-				statuses <- svc.Status{State: svc.StopPending}
-				err := waitForWorkers(nil, 0)
-				if err != nil {
-					return false, 1
-				}
-				return false, 0
-			}
-
-			switch request.Cmd {
-			case svc.Interrogate:
-				statuses <- runningStatus
-
-			case svc.Stop, svc.Shutdown:
-				statuses <- svc.Status{State: svc.StopPending}
-				err := waitForWorkers(nil, 0)
-				if err != nil {
-					return false, 1
-				}
-				return false, 0
-			}
-		}
-	}
 }
 
 func recoverServiceSpoolPublications() error {
