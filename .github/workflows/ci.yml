@@ -159,6 +159,36 @@ jobs:
           }
       - name: Compile complete Windows package and release signer
         run: go build ./cmd/fi ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh ./cmd/fi-usn ./cmd/fi-obj ./cmd/fi-release-lab ./cmd/usnprobe ./cmd/fi-volume-inventory
+      - name: Verify three-process signed build and staged image parity
+        shell: pwsh
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = [IO.File]::ReadAllText((Join-Path $PWD 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'))
+          $transfer = [IO.File]::ReadAllText((Join-Path $PWD 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'))
+          $images = @(
+            'fi-collector.exe',
+            'fi-root-evaluation.exe',
+            'fi-server-baseline.exe',
+            'fi-root-config-updater.exe',
+            'fi-volume-inventory.exe',
+            'fi-usn-reader.exe',
+            'fi-obj-reader.exe',
+            'fi-crl-refresher.exe',
+            'fi-sender.exe'
+          )
+          foreach ($exe in $images) {
+            if (-not $build.Contains("'$exe' =")) {
+              throw "Development AdminBox signed package omits mandatory FI image $exe"
+            }
+            if (-not $transfer.Contains("bin\$exe")) {
+              throw "22B package transfer/signature audit omits mandatory FI image $exe"
+            }
+          }
+          if (-not $transfer.Contains("'fi-install.exe'")) {
+            throw 'Controlled 22B staging omitted the signed FI installer.'
+          }
+          Write-Host "SIGNED THREE-PROCESS BUILD/STAGE IMAGE PARITY PASS images=$($images.Count+1)"
       - name: Discover native Windows NTFS volumes without changing USN state
         shell: pwsh
         run: |
