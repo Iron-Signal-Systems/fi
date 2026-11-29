@@ -631,6 +631,12 @@ func discoverIdentityBoundary(
 			want:    true,
 		},
 		{
+			account: collector,
+			group:   "Performance Monitor Users",
+			name:    "FICollector/FISender direct Performance Monitor Users membership",
+			want:    true,
+		},
+		{
 			account: crlRefresher,
 			group:   "Administrators",
 			name:    "FICRLRefresher direct local Administrator membership",
