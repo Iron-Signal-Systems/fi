@@ -70,6 +70,11 @@ jobs:
             set -eu
             export PATH="/usr/local/go127/bin:$PATH"
             go version
+            # vmactions rsyncs the trusted GitHub checkout into FreeBSD as a
+            # different UID. Trust only this disposable VM's exact checkout,
+            # not arbitrary paths or the live C220.
+            git config --global --add safe.directory "$(pwd -P)"
+            [ "$(git rev-parse --is-inside-work-tree)" = true ]
             (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
             (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
             sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
