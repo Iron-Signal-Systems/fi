@@ -633,22 +633,25 @@ func restoreNamedSecurityDescriptorFromSDDL(
 	// Restore the DACL and inheritance state independently from ownership.
 	// This avoids losing the ACL rollback when Windows rejects an arbitrary
 	// previous owner SID without SeRestorePrivilege.
-	if err := windows.SetNamedSecurityInfo(
-		path,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|
-			inheritance,
-		nil,
-		nil,
-		dacl,
-		nil,
-	); err != nil {
-		return fmt.Errorf(
-			"restore DACL for %s: %w",
-			path,
-			err,
-		)
-	}
+    // After FI v1 seals a captured custody subtree, Administrators and
+    // SYSTEM have Read/Execute only. Rollback must remain authorized even if
+    // the previous owner was not the invoking administrator. Try normal
+    // WRITE_DAC first; on denial use narrowly scoped SeRestorePrivilege,
+    // then release it without persisting a widened token authority.
+    restoreDACL:=func()error{
+        return windows.SetNamedSecurityInfo(
+            path,windows.SE_FILE_OBJECT,
+            windows.DACL_SECURITY_INFORMATION|inheritance,
+            nil,nil,dacl,nil,
+        )
+    }
+    if err:=restoreDACL();err!=nil{
+        if privileged:=withEnabledProcessPrivilege(
+            "SeRestorePrivilege",restoreDACL);privileged!=nil{
+            return fmt.Errorf("restore protected FI custody DACL for %s: normal=%v privileged=%w",
+                path,err,privileged)
+        }
+    }
 
 	// A previous owner can legitimately be a service identity. Microsoft
 	// documents SeRestorePrivilege as the authority that permits assigning
