@@ -73,8 +73,17 @@ func verifyV2CustodyWriterVolume(value config.Config,resolve sourceVolumeResolve
     if !strings.HasPrefix(root,`\\?\volume{`)||!strings.HasSuffix(root,`}\`){
         return "",errors.New("FI source v2 native custody-root volume GUID invalid")
     }
-    for _,writer:=range fiSourceWriterPaths(value){
-        if !filepath.IsAbs(writer.Path){return "",fmt.Errorf("FI source v2 writer %q is not absolute",writer.Name)}
+    expected:=[]string{
+        filepath.Join(value.Storage.CustodyRoot,"volumes"),
+        filepath.Join(value.Storage.CustodyRoot,"spool"),
+        filepath.Join(value.Storage.CustodyRoot,"stage"),
+        filepath.Join(value.Storage.CustodyRoot,"state"),
+    }
+    for index,writer:=range fiSourceWriterPaths(value){
+        if !filepath.IsAbs(writer.Path)||
+            !strings.EqualFold(writer.Path,expected[index]){
+            return "",fmt.Errorf("FI source v2 writer %q is not inside its dedicated FI custody child directory",writer.Name)
+        }
         volume,e:=resolve(writer.Path)
         if e!=nil||volume==""{
             return "",fmt.Errorf("FI source v2 writer %q native volume unproven: %v",writer.Name,e)
