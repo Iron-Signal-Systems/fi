@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestCRLRefresherFiveRuntimeSecurityContract(
+func TestCRLRefresherSixRuntimeSecurityContract(
 	t *testing.T,
 ) {
 	identities, err :=
@@ -63,9 +63,9 @@ func TestCRLRefresherFiveRuntimeSecurityContract(
 			identities,
 		)
 
-	if len(contracts) != 5 {
+	if len(contracts) != 6 {
 		t.Fatalf(
-			"service contracts=%d want=5",
+			"service contracts=%d want=6",
 			len(contracts),
 		)
 	}
@@ -193,4 +193,23 @@ func TestCRLRefresherJournalMaskExcludesBroadWriteAuthority(
 			forbidden,
 		)
 	}
+}
+
+func TestPrivilegedRootConfigPublisherUsesOnlyOSServiceIdentity(t *testing.T){
+ identities,err:=DeriveDesiredFIIdentities("AdminBox","ISS")
+ if err!=nil{t.Fatal(err)}
+ contracts:=approval2Server2016ServiceContracts(identities)
+ found:=false
+ for _,contract:=range contracts{
+  if contract.Name!="FIRootConfigUpdater"{continue}
+  found=true
+  if contract.Account!="LocalSystem"||
+   contract.StartType!=2 || // Windows SERVICE_AUTO_START
+   contract.SIDType!=windows.SERVICE_SID_TYPE_UNRESTRICTED||
+   contract.Executable!=`C:\Program Files\FI\fi-collector.exe`||
+   len(contract.Args)!=1||contract.Args[0]!="-root-config-updater-service"{
+   t.Fatalf("privileged status publisher contract not sealed: %+v",contract)
+  }
+ }
+ if !found{t.Fatal("FI root metadata service missing from installer")}
 }
