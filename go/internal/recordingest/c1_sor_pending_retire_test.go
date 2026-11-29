@@ -16,8 +16,8 @@ func TestC1PendingRetirementOnlyTouchesFrozenPendingRelationalTables(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 54 {
-		t.Fatalf("C1 pending must retire exactly 53 relations + one control, got %d",len(names))
+	if len(names) != 58 {
+		t.Fatalf("C1 pending must retire exactly 57 relations + one control, got %d",len(names))
 	}
 	seen := map[string]bool{}
 	for _, name := range names {
@@ -35,7 +35,11 @@ func TestC1PendingRetirementOnlyTouchesFrozenPendingRelationalTables(t *testing.
         !seen["\"fi_c1_pending\".\"usn_scoped_capture\""] ||
         !seen["\"fi_c1_pending\".\"usn_scoped_change\""] ||
         !seen["\"fi_c1_pending\".\"usn_selective_observation\""] ||
-        !seen["\"fi_c1_pending\".\"usn_selective_observation_trigger\""] {
+        !seen["\"fi_c1_pending\".\"usn_selective_observation_trigger\""] ||
+        !seen["\"fi_c1_pending\".\"usn_volume_header\""] ||
+        !seen["\"fi_c1_pending\".\"usn_volume_change\""] ||
+        !seen["\"fi_c1_pending\".\"server_baseline_observation\""] ||
+        !seen["\"fi_c1_pending\".\"server_baseline_collection_error\""] {
 		t.Fatal("C1 retirement omitted the control, SourceParent or Security child rows")
 	}
 }

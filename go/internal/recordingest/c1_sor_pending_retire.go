@@ -22,15 +22,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// c1PendingRetireTables is built only from the governed 53-table allowlist
+// c1PendingRetireTables is built only from the governed 57-table allowlist
 // plus the single control relation. No table name comes from a sender,
 // receipt, environmental input or untrusted catalog record.
 func c1PendingRetireTables() ([]string, error) {
-	if len(bootstrapSoRTables) != 53 {
+	if len(bootstrapSoRTables) != 57 {
 		return nil, errors.New("C1 pending retire: frozen canonical table count changed")
 	}
-	seen := make(map[string]bool, 54)
-	names := make([]string, 0, 54)
+	seen := make(map[string]bool, 58)
+	names := make([]string, 0, 58)
 	for _, table := range bootstrapSoRTables {
 		if table == "" || table == "generation_control" || seen[table] {
 			return nil, errors.New("C1 pending retire: invalid frozen relational table")
