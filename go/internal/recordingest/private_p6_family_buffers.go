@@ -47,7 +47,7 @@ func privateP6KindFamily(kind string)(privateP6Family,error){
     case "USNReadBoundary","USNObjectObservation","USNScopedCapture","USNSelectiveObservation","USNVolumeHeader","USNVolumeChange","USNContinuityGap":
         return privateP6USN,nil
     case "CollectorIdentity","DirectoryPrincipalSnapshot","LocalPrincipalSnapshot",
-        "NTFSCollectionError","SMBShareSnapshot","SupportingSourceCollectionError","ServerBaselineObservation","ServerBaselineCollectionError":
+        "NTFSCollectionError","SMBShareSnapshot","SupportingSourceCollectionError","ServerBaselineObservation","ServerBaselineCollectionError","ServerBaselineReceipt":
         return privateP6Other,nil
     default:return 0,fmt.Errorf("FI P6: unreviewed relational record kind %q",kind)
     }
