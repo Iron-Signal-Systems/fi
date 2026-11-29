@@ -33,12 +33,13 @@ func TestFIWriteoverDirectoryBoundaryPreservesGovernedRoots(t *testing.T){
 
 func TestFIWriteoverDoesNotRemoveUnownedServiceExecutable(t *testing.T){
  root:="C:\\Program Files\\FI"
+ q:="\""
  examples:=[]struct{path string;allow bool}{
-  {"\\\"C:\\Program Files\\FI\\fi-collector.exe\\\" -service",true},
+  {q+"C:\\Program Files\\FI\\fi-collector.exe"+q+" -service",true},
   {"C:\\Program Files\\FI\\fi-collector.exe -service",false},
-  {"\\\"C:\\Program Files\\FI\\..\\Unrelated\\foo.exe\\\"",false},
-  {"\\\"C:\\Program Files\\FI-malicious\\foo.exe\\\"",false},
-  {"\\\"C:\\Windows\\System32\\svchost.exe\\\"",false},
+  {q+"C:\\Program Files\\FI\\..\\Unrelated\\foo.exe"+q,false},
+  {q+"C:\\Program Files\\FI-malicious\\foo.exe"+q,false},
+  {q+"C:\\Windows\\System32\\svchost.exe"+q,false},
  }
  for _,sample:=range examples{
   if got:=ownedFIServiceExecutable(root,sample.path);got!=sample.allow{
