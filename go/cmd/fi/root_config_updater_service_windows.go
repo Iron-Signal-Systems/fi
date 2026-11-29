@@ -67,23 +67,23 @@ func recordRootConfigPublisherError(err error){
    "at":time.Now().UTC().Format(time.RFC3339Nano),"error":err.Error()})
 }
 type verifiedBaselineReceipt struct {
- Version string __BT__json:"version"__BT__
- RunID string __BT__json:"run_id"__BT__
- Root string __BT__json:"root"__BT__
- Scope string __BT__json:"scope_id"__BT__
- Started string __BT__json:"started_utc"__BT__
- Finished string __BT__json:"finished_utc"__BT__
- Outcome string __BT__json:"outcome"__BT__
- Explicit bool __BT__json:"explicit_reevaluation"__BT__
- NotSnapshot bool __BT__json:"not_point_in_time_snapshot"__BT__
- Files int64 __BT__json:"file_observations"__BT__
- Errors int64 __BT__json:"collection_errors"__BT__
- HashErrors int64 __BT__json:"hash_errors"__BT__
- BatchCount int64 __BT__json:"verified_batches"__BT__
- CatalogPath string __BT__json:"batch_catalog_path"__BT__
- CatalogSHA256 string __BT__json:"batch_catalog_sha256"__BT__
- TaskHead int64 __BT__json:"journal_task_head"__BT__
- TaskTail int64 __BT__json:"journal_task_tail"__BT__
+ Version string `json:"version"`
+ RunID string `json:"run_id"`
+ Root string `json:"root"`
+ Scope string `json:"scope_id"`
+ Started string `json:"started_utc"`
+ Finished string `json:"finished_utc"`
+ Outcome string `json:"outcome"`
+ Explicit bool `json:"explicit_reevaluation"`
+ NotSnapshot bool `json:"not_point_in_time_snapshot"`
+ Files int64 `json:"file_observations"`
+ Errors int64 `json:"collection_errors"`
+ HashErrors int64 `json:"hash_errors"`
+ BatchCount int64 `json:"verified_batches"`
+ CatalogPath string `json:"batch_catalog_path"`
+ CatalogSHA256 string `json:"batch_catalog_sha256"`
+ TaskHead int64 `json:"journal_task_head"`
+ TaskTail int64 `json:"journal_task_tail"`
 }
 func validateVerifiedBaselineReceipt(rootState,root string,raw []byte)(verifiedBaselineReceipt,error){
  var receipt verifiedBaselineReceipt
