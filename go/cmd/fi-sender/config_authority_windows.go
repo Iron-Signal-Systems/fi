@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
-	"github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 )
 
@@ -183,29 +182,15 @@ func parseSenderConfig() (senderConfig, error) {
 	if err := validateSenderConfig(value); err != nil {
 		return senderConfig{}, err
 	}
+    // Configuration, not bootstrap progress, is the sender's startup authority.
+    // The validated governed roots identify captured volumes even before the
+    // collector finishes its baseline. Reject any FI write path on those volumes.
     if operational.Collector.USNMode=="volume-source-v1" {
-        // FISender must not require governed-tree read access. Its source set
-        // is taken from the validated original collector bootstrap witness.
-        identities,err:=usncapture.VerifiedVolumeBootstrapIdentities(value.USNCaptureDir)
-        if err!=nil {
-            return senderConfig{},fmt.Errorf("FI sender source volume identity trust: %w",err)
-        }
-        volumes:=make([]string,0,len(identities))
-        for _,id:=range identities {volumes=append(volumes,id.VolumeGUID)}
-        // Even exact-manifest troubleshooting retains the configured original
-        // spool check. Overrides may never redirect a sender writer onto a
-        // captured journal volume.
-        effectiveSpool:=operational.Storage.SpoolDir
-        if value.SpoolDir!="" {effectiveSpool=value.SpoolDir}
-        if err:=usn.VerifySourceWritersAgainstCapturedGUIDs(volumes,[]usn.SourceWriterPath{
-            {Name:"original USN capture custody",Path:value.USNCaptureDir},
-            {Name:"effective sender spool",Path:effectiveSpool},
-            {Name:"effective sender transport stage",Path:value.StageDir},
-            {Name:"original runtime state",Path:operational.Storage.StateDir},
-        });err!=nil{
-            return senderConfig{},fmt.Errorf("FI sender volume storage isolation: %w",err)
+        if err:=usn.VerifyVolumeSourceStorageIsolation(operational);err!=nil{
+            return senderConfig{},fmt.Errorf("FI sender configured source storage isolation: %w",err)
         }
     }
+
 	return value, nil
 }
 

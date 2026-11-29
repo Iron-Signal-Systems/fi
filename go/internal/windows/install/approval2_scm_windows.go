@@ -553,10 +553,8 @@ func approval2Server2016ServiceContracts(
 	if receiverPending {
 		senderStartType = uint32(mgr.StartManual)
 	}
-    if len(receiverPendingOption)>1 && receiverPendingOption[1] {
-        collectorStartType=uint32(mgr.StartManual)
-        senderStartType=uint32(mgr.StartManual)
-    }
+    // Source mode does not change service startup authority: installed
+    // fi.conf controls runtime mode, while SCM remains Automatic.
 
 	return []approval2ServiceContract{
 		{
