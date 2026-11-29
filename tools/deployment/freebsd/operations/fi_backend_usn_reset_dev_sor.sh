@@ -166,8 +166,15 @@ BACKUP="$BACKUP_DIR/fi.dump"
 jexec -U postgres fi-sor pg_dump -Fc -h /var/db/fi/sor/run -p 5432 -d fi > "$BACKUP" ||
     fail "FI pg_dump failed; original FI database unchanged"
 [ -s "$BACKUP" ] || fail "FI pg_dump is empty"
-jexec -U postgres fi-sor pg_restore -l - < "$BACKUP" > "$BACKUP_DIR/fi-archive-list.txt" ||
-    fail "FI pg_restore archive verification failed"
+# PostgreSQL 18 pg_restore reads stdin when its archive filename is omitted.
+# A literal "-" would be interpreted as a path, not standard input.
+jexec -U postgres fi-sor pg_restore -l < "$BACKUP" > "$BACKUP_DIR/fi-archive-list.txt" ||
+    fail "FI pg_restore archive catalogue verification failed"
+[ -s "$BACKUP_DIR/fi-archive-list.txt" ] ||
+    fail "FI pg_restore returned an empty archive catalogue"
+# Fully walk/decompress the archive into /dev/null; do not restore into SQL.
+jexec -U postgres fi-sor pg_restore -f /dev/null < "$BACKUP" ||
+    fail "FI pg_restore archive payload verification failed"
 echo "FI_LOGICAL_BACKUP=$BACKUP"
 echo "FI_LOGICAL_BACKUP_SHA256=$(sha256 -q "$BACKUP")"
 echo "BACKUP VERIFIED: original FI unchanged, fi_telemetry unchanged"
