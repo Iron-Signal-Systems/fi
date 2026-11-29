@@ -31,14 +31,24 @@ func verifiedBootstrapActivationFixture(t *testing.T)(string,string,[]byte){
             "journal_id":anchor.JournalID,
             "volume_identity":anchor.VolumeIdentity,
             "original_next_usn":anchor.NextUSN,
-            "roots":[]map[string]any{{
-                "path":`G:\FI-FirstRun`,
-                "scope_id":"source-root-1",
-                "identity":records.NTFSObjectIdentity{
-                    MethodVersion:"ntfs-file-id/1",
-                    FileReferenceNumber:"4",SequenceNumber:"1",
+            "roots":[]map[string]any{
+                {
+                    "path":`G:\`,
+                    "scope_id":volumeScope,
+                    "identity":records.NTFSObjectIdentity{
+                        MethodVersion:"ntfs-file-id/1",
+                        FileReferenceNumber:"1",SequenceNumber:"1",
+                    },
                 },
-            }},
+                {
+                    "path":`G:\FI-FirstRun`,
+                    "scope_id":"source-root-1",
+                    "identity":records.NTFSObjectIdentity{
+                        MethodVersion:"ntfs-file-id/1",
+                        FileReferenceNumber:"4",SequenceNumber:"1",
+                    },
+                },
+            },
         }},
     }
     raw,err:=json.Marshal(w)
@@ -85,5 +95,21 @@ func TestSenderRejectsMissingOrChangedJournalCursors(t *testing.T){
     if err:=atomicWrite(filepath.Join(volumeDir,captureName),mustJSON(other));err!=nil{t.Fatal(err)}
     if err:=VerifyVolumeBootstrapReady(root);!errors.Is(err,ErrConflict){
         t.Fatalf("sender accepted original volume journal reset: %v",err)
+    }
+}
+
+func TestSenderRejectsGovernedRootMasqueradingAsOriginalPhysicalVolume(t *testing.T) {
+    root,_,raw:=verifiedBootstrapActivationFixture(t)
+    var witness map[string]any
+    if err:=json.Unmarshal(raw,&witness);err!=nil{t.Fatal(err)}
+    volumes:=witness["volumes"].([]any)
+    first:=volumes[0].(map[string]any)
+    roots:=first["roots"].([]any)
+    first["roots"]=roots[1:]
+    forged,err:=json.Marshal(witness)
+    if err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(root,VerifiedVolumeBootstrapFile),forged,0600);err!=nil{t.Fatal(err)}
+    if err:=VerifyVolumeBootstrapReady(root);!errors.Is(err,ErrConflict){
+        t.Fatalf("sender accepted root-only source authority instead of physical NTFS source: %v",err)
     }
 }
