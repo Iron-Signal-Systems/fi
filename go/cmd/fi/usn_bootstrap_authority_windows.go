@@ -21,7 +21,7 @@ import (
 )
 
 const (
-    volumeBootstrapWitnessVersion = "fi-volume-source-anchor/2"
+    volumeBootstrapWitnessVersion = "fi-volume-source-anchor/1"
     volumeBootstrapWitnessFile = "volume-source-anchor.json"
     maxVolumeBootstrapWitnessBytes = 1 << 20
 )
