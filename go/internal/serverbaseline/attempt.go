@@ -28,6 +28,8 @@ import (
 const AttemptVersion="fi-server-baseline-attempt/1"
 const ReceiptVersion="fi-server-baseline-receipt/1"
 
+var ErrAlreadySealed=errors.New("initial server baseline already has immutable completion/partial receipt; explicit reevaluation required")
+
 type Source struct{
     CaptureScopeID string `json:"capture_scope_id"`
     Root string `json:"root"`
@@ -69,6 +71,7 @@ func validateSource(source Source)error{
     return nil
 }
 func validateAttempt(a Attempt,source Source,mode string)error{
+    if mode!="Initial" && mode!="ExplicitReevaluation" {return errors.New("unsupported server baseline mode")}
     if a.Version!=AttemptVersion||a.Mode!=mode||
         a.RunID==""||a.StartedUTC==""||
         a.Source.CaptureScopeID!=source.CaptureScopeID||
@@ -128,6 +131,12 @@ func OpenInitial(stateRoot string,source Source)(Attempt,bool,error){
     var prior Attempt
     if err:=readStrictJSON(path,&prior);err==nil{
         if err:=validateAttempt(prior,source,"Initial");err!=nil{return Attempt{},false,err}
+        receiptFile:=filepath.Join(dir,"run-"+prior.RunID+".json")
+        if _,err:=os.Lstat(receiptFile);err==nil{
+            // Even a PARTIAL receipt closes the immutable attempt. Only an
+            // explicitly authorized new run can reevaluate this volume.
+            return prior,true,ErrAlreadySealed
+        }else if !errors.Is(err,os.ErrNotExist){return Attempt{},false,err}
         return prior,true,nil
     }else if !errors.Is(err,os.ErrNotExist){return Attempt{},false,err}
     attempt,err:=newAttempt(source,"Initial")
@@ -163,6 +172,13 @@ func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,er
     if journal==nil{return Receipt{},errors.New("server baseline journal required")}
     runDir,err:=RunDir(stateRoot,attempt)
     if err!=nil{return Receipt{},err}
+    // A forged in-memory run cannot publish a receipt: re-read the durable
+    // original attempt before trusting the journal's finished task cursor.
+    marker:=filepath.Join(filepath.Dir(filepath.Dir(runDir)),"initial.started.json")
+    if attempt.Mode=="ExplicitReevaluation"{marker=filepath.Join(runDir,"started.json")}
+    var stored Attempt
+    if err:=readStrictJSON(marker,&stored);err!=nil{return Receipt{},fmt.Errorf("read original server baseline attempt: %w",err)}
+    if stored!=attempt{return Receipt{},errors.New("server baseline attempted receipt without matching immutable start marker")}
     if filepath.Clean(journal.Dir())!=filepath.Clean(runDir){
         return Receipt{},errors.New("server baseline journal belongs to another run")
     }
