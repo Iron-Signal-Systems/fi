@@ -32,6 +32,7 @@ type ScopedPublicationProof struct {
 	sourceBatchSHA256  string
 	startUSN           string
 	nextUSN            string
+    volumeRawVerified bool
 }
 
 // Receipt is the immutable publication witness persisted in the source queue.
@@ -42,13 +43,43 @@ func (p ScopedPublicationProof) Receipt() string { return p.receipt }
 // for EACH governed root was published and checked. No processed cursor may
 // advance before this returns. It does not claim that C220 has accepted it.
 func VerifyScopedPublication(expected []ScopedProjection, batches []spool.FinalizedBatch) (ScopedPublicationProof,error) {
-    if len(expected)==0 || len(batches)==0{
+    return verifySourcePublication(nil,expected,batches)
+}
+// VerifyVolumeSourcePublication proves exact, UNFILTERED original USN events
+// and every governed projection before the processed cursor may advance.
+// A scoped-only proof can never authorize production cursor advancement.
+func VerifyVolumeSourcePublication(original Segment,expected []ScopedProjection,
+ batches []spool.FinalizedBatch)(ScopedPublicationProof,error){
+ return verifySourcePublication(&original,expected,batches)
+}
+func verifySourcePublication(original *Segment,expected []ScopedProjection,
+ batches []spool.FinalizedBatch) (ScopedPublicationProof,error) {
+    if (len(expected)==0 && original==nil) || len(batches)==0{
         return ScopedPublicationProof{},errors.New("scoped source publication requires governed projections and verified FI batches")
     }
     // A publication is exactly ONE captured volume/journal/USN interval
     // potentially fan-out to several governed roots. Mixing unrelated source
     // intervals would create a witness that could advance the wrong cursor.
-    anchor:=expected[0]
+    var anchor ScopedProjection
+    if len(expected)!=0{anchor=expected[0]}else{
+        header,err:=OriginalVolumeHeader(*original)
+        if err!=nil{return ScopedPublicationProof{},err}
+        anchor=ScopedProjection{CaptureScopeID:header.CaptureScopeID,
+            JournalID:header.JournalID,SourceBatchSHA256:header.SourceBatchSHA256,
+            StartUSN:header.StartUSN,NextUSN:header.NextUSN,
+            VolumeIdentity:header.VolumeIdentity}
+    }
+    if original!=nil{
+        header,err:=OriginalVolumeHeader(*original)
+        if err!=nil{return ScopedPublicationProof{},err}
+        if header.CaptureScopeID!=anchor.CaptureScopeID||
+            header.JournalID!=anchor.JournalID||
+            header.SourceBatchSHA256!=anchor.SourceBatchSHA256||
+            header.StartUSN!=anchor.StartUSN||header.NextUSN!=anchor.NextUSN||
+            header.VolumeIdentity!=anchor.VolumeIdentity{
+            return ScopedPublicationProof{},errors.New("unfiltered USN interval differs from scoped publication identity")
+        }
+    }
     if anchor.CaptureScopeID=="" || anchor.JournalID=="" ||
         anchor.SourceBatchSHA256=="" || anchor.StartUSN=="" || anchor.NextUSN=="" {
         return ScopedPublicationProof{},errors.New("scoped publication missing original source identity")
@@ -69,6 +100,9 @@ func VerifyScopedPublication(expected []ScopedProjection, batches []spool.Finali
         want[p.GovernedScopeID]=p
     }
     got:=make(map[string]bool,len(expected))
+    var rawHeader VolumeSourceHeader
+    rawHeaderSeen:=false
+    var rawChanges []VolumeSourceChange
     receipts:=make([]string,0,len(batches))
     for _,batch:=range batches{
         if batch.ManifestPath==""{
@@ -100,13 +134,31 @@ func VerifyScopedPublication(expected []ScopedProjection, batches []spool.Finali
                 var extra any
                 if err:=decoder.Decode(&extra);err!=io.EOF{file.Close();return ScopedPublicationProof{},errors.New("trailing JSON in FI spool record")}
                 count++
-                if record.RecordKind!="USNScopedCapture"{
-                    file.Close()
-                    return ScopedPublicationProof{},fmt.Errorf("unreviewed FI record kind %q in scoped USN-only publication",record.RecordKind)
-                }
                 if record.Version!=spool.RecordVersion {
                     file.Close();return ScopedPublicationProof{},errors.New("invalid USN spool version")
                 }
+                switch record.RecordKind{
+                case "USNVolumeHeader":
+                    if original==nil||record.ScopeID!=anchor.CaptureScopeID||rawHeaderSeen {
+                        file.Close()
+                        return ScopedPublicationProof{},errors.New("unexpected or duplicate original USN volume header")
+                    }
+                    decoder=json.NewDecoder(bytes.NewReader(record.Payload))
+                    decoder.DisallowUnknownFields()
+                    if err:=decoder.Decode(&rawHeader);err!=nil{file.Close();return ScopedPublicationProof{},err}
+                    if err:=decoder.Decode(&extra);err!=io.EOF{file.Close();return ScopedPublicationProof{},errors.New("trailing original USN header JSON")}
+                    rawHeaderSeen=true
+                case "USNVolumeChange":
+                    if original==nil||record.ScopeID!=anchor.CaptureScopeID{
+                        file.Close();return ScopedPublicationProof{},errors.New("unproven raw volume USN event scope")
+                    }
+                    var event VolumeSourceChange
+                    decoder=json.NewDecoder(bytes.NewReader(record.Payload))
+                    decoder.DisallowUnknownFields()
+                    if err:=decoder.Decode(&event);err!=nil{file.Close();return ScopedPublicationProof{},err}
+                    if err:=decoder.Decode(&extra);err!=io.EOF{file.Close();return ScopedPublicationProof{},errors.New("trailing original USN event JSON")}
+                    rawChanges=append(rawChanges,event)
+                case "USNScopedCapture":
                 var current ScopedProjection
                 decoder=json.NewDecoder(bytes.NewReader(record.Payload))
                 decoder.DisallowUnknownFields()
@@ -118,6 +170,10 @@ func VerifyScopedPublication(expected []ScopedProjection, batches []spool.Finali
                     file.Close();return ScopedPublicationProof{},fmt.Errorf("unrecognized, duplicate or altered FI scoped source %q",record.ScopeID)
                 }
                 got[record.ScopeID]=true
+                default:
+                    file.Close()
+                    return ScopedPublicationProof{},fmt.Errorf("unreviewed FI source record kind %q",record.RecordKind)
+                }
             }
             if readErr==io.EOF{break}
             if readErr!=nil{file.Close();return ScopedPublicationProof{},readErr}
@@ -132,12 +188,19 @@ func VerifyScopedPublication(expected []ScopedProjection, batches []spool.Finali
     if len(got)!=len(want){
         return ScopedPublicationProof{},fmt.Errorf("verified source publication covers %d of %d governed roots",len(got),len(want))
     }
+    if original!=nil{
+        if !rawHeaderSeen{return ScopedPublicationProof{},errors.New("verified spool omitted immutable unfiltered USN source header")}
+        if err:=ValidateRawSourceConservation(*original,rawHeader,rawChanges);err!=nil{
+            return ScopedPublicationProof{},fmt.Errorf("raw volume USN publication incomplete: %w",err)
+        }
+    }
     sort.Strings(receipts)
     digest:=sha256.Sum256([]byte(strings.Join(receipts,"\n")))
     return ScopedPublicationProof{
-        receipt:"verified-fi-usn-scoped-spool/1:"+hex.EncodeToString(digest[:]),
+        receipt:map[bool]string{true:"verified-fi-usn-volume-spool/2:",false:"verified-fi-usn-scoped-spool/1:"}[original!=nil]+hex.EncodeToString(digest[:]),
         captureScopeID:anchor.CaptureScopeID,journalID:anchor.JournalID,
         sourceBatchSHA256:anchor.SourceBatchSHA256,
         startUSN:anchor.StartUSN,nextUSN:anchor.NextUSN,
+        volumeRawVerified:original!=nil,
     },nil
 }
