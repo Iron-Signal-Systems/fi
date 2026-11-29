@@ -33,16 +33,16 @@ func TestVolumeSourceDiscoveryRequiresAutomaticRunningServices(t *testing.T) {
 	}
 }
 
-func TestVolumeSourceStagedSenderOwnershipFailsClosed(t *testing.T) {
+func TestVolumeSourceSenderRunningOwnershipFailsClosed(t *testing.T) {
 	valid := ServiceState{
 		Name: "FISender",
 		Presence: presencePresent,
-		StartType: "Manual",
-		State: "Stopped",
-		ProcessID: 0,
+		StartType: "Automatic",
+		State: "Running",
+		ProcessID: 42,
 	}
-	if err := verifyStagedSenderOwnership(valid, nil); err != nil {
-		t.Fatalf("expected valid staged sender: %v", err)
+	if err := verifyRunningSenderOwnership(valid, []uint32{42}); err != nil {
+		t.Fatalf("Automatic/Running SCM sender should be accepted: %v", err)
 	}
 	for _, tc := range []struct {
 		name string
@@ -50,18 +50,22 @@ func TestVolumeSourceStagedSenderOwnershipFailsClosed(t *testing.T) {
 		processIDs []uint32
 		want string
 	}{
-		{"absent", func(s *ServiceState) { s.Presence = presenceAbsent }, nil, "present Manual/Stopped"},
-		{"unknown", func(s *ServiceState) { s.Presence = presenceUnknown }, nil, "present Manual/Stopped"},
-		{"automatic", func(s *ServiceState) { s.StartType = "Automatic" }, nil, "present Manual/Stopped"},
-		{"running", func(s *ServiceState) { s.State = "Running" }, nil, "present Manual/Stopped"},
-		{"nonzero SCM PID", func(s *ServiceState) { s.ProcessID = 42 }, nil, "pid=42"},
-		{"orphan sender", func(s *ServiceState) {}, []uint32{42}, "unauthorized"},
+		{"absent", func(s *ServiceState) { s.Presence = presenceAbsent }, []uint32{42}, "Automatic/Running"},
+		{"unknown", func(s *ServiceState) { s.Presence = presenceUnknown }, []uint32{42}, "Automatic/Running"},
+		{"manual", func(s *ServiceState) { s.StartType = "Manual" }, []uint32{42}, "Automatic/Running"},
+		{"stopped", func(s *ServiceState) { s.State = "Stopped" }, []uint32{42}, "Automatic/Running"},
+		{"zero SCM PID", func(s *ServiceState) { s.ProcessID = 0 }, nil, "nonzero SCM PID"},
+		{"missing sender process", func(s *ServiceState) {}, nil, "process ownership mismatch"},
+		{"orphan sender", func(s *ServiceState) {}, []uint32{99}, "process ownership mismatch"},
+		{"duplicate sender processes", func(s *ServiceState) {}, []uint32{42, 99}, "process ownership mismatch"},
 	} {
-		sender := valid
-		tc.mutate(&sender)
-		err := verifyStagedSenderOwnership(sender, tc.processIDs)
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: error=%v, want substring %q", tc.name, err, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			sender := valid
+			tc.mutate(&sender)
+			err := verifyRunningSenderOwnership(sender, tc.processIDs)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error=%v, wanted substring %q", err, tc.want)
+			}
+		})
 	}
 }
