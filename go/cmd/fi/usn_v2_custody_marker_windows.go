@@ -14,6 +14,10 @@ import(
  "io"
  "os"
  "path/filepath"
+ "reflect"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 
 )
 
@@ -35,6 +39,33 @@ func persistNativeV2SourceSeed(
  if err!=nil{return err}
  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{
   return errors.New("FI native protected seed directory is not real")
+ }
+ // A hash-only sidecar cannot bootstrap a source. Both original durable
+ // cursors and the native classifier snapshot MUST already be initialized
+ // to this exact journal boundary. Any partly constructed or aged queue
+ // remains blocked, never silently adopted.
+ store,err:=usncapture.Open(queueDir,usncapture.DefaultMaxPendingBytes)
+ if err!=nil{return fmt.Errorf("FI native v2 seed requires original durable capture queue: %w",err)}
+ captured:=store.CaptureCursor()
+ processed:=store.ProcessingCursor()
+ if captured.ScopeID!=seed.CaptureScopeID||
+    captured.JournalID!=seed.JournalID||
+    captured.VolumeIdentity!=seed.VolumeIdentity||
+    captured.NextUSN!=seed.NextUSN||!reflect.DeepEqual(captured,processed){
+  return errors.New("FI v2 native seed has no identical empty capture and processed cursors")
+ }
+ observed,err:=usncapture.OpenObservationLedger(store)
+ if err!=nil{return fmt.Errorf("FI v2 native seed missing independent original observation cursor: %w",err)}
+ if !reflect.DeepEqual(observed.Cursor(),captured){
+  return errors.New("FI v2 native seed observation cursor differs from original journal")
+ }
+ rawState,witness,err:=store.RecoverCustodySnapshot()
+ if err!=nil{return fmt.Errorf("FI v2 native seed has no committed original classifier snapshot: %w",err)}
+ var original ficustody.Snapshot
+ if err:=json.Unmarshal(rawState,&original);err!=nil{return err}
+ if witness!=seed.WitnessSHA256||
+    !reflect.DeepEqual(original,seed.NativeDirectorySnapshot){
+  return errors.New("FI original native v2 classifier state differs from protected seed")
  }
  path:=filepath.Join(queueDir,nativeV2SeedFilename)
  if _,err:=os.Lstat(path);err==nil{
