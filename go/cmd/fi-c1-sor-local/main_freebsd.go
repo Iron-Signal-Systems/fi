@@ -143,7 +143,9 @@ func main() {
         if *gen!=""{
             if _,e:=recordingest.C1SoRLocalRecordedReceipt(config,*gen);e!=nil{fatal(e)}
             if *receiverCache!=""{
-                if _,e:=recordingest.LoadC1SoRReceiverVerifiedCache(ctx,config,*gen);e!=nil{fatal(e)}
+                signed,e:=recordingest.LoadC1SoRReceiverVerifiedCache(ctx,config,*gen)
+                if e!=nil{fatal(e)}
+                if e=recordingest.PreflightC1SoRLocalSignedKinds(ctx,signed);e!=nil{fatal(e)}
             }
         }
         mode:="ready_queue"
