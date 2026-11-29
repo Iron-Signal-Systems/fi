@@ -117,6 +117,13 @@ jobs:
             trap 'rm -f "$fixture"' EXIT
             (cd windows-issuer/go && FI_WINDOWS_BASELINE_FIXTURE="$fixture" go test -count=1 -run '^TestExportExactWindowsBaselineWireContract$' ./internal/serverbaseline)
             (cd go && FI_WINDOWS_BASELINE_FIXTURE="$fixture" go test -count=1 -run '^TestPinnedWindowsBaselineIssuerToBackendWire$' ./internal/recordingest)
+            # The second checkout is temporary evidence, not an FI source
+            # change. Remove only its exact CI-owned tree after both tests,
+            # otherwise the governed backend build rejects untracked input.
+            [ -f windows-issuer/go/go.mod ]
+            [ "$(git -C windows-issuer rev-parse HEAD)" = 'f62961a6cec1d195cc7b8eb76bbbc73a20eb5298' ]
+            rm -rf -- windows-issuer
+            [ -z "$(git status --porcelain)" ]
             (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
             (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
             (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)
