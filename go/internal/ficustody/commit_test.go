@@ -57,6 +57,12 @@ func TestDeferredCommitPersistsExactAttestedUSNAndSnapshot(t *testing.T){
     segment.Exclusion.RetainedRecordCount!=1{
   t.Fatalf("lost original USN event conservation: %+v",segment.Exclusion)
  }
+ recoveredDeferred,err:=RecoverDeferredCapture(recovered)
+ if err!=nil{t.Fatal(err)}
+ if recoveredDeferred.DurableUSN()!="300"||
+    recoveredDeferred.VolatileUSN()!="300"{
+  t.Fatal("recovered original NTFS source v2 cursor differs from signed ancestry")
+ }
  state,witness,err:=recovered.RecoverCustodySnapshot()
  if err!=nil||witness!=strings.Repeat("a",64){
   t.Fatalf("native custody snapshot not recovered: %s %v",state,err)
