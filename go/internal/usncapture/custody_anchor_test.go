@@ -3,6 +3,8 @@
 package usncapture
 
 import(
+    "crypto/sha256"
+    "encoding/hex"
     "encoding/json"
     "os"
     "path/filepath"
@@ -56,4 +58,49 @@ func TestCustodyNativeAnchorRejectsMissingCorruptOrWrongCursor(t *testing.T){
     if _,_,err:=s.RecoverCustodySnapshot();err==nil{
         t.Fatal("tampered original native ancestry state silently accepted")
     }
+}
+
+func TestCustodyNativeRecoveryRejectsBrokenIntermediateSourceStateChain(t *testing.T){
+ s,dir,anchor,first,firstReceipt,state1:=signedExcludedQueueFixture(t)
+ initial:=json.RawMessage(`{"original-native-seed":true}`)
+ seedHash:=sha256.Sum256(initial)
+ firstReceipt.BeforeStateSHA256=hex.EncodeToString(seedHash[:])
+ if err:=InitializeCustodyAnchor(dir,anchor,initial,firstReceipt.NativeWitnessSHA256);err!=nil{t.Fatal(err)}
+ if err:=s.AppendAttested(first,firstReceipt,state1);err!=nil{t.Fatal(err)}
+ state2:=json.RawMessage(`{"state":2,"directories":[]}`)
+ second:=exampleBatch(anchor,200,300)
+ secondRaw,err:=json.Marshal(second)
+ if err!=nil{t.Fatal(err)}
+ secondDigest:=sha256.Sum256(secondRaw)
+ state1Digest:=sha256.Sum256(state1)
+ state2Digest:=sha256.Sum256(state2)
+ secondReceipt:=firstReceipt
+ secondReceipt.StartUSN="200"
+ secondReceipt.NextUSN="300"
+ secondReceipt.RetainedBatchSHA256=hex.EncodeToString(secondDigest[:])
+ secondReceipt.BeforeStateSHA256=hex.EncodeToString(state1Digest[:])
+ secondReceipt.AfterStateSHA256=hex.EncodeToString(state2Digest[:])
+ if err:=s.AppendAttested(second,secondReceipt,state2);err!=nil{t.Fatal(err)}
+ recovered,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ got,_,err:=recovered.RecoverCustodySnapshot()
+ if err!=nil||string(got)!=string(state2){
+   t.Fatalf("correct native chain failed recovery: %s %v",got,err)
+ }
+ // A segment whose internal SHA/counts still agree but which refers to a
+ // different prior ancestry snapshot must never authorize a v2 restart.
+ path:=filepath.Join(dir,segmentName(200))
+ raw,err:=os.ReadFile(path)
+ if err!=nil{t.Fatal(err)}
+ var envelope Envelope
+ if err:=json.Unmarshal(raw,&envelope);err!=nil{t.Fatal(err)}
+ envelope.Exclusion.BeforeStateSHA256=strings.Repeat("f",64)
+ modified,err:=json.Marshal(envelope)
+ if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(path,modified,0600);err!=nil{t.Fatal(err)}
+ reloaded,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ if _,_,err:=reloaded.RecoverCustodySnapshot();err==nil{
+   t.Fatal("v2 custody accepted an intermediate predecessor-state mismatch")
+ }
 }
