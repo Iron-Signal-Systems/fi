@@ -50,6 +50,7 @@ type Receipt struct{
     NotPointInTimeSnapshot bool `json:"not_point_in_time_snapshot"`
     FileObservations int64 `json:"file_observations"`
     CollectionErrors int64 `json:"collection_errors"`
+    IncompleteObservations int64 `json:"incomplete_observations"`
     HashErrors int64 `json:"hash_errors"`
     TasksProcessed int64 `json:"tasks_processed"`
     VerifiedBatches int64 `json:"verified_batches"`
@@ -195,7 +196,8 @@ func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,er
     if err!=nil{return Receipt{},err}
     if len(digest)!=64{return Receipt{},errors.New("invalid server baseline catalog digest")}
     outcome:="TraversalCompleted"
-    if progress.CollectionErrors!=0||progress.HashErrors!=0||progress.FileObservations==0||
+    if progress.CollectionErrors!=0||progress.HashErrors!=0||
+        progress.IncompleteObservations!=0||progress.FileObservations==0||
         progress.BatchCount==0 {
         outcome="Partial"
     }
@@ -204,6 +206,7 @@ func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,er
         Outcome:outcome,NotPointInTimeSnapshot:true,
         FileObservations:progress.FileObservations,
         CollectionErrors:progress.CollectionErrors,HashErrors:progress.HashErrors,
+        IncompleteObservations:progress.IncompleteObservations,
         TasksProcessed:progress.Entries,VerifiedBatches:progress.BatchCount,
         ManifestCatalogSHA256:digest,ManifestCatalogPath:journal.ManifestPath(),
         JournalTaskHead:progress.Head,JournalTaskTail:progress.Tail,
