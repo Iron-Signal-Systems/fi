@@ -124,14 +124,14 @@ func TestNativeCustodyChainsZeroExclusionIntervalsBackToOriginalSeed(t *testing.
     if err!=nil{t.Fatal(err)}
     retainedSHA:=sha256.Sum256(retainedBytes)
     original:=sha256.New()
-    _,_=original.Write([]byte("FI-original-USN-record-stream/1\\n"))
+    _,_=original.Write([]byte("FI-original-USN-record-stream/1\n"))
     for _,event:=range batch.Records{
         eventBytes,e:=json.Marshal(event)
         if e!=nil{t.Fatal(e)}
         _,_=original.Write(eventBytes)
-        _,_=original.Write([]byte{'\\n'})
+        _,_=original.Write([]byte{'\n'})
     }
-    excludedSHA:=sha256.Sum256([]byte("FI-excluded-USN-record-stream/1\\n"))
+    excludedSHA:=sha256.Sum256([]byte("FI-excluded-USN-record-stream/1\n"))
     none:=verified
     none.StartUSN="200"
     none.NextUSN="300"
