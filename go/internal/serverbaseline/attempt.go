@@ -195,12 +195,7 @@ func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,er
     digest,err:=journal.CatalogSHA256()
     if err!=nil{return Receipt{},err}
     if len(digest)!=64{return Receipt{},errors.New("invalid server baseline catalog digest")}
-    outcome:="TraversalCompleted"
-    if progress.CollectionErrors!=0||progress.HashErrors!=0||
-        progress.IncompleteObservations!=0||progress.FileObservations==0||
-        progress.BatchCount==0 {
-        outcome="Partial"
-    }
+    outcome:=rooteval.TraversalOutcome(progress)
     receipt:=Receipt{Version:ReceiptVersion,Attempt:attempt,
         FinishedUTC:time.Now().UTC().Format(time.RFC3339Nano),
         Outcome:outcome,NotPointInTimeSnapshot:true,
