@@ -113,12 +113,12 @@ func Build(volumes []DiscoveredVolume) (Plan,error) {
             aliases,err:=normalizeMountPaths(append(append([]string{},source.MountPaths...),paths...))
             if err!=nil{return Plan{},err}
             source.MountPaths=aliases
-            source.RepresentativeRoot=aliases[0]
+            source.RepresentativeRoot=representativeMountPath(aliases)
             continue
         }
         byScope[scope]=len(result.Sources)
         result.Sources=append(result.Sources,Source{CaptureScopeID:scope,
-            VolumeIdentity:item.Identity,MountPaths:paths,RepresentativeRoot:paths[0]})
+            VolumeIdentity:item.Identity,MountPaths:paths,RepresentativeRoot:representativeMountPath(paths)})
     }
     sort.Slice(result.Sources,func(i,j int)bool{return result.Sources[i].CaptureScopeID<result.Sources[j].CaptureScopeID})
     sort.Slice(result.Gaps,func(i,j int)bool{
@@ -152,4 +152,15 @@ func normalizeMountPaths(paths []string)([]string,error){
     result:=make([]string,0,len(keys))
     for _,k:=range keys{result=append(result,seen[k])}
     return result,nil
+}
+
+ // Prefer the root of the volume's own drive letter over a mounted-directory
+ // alias such as C:\\Mount\\OtherVolume\\. A future disk-pressure probe
+ // must NOT confuse the containing C: volume with the mounted NTFS volume.
+func representativeMountPath(paths []string)string{
+    for _,path:=range paths{
+        if len(path)==3 && path[1]==':' && path[2]=='\\'{return path}
+    }
+    if len(paths)==0{return ""}
+    return paths[0]
 }
