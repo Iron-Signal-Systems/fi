@@ -21,6 +21,7 @@ The two baseline processes **must not** run in the collector's normal collection
 ## 2. Volume source and coverage discovery
 
 - Identify all **local NTFS volumes by stable NTFS volume identity**, including volumes available through mount points instead of drive letters. Local `C:` and any local data drives are in scope, not only drives containing governed roots. Network shares, non-NTFS file systems and inaccessible or offline volumes are explicit out-of-scope / unresolved coverage records rather than silently missing.
+- **Explicit FI custody exception (development, 2026-11-29):** host discovery inventories the dedicated, independently journaled NTFS volume that contains FI's original USN capture queue, spool, sender staging and state/receipts. The native GUID of this single writer volume is deliberately excluded from BOTH original USN source capture and server-baseline traversal, and reported as `FIInternalCustodyVolumeExcluded` / `HostVolumeCoverageGap`. Capturing this high-rate FI custody volume creates a self-referential USN event storm. The writer volume is NOT counted as covered or baseline-complete. This is a scoped, operator-visible limitation, not a filter of captured USN records. All other independently proven local NTFS volumes remain source candidates, including C: when it is not FI's writer volume. A topology with multiple FI writer volumes, unknown writer identity, a governed root on the writer volume, or no remaining capture source must fail closed.
 - A drive letter or directory alias is a path, **not** source identity. Multiple aliases to one volume map to one capture owner. A changed journal ID, replaced disk, USN discontinuity, volume arrival/removal, read failure, or source-disk pressure is an explicit event/gap; **never** fabricate continuity or silently reset the cursor.
 - The collector must discover source volumes independent of the governed-root selection. Adding/removing governed-root policy must not silently create a second source owner, reset its source cursor, or erase underlying ordinary-file history.
 - FI-created logs, spool, state, checkpoints and temporary work create their own NTFS changes. Prevent recursive self-generated workload storms using a documented, auditable, bounded internal-path rule. The rule and all resultant coverage limitations must be explicit in the SoR; never silently claim unrestricted coverage.
@@ -66,6 +67,14 @@ Under load, preserve captured evidence and report buffering/delayed processing w
 6. **Partial proof:** simulate denied access, directory enumeration failure, file deletion mid-observation, journal gap, lost manifest and storage pressure; assert explicit partial/gap results and no false complete receipt.
 7. **Governed vs ordinary provenance:** verify an ordinary file gets server baseline + live changes, a governed file gets **both** provenance classes and live changes; independently verify and publish completion receipts.
 8. **Fresh install only:** acceptance on 22B is a controlled clean-development installation with signed packages and fully passing CI, then real end-to-end C220 ingestion with reviewed backend `backend-usn` schema. Do not claim readiness from unit tests alone.
+
+## 7A. Development source-exclusion and acceptance evidence (2026-11-29)
+
+- Native isolation now requires a **single** independently verified NTFS custody GUID for all four high-rate FI writer locations. The ordinary governed-root isolation check remains in force; mounted aliases do not bypass native volume comparison.
+- The collector and independent server-baseline child resolve the same excluded-volume source plan and surface the excluded custody disk as a gap. A normal user file on an ordinary ungoverned disk is still a raw source and server-baseline candidate; custody contents are not.
+- Backend receipt acceptance remains separate from actual evidence reconciliation. Signed receipt arrival, a count-only view, and unit fixture tests cannot claim full batch acceptance, completeness, source continuity or safe recovery.
+- Exact SHA-pinned Windows issuer/backend JSON + SHA contract and full green native CI are **required** before a signed 22B package build. The package still requires controlled AdminBox signing, hash verification, FI-only installation, physical source feedback test, and real SoR acceptance proof.
+- **Current development status:** tests under way; no 22B/C220 installation, database reset, or main promotion is authorized or claimed.
 
 ## 8. Current state / work tracking
 
