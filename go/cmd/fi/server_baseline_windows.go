@@ -18,6 +18,7 @@ import (
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+ "github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
@@ -77,6 +78,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  unlock,err:=acquireRootEvaluationMutex("server-"+source.CaptureScopeID)
  if err!=nil{return err}
  defer unlock()
+ if err:=applyConfiguredSpoolPolicy(current);err!=nil{return err}
  var attempt serverbaseline.Attempt
  var resumed bool
  if explicit{
@@ -87,6 +89,9 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if errors.Is(err,serverbaseline.ErrAlreadySealed){
   receipt,digest,verifyErr:=serverbaseline.VerifySealedReceipt(current.Storage.StateDir,attempt)
   if verifyErr!=nil{return fmt.Errorf("previous baseline receipt failed independent verification: %w",verifyErr)}
+  if _,err:=publishServerBaselineReceipt(ctx,current.Storage.StateDir,attempt);err!=nil{
+   return fmt.Errorf("previous server baseline local receipt publication uncertain: %w",err)
+  }
   if receipt.Outcome!="TraversalCompleted"{
    return fmt.Errorf("previous server baseline run %s was Partial; explicit re-evaluation required, receipt=%s",attempt.RunID,digest)
   }
@@ -99,7 +104,6 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  probe,err:=openServerVolumePressureProbe(authoritative)
  if err!=nil{return fmt.Errorf("server baseline cannot prove file-server headroom: %w",err)}
  defer probe.Close()
- if err:=applyConfiguredSpoolPolicy(current);err!=nil{return err}
  gate:=newRootEvaluationGate(probe)
  runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
  if err!=nil{return err}
@@ -139,10 +143,13 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if err!=nil{return err}
  digest,err:=serverbaseline.ReceiptSHA256(current.Storage.StateDir,attempt)
  if err!=nil{return err}
+ proof,err:=publishServerBaselineReceipt(ctx,current.Storage.StateDir,attempt)
+ if err!=nil{return fmt.Errorf("durable local server baseline receipt could not be published without duplicate risk: %w",err)}
  if err:=appendRootEvaluationEvent(stateDir,map[string]any{
   "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
   "source":source.CaptureScopeID,"root":authoritative,
   "outcome":receipt.Outcome,"receipt_sha256":digest,
+  "publication_state":proof.Status,
   "observed_utc":receipt.FinishedUTC,
  });err!=nil{return err}
  if receipt.Outcome!="TraversalCompleted"{
@@ -199,4 +206,14 @@ func launchServerVolumeBaselines(ctx context.Context,appendRecord serviceAppendR
    RecordKind:"ServerBaseline",ObservedAt:serviceNow(),ScopeID:source.CaptureScopeID,
    Outcome:status,Error:msg})
  }
+}
+
+func publishServerBaselineReceipt(ctx context.Context,stateRoot string,
+ attempt serverbaseline.Attempt)(serverbaseline.PublicationProof,error){
+ dir,err:=spool.DefaultDir()
+ if err!=nil{return serverbaseline.PublicationProof{},err}
+ identity,err:=runtimeidentity.CurrentExecutable()
+ if err!=nil{return serverbaseline.PublicationProof{},err}
+ return serverbaseline.PublishSealedReceipt(ctx,stateRoot,attempt,dir,
+  spool.CollectorIdentity{ExecutablePath:identity.Path,ExecutableSHA256:identity.SHA256})
 }
