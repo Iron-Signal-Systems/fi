@@ -24,6 +24,7 @@ import (
 type Inspection struct{
     Snapshot Snapshot
     DirectoriesVisited int
+    EntriesVisited int
 }
 
 // InspectNativeCustodyDirectories gathers actual NTFS file-ID ancestry from
@@ -42,12 +43,22 @@ func InspectNativeCustodyDirectories(ctx context.Context,root string,maxDirector
     if err!=nil{return Inspection{},fmt.Errorf("FI native custody root: %w",err)}
     if err:=verifyNativeCustodyDirectory(anchor);err!=nil{return Inspection{},err}
     snapshot:=Snapshot{Volume:anchor.VolumeIdentity,Root:anchor.ObjectIdentity}
+    inspectedEntries:=0
+    const entriesPerDirectoryBudget=16
     type entry struct{path string;observation ntfs.Observation}
     entries:=[]entry{{root,anchor}}
     for cursor:=0;cursor<len(entries);cursor++{
         if err:=ctx.Err();err!=nil{return Inspection{},err}
         current:=entries[cursor]
         err:=ntfs.EnumerateObservedDirectory(ctx,current.path,current.observation,func(child string)error{
+            // The initial native seed is a bounded one-shot operation. Avoid
+            // scanning unbounded FI spool/queue files on a busy file server.
+            // A truncated seed is never accepted as exclusion authority.
+            if inspectedEntries>=maxDirectories*entriesPerDirectoryBudget{
+                return errors.New("FI custody native seed entry budget exceeded; refuse incomplete NTFS ownership proof")
+            }
+            inspectedEntries++
+            if err:=ctx.Err();err!=nil{return err}
             info,err:=os.Lstat(child)
             if err!=nil{return fmt.Errorf("FI custody item cannot be examined %q: %w",child,err)}
             if info.Mode()&os.ModeSymlink!=0{
@@ -117,7 +128,7 @@ func InspectNativeCustodyDirectories(ctx context.Context,root string,maxDirector
             return Inspection{},fmt.Errorf("FI custody directory changed during native inspection: %q",entry.path)
         }
     }
-    return Inspection{Snapshot:snapshot,DirectoriesVisited:len(entries)},nil
+    return Inspection{Snapshot:snapshot,DirectoriesVisited:len(entries),EntriesVisited:inspectedEntries},nil
 }
 func verifyNativeCustodyDirectory(o ntfs.Observation)error{
     if o.SubjectKind!=records.SubjectDirectory||
