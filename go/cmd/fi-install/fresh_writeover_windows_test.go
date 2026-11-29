@@ -30,3 +30,19 @@ func TestFIWriteoverDirectoryBoundaryPreservesGovernedRoots(t *testing.T){
   t.Fatal("unowned path was accepted for recursive deletion")
  }
 }
+
+func TestFIWriteoverDoesNotRemoveUnownedServiceExecutable(t *testing.T){
+ root:="C:\\Program Files\\FI"
+ examples:=[]struct{path string;allow bool}{
+  {"\\\"C:\\Program Files\\FI\\fi-collector.exe\\\" -service",true},
+  {"C:\\Program Files\\FI\\fi-collector.exe -service",false},
+  {"\\\"C:\\Program Files\\FI\\..\\Unrelated\\foo.exe\\\"",false},
+  {"\\\"C:\\Program Files\\FI-malicious\\foo.exe\\\"",false},
+  {"\\\"C:\\Windows\\System32\\svchost.exe\\\"",false},
+ }
+ for _,sample:=range examples{
+  if got:=ownedFIServiceExecutable(root,sample.path);got!=sample.allow{
+   t.Errorf("FI service path %q allow=%v wanted=%v",sample.path,got,sample.allow)
+  }
+ }
+}

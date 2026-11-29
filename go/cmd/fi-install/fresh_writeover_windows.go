@@ -97,6 +97,27 @@ func existingFIState(dataRoot,programRoot string)(bool,error){
  }
  return false,nil
 }
+// A service can have a quoted executable and arguments. Reject ambiguous
+// unquoted paths with spaces, path traversal, and execution outside the FI
+// owned program directory before deleting its SCM registration.
+func ownedFIServiceExecutable(programRoot,binaryPath string)bool{
+ raw:=strings.TrimSpace(binaryPath)
+ if raw==""{return false}
+ var exe string
+ if strings.HasPrefix(raw,"\""){
+  end:=strings.Index(raw[1:],"\"")
+  if end<0{return false}
+  exe=raw[1:1+end]
+ }else{
+  parts:=strings.Fields(raw)
+  if len(parts)==0{return false}
+  exe=parts[0]
+ }
+ if !filepath.IsAbs(exe)||!strings.EqualFold(filepath.Ext(exe),".exe"){return false}
+ exe=filepath.Clean(exe)
+ return !strings.EqualFold(exe,programRoot)&&nestedFIPath(programRoot,exe)
+}
+
 func retireOwnedFIServices(programRoot string)error{
  manager,err:=mgr.Connect();if err!=nil{return err};defer manager.Disconnect()
  for _,name:=range overwriteServices{
@@ -104,8 +125,7 @@ func retireOwnedFIServices(programRoot string)error{
   if errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){continue}
   if err!=nil{return err}
   cfg,err:=s.Config();if err!=nil{s.Close();return err}
-  binary:=strings.TrimPrefix(strings.TrimSpace(cfg.BinaryPathName),"\"")
-  if !strings.HasPrefix(strings.ToLower(binary),strings.ToLower(filepath.Clean(programRoot))+"\\"){
+  if !ownedFIServiceExecutable(programRoot,cfg.BinaryPathName){
    s.Close();return fmt.Errorf("FI service %s binary is outside FI-owned directory: %q",name,cfg.BinaryPathName)
   }
   status,err:=s.Query();if err!=nil{s.Close();return err}
