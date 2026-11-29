@@ -16,7 +16,9 @@ $required = @(
     'fi-install.exe', 'manifest.json', 'manifest.p7s',
     'release-trust.json', 'release-trust.p7s',
     'iss-lab-code-signing-root.cer', 'iss-lab-code-signing-root.crl',
-    'bin\fi-collector.exe', 'bin\fi-usn-reader.exe',
+    'bin\fi-collector.exe', 'bin\fi-root-evaluation.exe',
+    'bin\fi-server-baseline.exe', 'bin\fi-volume-inventory.exe',
+    'bin\fi-root-config-updater.exe', 'bin\fi-usn-reader.exe',
     'bin\fi-obj-reader.exe', 'bin\fi-crl-refresher.exe',
     'bin\fi-sender.exe'
 )
@@ -69,9 +71,11 @@ try {
     }
     $verifiedSignatures = @(Invoke-Command -Session $session -ArgumentList $Destination -ScriptBlock {
         param($dir)
-        @('fi-install.exe', 'bin\fi-collector.exe', 'bin\fi-usn-reader.exe',
-          'bin\fi-obj-reader.exe', 'bin\fi-crl-refresher.exe',
-          'bin\fi-sender.exe') | ForEach-Object {
+        @('fi-install.exe', 'bin\fi-collector.exe',
+          'bin\fi-root-evaluation.exe', 'bin\fi-server-baseline.exe',
+          'bin\fi-volume-inventory.exe', 'bin\fi-root-config-updater.exe',
+          'bin\fi-usn-reader.exe', 'bin\fi-obj-reader.exe',
+          'bin\fi-crl-refresher.exe', 'bin\fi-sender.exe') | ForEach-Object {
             $file = Join-Path $dir $_
             [pscustomobject]@{ Name = $_; Status = [string](Get-AuthenticodeSignature -LiteralPath $file).Status }
         }
@@ -83,7 +87,7 @@ try {
     }
     Write-Host "WINRM TRANSFER PASS: $ComputerName => $Destination"
     Write-Host "FILES SHA256 VERIFIED: $($expected.Count)"
-    Write-Host 'ALL SIX AUTHENTICODE SIGNATURES: Valid'
+    Write-Host "ALL $($verifiedSignatures.Count) AUTHENTICODE SIGNATURES: Valid"
     Write-Host 'FI installer NOT started. Run it locally on 22B for one operator acceptance.'
 } finally {
     Remove-PSSession $session -ErrorAction SilentlyContinue
