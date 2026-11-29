@@ -21,6 +21,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
+ "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
 )
 
 func serverBaselineWorkerImage(collectorImage string)string{
@@ -165,18 +166,11 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
 // Errors are operator-visible but must not terminate the live USN source lanes.
 func launchServerVolumeBaselines(ctx context.Context,appendRecord serviceAppendRecordFunc){
  if ctx==nil||appendRecord==nil{return}
- inv,err:=volumeinventory.Discover(ctx)
+ plan,err:=discoverServiceHostVolumePlan(ctx)
  if err!=nil{
   _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
    RecordKind:"ServerBaseline",ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,
-   Error:"host inventory discovery: "+err.Error()})
-  return
- }
- plan,err:=volumecoverage.Build(inv)
- if err!=nil{
-  _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
-   RecordKind:"ServerBaseline",ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,
-   Error:"host inventory invalid: "+err.Error()})
+   Error:"isolated host NTFS volume plan invalid: "+err.Error()})
   return
  }
  for _,gap:=range plan.Gaps{
