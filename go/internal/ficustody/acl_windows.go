@@ -37,6 +37,11 @@ type CustodyACLEntry struct{
 const(
  localSystemSID="S-1-5-18"
  localAdminSID="S-1-5-32-544"
+ // Windows file/directory write/delete and GENERIC_WRITE/GENERIC_ALL.
+ // READ_CONTROL and SYNCHRONIZE intentionally are not mutation rights.
+ custodyMutationMask uint32=
+  0x00000002|0x00000004|0x00000010|0x00000040|0x00000100|
+  0x00010000|0x00040000|0x00080000|0x40000000|0x10000000
 )
 
 // ValidateExclusiveCustodyACL denies unknown/allowable inherited ACEs,
@@ -70,8 +75,10 @@ func ValidateExclusiveCustodyACL(w CustodyACLWitness,writerSID string)error{
    if !trusted[ace.SID]{
     return fmt.Errorf("FI custody DACL grants foreign principal %q; source suppression blocked",ace.SID)
    }
-   if ace.SID==writerSID &&
-       ace.Mask&(windows.FILE_GENERIC_WRITE|windows.FILE_WRITE_DATA|windows.GENERIC_ALL)!=0{
+   if ace.SID!=writerSID && ace.Mask&custodyMutationMask!=0{
+    return fmt.Errorf("FI custody ACL grants file mutation to %q instead of exact service writer",ace.SID)
+   }
+   if ace.SID==writerSID && ace.Mask&custodyMutationMask!=0{
     writerGrant=true
    }
   }
