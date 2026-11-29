@@ -1,0 +1,57 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+//go:build windows
+
+package main
+
+import(
+ "context"
+ "errors"
+ "strings"
+ "testing"
+ "time"
+)
+func TestDownstreamSourceFailureDoesNotStopRawCapture(t *testing.T){
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ exits:=make(chan serviceUSNSourceWorkerExit,2)
+ records:=make(chan serviceRuntimeRecord,2)
+ done:=make(chan error,1)
+ go func(){
+  done<-superviseUSNSourceLanes(ctx,2,exits,func(r serviceRuntimeRecord)error{
+   records<-r
+   return nil
+  })
+ }()
+ exits<-serviceUSNSourceWorkerExit{
+  Name:"USNScopedProcessing",ScopeID:"volume1",Err:errors.New("processing failure")}
+ select{
+ case record:=<-records:
+  if record.RecordKind!="USNSourceLaneStopped"||
+   !strings.Contains(record.Error,"USNScopedProcessing"){
+   t.Fatalf("downstream lane failure was not recorded: %+v",record)
+  }
+ case <-time.After(time.Second):t.Fatal("no downstream failure record")
+ }
+ select{
+ case err:=<-done:t.Fatalf("downstream stopped raw capture: %v",err)
+ case <-time.After(25*time.Millisecond):
+ }
+ cancel()
+ exits<-serviceUSNSourceWorkerExit{Name:"USNRawCapture",ScopeID:"volume1"}
+ select{
+ case err:=<-done:if err!=nil{t.Fatal(err)}
+ case <-time.After(time.Second):t.Fatal("source supervisor did not honor shutdown")
+ }
+}
+func TestEverySourceLaneStoppedFailsClosed(t *testing.T){
+ exits:=make(chan serviceUSNSourceWorkerExit,2)
+ exits<-serviceUSNSourceWorkerExit{Name:"USNRawCapture",ScopeID:"volume1",Err:errors.New("journal continuity gap")}
+ exits<-serviceUSNSourceWorkerExit{Name:"IndependentNTFSObservation",ScopeID:"volume1",Err:errors.New("observation unavailable")}
+ n:=0
+ err:=superviseUSNSourceLanes(context.Background(),2,exits,
+  func(serviceRuntimeRecord)error{n++;return nil})
+ if err==nil||n!=2{t.Fatalf("source failure was hidden: %v events=%d",err,n)}
+}
