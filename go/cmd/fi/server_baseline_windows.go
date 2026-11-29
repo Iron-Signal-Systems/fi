@@ -1,0 +1,187 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+//go:build windows
+
+package main
+
+import (
+ "context"
+ "errors"
+ "fmt"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "strings"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+ "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
+ "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
+)
+
+func serverBaselineWorkerImage(collectorImage string)string{
+ return filepath.Join(filepath.Dir(collectorImage),"fi-server-baseline.exe")
+}
+
+// Server baseline is an independent native OS process with a separate durable
+// per-VOLUME work queue and receipt. In particular, this path contains no raw
+// USN reader, anchor initializer, source checkpoint, or governed config write.
+func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)error{
+ if ctx==nil{return errors.New("server baseline requires context")}
+ current,_,err:=config.LoadDefault()
+ if err!=nil{return err}
+ if current.VersionID!=config.Version11||current.Collector.USNMode!="volume-source-v1"{
+  return errors.New("server baseline requires signed volume-source development configuration")
+ }
+ inventory,err:=volumeinventory.Discover(ctx)
+ if err!=nil{return fmt.Errorf("server baseline cannot prove host NTFS inventory: %w",err)}
+ plan,err:=volumecoverage.Build(inventory)
+ if err!=nil{return fmt.Errorf("server baseline volume source inventory conflicted: %w",err)}
+ var source *volumecoverage.Source
+ for i:=range plan.Sources{
+  candidate:=&plan.Sources[i]
+  for _,alias:=range candidate.MountPaths{
+   if strings.EqualFold(filepath.Clean(root),filepath.Clean(alias)){
+    source=candidate
+    break
+   }
+  }
+  if source!=nil{break}
+ }
+ if source==nil{return fmt.Errorf("server baseline root %q not in current independently discovered local NTFS sources",root)}
+ // An inventory is never an authorization to invent a live source epoch.
+ // Before scanning prove the collector has an original verified source anchor.
+ witness,err:=loadVolumeBootstrapWitness(current.Storage.USNCaptureDir)
+ if err!=nil{return fmt.Errorf("server baseline needs already authorized USN source: %w",err)}
+ found:=false
+ for _,v:=range witness.Volumes{
+  if v.CaptureScopeID==source.CaptureScopeID &&
+    v.VolumeIdentity==source.VolumeIdentity && v.JournalID!=""{
+    found=true
+    break
+  }
+ }
+ if !found{
+  return fmt.Errorf("server baseline NTFS volume %s has no matching original USN source anchor; no baseline silently activates it",source.CaptureScopeID)
+ }
+ authoritative:=source.RepresentativeRoot
+ workload:=serverbaseline.Source{CaptureScopeID:source.CaptureScopeID,
+  VolumeIdentity:source.VolumeIdentity,Root:authoritative}
+ stateDir,err:=serverbaseline.SourceStateDir(current.Storage.StateDir,workload)
+ if err!=nil{return err}
+ unlock,err:=acquireRootEvaluationMutex("server-"+source.CaptureScopeID)
+ if err!=nil{return err}
+ defer unlock()
+ var attempt serverbaseline.Attempt
+ var resumed bool
+ if explicit{
+  attempt,err=serverbaseline.BeginReevaluation(current.Storage.StateDir,workload)
+ }else{
+  attempt,resumed,err=serverbaseline.OpenInitial(current.Storage.StateDir,workload)
+ }
+ if errors.Is(err,serverbaseline.ErrAlreadySealed){return nil}
+ if err!=nil{return err}
+ if err:=lowerRootEvaluationPriority();err!=nil{return err}
+ probe,err:=openRootPressureProbe(authoritative)
+ if err!=nil{return fmt.Errorf("server baseline cannot prove file-server headroom: %w",err)}
+ defer probe.Close()
+ if err:=applyConfiguredSpoolPolicy(current);err!=nil{return err}
+ gate:=newRootEvaluationGate(probe)
+ runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
+ if err!=nil{return err}
+ journal,err:=rooteval.Open(runDir,authoritative,attempt.RunID,attempt.StartedUTC)
+ if err!=nil{return err}
+ defer journal.Close()
+ if resumed {
+  if err:=verifyRootEvaluationRecordedBatches(ctx,journal,gate.BeforeIO);err!=nil{
+   return fmt.Errorf("verify retained server baseline evidence: %w",err)
+  }
+ }
+ if err:=appendRootEvaluationEvent(stateDir,map[string]any{
+  "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
+  "source":source.CaptureScopeID,"root":authoritative,
+  "outcome":map[bool]string{true:"ResumedFromDurableCheckpoint",false:"Started"}[resumed],
+  "observed_utc":time.Now().UTC().Format(time.RFC3339Nano),
+ });err!=nil{return err}
+ progress,scanErr:=runServerEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
+  journal,gate.BeforeIO,current.Collector.USNCaptureMinFreeBytes)
+ if scanErr!=nil{
+  _=appendRootEvaluationEvent(stateDir,map[string]any{
+   "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
+   "source":source.CaptureScopeID,"outcome":"InterruptedCheckpointRetained",
+   "error":scanErr.Error(),"head":progress.Head,"tail":progress.Tail,
+  })
+  return scanErr
+ }
+ if err:=verifyRootEvaluationRecordedBatches(ctx,journal,gate.BeforeIO);err!=nil{
+  return fmt.Errorf("server baseline completion cannot verify original batches: %w",err)
+ }
+ receipt,err:=serverbaseline.Seal(current.Storage.StateDir,attempt,journal)
+ if err!=nil{return err}
+ digest,err:=serverbaseline.ReceiptSHA256(current.Storage.StateDir,attempt)
+ if err!=nil{return err}
+ if err:=appendRootEvaluationEvent(stateDir,map[string]any{
+  "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
+  "source":source.CaptureScopeID,"root":authoritative,
+  "outcome":receipt.Outcome,"receipt_sha256":digest,
+  "observed_utc":receipt.FinishedUTC,
+ });err!=nil{return err}
+ if receipt.Outcome!="TraversalCompleted"{
+  return fmt.Errorf("server baseline partial: incomplete=%d, errors=%d, hash_errors=%d",
+   receipt.IncompleteObservations,receipt.CollectionErrors,receipt.HashErrors)
+ }
+ fmt.Fprintf(os.Stdout,"FI SERVER BASELINE LOCAL RECEIPT volume=%s run=%s receipt=%s; SoR acceptance NOT YET PROVEN\n",
+  source.CaptureScopeID,attempt.RunID,digest)
+ return nil
+}
+
+// The collector MAY schedule a server-wide evaluation, but never performs its
+// scan itself. Per-volume runs are serial to avoid two inventory storms.
+// Errors are operator-visible but must not terminate the live USN source lanes.
+func launchServerVolumeBaselines(ctx context.Context,appendRecord serviceAppendRecordFunc){
+ if ctx==nil||appendRecord==nil{return}
+ inv,err:=volumeinventory.Discover(ctx)
+ if err!=nil{
+  _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+   RecordKind:"ServerBaseline",ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,
+   Error:"host inventory discovery: "+err.Error()})
+  return
+ }
+ plan,err:=volumecoverage.Build(inv)
+ if err!=nil{
+  _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+   RecordKind:"ServerBaseline",ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,
+   Error:"host inventory invalid: "+err.Error()})
+  return
+ }
+ for _,gap:=range plan.Gaps{
+  _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+   RecordKind:"ServerVolumeCoverageGap",ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,
+   ScopeID:gap.NativeVolumeName,Error:gap.Code+": "+gap.Detail})
+ }
+ collector,err:=os.Executable()
+ if err!=nil{return}
+ binary:=serverBaselineWorkerImage(collector)
+ for _,source:=range plan.Sources{
+  if ctx.Err()!=nil{return}
+  command:=exec.CommandContext(ctx,binary,"-server-baseline",source.RepresentativeRoot)
+  logs:=&boundedRootEvalOutput{}
+  command.Stdout=logs
+  command.Stderr=logs
+  runErr:=command.Run()
+  if ctx.Err()!=nil{return}
+  status:="AttemptFinished"
+  msg:=""
+  if runErr!=nil{
+   status=serviceOutcomePartial
+   msg=fmt.Sprintf("volume=%s process_error=%v output_tail=%s",source.CaptureScopeID,runErr,logs.String())
+  }
+  _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+   RecordKind:"ServerBaseline",ObservedAt:serviceNow(),ScopeID:source.CaptureScopeID,
+   Outcome:status,Error:msg})
+ }
+}
