@@ -279,6 +279,20 @@ func retireOwnedFIServices(programRoot string)error{
 // not accept old writeover prompts, prefixes, or casual yes/no answers.
 func fiReplacementConfirmed(input string)bool{return input=="REPLACE"}
 
+// First-release development replacement is NEVER an upgrade or a reuse of
+// an obsolete fi.conf. The old config is only read for exact FI-owned deletion
+// inventory. Operator must supply a distinct, complete new config explicitly.
+func selectFreshReplacementConfig(configArgument,oldPath string)(string,error){
+ selected:=strings.TrimSpace(configArgument)
+ if selected==""{
+  return "",errors.New("FI first-release replacement requires an explicit NEW -config; prior development configuration is never reused")
+ }
+ if !filepath.IsAbs(selected)||strings.EqualFold(filepath.Clean(selected),filepath.Clean(oldPath)){
+  return "",errors.New("FI replacement -config must be an absolute, separate new configuration file, not the retired installed fi.conf")
+ }
+ return selected,nil
+}
+
 // This function is called BEFORE installation transcript creation. It reads
 // the selected config into memory, validates the NEW source-volume layout,
 // authenticates the signed replacement payload, then requests explicit FI-only
@@ -289,12 +303,12 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  dataRoot,programRoot:=filepath.Join(pd,"FI"),filepath.Join(pf,"FI")
  present,err:=existingFIState(dataRoot,programRoot);if err!=nil{return "",false,err}
  if !present{return configArgument,false,nil}
- if inline{return "",false,errors.New("existing FI requires a complete replacement -config or no deployment flags to reuse installed config")}
+ if inline{return "",false,errors.New("existing FI replacement requires one complete, explicitly selected new -config; inline override and prior configuration reuse are forbidden")}
  oldPath:=filepath.Join(dataRoot,"config","fi.conf")
+ selectedPath,err:=selectFreshReplacementConfig(configArgument,oldPath)
+ if err!=nil{return "",false,err}
  old,err:=readRetiredFIOwnership(oldPath)
  if err!=nil{return "",false,fmt.Errorf("cannot locate prior FI persistent storage; replacement refused: %w",err)}
- selectedPath:=strings.TrimSpace(configArgument)
- if selectedPath==""{selectedPath=oldPath}
  raw,selected,err:=readInstalledWriteoverConfig(selectedPath)
  if err!=nil{return "",false,fmt.Errorf("selected FI replacement config %q: %w",selectedPath,err)}
  if err:=usn.VerifyVolumeSourceStorageIsolation(selected);err!=nil{
