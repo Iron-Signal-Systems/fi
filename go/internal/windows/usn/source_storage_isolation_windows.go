@@ -32,6 +32,13 @@ type SourceWriterPath struct {
 // capture, verified spool (including parent-derived generation/work dirs),
 // processing state and telemetry, and sender transport staging.
 func VerifyVolumeSourceStorageIsolation(value config.Config) error {
+    if value.Collector.USNMode=="volume-source-v2"{
+        // Preliminary storage placement only; a positive NTFS ancestry
+        // snapshot, exclusive root ACL and signed source anchor are also
+        // required before the v2 service can filter ANY original event.
+        _,err:=VerifyV2CustodyWriterVolume(value)
+        return err
+    }
 	if value.Collector.USNMode != "volume-source-v1" {
 		return nil
 	}
@@ -42,6 +49,42 @@ func VerifyVolumeSourceStorageIsolation(value config.Config) error {
 	return verifyVolumeSourceWriteIsolation(value.GovernedRoots, writers, sourceStorageVolumeGUID)
 }
 
+
+// VerifyV2CustodyWriterVolume checks physical writer-volume placement without
+// pretending that a volume GUID proves FI-exclusive NTFS directory ownership.
+// v2 deliberately INCLUDES this volume in source capture; suppression must
+// still be authorized per actual FILE_ID ancestry and signed source evidence.
+func VerifyV2CustodyWriterVolume(value config.Config)(string,error){
+    return verifyV2CustodyWriterVolume(value,sourceStorageVolumeGUID)
+}
+func verifyV2CustodyWriterVolume(value config.Config,resolve sourceVolumeResolver)(string,error){
+    if value.Collector.USNMode!="volume-source-v2"||
+        value.Storage.CustodyRoot==""||resolve==nil{
+        return "",errors.New("FI source v2 requires explicit custody root and kernel NTFS volume resolver")
+    }
+    if !filepath.IsAbs(value.Storage.CustodyRoot){
+        return "",errors.New("FI source v2 custody root must be absolute")
+    }
+    root,err:=resolve(value.Storage.CustodyRoot)
+    if err!=nil||root==""{
+        return "",fmt.Errorf("FI source v2 native custody-root volume unproven: %v",err)
+    }
+    root=strings.ToLower(root)
+    if !strings.HasPrefix(root,`\\?\volume{`)||!strings.HasSuffix(root,`}\`){
+        return "",errors.New("FI source v2 native custody-root volume GUID invalid")
+    }
+    for _,writer:=range fiSourceWriterPaths(value){
+        if !filepath.IsAbs(writer.Path){return "",fmt.Errorf("FI source v2 writer %q is not absolute",writer.Name)}
+        volume,e:=resolve(writer.Path)
+        if e!=nil||volume==""{
+            return "",fmt.Errorf("FI source v2 writer %q native volume unproven: %v",writer.Name,e)
+        }
+        if strings.ToLower(volume)!=root{
+            return "",fmt.Errorf("FI source v2 writer %q escaped physical custody volume",writer.Name)
+        }
+    }
+    return root,nil
+}
 
 func fiSourceWriterPaths(value config.Config) []SourceWriterPath {
 	return []SourceWriterPath{
