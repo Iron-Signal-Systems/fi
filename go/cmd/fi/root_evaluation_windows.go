@@ -262,7 +262,8 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   return fmt.Errorf("root evaluation final manifest validation: %w",err)
  }
  outcome:="TraversalCompleted"
- if progress.CollectionErrors!=0||progress.HashErrors!=0||progress.FileObservations==0{
+ if progress.CollectionErrors!=0||progress.HashErrors!=0||
+    progress.IncompleteObservations!=0||progress.FileObservations==0{
   outcome="Partial"
  }
  catalogSHA,err:=j.CatalogSHA256()
@@ -276,6 +277,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "explicit_reevaluation":explicit,
   "file_observations":progress.FileObservations,
   "collection_errors":progress.CollectionErrors,
+  "incomplete_observations":progress.IncompleteObservations,
   "hash_errors":progress.HashErrors,
   "verified_batches":progress.BatchCount,
   "batch_catalog_path":j.ManifestPath(),
@@ -293,8 +295,8 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "receipt_sha256":completion,
  });err!=nil{return err}
  if outcome!="TraversalCompleted"{
-  return fmt.Errorf("root baseline partial: %d collection errors and %d hash errors; no completeness claim",
-   progress.CollectionErrors,progress.HashErrors)
+  return fmt.Errorf("root baseline partial: %d collection errors, %d hash errors and %d incomplete NTFS observations; no completeness claim",
+   progress.CollectionErrors,progress.HashErrors,progress.IncompleteObservations)
  }
  // Service identity has no authority to rewrite operator-controlled fi.conf.
  // A separate LocalSystem, proof-constrained updater will publish metadata.
