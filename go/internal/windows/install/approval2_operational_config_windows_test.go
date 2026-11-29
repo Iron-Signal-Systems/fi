@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+    "time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 )
@@ -162,4 +163,35 @@ func approval2OperationalConfigContractState(
 	}
 
 	return report, plan, inputs, working.Config
+}
+
+func TestFirstReleaseInstallerCarriesExactSingleCustodyRootToCanonicalConfig(t *testing.T) {
+    _,_,_,proposal:=approval2OperationalConfigContractState(t)
+    proposal.USNMode="volume-source-v1"
+    proposal.CustodyRoot=`C:\ProgramData\FI\custody`
+    proposal.USNCaptureDir=`C:\ProgramData\FI\custody\volumes`
+    proposal.SpoolDir=`C:\ProgramData\FI\custody\spool`
+    proposal.StageDir=`C:\ProgramData\FI\custody\stage`
+    proposal.StateDir=`C:\ProgramData\FI\custody\state`
+    proposal.USNCaptureEvery=500*time.Millisecond
+    proposal.USNProcessingEvery=time.Second
+    proposal.USNCaptureMaxBytes=1<<30
+    proposal.USNCaptureMinFreeBytes=128<<20
+    proposal.USNObservationEvery=time.Second
+    proposal.USNObservationMaxObjectsPerSegment=100
+    value,err:=approval2OperationalConfigValue(proposal)
+    if err!=nil{t.Fatal(err)}
+    if value.Storage.CustodyRoot!=proposal.CustodyRoot{
+        t.Fatal("FI v1 installer discarded approved single custody root")
+    }
+    raw,err:=renderApproval2OperationalConfig(value)
+    if err!=nil{t.Fatal(err)}
+    if !strings.Contains(string(raw),"storage.custody_root = "+proposal.CustodyRoot+"\n"){
+        t.Fatalf("FI first-release config omitted custody-root authority:\n%s",string(raw))
+    }
+    parsed,err:=config.Parse(strings.NewReader(string(raw)))
+    if err!=nil{t.Fatal(err)}
+    if !sameApproval2OperationalConfig(parsed,value){
+        t.Fatalf("FI v1 installer source custody contract did not roundtrip")
+    }
 }
