@@ -70,6 +70,7 @@ type ConfigState struct {
 	SpoolDir        string
 	StageDir        string
 	StateDir        string
+    CustodyRoot string
     USNMode string
     USNCaptureDir string
     USNCaptureEvery time.Duration

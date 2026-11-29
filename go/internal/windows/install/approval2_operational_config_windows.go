@@ -223,6 +223,7 @@ func approval2OperationalConfigValue(
 			SpoolDir: proposal.SpoolDir,
 			StageDir: proposal.StageDir,
 			StateDir: proposal.StateDir,
+            CustodyRoot:proposal.CustodyRoot,
 		},
 		Troubleshoot: config.TroubleshootSettings{},
 	}
@@ -245,7 +246,7 @@ func approval2OperationalConfigValue(
         value.Collector.USNObservationEvery=proposal.USNObservationEvery
         value.Collector.USNObservationMaxObjectsPerSegment=proposal.USNObservationMaxObjectsPerSegment
         value.Storage.USNCaptureDir=proposal.USNCaptureDir
-    }else if proposal.USNCaptureDir!="" || proposal.USNCaptureEvery!=0 ||
+    }else if proposal.CustodyRoot!="" || proposal.USNCaptureDir!="" || proposal.USNCaptureEvery!=0 ||
         proposal.USNProcessingEvery!=0 || proposal.USNCaptureMaxBytes!=0 ||
         proposal.USNCaptureMinFreeBytes!=0 ||
         proposal.USNObservationEvery!=0 ||
@@ -864,6 +865,9 @@ func renderApproval2OperationalConfig(
 		value.Storage.StageDir,
 		value.Storage.StateDir,
 	)
+    if value.Storage.CustodyRoot!=""{
+        fmt.Fprintf(&builder,"storage.custody_root = %s\n",value.Storage.CustodyRoot)
+    }
     if value.Collector.USNMode=="volume-source-v1"{
         fmt.Fprintf(&builder,"storage.usn_capture_dir = %s\n",value.Storage.USNCaptureDir)
     }

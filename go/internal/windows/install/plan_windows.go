@@ -41,6 +41,7 @@ type PlanInputs struct {
 	SpoolDir        string
 	StageDir        string
 	StateDir        string
+    CustodyRoot string
     USNMode string
     USNCaptureDir string
     USNCaptureEvery time.Duration
@@ -58,6 +59,7 @@ func (inputs PlanInputs) ConfigEmpty() bool {
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
 		strings.TrimSpace(inputs.StageDir) == "" &&
 		strings.TrimSpace(inputs.StateDir) == "" &&
+        strings.TrimSpace(inputs.CustodyRoot)=="" &&
         inputs.USNMode=="" && inputs.USNCaptureDir=="" &&
         inputs.USNCaptureEvery==0 && inputs.USNProcessingEvery==0 &&
         inputs.USNCaptureMaxBytes==0 && inputs.USNCaptureMinFreeBytes==0 &&
@@ -406,6 +408,7 @@ func planConfiguration(
 		SpoolDir:      strings.TrimSpace(inputs.SpoolDir),
 		StageDir:      strings.TrimSpace(inputs.StageDir),
 		StateDir:      strings.TrimSpace(inputs.StateDir),
+        CustodyRoot:strings.TrimSpace(inputs.CustodyRoot),
         USNMode: strings.TrimSpace(inputs.USNMode),
         USNCaptureDir: strings.TrimSpace(inputs.USNCaptureDir),
         USNCaptureEvery: inputs.USNCaptureEvery,
@@ -604,6 +607,11 @@ func validateProposedConfigPaths(
 			path:  proposal.StateDir,
 			allow: true,
 		},
+        {
+            name:"FI single custody root",
+            path:proposal.CustodyRoot,
+            allow:strings.TrimSpace(proposal.CustodyRoot)!="",
+        },
         {
             name:"volume USN source directory",
             path:proposal.USNCaptureDir,
