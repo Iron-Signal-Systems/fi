@@ -214,9 +214,30 @@ func launchGovernedRootEvaluations(ctx context.Context,snapshot serviceOperation
     if err!=nil{return}
     for i,root:=range configValue.GovernedRoots{
         if ctx.Err()!=nil{return}
-        if i>=len(configValue.RootBaselines)||configValue.RootBaselines[i].Baseline{continue}
+        if i>=len(configValue.RootBaselines){continue}
+        meta:=configValue.RootBaselines[i]
         stateDir:=rootEvaluationStateDir(configValue.Storage.StateDir,root)
-        if _,err:=os.Stat(filepath.Join(stateDir,"initial.started.json"));err==nil{continue}
+        if meta.Baseline{
+            if err:=verifyRootEvaluationCompletionReference(stateDir,root,meta.BaselineDate,
+                meta.BaselineCompletion);err!=nil{
+                _ =appendRecord(serviceRuntimeRecord{
+                    Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
+                    ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
+                    Outcome:serviceOutcomePartial,
+                    Error:"configured baseline completion evidence invalid: "+err.Error(),
+                })
+            }
+            continue
+        }
+        if _,err:=os.Stat(filepath.Join(stateDir,"initial.started.json"));err==nil{
+            _ =appendRecord(serviceRuntimeRecord{
+                Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
+                ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
+                Outcome:serviceOutcomePartial,
+                Error:"earlier evaluation attempt exists with no completed config status; source continues, never silently rescan",
+            })
+            continue
+        }
         if err!=nil&&!errors.Is(err,os.ErrNotExist){
             fmt.Fprintf(os.Stderr,"FI baseline status inspect %s: %v\n",root,err);continue
         }
@@ -235,7 +256,7 @@ func launchGovernedRootEvaluations(ctx context.Context,snapshot serviceOperation
             _ =appendRecord(serviceRuntimeRecord{
                 Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
                 ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
-                Outcome:"EvaluationReceiptWrittenConfigReconciliationPending",
+                Outcome:serviceOutcomeComplete,
             })
         }
     }
