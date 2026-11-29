@@ -97,6 +97,11 @@ func runRootEvaluationQueue(ctx context.Context,root,scope string,
     hashes:=*observation.ContentHashes
     if err:=records.ValidateContentHashObservation(hashes);err!=nil{return j.Status(),err}
     if hashes.State==records.ContentHashError{counts.HashErrors++}
+    // A partially observed object is not a complete baseline observation,
+    // even when CollectPath returned evidence rather than a hard error.
+    if observation.ObservationStatus!=records.ObservationComplete{
+     counts.IncompleteObservations++
+    }
     spooled:=observation
     spooled.ContentHashes=nil
     if err:=writer.Append("FileObservation",scope,spooledFileObservation{
