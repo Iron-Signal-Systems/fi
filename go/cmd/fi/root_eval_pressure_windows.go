@@ -112,7 +112,6 @@ func openRootPressureProbeWithVolumeContext(root string,serverVolumeRoot bool)(*
         return counter,nil
     }
     fail:=func(err error)(*rootPressureProbe,error){_ =g.Close();return nil,err}
-    var err error
     if g.cpu,err=add("\\Processor(_Total)\\% Processor Time");err!=nil{return fail(err)}
     // SMB Server Shares is available on Server 2016+ with SMB Server enabled.
     // Never substitute zero if both server-activity counter sources are absent.
