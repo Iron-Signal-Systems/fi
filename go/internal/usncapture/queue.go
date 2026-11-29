@@ -55,6 +55,9 @@ type Cursor struct {
 }
 
 type Envelope struct {
+    Exclusion *records.USNCustodyExclusionReceipt `json:"exclusion,omitempty"`
+    CustodyState json.RawMessage `json:"custody_state,omitempty"`
+    CustodyStateSHA256 string `json:"custody_state_sha256,omitempty"`
 	Version string               `json:"version"`
 	Batch   records.USNReadBatch `json:"batch"`
 	Work    []ObjectWork         `json:"work"`
@@ -65,6 +68,8 @@ type Envelope struct {
 // its derived observations to the verified FI spool before CommitProcessed.
 // It is not safe to infer governed-root membership from current parent alone.
 type Segment struct {
+    Exclusion *records.USNCustodyExclusionReceipt
+    CustodyState json.RawMessage
 	Name   string
 	Batch  records.USNReadBatch
 	Work   []ObjectWork
@@ -193,6 +198,18 @@ func (s *Store) SetFreeSpacePolicy(minFreeBytes uint64,available func(string)(ui
 // the capture cursor. Replayed segments at the same start are accepted only
 // when every original byte agrees. No historical source record is deduplicated.
 func (s *Store) Append(batch records.USNReadBatch) error {
+    return s.append(batch,nil,nil)
+}
+// AppendAttested is the v2 source boundary for a deliberately filtered NTFS
+// interval. The retained batch, counted source exclusion and current classifier
+// snapshot are one immutable file, fsynced BEFORE the source cursor advances.
+// No FI-only deferred interval is permitted to invoke this operation.
+func (s *Store) AppendAttested(batch records.USNReadBatch,
+    receipt records.USNCustodyExclusionReceipt,state json.RawMessage)error{
+    return s.append(batch,&receipt,state)
+}
+func (s *Store) append(batch records.USNReadBatch,
+    receipt *records.USNCustodyExclusionReceipt,state json.RawMessage)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := validateBatch(batch); err != nil {
@@ -215,6 +232,15 @@ func (s *Store) Append(batch records.USNReadBatch) error {
 	}
 	digest := sha256.Sum256(payload)
 	entry := Envelope{Version: SchemaVersion, Batch: batch, Work: DistinctWork(batch), SHA256: hex.EncodeToString(digest[:])}
+    if receipt!=nil{
+        if err:=validateCapturedExclusionEnvelope(batch,*receipt,state);err!=nil{return err}
+        entry.Exclusion=receipt
+        entry.CustodyState=append(json.RawMessage(nil),state...)
+        stateDigest:=sha256.Sum256(state)
+        entry.CustodyStateSHA256=hex.EncodeToString(stateDigest[:])
+    }else if len(state)!=0{
+        return errors.New("FI raw capture state without signed exclusion receipt is not authorized")
+    }
 	encoded, err := json.Marshal(entry)
 	if err != nil {
 		return err
@@ -452,12 +478,23 @@ func (s *Store) loadSegmentLocked(name string) (Segment, error) {
 		return Segment{}, fmt.Errorf("%w: distinct work index mismatch", ErrCorrupt)
 	}
 	if !strings.EqualFold(entry.SHA256, hex.EncodeToString(digest[:])) {
-		return Segment{}, fmt.Errorf("%w: checksum mismatch", ErrCorrupt)
-	}
+        return Segment{}, fmt.Errorf("%w: checksum mismatch", ErrCorrupt)
+    }
+    if entry.Exclusion!=nil{
+        if err:=validateCapturedExclusionEnvelope(entry.Batch,*entry.Exclusion,entry.CustodyState);err!=nil{
+            return Segment{},fmt.Errorf("%w: USN filtered source exclusion: %v",ErrCorrupt,err)
+        }
+        stateDigest:=sha256.Sum256(entry.CustodyState)
+        if hex.EncodeToString(stateDigest[:])!=entry.CustodyStateSHA256{
+            return Segment{},fmt.Errorf("%w: FI custody classifier state SHA mismatch",ErrCorrupt)
+        }
+    }else if len(entry.CustodyState)!=0||entry.CustodyStateSHA256!=""{
+        return Segment{},fmt.Errorf("%w: orphan FI custody state without source exclusion",ErrCorrupt)
+    }
 	if name != segmentNameMust(entry.Batch.StartUSN) || !matchesBatch(s.capture, entry.Batch) {
 		return Segment{}, fmt.Errorf("%w: segment identity mismatch", ErrCorrupt)
 	}
-	return Segment{Name: name, Batch: entry.Batch, Work: entry.Work, SHA256: entry.SHA256}, nil
+	return Segment{Name: name, Batch: entry.Batch, Work: entry.Work, SHA256: entry.SHA256,Exclusion:entry.Exclusion,CustodyState:append(json.RawMessage(nil),entry.CustodyState...)}, nil
 }
 
 func (s *Store) recoverLocked() error {
@@ -719,4 +756,38 @@ func (s *Store) ReclaimAcknowledged() (int, uint64, error) {
         return 0,0,ErrRetentionNotAuthorized
     }
     return 0,0,nil
+}
+
+
+// validateCapturedExclusionEnvelope does NOT verify omitted records (they
+// were intentionally not persisted); it checks that the retained immutable
+// source interval and the signed exclusion commitment cannot be separated.
+func validateCapturedExclusionEnvelope(batch records.USNReadBatch,
+    receipt records.USNCustodyExclusionReceipt,state json.RawMessage)error{
+    if err:=records.ValidateUSNCustodyExclusionReceipt(receipt);err!=nil{return err}
+    if err:=validateBatch(batch);err!=nil{return err}
+    if batch.ScopeID!=receipt.CaptureScopeID||
+        batch.JournalID!=receipt.JournalID||
+        batch.VolumeIdentity!=receipt.VolumeIdentity||
+        batch.StartUSN!=receipt.StartUSN||
+        batch.NextUSN!=receipt.NextUSN||
+        len(batch.Records)!=receipt.RetainedRecordCount{
+        return errors.New("FI original NTFS retained source differs from exclusion receipt")
+    }
+    encoded,err:=json.Marshal(batch)
+    if err!=nil{return err}
+    digest:=sha256.Sum256(encoded)
+    if receipt.RetainedBatchSHA256!=hex.EncodeToString(digest[:]){
+        return errors.New("FI retained USN batch SHA does not match signed exclusion")
+    }
+    if !json.Valid(state)||len(state)==0{
+        return errors.New("FI signed USN exclusion has no recoverable classifier state")
+    }
+    if receipt.Policy==records.USNCustodyExclusionVerified{
+        stateDigest:=sha256.Sum256(state)
+        if hex.EncodeToString(stateDigest[:])!=receipt.AfterStateSHA256{
+            return errors.New("FI recovered custody state differs from signed after-state")
+        }
+    }
+    return nil
 }
