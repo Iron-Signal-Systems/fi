@@ -425,3 +425,28 @@ func TestPlanACLsIncludesRawAndParentACLTargets(
         }
     }
 }
+func TestFIv1InstallerCreatesProtectedNativeCustodyRootAndChildren(t *testing.T){
+    root:=t.TempDir()
+    custody:=filepath.Join(root,"custody")
+    proposal:=ConfigState{
+        Path:filepath.Join(root,"config","fi.conf"),
+        USNMode:"volume-source-v1",CustodyRoot:custody,
+        USNCaptureDir:filepath.Join(custody,"volumes"),
+        SpoolDir:filepath.Join(custody,"spool"),
+        StageDir:filepath.Join(custody,"stage"),
+        StateDir:filepath.Join(custody,"state"),
+    }
+    dirs,err:=approval2OperationalDirectoryPaths(proposal,approval1PKIHandoff{})
+    if err!=nil{t.Fatal(err)}
+    for _,want:=range []string{custody,proposal.USNCaptureDir,proposal.SpoolDir,proposal.StageDir,proposal.StateDir}{
+        found:=false
+        for _,got:=range dirs{
+            if strings.EqualFold(filepath.Clean(got),filepath.Clean(want)){found=true;break}
+        }
+        if !found{t.Fatalf("FI first-release installer omitted protected source writer %q: %v",want,dirs)}
+    }
+    proposal.CustodyRoot=""
+    if _,err:=approval2OperationalDirectoryPaths(proposal,approval1PKIHandoff{});err==nil{
+        t.Fatal("FI v1 installer made source directories without a governed single custody root")
+    }
+}

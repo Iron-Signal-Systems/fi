@@ -52,9 +52,14 @@ func approval2OperationalDirectoryPaths(
 	}
 
     if proposal.USNMode=="volume-source-v1"{
-        if strings.TrimSpace(proposal.USNCaptureDir)==""{
-            return nil,errors.New("FI new source mode requires secure source custody root")
+        if strings.TrimSpace(proposal.CustodyRoot)==""||
+            strings.TrimSpace(proposal.USNCaptureDir)==""{
+            return nil,errors.New("FI v1 native source requires one explicit protected custody root and volumes child")
         }
+        // Root MUST be provisioned explicitly, ahead of all four native
+        // protected writer children and their collector work directories.
+        // The installer DACL transaction seals each before service startup.
+        directories=append([]string{proposal.CustodyRoot},directories...)
         directories=append(directories,proposal.USNCaptureDir)
     }
 	if handoff.complete() {
