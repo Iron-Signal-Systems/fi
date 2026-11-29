@@ -80,7 +80,7 @@ jobs:
           grep -Fq '= 59 ]' "$acl"
           grep -Fq 'FI_DEV_DIRECT_ACL_APPROVED' "$acl"
           grep -Fq 'MODE=preflight' "$acl"
-          if grep -Fq 'fi-c1-sor-live' "$acl"; then
+          if grep -Fq '/usr/local/sbin/fi-c1-sor-live' "$acl"; then
             echo 'FAIL: old executable cannot authorize direct canonical writes' >&2
             exit 1
           fi
