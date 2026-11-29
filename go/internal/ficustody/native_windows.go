@@ -11,6 +11,7 @@ import (
     "fmt"
     "os"
     "path/filepath"
+    "strconv"
     "strings"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -70,7 +71,11 @@ func InspectNativeCustodyDirectories(ctx context.Context,root string,maxDirector
                     observed.VolumeIdentity!=anchor.VolumeIdentity{
                     return fmt.Errorf("FI custody file changed type/reparse/volume: %q",child)
                 }
-                if observed.Metadata.LinkCount>1{
+                links,err:=strconv.ParseUint(observed.Metadata.LinkCount,10,64)
+                if err!=nil||links==0{
+                    return fmt.Errorf("FI custody file native link count is unavailable: %q",child)
+                }
+                if links>1{
                     snapshot.Tainted=append(snapshot.Tainted,observed.ObjectIdentity)
                 }
                 return nil
