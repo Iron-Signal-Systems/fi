@@ -170,7 +170,7 @@ func TestFIWriteoverExistingStateMustNotBeTreatedAsLogOnly(t *testing.T){
 
 func TestFIv1ReplacementRequiresNewExplicitConfigNotRetiredDevConfig(t *testing.T){
  old:=`C:\ProgramData\FI\config\fi.conf`
- for _,candidate:=range []string{""," ","  "+old,"c:\programdata\fi\config\FI.CONF",`fi.conf`} {
+ for _,candidate:=range []string{""," ","  "+old,`c:\programdata\fi\config\FI.CONF`,`fi.conf`} {
   if selected,err:=selectFreshReplacementConfig(candidate,old);err==nil{
    t.Fatalf("FI reused retired or ambiguous config %q as new first-release config %q",candidate,selected)
   }
