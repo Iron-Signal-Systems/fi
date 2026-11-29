@@ -146,7 +146,16 @@ func main() {
                 if _,e:=recordingest.LoadC1SoRReceiverVerifiedCache(ctx,config,*gen);e!=nil{fatal(e)}
             }
         }
-        fmt.Println("FI C1 SOR SINGLE-JAIL READ-ONLY PREFLIGHT PASS fi_ingest_jail_unused=true signed_receiver_custody_readonly=true postgres_local=true services_started=false")
+        mode:="ready_queue"
+        sourceLabel:=*sources
+        generationLabel:="-"
+        if *gen!=""{
+            mode="explicit_generation"
+            sourceLabel=*source
+            generationLabel=*gen
+        }
+        fmt.Printf("FI C1 SOR PREFLIGHT PASS mode=%s source=%s generation=%s sql_preflight=passed ingestion_performed=false\n",
+            mode,sourceLabel,generationLabel)
         return
     }
     // Generation extraction is confined to this explicit fast-pool scratch.
