@@ -66,3 +66,34 @@ func TestSingleServerCustodyConfiguredWithoutExtraDisk(t *testing.T){
         })
     }
 }
+
+func TestFreshSingleRootV2RequiresExplicitModeAndAllWriterPaths(t *testing.T){
+    source:=strings.Replace(validSingleCustodySourceConfiguration(),
+        "collector.usn_mode = volume-source-v1",
+        "collector.usn_mode = volume-source-v2",1)
+    parsed,err:=Parse(strings.NewReader(source))
+    if err!=nil{t.Fatalf("correct, fresh v2 single-root config rejected: %v",err)}
+    if parsed.Collector.USNMode!="volume-source-v2"||
+        parsed.Storage.CustodyRoot!="C:\\ProgramData\\FI\\custody"{
+        t.Fatal("FI configuration converted v2 into legacy/excluded-volume mode")
+    }
+    // Root is mandatory for v2 even when the four individual storage paths
+    // happen to lie on one disk: it is the native FILE_ID custody anchor.
+    missing:=strings.Replace(source,
+        "storage.custody_root = C:\\ProgramData\\FI\\custody",
+        "",1)
+    if _,err:=Parse(strings.NewReader(missing));err==nil{
+        t.Fatal("v2 FI source accepted missing native custody root")
+    }
+    bad:=strings.Replace(source,
+        "storage.spool_dir = C:\\ProgramData\\FI\\custody\\spool",
+        "storage.spool_dir = G:\\FI-Test\\spool",1)
+    if _,err:=Parse(strings.NewReader(bad));err==nil{
+        t.Fatal("v2 FI source allowed spool outside verified custody root")
+    }
+    if _,err:=Parse(strings.NewReader(strings.Replace(source,
+        "collector.usn_mode = volume-source-v2",
+        "collector.usn_mode = mystery-v3",1)));err==nil{
+        t.Fatal("unknown original USN mode was accepted")
+    }
+}
