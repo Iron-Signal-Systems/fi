@@ -8,7 +8,7 @@ import (
 	"sort"
 )
 
-// Canonical and private schemas currently contain exactly these 53 development
+// Canonical and private schemas currently contain exactly these 57 development
 // relational tables. An unexpected DDL change MUST fail promotion preflight.
 // A missing or extra table never becomes an implicit silent data-loss path.
 var bootstrapSoRTables = []string{
@@ -30,6 +30,8 @@ var bootstrapSoRTables = []string{
 	"usn_object_observation", "usn_object_change", "usn_object_change_reason",
 	"usn_continuity_gap", "usn_scoped_capture", "usn_scoped_change",
     "usn_selective_observation", "usn_selective_observation_trigger",
+    "usn_volume_header", "usn_volume_change",
+    "server_baseline_observation", "server_baseline_collection_error",
 }
 
 var bootstrapIdentityColumns = map[string]string{
@@ -84,8 +86,8 @@ func bootstrapSoRPromotionOrder(tables []string, foreignKeys [][2]string) ([]str
 		sort.Strings(eligible)
 		for _,n:=range eligible {out=append(out,n);delete(remaining,n)}
 	}
-	if len(out)!=52 || out[0]!="recorded_generation" {
-		return nil,errors.New("FI SoR bootstrap: invalid parent-first 52-table plan")
+	if len(out)!=56 || out[0]!="recorded_generation" {
+		return nil,errors.New("FI SoR bootstrap: invalid parent-first 56-table plan")
 	}
 	return out,nil
 }
