@@ -114,16 +114,23 @@ func (j *Journal) Status()Progress{
  return p
 }
 func (j *Journal) Next()(path string,nextHead int64,ok bool,err error){
+ if j==nil{return "",0,false,errors.New("nil root evaluation journal")}
+ return j.NextAt(j.progress.Head)
+}
+// NextAt supports bounded checkpoint groups without moving the committed
+// cursor. No new task becomes readable before its parent is durably committed.
+func (j *Journal) NextAt(cursor int64)(path string,nextHead int64,ok bool,err error){
  if j==nil||j.queue==nil{return "",0,false,errors.New("root-evaluation journal not open")}
- if j.progress.Head==j.progress.Tail{return "",j.progress.Head,false,nil}
- part:=io.NewSectionReader(j.queue,j.progress.Head,j.progress.Tail-j.progress.Head)
+ if cursor<j.progress.Head||cursor>j.progress.Tail{return "",0,false,errors.New("uncommitted evaluation queue position")}
+ if cursor==j.progress.Tail{return "",cursor,false,nil}
+ part:=io.NewSectionReader(j.queue,cursor,j.progress.Tail-cursor)
  reader:=bufio.NewReaderSize(part,32*1024)
  line,err:=reader.ReadBytes('\n')
  if err!=nil{return "",0,false,fmt.Errorf("root-evaluation queue entry incomplete: %w",err)}
  if len(line)>maxTaskBytes{return "",0,false,errors.New("root-evaluation queue entry exceeded path bound")}
  if err:=json.Unmarshal(bytes.TrimSpace(line),&path);err!=nil{return "",0,false,err}
  if _,err:=encodeTask(path);err!=nil{return "",0,false,err}
- return path,j.progress.Head+int64(len(line)),true,nil
+ return path,cursor+int64(len(line)),true,nil
 }
 func (j *Journal) AppendChild(path string)error{
  if j==nil||j.queue==nil{return errors.New("root-evaluation journal not open")}

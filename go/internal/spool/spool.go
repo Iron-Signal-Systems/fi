@@ -314,6 +314,13 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 	return nil
 }
 
+// Flush creates a durable, verified-ready publication boundary without
+// closing the writer, used for bounded root-evaluation progress checkpoints.
+func (w *Writer) Flush() error {
+ if w==nil||w.closed{return ErrWriterClosed}
+ return w.finalizeCurrent()
+}
+
 func (w *Writer) Close() error {
 	if w == nil || w.closed {
 		return nil
