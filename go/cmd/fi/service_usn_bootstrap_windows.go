@@ -45,12 +45,15 @@ func ensureServiceUSNVolumeSourceBootstrap(
     for _,entry:=range entries{
         if entry.IsDir(){hasOriginalCustody=true;break}
     }
-    var summary freshUSNBootstrapSummary
+    // A partial first start may contain original USN cursors, but it did
+    // not commit the original governed-root identity witness. Re-reading
+    // today's root identities would manufacture evidence about the past.
+    // Preserve all incomplete custody and require an explicit forensic
+    // decision; never retry, re-anchor, or activate the sender implicitly.
     if hasOriginalCustody{
-        summary,err=recoverInterruptedVolumeSourceBootstrap(ctx,snapshot)
-    }else{
-        summary,err=bootstrap(ctx)
+        return fmt.Errorf("%w: interrupted first-release source bootstrap has original custody but no proven root-identity witness; data retained",usncapture.ErrGap)
     }
+    summary,err:=bootstrap(ctx)
     if err!=nil{return fmt.Errorf("FI original source anchor failed, exact custody retained: %w",err)}
     if (summary.Status!="SourceAnchorsInitialized"&&summary.Status!="SourceAnchorsRecoveredFromCustody")||len(summary.Volumes)==0{
         return errors.New("FI gMSA bootstrap returned without fully accepted original source witnesses")
