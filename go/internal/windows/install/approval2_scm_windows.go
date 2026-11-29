@@ -250,18 +250,20 @@ func reconcileServer2016Services(
 				},
 			)
 
-			if err := setApproval2ServiceManagedAccountFlag(
-				contract.Name,
-				contract.Account,
-			); err != nil {
+			if contract.Name!="FIRootConfigUpdater" {
+            if err := setApproval2ServiceManagedAccountFlag(
+                contract.Name,
+                contract.Account,
+            ); err != nil {
 				return fail(
 					fmt.Errorf(
 						"mark created service %s as managed service account: %w",
-						contract.Name,
-						err,
-					),
-				)
-			}
+                        contract.Name,
+                        err,
+                    ),
+                )
+            }
+            }
 
 		case presencePresent:
 			if openErr != nil {
@@ -290,8 +292,8 @@ func reconcileServer2016Services(
 			// arbitrary conventional account would therefore be impossible. FI
 			// reconciles an existing service only when discovery proves it already
 			// uses a managed account, for which the password remains SCM-managed.
-			if observed.ManagedAccount != "true" {
-				service.Close()
+			if contract.Name!="FIRootConfigUpdater" && observed.ManagedAccount != "true" {
+                service.Close()
 				return fail(
 					fmt.Errorf(
 						"refusing to reconcile existing service %s because prior managed-account state=%s cannot be rolled back safely",
@@ -628,8 +630,8 @@ func approval2ServiceConfigMatches(
 			contract.Path,
 		) &&
 		observed.DisplayName == contract.DisplayName &&
-		observed.ManagedAccount == "true" &&
-		observed.StartType == approval2ServiceStartTypeName(contract.StartType) &&
+		(contract.Name=="FIRootConfigUpdater" || observed.ManagedAccount=="true") &&
+        observed.StartType == approval2ServiceStartTypeName(contract.StartType) &&
 		observed.SIDType == serviceSIDTypeName(
 			contract.SIDType,
 		)

@@ -1555,9 +1555,7 @@ func planServices(
 
 	for _, desired := range expected {
 		marker := ""
-		if false {
-			marker = receiverPendingPlanMarker + "; "
-		}
+		
 
 		observed, found := findService(
 			report.Services,
@@ -1614,8 +1612,8 @@ func planServices(
 				strings.TrimSpace(observed.BinaryPath),
 				desired.path,
 			) &&
-			observed.ManagedAccount == "true" &&
-			observed.SIDType == desired.sidType &&
+			(desired.name=="FIRootConfigUpdater" || observed.ManagedAccount=="true") &&
+            observed.SIDType == desired.sidType &&
 			observed.StartType == desired.startType
 
 		if configMatches {

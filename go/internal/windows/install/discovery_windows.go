@@ -1647,8 +1647,8 @@ func discoverServices(report *Report) {
 				),
 			)
 		}
-		if state.ManagedAccount != "true" {
-			failures = append(
+		if contract.Name!="FIRootConfigUpdater" && state.ManagedAccount != "true" {
+            failures = append(
 				failures,
 				"managed_account="+state.ManagedAccount,
 			)
