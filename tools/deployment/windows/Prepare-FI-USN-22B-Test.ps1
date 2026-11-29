@@ -35,7 +35,7 @@ $releaseID = "iss-fi-usn-$short"
 # requires typed operator consent before touching FI-owned state.
 if (-not $BuildOnly) {
     $target = Invoke-Command -ComputerName $ComputerName -Authentication Kerberos -ScriptBlock {
-        $names = @('FICollector','FISender','FIUSNReader','FIObjReader','FICRLRefresher')
+        $names = @('FICollector','FISender','FIUSNReader','FIObjReader','FICRLRefresher','FIRootConfigUpdater')
         $services = @(Get-Service -Name $names -ErrorAction SilentlyContinue)
         [pscustomobject]@{
             ServiceCount = [int]$services.Count
