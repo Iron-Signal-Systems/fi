@@ -166,8 +166,8 @@ func verifyRootEvaluationRecordedBatches(ctx context.Context,
   if hex.EncodeToString(digest[:])!=b.ManifestSHA256{
    return fmt.Errorf("root evaluation manifest digest changed: %s",b.ManifestPath)
   }
- }
- return nil
+  return nil
+ })
 }
 func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)error{
  if ctx==nil{return errors.New("evaluation context required")}
