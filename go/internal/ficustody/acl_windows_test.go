@@ -17,8 +17,8 @@ func nativeProtectedACLFixture()CustodyACLWitness{
  return CustodyACLWitness{
   OwnerSID:"S-1-5-18",Protected:true,
   Entries:[]CustodyACLEntry{
-   {Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:windows.GENERIC_ALL,SID:"S-1-5-18"},
-   {Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:windows.GENERIC_ALL,SID:"S-1-5-32-544"},
+   {Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:windows.FILE_GENERIC_READ,SID:"S-1-5-18"},
+   {Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:windows.FILE_GENERIC_READ,SID:"S-1-5-32-544"},
    {Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:windows.GENERIC_ALL,SID:fixtureWriterSID},
   },
  }
@@ -38,6 +38,8 @@ func TestNativeProtectedCustodyACLRequiresOnlyTrustedWriterSIDs(t *testing.T){
       Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:windows.FILE_GENERIC_READ,SID:"S-1-5-11"})
   },
   "inherited-ace":func(v *CustodyACLWitness){v.Entries[0].Flags=windows.INHERITED_ACE},
+  "system-can-write":func(v *CustodyACLWitness){v.Entries[0].Mask=windows.GENERIC_ALL},
+  "admin-can-write":func(v *CustodyACLWitness){v.Entries[1].Mask=windows.GENERIC_ALL},
   "missing-writer":func(v *CustodyACLWitness){v.Entries=v.Entries[:2]},
   "deny-only-writer":func(v *CustodyACLWitness){v.Entries[2].Type=windows.ACCESS_DENIED_ACE_TYPE},
   "unsupported-ace":func(v *CustodyACLWitness){v.Entries[0].Type=255},
