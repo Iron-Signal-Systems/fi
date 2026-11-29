@@ -81,8 +81,11 @@ say "GIT CHECK INSIDE FI-DEV (NOT C220 HOST)"
 BRANCH=$(jexec -U jwood fi-dev git -C "$SRC_DEV" branch --show-current) ||
     fail "cannot identify fi-dev checkout"
 [ "$BRANCH" = backend-usn ] || fail "checkout is not backend-usn"
-[ "$(jexec -U jwood fi-dev git -C "$SRC_DEV" rev-parse HEAD)" = "$COMPILED_COMMIT" ] ||
-    fail "FI source HEAD differs from pinned CI-accepted build"
+jexec -U jwood fi-dev git -C "$SRC_DEV" merge-base --is-ancestor \
+    "$COMPILED_COMMIT" HEAD || fail "pinned binary commit is not an ancestor of the operations checkout"
+DRIFT=$(jexec -U jwood fi-dev git -C "$SRC_DEV" diff --name-only "$COMPILED_COMMIT" HEAD -- go database/schema) ||
+    fail "cannot check backend source drift against binary commit"
+[ -z "$DRIFT" ] || fail "backend Go or SQL changed since accepted binary commit; refuse reset"
 CLEAN=$(jexec -U jwood fi-dev git -C "$SRC_DEV" status --porcelain) ||
     fail "cannot check fi-dev worktree"
 [ -z "$CLEAN" ] || fail "source checkout contains uncommitted changes"
