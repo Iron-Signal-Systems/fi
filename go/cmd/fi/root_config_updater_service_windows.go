@@ -193,8 +193,10 @@ func runRootConfigPublicationPass(ctx context.Context)error{
     // A completed root is never re-evaluated unless a NEW explicit
     // reevaluation finished later than the existing verified run.
     if !receipt.Explicit||!timeValue.After(prev){continue}
-   }else{
-    if receipt.Explicit{continue}
+   }else if !receipt.Explicit{
+    // An operator-requested reevaluation can replace a failed/partial
+    // initial attempt. Never claim that the original partial run completed;
+    // the distinct new run and its exact evidence remain preserved.
     attemptRaw,err:=os.ReadFile(filepath.Join(rootState,"initial.started.json"))
     if err!=nil{continue}
     var attempt initialEvaluationAttempt
