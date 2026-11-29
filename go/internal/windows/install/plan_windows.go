@@ -2002,7 +2002,7 @@ func planPackage(
 				Action:    planActionNoChange,
 				Authority: "PACKAGE",
 				Detail: fmt.Sprintf(
-					"all seven bin payload files exactly match reviewed manifest release_id=%s",
+					"all nine bin payload files exactly match reviewed manifest release_id=%s",
 					report.Package.ReleaseID,
 				),
 				Target: "release payload",
@@ -2092,7 +2092,7 @@ func planPackage(
 				Action:    planActionCreate,
 				Authority: "PACKAGE",
 				Detail: fmt.Sprintf(
-					"authoritative local discovery confirmed all seven FI runtime executables are absent; install reviewed release_id=%s after Approval 2",
+					"authoritative local discovery confirmed all nine FI runtime executables are absent; install reviewed release_id=%s after Approval 2",
 					report.Package.ReleaseID,
 				),
 				Target: "installed FI executables",
