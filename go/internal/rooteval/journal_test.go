@@ -97,3 +97,23 @@ func TestInterruptedManifestCatalogAppendCannotInventCommittedBatches(t *testing
  if info.Size()!=0{t.Fatal("uncommitted manifest staging was not isolated")}
  _=j.Close()
 }
+
+func TestIncompleteNTFSObservationsAreDurableAcrossResume(t *testing.T){
+ dir:=t.TempDir()
+ root:=`G:\FI-Test`
+ j,err:=Open(dir,root,"incomplete","2026-11-29T15:00:00Z")
+ if err!=nil{t.Fatal(err)}
+ _,next,ok,err:=j.Next()
+ if err!=nil||!ok{t.Fatalf("queue missing: %v",err)}
+ if err:=j.Commit(next,Counters{Entries:1,FileObservations:1,IncompleteObservations:1},nil);err!=nil{t.Fatal(err)}
+ if err:=j.Close();err!=nil{t.Fatal(err)}
+ j,err=Open(dir,root,"incomplete","2026-11-29T15:00:00Z")
+ if err!=nil{t.Fatal(err)}
+ defer j.Close()
+ if j.Status().IncompleteObservations!=1{
+   t.Fatalf("incomplete object count lost across crash recovery: %+v",j.Status())
+ }
+ if err:=j.Commit(j.Status().Head,Counters{IncompleteObservations:-1},nil);err==nil{
+   t.Fatal("negative incomplete observation count accepted")
+ }
+}
