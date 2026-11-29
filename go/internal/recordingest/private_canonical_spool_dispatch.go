@@ -76,6 +76,8 @@ func classifyCanonicalSpoolRecord(raw []byte) (string, spoolDispatchFamily, erro
         return "ServerBaselineObservation", spoolDispatchOther, nil
     case "ServerBaselineCollectionError":
         return "ServerBaselineCollectionError", spoolDispatchOther, nil
+    case "ServerBaselineReceipt":
+        return "ServerBaselineReceipt", spoolDispatchOther, nil
     case "SupportingSourceCollectionError":
         return "SupportingSourceCollectionError", spoolDispatchOther, nil
     case "CollectorIdentity":
