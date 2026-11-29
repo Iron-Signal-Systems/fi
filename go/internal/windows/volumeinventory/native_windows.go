@@ -30,6 +30,7 @@ const (
     driveFixed=3
     driveRemote=4
     fileIDInfoClass=18
+    volumeFileReadAttributes=0x00000080 // FILE_READ_ATTRIBUTES, WinNT.h
 )
 
 var (
@@ -120,7 +121,7 @@ func readVolume(ctx context.Context,root string)volumecoverage.DiscoveredVolume{
     if !strings.EqualFold(item.FileSystem,"NTFS"){return item}
     // The source identity MUST use FILE_ID_INFO's 64-bit volume serial,
     // matching FI's handle-based NTFS observations and raw USN anchors.
-    opened,err:=syscall.CreateFile(name,syscall.FILE_READ_ATTRIBUTES,
+    opened,err:=syscall.CreateFile(name,volumeFileReadAttributes,
         syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE,
         nil,syscall.OPEN_EXISTING,
         syscall.FILE_FLAG_BACKUP_SEMANTICS|syscall.FILE_FLAG_OPEN_REPARSE_POINT,0)
