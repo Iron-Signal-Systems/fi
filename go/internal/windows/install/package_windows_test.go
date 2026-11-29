@@ -180,6 +180,16 @@ func validTestPackageManifest() PackageManifest {
 				Role:   "FICollector",
 				SHA256: hash,
 			},
+            {
+                Name:   "fi-root-evaluation.exe",
+                Role:   "FIRootEvaluation",
+                SHA256: hash,
+            },
+            {
+                Name:   "fi-root-config-updater.exe",
+                Role:   "FIRootConfigUpdater",
+                SHA256: hash,
+            },
 			{
 				Name:   "fi-usn-reader.exe",
 				Role:   "FIUSNReader",
