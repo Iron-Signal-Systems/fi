@@ -1,0 +1,190 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+//go:build windows
+
+package main
+
+import (
+ "bufio"
+ "bytes"
+ "crypto/sha256"
+ "encoding/hex"
+ "errors"
+ "fmt"
+ "io"
+ "os"
+ "path/filepath"
+ "sort"
+ "strings"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/install"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
+ "golang.org/x/sys/windows"
+ "golang.org/x/sys/windows/svc"
+ "golang.org/x/sys/windows/svc/mgr"
+)
+
+var overwriteServices=[]string{"FISender","FICollector","FIObjReader","FIUSNReader","FICRLRefresher"}
+
+func nestedFIPath(parent,child string)bool{
+ p:=strings.TrimRight(strings.ToLower(filepath.Clean(parent)),"\\")
+ c:=strings.ToLower(filepath.Clean(child))
+ return c==p||strings.HasPrefix(c,p+"\\")
+}
+func protectedFIPath(path string)bool{
+ if !filepath.IsAbs(path) || len(path)<4 || path[1]!=':' || path[2]!='\\' {return false}
+ for _,part:=range strings.Split(filepath.Clean(path),"\\"){
+  if strings.EqualFold(part,"FI"){return true}
+ }
+ return false
+}
+func writeoverOwnedTrees(dataRoot,programRoot string,old config.Config,governed []string)([]string,error){
+ choices:=[]string{dataRoot,programRoot,old.Storage.USNCaptureDir,old.Storage.SpoolDir,old.Storage.StageDir,old.Storage.StateDir}
+ cleaned:=make([]string,0,len(choices))
+ for _,p:=range choices{
+  if strings.TrimSpace(p)==""{continue}
+  p=filepath.Clean(p)
+  if !protectedFIPath(p){return nil,fmt.Errorf("FI writeover refuses unowned directory %q",p)}
+  for _,g:=range governed{
+   if nestedFIPath(p,g)||nestedFIPath(g,p){return nil,fmt.Errorf("FI writeover directory %q overlaps governed data %q",p,g)}
+  }
+  duplicate:=false
+  for _,v:=range cleaned{if strings.EqualFold(v,p){duplicate=true}}
+  if !duplicate{cleaned=append(cleaned,p)}
+ }
+ result:=make([]string,0,len(cleaned))
+ for _,p:=range cleaned{
+  nested:=false
+  for _,q:=range cleaned{
+   if !strings.EqualFold(p,q)&&nestedFIPath(q,p){nested=true}
+  }
+  if !nested{result=append(result,p)}
+ }
+ sort.Slice(result,func(i,j int)bool{return strings.ToLower(result[i])<strings.ToLower(result[j])})
+ return result,nil
+}
+func noReparseAncestors(path string)error{
+ for current:=filepath.Clean(path);;current=filepath.Dir(current){
+  wide,err:=windows.UTF16PtrFromString(current);if err!=nil{return err}
+  attributes,err:=windows.GetFileAttributes(wide)
+  if err==nil{
+   if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0{return fmt.Errorf("reparse point or mounted path is not writable FI-owned directory: %s",current)}
+  }else if !errors.Is(err,windows.ERROR_FILE_NOT_FOUND)&&!errors.Is(err,windows.ERROR_PATH_NOT_FOUND){return err}
+  if filepath.Dir(current)==current{break}
+ }
+ return nil
+}
+func readInstalledWriteoverConfig(path string)([]byte,config.Config,error){
+ info,err:=os.Lstat(path);if err!=nil{return nil,config.Config{},err}
+ if !info.Mode().IsRegular()||info.Size()<1||info.Size()>1<<20{return nil,config.Config{},errors.New("FI configuration must be bounded regular file")}
+ b,err:=os.ReadFile(path);if err!=nil{return nil,config.Config{},err}
+ c,err:=config.Parse(bytes.NewReader(b));if err!=nil{return nil,config.Config{},err}
+ if c.VersionID!=config.Version11{return nil,config.Config{},errors.New("FI writeover requires version 1.1 config")}
+ return b,c,nil
+}
+func existingFIState(dataRoot,programRoot string)(bool,error){
+ for _,p:=range []string{dataRoot,programRoot}{
+  if _,err:=os.Lstat(p);err==nil{return true,nil}else if !errors.Is(err,os.ErrNotExist){return false,err}
+ }
+ manager,err:=mgr.Connect();if err!=nil{return false,err};defer manager.Disconnect()
+ for _,name:=range overwriteServices{
+  s,err:=manager.OpenService(name)
+  if err==nil{s.Close();return true,nil}
+  if !errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){return false,err}
+ }
+ return false,nil
+}
+func retireOwnedFIServices(programRoot string)error{
+ manager,err:=mgr.Connect();if err!=nil{return err};defer manager.Disconnect()
+ for _,name:=range overwriteServices{
+  s,err:=manager.OpenService(name)
+  if errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){continue}
+  if err!=nil{return err}
+  cfg,err:=s.Config();if err!=nil{s.Close();return err}
+  binary:=strings.TrimPrefix(strings.TrimSpace(cfg.BinaryPathName),"\"")
+  if !strings.HasPrefix(strings.ToLower(binary),strings.ToLower(filepath.Clean(programRoot))+"\\"){
+   s.Close();return fmt.Errorf("FI service %s binary is outside FI-owned directory: %q",name,cfg.BinaryPathName)
+  }
+  status,err:=s.Query();if err!=nil{s.Close();return err}
+  if status.State!=svc.Stopped{
+   if status.State!=svc.StopPending{
+    if _,err:=s.Control(svc.Stop);err!=nil{s.Close();return fmt.Errorf("stop %s: %w",name,err)}
+   }
+   until:=time.Now().Add(30*time.Second)
+   for {
+    status,err=s.Query();if err!=nil{s.Close();return err}
+    if status.State==svc.Stopped{break}
+    if time.Now().After(until){s.Close();return fmt.Errorf("FI service %s did not stop",name)}
+    time.Sleep(200*time.Millisecond)
+   }
+  }
+  if err:=s.Delete();err!=nil{s.Close();return fmt.Errorf("delete %s: %w",name,err)}
+  if err:=s.Close();err!=nil{return err}
+ }
+ return nil
+}
+
+// This function is called BEFORE installation transcript creation. It reads
+// the selected config into memory, validates the NEW source-volume layout,
+// authenticates the signed replacement payload, then requests explicit FI-only
+// destructive consent. Neither governed files nor AD/PKI are reset.
+func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer io.Writer)(string,bool,error){
+ pd,pf:=os.Getenv("ProgramData"),os.Getenv("ProgramFiles")
+ if pd==""||pf==""{return "",false,errors.New("missing Windows ProgramData/ProgramFiles")}
+ dataRoot,programRoot:=filepath.Join(pd,"FI"),filepath.Join(pf,"FI")
+ present,err:=existingFIState(dataRoot,programRoot);if err!=nil{return "",false,err}
+ if !present{return configArgument,false,nil}
+ if inline{return "",false,errors.New("existing FI requires a complete replacement -config or no deployment flags to reuse installed config")}
+ oldPath:=filepath.Join(dataRoot,"config","fi.conf")
+ oldRaw,old,err:=readInstalledWriteoverConfig(oldPath)
+ if err!=nil{return "",false,fmt.Errorf("cannot locate prior FI persistent storage; writeover refused: %w",err)}
+ selectedPath:=strings.TrimSpace(configArgument)
+ if selectedPath==""{selectedPath=oldPath}
+ raw,selected,err:=readInstalledWriteoverConfig(selectedPath)
+ if err!=nil{return "",false,fmt.Errorf("selected FI writeover config %q: %w",selectedPath,err)}
+ _=oldRaw
+ if err:=usn.VerifyVolumeSourceStorageIsolation(selected);err!=nil{
+  return "",false,fmt.Errorf("selected configuration would recreate volume USN capture feedback; supply corrected -config: %w",err)
+ }
+ if err:=install.ValidateGovernedRootsForInstall(selected.GovernedRoots);err!=nil{return "",false,err}
+ dirs,err:=writeoverOwnedTrees(dataRoot,programRoot,old,append(append([]string{},old.GovernedRoots...),selected.GovernedRoots...))
+ if err!=nil{return "",false,err}
+ for _,p:=range dirs{if err:=noReparseAncestors(p);err!=nil{return "",false,err}}
+ exe,err:=os.Executable();if err!=nil{return "",false,err}
+ if nestedFIPath(programRoot,exe){return "",false,errors.New("FI writeover installer cannot run from installed FI program tree")}
+ release:=install.Discover().Package
+ if !release.ManifestValid||!release.PayloadHashesMatch||!release.InstallerAuthenticodeTrusted||
+  !release.InstallerAuthenticodeSignerAuthorized||!release.AuthenticodeFilesTrusted||
+  !release.AuthenticodeSignersAuthorized||!release.AuthenticodeSignerIdentitiesComplete{
+  return "",false,fmt.Errorf("replacement signed FI package authentication failed: %s",release.Error)
+ }
+ hash:=sha256.Sum256(raw)
+ fmt.Fprintf(writer,"FI FRESH WRITEOVER: prior FI found; config=%s SHA256=%s\n",selectedPath,hex.EncodeToString(hash[:]))
+ fmt.Fprintln(writer,"FI-only services will be removed; FI capture, spool, stage, state, and program files will be deleted.")
+ for _,p:=range dirs{fmt.Fprintf(writer,"DELETE FI-OWNED: %s\n",p)}
+ fmt.Fprintf(writer,"GOVERNED ROOTS PRESERVED: %s\n",strings.Join(selected.GovernedRoots,", "))
+ fmt.Fprintln(writer,"AD, PKI, Windows, and governed file data are not deleted.")
+ fmt.Fprintln(writer,"Type WRITEOVER FI to authorize permanent FI-only deletion, or anything else to abort:")
+ fmt.Fprint(writer,"> ")
+ if reader==nil{return "",false,errors.New("operator input missing")}
+ scanner:=bufio.NewScanner(reader)
+ if !scanner.Scan(){return "",false,errors.New("FI writeover consent missing")}
+ if scanner.Text()!="WRITEOVER FI"{return "",false,errors.New("FI writeover not approved; nothing deleted")}
+ staged,err:=os.CreateTemp("","fi-writeover-config-*.conf");if err!=nil{return "",false,err}
+ stagedPath:=staged.Name()
+ if err:=staged.Chmod(0600);err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
+ if _,err:=staged.Write(raw);err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
+ if err:=staged.Sync();err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
+ if err:=staged.Close();err!=nil{return "",false,err}
+ if err:=retireOwnedFIServices(programRoot);err!=nil{return "",false,fmt.Errorf("FI service retirement blocked, no fresh install: %w",err)}
+ for _,p:=range dirs{
+  if err:=noReparseAncestors(p);err!=nil{return "",false,err}
+  if err:=os.RemoveAll(p);err!=nil{return "",false,fmt.Errorf("FI-owned state cleanup at %q failed: %w",p,err)}
+  fmt.Fprintf(writer,"CLEARED FI TREE: %s\n",p)
+ }
+ fmt.Fprintf(writer,"FI-only writeover complete; starting clean discovery with SHA-bound staged config at %s\n",stagedPath)
+ return stagedPath,true,nil
+}

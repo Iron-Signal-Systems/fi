@@ -102,6 +102,27 @@ func main() {
 		*apply &&
 			!*planOnly
 
+    // Development writeover takes place before install.log is opened: Windows
+    // cannot remove the old FI state tree while that log file is held open.
+    if doApply {
+        inline:=len(governedRoots)>0 || *receiverAddress!="" ||
+            *receiverName!="" || *spoolDir!="" || *stageDir!="" || *stateDir!=""
+        if *configPath!="" && inline{
+            fmt.Fprintln(os.Stderr,"-config cannot be combined with individual FI configuration flags")
+            os.Exit(1)
+        }
+        if err:=validateApplyPKIChoice(*pkiChoice);err!=nil{
+            fmt.Fprintf(os.Stderr,"FI PKI choice preflight: %v\n",err)
+            os.Exit(1)
+        }
+        selected,replacing,err:=freshOverwriteFI(*configPath,inline,os.Stdin,os.Stdout)
+        if err!=nil{
+            fmt.Fprintf(os.Stderr,"FI FRESH WRITEOVER BLOCKED: %v\n",err)
+            os.Exit(1)
+        }
+        if replacing{*configPath=selected}
+    }
+
 	// -plan-only remains strictly read-only, including no transcript files.
 	if doApply {
 		if err := startInstallTranscript(); err != nil {
