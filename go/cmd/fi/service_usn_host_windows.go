@@ -12,6 +12,7 @@ import (
  "fmt"
  "reflect"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
@@ -22,9 +23,21 @@ import (
 type nativeHostVolumeSourcePlan func(context.Context)(volumecoverage.Plan,error)
 
 func discoverServiceHostVolumePlan(ctx context.Context)(volumecoverage.Plan,error){
+ // Resolve all durable FI writers by real Windows volume identity before
+ // opening any raw USN owner. Otherwise all-volume discovery would recapture
+ // FI's own spool on an otherwise ungoverned local NTFS writer disk.
+ current,_,err:=config.LoadDefault()
+ if err!=nil{return volumecoverage.Plan{},err}
+ if err:=usn.VerifyVolumeSourceStorageIsolation(current);err!=nil{
+  return volumecoverage.Plan{},fmt.Errorf("FI source custody preflight: %w",err)
+ }
+ custody,err:=usn.DedicatedFICustodyVolumeGUID(current)
+ if err!=nil{return volumecoverage.Plan{},err}
  inventory,err:=volumeinventory.Discover(ctx)
  if err!=nil{return volumecoverage.Plan{},err}
- return volumecoverage.Build(inventory)
+ plan,err:=volumecoverage.Build(inventory)
+ if err!=nil{return volumecoverage.Plan{},err}
+ return volumecoverage.ExcludeDedicatedCustodyVolume(plan,custody)
 }
 
 // The raw source authority is the physical host NTFS inventory, not governed
