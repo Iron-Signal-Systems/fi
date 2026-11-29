@@ -361,3 +361,70 @@ func TestTransferredUnverifiableSpoolNeverReplaysOriginalSource(t *testing.T) {
     }
     if store.ProcessingCursor().NextUSN!="100"{t.Fatal("missing custody advanced cursor")}
 }
+
+func TestOrdinaryNTFSVolumePublishesUnfilteredUSNWithoutInventedGovernedScope(t *testing.T){
+    store,_:=testVolumeCaptureForProcessing(t)
+    spoolDir:=filepath.Join(t.TempDir(),"spool")
+    collector:=spool.CollectorIdentity{ExecutablePath:"FI-original-source-test",
+        ExecutableSHA256:strings.Repeat("a",64)}
+    worked,err:=processCapturedUSNVolumeOnce(context.Background(),store,nil,spoolDir,collector)
+    if err!=nil||!worked{t.Fatalf("ordinary NTFS source not published: %t %v",worked,err)}
+    if store.ProcessingCursor().NextUSN!="150"{
+        t.Fatal("ordinary source fully verified but cursor did not advance")
+    }
+    var headers,originals,governed int
+    entries,err:=os.ReadDir(spoolDir)
+    if err!=nil{t.Fatal(err)}
+    for _,entry:=range entries{
+        if !strings.HasSuffix(entry.Name(),".manifest.json"){continue}
+        verified,err:=spool.VerifyManifest(filepath.Join(spoolDir,entry.Name()))
+        if err!=nil||!verified.Verified{t.Fatalf("ordinary source batch invalid: %v",err)}
+        input,err:=os.Open(verified.DataPath)
+        if err!=nil{t.Fatal(err)}
+        scan:=bufio.NewScanner(input)
+        for scan.Scan(){
+            var record spool.Record
+            if err:=json.Unmarshal(scan.Bytes(),&record);err!=nil{t.Fatal(err)}
+            switch record.RecordKind{
+            case "USNVolumeHeader":headers++
+            case "USNVolumeChange":originals++
+            case "USNScopedCapture":governed++
+            default:t.Fatalf("ordinary-only source published unrelated evidence %q",record.RecordKind)
+            }
+        }
+        if err:=scan.Err();err!=nil{t.Fatal(err)}
+        _=input.Close()
+    }
+    if headers!=1||originals!=1||governed!=0{
+        t.Fatalf("original NTFS event misclassified as governed: header=%d events=%d governed=%d",
+            headers,originals,governed)
+    }
+}
+func TestOrdinaryNTFSVolumeRecoversVerifiedOriginalSpoolWithoutSecondPublication(t *testing.T){
+    store,_:=testVolumeCaptureForProcessing(t)
+    segment,ok,err:=store.Next()
+    if err!=nil||!ok{t.Fatal("original volume segment missing")}
+    spoolDir:=filepath.Join(t.TempDir(),"spool")
+    collector:=spool.CollectorIdentity{ExecutablePath:"FI-original-source-recovery",
+        ExecutableSHA256:strings.Repeat("a",64)}
+    writer,err:=spool.NewWriter(spoolDir,spool.DefaultBatchSize,collector)
+    if err!=nil{t.Fatal(err)}
+    if err:=store.BeginScopedPublication(segment);err!=nil{t.Fatal(err)}
+    header,err:=usncapture.OriginalVolumeHeader(segment)
+    if err!=nil{t.Fatal(err)}
+    if err:=writer.Append("USNVolumeHeader",segment.Batch.ScopeID,header);err!=nil{t.Fatal(err)}
+    for i,change:=range segment.Batch.Records{
+        if err:=writer.Append("USNVolumeChange",segment.Batch.ScopeID,
+            usncapture.OriginalVolumeChangeAt(header,i,change));err!=nil{t.Fatal(err)}
+    }
+    if err:=writer.Close();err!=nil{t.Fatal(err)}
+    before,err:=os.ReadDir(spoolDir)
+    if err!=nil{t.Fatal(err)}
+    worked,err:=processCapturedUSNVolumeOnce(context.Background(),store,nil,spoolDir,collector)
+    if err!=nil||!worked{t.Fatalf("original source full-proof restart rejected: %t %v",worked,err)}
+    after,err:=os.ReadDir(spoolDir)
+    if err!=nil{t.Fatal(err)}
+    if len(before)!=len(after)||store.ProcessingCursor().NextUSN!="150"{
+        t.Fatal("restart republished source or failed to advance verified interval")
+    }
+}
