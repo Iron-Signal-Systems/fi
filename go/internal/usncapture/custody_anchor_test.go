@@ -10,6 +10,8 @@ import(
     "path/filepath"
     "strings"
     "testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
 func TestCustodyNativeAnchorNeverRebasesAndRecoversExactLastState(t *testing.T){
@@ -103,4 +105,80 @@ func TestCustodyNativeRecoveryRejectsBrokenIntermediateSourceStateChain(t *testi
  if _,_,err:=reloaded.RecoverCustodySnapshot();err==nil{
    t.Fatal("v2 custody accepted an intermediate predecessor-state mismatch")
  }
+}
+
+
+func TestNativeCustodyChainsZeroExclusionIntervalsBackToOriginalSeed(t *testing.T){
+    s,dir,anchor,first,verified,state1:=signedExcludedQueueFixture(t)
+    initial:=json.RawMessage(`{"original-custody-root":"5"}`)
+    initialSHA:=sha256.Sum256(initial)
+    verified.BeforeStateSHA256=hex.EncodeToString(initialSHA[:])
+    if err:=InitializeCustodyAnchor(dir,anchor,initial,verified.NativeWitnessSHA256);err!=nil{t.Fatal(err)}
+    if err:=s.AppendNativeAttested(first,verified,state1,verified.BeforeStateSHA256);err!=nil{t.Fatal(err)}
+
+    // A fully retained original interval may nevertheless change conservative
+    // classifier state (for example: taint an FI directory). It still needs
+    // ancestry continuity, even though its exclusion policy is None.
+    batch:=exampleBatch(anchor,200,300)
+    retainedBytes,err:=json.Marshal(batch)
+    if err!=nil{t.Fatal(err)}
+    retainedSHA:=sha256.Sum256(retainedBytes)
+    original:=sha256.New()
+    _,_=original.Write([]byte("FI-original-USN-record-stream/1\\n"))
+    for _,event:=range batch.Records{
+        eventBytes,e:=json.Marshal(event)
+        if e!=nil{t.Fatal(e)}
+        _,_=original.Write(eventBytes)
+        _,_=original.Write([]byte{'\\n'})
+    }
+    excludedSHA:=sha256.Sum256([]byte("FI-excluded-USN-record-stream/1\\n"))
+    none:=verified
+    none.StartUSN="200"
+    none.NextUSN="300"
+    none.OriginalReadSHA256=hex.EncodeToString(original.Sum(nil))
+    none.RetainedBatchSHA256=hex.EncodeToString(retainedSHA[:])
+    none.ExcludedRecordsSHA256=hex.EncodeToString(excludedSHA[:])
+    none.OriginalRecordCount=len(batch.Records)
+    none.RetainedRecordCount=len(batch.Records)
+    none.ExcludedRecordCount=0
+    none.Policy=records.USNCustodyExclusionNone
+    none.CustodyRootIdentity=nil
+    none.NativeWitnessSHA256=""
+    none.BeforeStateSHA256=""
+    none.AfterStateSHA256=""
+    state2:=json.RawMessage(`{"changed":"native-classifier-state-but-zero-omissions"}`)
+    prev:=sha256.Sum256(state1)
+    if err:=s.AppendNativeAttested(batch,none,state2,hex.EncodeToString(prev[:]));err!=nil{t.Fatal(err)}
+    recovered,err:=Open(dir,DefaultMaxPendingBytes)
+    if err!=nil{t.Fatal(err)}
+    got,_,err:=recovered.RecoverCustodySnapshot()
+    if err!=nil||string(got)!=string(state2){
+        t.Fatalf("zero-exclusion but correctly chained native state not recovered: %s %v",got,err)
+    }
+
+    path:=filepath.Join(dir,segmentName(200))
+    raw,err:=os.ReadFile(path)
+    if err!=nil{t.Fatal(err)}
+    var envelope Envelope
+    if err:=json.Unmarshal(raw,&envelope);err!=nil{t.Fatal(err)}
+    originalEnvelope:=envelope
+    // An attacker editing a None-policy local classifier snapshot must not
+    // be able to bypass its missing or incorrect predecessor commitment.
+    for _,tc:=range []struct{name,predecessor string}{
+        {"missing predecessor",""},
+        {"different predecessor",strings.Repeat("f",64)},
+    }{
+        t.Run(tc.name,func(t *testing.T){
+            envelope:=originalEnvelope
+            envelope.CustodyPreviousStateSHA256=tc.predecessor
+            changed,e:=json.Marshal(envelope)
+            if e!=nil{t.Fatal(e)}
+            if e:=os.WriteFile(path,changed,0600);e!=nil{t.Fatal(e)}
+            reopened,e:=Open(dir,DefaultMaxPendingBytes)
+            if e!=nil{t.Fatal(e)}
+            if _,_,e:=reopened.RecoverCustodySnapshot();e==nil{
+                t.Fatalf("unproven zero-exclusion predecessor %q accepted",tc.predecessor)
+            }
+        })
+    }
 }
