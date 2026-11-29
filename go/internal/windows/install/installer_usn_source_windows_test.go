@@ -41,14 +41,16 @@ func TestSourceModeInstallerStagesCollectorAndSenderWithSeparateReaderService(t 
         }
     }
 }
-func TestSourceModeInstallerOwnsSeparateProtectedQueueRoot(t *testing.T) {
+func TestFirstReleaseInstallerOwnsNativeProtectedCustodyRoot(t *testing.T) {
 	root := t.TempDir()
-	sourceRoot := filepath.Join(root, "capture-source")
+    custody:=filepath.Join(root,"custody")
+	sourceRoot := filepath.Join(custody, "volumes")
 	value := ConfigState{
 		Path:          filepath.Join(root, "config", "fi.conf"),
-		SpoolDir:      filepath.Join(root, "spool"),
-		StageDir:      filepath.Join(root, "stage"),
-		StateDir:      filepath.Join(root, "state"),
+        CustodyRoot: custody,
+		SpoolDir:      filepath.Join(custody, "spool"),
+		StageDir:      filepath.Join(custody, "stage"),
+		StateDir:      filepath.Join(custody, "state"),
 		USNMode:       "volume-source-v1",
 		USNCaptureDir: sourceRoot,
 	}
@@ -65,6 +67,13 @@ func TestSourceModeInstallerOwnsSeparateProtectedQueueRoot(t *testing.T) {
 	if !found {
 		t.Fatal("installer did not prepare protected original NTFS source queue root")
 	}
+    custodyFound:=false
+    for _,dir:=range directories{
+        if filepath.Clean(dir)==filepath.Clean(custody){custodyFound=true}
+    }
+    if !custodyFound{
+        t.Fatal("installer omitted original protected FI v1 custody root")
+    }
 	value.USNMode = ""
 	directories, err = approval2OperationalDirectoryPaths(value, approval1PKIHandoff{})
 	if err != nil {
