@@ -103,7 +103,7 @@ func verifyFreshSourceReserve(free, reserve uint64) error {
 // workers then begin immediately; root inventory is a separate one-shot job.
 func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSummary,error){
     result:=freshUSNBootstrapSummary{Status:"Rejected",
-        Version:"fi-usn-volume-anchor/2",Volumes:[]freshVolumeBootstrap{}}
+        Version:"fi-usn-volume-anchor/1",Volumes:[]freshVolumeBootstrap{}}
     if ctx==nil{return result,errors.New("FI source anchor requires context")}
     value,_,err:=config.LoadDefault()
     if err!=nil{return result,err}
@@ -215,7 +215,7 @@ func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSumma
 func recoverInterruptedVolumeSourceBootstrap(ctx context.Context,
     snapshot serviceOperationalSnapshot)(freshUSNBootstrapSummary,error){
     result:=freshUSNBootstrapSummary{Status:"Rejected",
-        Version:"fi-usn-volume-anchor/2",Volumes:[]freshVolumeBootstrap{}}
+        Version:"fi-usn-volume-anchor/1",Volumes:[]freshVolumeBootstrap{}}
     groups,_,err:=discoverLiveHostUSNSourceGroups(ctx,snapshot.GovernedRoots)
     if err!=nil{return result,err}
     witness:=volumeBootstrapWitness{Version:volumeBootstrapWitnessVersion,
