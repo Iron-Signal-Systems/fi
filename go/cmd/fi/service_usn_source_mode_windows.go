@@ -148,7 +148,10 @@ func runServiceUSNVolumeSourceLoop(
                     },item.group.CaptureScopeID,appendRecord)}
         }()
     }
+    // Two separate child-process families, neither a source journal owner.
+    // Failures are recorded independently and NEVER cancel live USN workers.
     go launchGovernedRootEvaluations(workers,snapshot,appendRecord)
+    go launchServerVolumeBaselines(workers,appendRecord)
     return superviseUSNSourceLanes(workers,count,exits,appendRecord)
 
 }
