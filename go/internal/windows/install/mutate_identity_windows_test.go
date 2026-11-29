@@ -447,3 +447,39 @@ func TestServer2016GroupFailureReportsRollbackFailure(
 		}
 	}
 }
+
+func TestServer2016GroupsRequireLeastPrivilegePerformanceMonitorAccess(t *testing.T) {
+    t.Parallel()
+    identities:=approval2LocalIdentityTestIdentities()
+    type key struct {account string;group string}
+    state:=map[key]bool{
+        {identities.CollectorSender.Account,"Administrators"}:false,
+        {identities.CollectorSender.Account,"Event Log Readers"}:true,
+        {identities.CollectorSender.Account,"Performance Monitor Users"}:false,
+        {identities.USNReader.Account,"Administrators"}:true,
+    }
+    changes:=[]key{}
+    backend:=server2016GroupsBackend{
+        member:func(group,account string)(bool,error){
+            return state[key{account,group}],nil
+        },
+        setMembership:func(group,account string,want bool)error{
+            k:=key{account,group}
+            changes=append(changes,k)
+            state[k]=want
+            return nil
+        },
+    }
+    rollback,err:=reconcileServer2016GroupsWithBackend(identities,backend)
+    if err!=nil{t.Fatal(err)}
+    performance:=key{identities.CollectorSender.Account,"Performance Monitor Users"}
+    if !state[performance]{t.Fatal("FICollector gMSA missing Performance Monitor Users after governed reconciliation")}
+    if state[key{identities.CollectorSender.Account,"Administrators"}]{
+        t.Fatal("FICollector must remain non-administrator")
+    }
+    if len(changes)!=1||changes[0]!=performance{
+        t.Fatalf("least-privilege group plan mutated unrelated identity groups: %+v",changes)
+    }
+    if err:=rollback();err!=nil{t.Fatalf("rollback group transaction: %v",err)}
+    if state[performance]{t.Fatal("transaction rollback did not restore original gMSA membership")}
+}
