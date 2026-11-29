@@ -42,7 +42,7 @@ func protectedFIPath(path string)bool{
  return false
 }
 func writeoverOwnedTrees(dataRoot,programRoot string,old config.Config,governed []string)([]string,error){
- choices:=[]string{dataRoot,programRoot,old.Storage.USNCaptureDir,old.Storage.SpoolDir,old.Storage.StageDir,old.Storage.StateDir}
+ choices:=[]string{dataRoot,programRoot,old.Storage.CustodyRoot,old.Storage.USNCaptureDir,old.Storage.SpoolDir,old.Storage.StageDir,old.Storage.StateDir}
  cleaned:=make([]string,0,len(choices))
  for _,p:=range choices{
   if strings.TrimSpace(p)==""{continue}
@@ -132,6 +132,7 @@ func readRetiredFIOwnership(path string)(config.Config,error){
   paths[key]=true
   if !filepath.IsAbs(value){return config.Config{},fmt.Errorf("retired FI storage %s must be absolute: %q",key,value)}
   switch key{
+  case "storage.custody_root": result.Storage.CustodyRoot=value
   case "storage.spool_dir": result.Storage.SpoolDir=value
   case "storage.stage_dir": result.Storage.StageDir=value
   case "storage.state_dir": result.Storage.StateDir=value
