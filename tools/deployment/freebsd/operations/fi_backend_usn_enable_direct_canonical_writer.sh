@@ -6,13 +6,24 @@
 # Explicit development-only activation of the DIRECT CANONICAL C1 SQL ACL.
 # Must run on physical root@c220 AFTER clean canonical + Pending install,
 # BEFORE enabling either fi-receiver or continuous fi-c1-sor-live.
-# Worker: SELECT/INSERT on the 52 canonical data tables, no INSERT journal,
+# Worker: SELECT/INSERT on the 57 canonical data tables, no INSERT journal,
 # no UPDATE/DELETE/TRUNCATE/MAINTAIN or schema CREATE.
 # Publisher: SELECT/MAINTAIN canonical, INSERT on Accepted journal ONLY.
 # This operation never touches custody, data, schema, other databases,
 # host services, the cluster, or PostgreSQL user passwords.
+# --preflight is read-only; --execute requires explicit authorization.
 set -eu
+umask 077
 fail() { echo "FI DIRECT ACL STOP: $*" >&2; exit 1; }
+[ "$#" -eq 1 ] || fail "usage: sh $0 --preflight|--execute"
+case "$1" in
+  --preflight) MODE=preflight ;;
+  --execute)
+    [ "${FI_DEV_DIRECT_ACL_APPROVED:-}" = "AUTHORIZE_FI_DEV_0009_DIRECT_ACL" ] ||
+      fail "explicit FI_DEV_DIRECT_ACL_APPROVED=AUTHORIZE_FI_DEV_0009_DIRECT_ACL required"
+    MODE=execute ;;
+  *) fail "usage: sh $0 --preflight|--execute" ;;
+esac
 mark() { echo "===== $* ====="; }
 [ "$(id -u)" = 0 ] || fail "requires root@c220"
 [ "$(hostname -s)" = c220 ] || fail "wrong host"
@@ -44,9 +55,9 @@ mark "VERIFY EXACT FI POSTGRESQL 18 CLUSTER AND ZERO DATA"
     fail "unexpected PostgreSQL data directory"
 [ "$(scalar "SELECT current_setting('server_version_num')::integer BETWEEN 180000 AND 189999")" = t ] ||
     fail "not PostgreSQL 18"
-[ "$(scalar "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 53 ] ||
+[ "$(scalar "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 58 ] ||
     fail "canonical schema is not exactly 53 tables"
-[ "$(scalar "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 54 ] ||
+[ "$(scalar "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 59 ] ||
     fail "Pending schema is not exactly 54 tables"
 [ "$(scalar "SELECT count(*) FROM fi.recorded_generation")" = 0 ] ||
     fail "canonical FI has existing generations"
@@ -56,15 +67,26 @@ mark "VERIFY EXACT FI POSTGRESQL 18 CLUSTER AND ZERO DATA"
     fail "Pending control is not empty"
 [ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi' AND pid<>pg_backend_pid()")" = 0 ] ||
     fail "unexpected connections to fi"
+for schema in fi fi_c1_pending; do
+  [ "$(scalar "SELECT count(*) FROM information_schema.views WHERE table_schema='$schema'")" = 3 ] ||
+    fail "expected exactly 3 evidence views in $schema"
+done
+[ "$(scalar "SELECT count(*) FROM fi.source_batch")" = 0 ] || fail "canonical batches exist"
+[ "$(scalar "SELECT count(*) FROM fi.source_record")" = 0 ] || fail "canonical source records exist"
 for name in fi_ingest fi_c1_publisher; do
     [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='$name' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
         fail "role $name missing or privileged"
 done
 
 mark "VERIFY DIRECT C1 BINARY"
-FILE=/fast/jails/roots/fi-sor/usr/local/sbin/fi-c1-sor-live
-[ "$(sha256 -q "$FILE")" = 4bee4c6a4fc2d89af80df2867d71ce7e0df3f173bf672c64904ec8e31732951a ] ||
+FILE=/fast/jails/roots/fi-sor/usr/local/sbin/fi-c1-sor-usn-ebfaf195
+[ -f "$FILE" ] && [ "$(sha256 -q "$FILE")" = 6772cdbce64671888896716fbe53ecf06d922c66c4559c8834d6db63f23145f0 ] ||
     fail "unexpected C1 worker binary"
+
+if [ "$MODE" = preflight ]; then
+  echo "FI BACKEND-USN 0009 DIRECT ACL PREFLIGHT PASS destructive=false"
+  exit 0
+fi
 
 mark "ATOMIC DIRECT CANONICAL ROLE CUTOVER"
 pg -d fi <<'SQL'
@@ -86,7 +108,7 @@ BEGIN
   IF n <> 0 THEN RAISE EXCEPTION 'direct C1 ACL: Pending generation exists'; END IF;
   SELECT count(*) INTO n FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace
     WHERE s.nspname='fi' AND c.relkind IN ('r','p') AND NOT c.relispartition;
-  IF n <> 53 THEN RAISE EXCEPTION 'direct C1 ACL: unexpected canonical relation count %',n; END IF;
+  IF n <> 58 THEN RAISE EXCEPTION 'direct C1 ACL: unexpected canonical relation count %',n; END IF;
 END
 $guard$;
 
@@ -138,8 +160,8 @@ COMMIT;
 SQL
 
 mark "VERIFY IN-SERVICE DIRECT-C1 READ-ONLY PREFLIGHT"
-jexec -U fi-sor fi-sor /usr/local/sbin/fi-c1-sor-live \
-    -sources iss-fs-22a.iss.local,iss-fs-22b.iss.local \
+jexec -U fi-sor fi-sor /usr/local/sbin/fi-c1-sor-usn-ebfaf195 \
+    -sources iss-fs-22b.iss.local \
     -ready-root /var/db/fi/custody/ready \
     -ready-batch-size 16 \
     -custody-root /var/db/fi/custody/generation \
@@ -158,5 +180,5 @@ SELECT (SELECT count(*) FROM fi.recorded_generation) AS generations,
        (SELECT count(*) FROM fi.source_record) AS source_records,
        (SELECT count(*) FROM fi.ingest_journal) AS journal_events,
        (SELECT count(*) FROM fi_c1_pending.generation_control) AS pending;"
-echo "FI DIRECT CANONICAL ROLE CUTOVER PASS journal_authority_separate=true"
+echo "FI BACKEND-USN 0009 DIRECT CANONICAL ROLE CUTOVER PASS journal_authority_separate=true"
 echo "FI SERVICES REMAIN STOPPED; historical READY requires explicit test isolation"
