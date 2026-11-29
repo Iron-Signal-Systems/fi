@@ -115,46 +115,42 @@ func runServiceUSNVolumeSourceLoop(
     defer stop()
     count:=len(bundles)*3
     if count==0{return errors.New("volume source service requires governed volumes")}
-    done:=make(chan error,count)
+    exits:=make(chan serviceUSNSourceWorkerExit,count)
     for _,bundle:=range bundles{
         item:=bundle
         go func(){
-            done<-runServiceUSNRawCaptureStore(workers,snapshot.USNCaptureEvery,
-                item.group.CaptureScopeID,item.group.RepresentativeRoot,
-                item.store,appendRecord)
+            exits<-serviceUSNSourceWorkerExit{
+                Name:"USNRawCapture",ScopeID:item.group.CaptureScopeID,
+                Err:runServiceUSNRawCaptureStore(workers,snapshot.USNCaptureEvery,
+                    item.group.CaptureScopeID,item.group.RepresentativeRoot,
+                    item.store,appendRecord)}
         }()
         go func(){
-            done<-runServiceUSNSourceProcessingLoop(workers,snapshot.USNProcessingEvery,
-                item.store,item.roots,spoolDir,collector,item.group.CaptureScopeID,
-                appendRecord,item.history)
+            exits<-serviceUSNSourceWorkerExit{
+                Name:"USNScopedProcessing",ScopeID:item.group.CaptureScopeID,
+                Err:runServiceUSNSourceProcessingLoop(workers,snapshot.USNProcessingEvery,
+                    item.store,item.roots,spoolDir,collector,item.group.CaptureScopeID,
+                    appendRecord,item.history)}
         }()
         go func(){
             paths:=make(map[string]string,len(item.group.GovernedRoots))
             for _,root:=range item.group.GovernedRoots{
                 paths[configuredScopeID(root)]=root
             }
-            done<-runServiceIndependentNTFSObservationLoop(
-                workers,snapshot.USNObservationEvery,item.store,
-                item.observations,item.roots,paths,spoolDir,collector,
-                usncapture.ObservationPolicy{
-                    Version:usncapture.ObservationPolicyVersion,
-                    MaxObjectsPerSegment:snapshot.USNObservationMaxObjectsPerSegment,
-                },item.group.CaptureScopeID,appendRecord)
+            exits<-serviceUSNSourceWorkerExit{
+                Name:"IndependentNTFSObservation",ScopeID:item.group.CaptureScopeID,
+                Err:runServiceIndependentNTFSObservationLoop(
+                    workers,snapshot.USNObservationEvery,item.store,
+                    item.observations,item.roots,paths,spoolDir,collector,
+                    usncapture.ObservationPolicy{
+                        Version:usncapture.ObservationPolicyVersion,
+                        MaxObjectsPerSegment:snapshot.USNObservationMaxObjectsPerSegment,
+                    },item.group.CaptureScopeID,appendRecord)}
         }()
     }
-    // Run one-shot governed-root evaluation in separate child OS process.
-    // This goroutine is not counted as a source worker and its failure cannot
-    // terminate raw NTFS capture, processing, observation or Windows security.
     go launchGovernedRootEvaluations(workers,snapshot,appendRecord)
-    var failures error
-    for n:=0;n<count;n++ {
-        failure:=<-done
-        if failure!=nil{
-            failures=errors.Join(failures,failure)
-            stop()
-        }
-    }
-    return failures
+    return superviseUSNSourceLanes(workers,count,exits,appendRecord)
+
 }
 
 // The processing lane NEVER reads the live NTFS journal and never affects the
