@@ -59,10 +59,7 @@ func inspectNativeV2CustodySourceSeed(
  before,err:=query(ctx,group.CaptureScopeID,group.RepresentativeRoot)
  if err!=nil{return nativeV2Seed{},err}
  if err:=records.ValidateUSNJournalState(before);err!=nil{return nativeV2Seed{},err}
- if before.ScopeID!=group.CaptureScopeID||before.JournalID!=group.JournalID||
-  !reflect.DeepEqual(before.VolumeIdentity,group.VolumeIdentity){
-  return nativeV2Seed{},errors.New("FI initial custody USN journal is not the inventoried physical NTFS source")
- }
+ if err:=validateV2NativeSourceJournal(group,before);err!=nil{return nativeV2Seed{},err}
  paths:=[]string{
   value.Storage.CustodyRoot,value.Storage.USNCaptureDir,
   value.Storage.SpoolDir,value.Storage.StageDir,value.Storage.StateDir,
@@ -89,10 +86,8 @@ func inspectNativeV2CustodySourceSeed(
  after,err:=query(ctx,group.CaptureScopeID,group.RepresentativeRoot)
  if err!=nil{return nativeV2Seed{},err}
  if err:=records.ValidateUSNJournalState(after);err!=nil{return nativeV2Seed{},err}
- if after.ScopeID!=before.ScopeID||
-  after.VolumeIdentity!=before.VolumeIdentity||
-  after.JournalID!=before.JournalID||
-  after.FirstUSN!=before.FirstUSN||
+ if err:=validateV2NativeSourceJournal(group,after);err!=nil{return nativeV2Seed{},err}
+ if after.FirstUSN!=before.FirstUSN||
   after.LowestValidUSN!=before.LowestValidUSN||
   after.NextUSN!=before.NextUSN{
   return nativeV2Seed{},errors.New("FI custody journal moved during native ACL/FILE_ID seed: no inferred baseline")
@@ -109,4 +104,16 @@ func inspectNativeV2CustodySourceSeed(
  sha:=sha256.Sum256(sealed)
  seed.WitnessSHA256=hex.EncodeToString(sha[:])
  return seed,nil
+}
+
+// This identity check is deliberately separate from the Windows native
+// scanner, so malformed/bogus journal fixtures are rejected by exact tests.
+func validateV2NativeSourceJournal(group serviceUSNVolumeCapture,
+ state records.USNJournalState)error{
+ if err:=records.ValidateUSNJournalState(state);err!=nil{return err}
+ if state.ScopeID!=group.CaptureScopeID||state.JournalID!=group.JournalID||
+    !reflect.DeepEqual(state.VolumeIdentity,group.VolumeIdentity){
+  return errors.New("FI custody native seed did not observe the exact inventoried NTFS journal")
+ }
+ return nil
 }
