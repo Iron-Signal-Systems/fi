@@ -154,17 +154,23 @@ func verifyRootEvaluationRecordedBatches(ctx context.Context,
  journal *rooteval.Journal,gate func(context.Context)error)error{
  return journal.ForEachBatch(func(b rooteval.Batch)error{
   if err:=gate(ctx);err!=nil{return err}
-  result,err:=spool.VerifyManifest(b.ManifestPath)
-  if err!=nil{return fmt.Errorf("recovery of finalized root evidence %q: %w",b.ManifestPath,err)}
-  if !result.Verified||result.Manifest.DataSHA256!=b.DataSHA256||
-   result.Manifest.RecordCount!=b.RecordCount{
-   return fmt.Errorf("root evaluation verified batch evidence changed: %s",b.ManifestPath)
-  }
+  // A finalized spool batch may have been sent and reclaimed by FISender
+  // while the one-shot root evaluator was still running. Its IMMUTABLE
+  // committed catalog is the historical completion evidence, not a demand
+  // that sender-owned transient spool files still exist.
   raw,err:=os.ReadFile(b.ManifestPath)
+  if errors.Is(err,os.ErrNotExist){return nil}
   if err!=nil{return err}
   digest:=sha256.Sum256(raw)
   if hex.EncodeToString(digest[:])!=b.ManifestSHA256{
    return fmt.Errorf("root evaluation manifest digest changed: %s",b.ManifestPath)
+  }
+  verified,err:=spool.VerifyManifest(b.ManifestPath)
+  if errors.Is(err,os.ErrNotExist){return nil}
+  if err!=nil{return fmt.Errorf("verify retained root spool %q: %w",b.ManifestPath,err)}
+  if !verified.Verified||verified.Manifest.DataSHA256!=b.DataSHA256||
+      verified.Manifest.RecordCount!=b.RecordCount{
+   return fmt.Errorf("retained root spool differs from original verified catalog: %s",b.ManifestPath)
   }
   return nil
  })

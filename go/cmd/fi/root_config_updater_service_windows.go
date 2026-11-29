@@ -133,13 +133,20 @@ func verifyCompletedBaselineReceiptCatalog(ctx context.Context,stateDir string,
    return errors.New("root baseline manifest path is not absolute")
   }
   f,err:=os.Open(batch.ManifestPath)
+  if errors.Is(err,os.ErrNotExist){
+   // The sender legitimately reclaims published spool artifacts after
+   // transport acceptance. The verified catalog remains in durable
+   // independent evaluation state and is cryptographically bound to the
+   // completed receipt; absence does not assert receiver acceptance.
+   return nil
+  }
   if err!=nil{return err}
   digest:=sha256.New()
   _,readErr:=io.Copy(digest,io.LimitReader(f,1<<20))
   closeErr:=f.Close()
   if err:=errors.Join(readErr,closeErr);err!=nil{return err}
   if hex.EncodeToString(digest.Sum(nil))!=batch.ManifestSHA256{
-   return fmt.Errorf("root baseline batch manifest mismatch: %s",batch.ManifestPath)
+   return fmt.Errorf("retained root baseline manifest differs from verified catalog: %s",batch.ManifestPath)
   }
   return nil
  })

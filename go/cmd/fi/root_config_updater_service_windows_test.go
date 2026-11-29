@@ -84,4 +84,8 @@ func TestRootConfigPublisherChecksCommittedCatalogBytes(t *testing.T){
  if err:=verifyCompletedBaselineReceiptCatalog(context.Background(),state,receipt);err==nil{
   t.Fatal("mutated baseline evidence manifest accepted by protected config publisher")
  }
+ if err:=os.Remove(manifest);err!=nil{t.Fatal(err)}
+ if err:=verifyCompletedBaselineReceiptCatalog(context.Background(),state,receipt);err!=nil{
+  t.Fatalf("legitimate sender spool reclamation blocked completed evidence: %v",err)
+ }
 }
