@@ -80,9 +80,10 @@ func TestServerBaselinePartialReceiptIsImmutableAndNeverAutoRepeated(t *testing.
     journal,err:=rooteval.Open(dir,source.Root,attempt.RunID,attempt.StartedUTC)
     if err!=nil{t.Fatal(err)}
     defer journal.Close()
-    finishOne(t,journal,rooteval.Counters{Entries:1,FileObservations:0,CollectionErrors:1})
+    finishOne(t,journal,rooteval.Counters{Entries:1,FileObservations:1,IncompleteObservations:1})
     receipt,err:=Seal(state,attempt,journal)
     if err!=nil{t.Fatal(err)}
+    if receipt.IncompleteObservations!=1{t.Fatal("partial NTFS evidence count missing from receipt")}
     if receipt.Outcome!="Partial"||receipt.NotPointInTimeSnapshot!=true{
         t.Fatalf("partial coverage was overstated: %+v",receipt)
     }
