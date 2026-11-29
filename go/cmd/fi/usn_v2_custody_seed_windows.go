@@ -45,7 +45,7 @@ func inspectNativeV2CustodySourceSeed(
  group serviceUSNVolumeCapture,query captureQuery,
 )(nativeV2Seed,error){
  if ctx==nil||query==nil||value.Collector.USNMode!="volume-source-v1"{
-  return nativeV2Seed{},errors.New("FI native v2 seed requires explicit source mode, journal reader and context")
+  return nativeV2Seed{},errors.New("FI native first-release seed requires explicit source mode, journal reader and context")
  }
  nativeGUID,err:=usn.VerifyFirstReleaseCustodyWriterVolume(value)
  if err!=nil{return nativeV2Seed{},err}
@@ -137,25 +137,25 @@ func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)
     seed.JournalID!=group.JournalID||
     seed.VolumeIdentity!=group.VolumeIdentity||
     seed.NativeDirectorySnapshot.Volume!=group.VolumeIdentity{
-  return errors.New("FI native v2 seed source version, volume or journal drift")
+  return errors.New("FI native first-release seed source version, volume or journal drift")
  }
  if err:=records.ValidateNTFSObjectIdentity(seed.NativeDirectorySnapshot.Root);err!=nil{
-  return fmt.Errorf("FI native v2 initial protected custody root identity: %w",err)
+  return fmt.Errorf("FI native first-release initial protected custody root identity: %w",err)
  }
  if seed.NextUSN==""{
-  return errors.New("FI native v2 seed has no exact original USN head")
+  return errors.New("FI native first-release seed has no exact original USN head")
  }
  cursor,err:=strconv.ParseUint(seed.NextUSN,10,64)
  if err!=nil||strconv.FormatUint(cursor,10)!=seed.NextUSN{
-  return errors.New("FI native v2 seed original NextUSN not canonical")
+  return errors.New("FI native first-release seed original NextUSN not canonical")
  }
  if len(seed.ProtectedDACLHashes)!=5{
-  return errors.New("FI native v2 seed missing one of five protected custody ACL witnesses")
+  return errors.New("FI native first-release seed missing one of five protected custody ACL witnesses")
  }
  for i,digest:=range seed.ProtectedDACLHashes{
   raw,e:=hex.DecodeString(digest)
   if e!=nil||len(raw)!=32||hex.EncodeToString(raw)!=digest{
-   return fmt.Errorf("FI native v2 seed protected ACL[%d] hash invalid",i)
+   return fmt.Errorf("FI native first-release seed protected ACL[%d] hash invalid",i)
   }
  }
  observed:=seed.WitnessSHA256
@@ -164,7 +164,7 @@ func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)
  if err!=nil{return err}
  sha:=sha256.Sum256(sealed)
  if observed!=hex.EncodeToString(sha[:]){
-  return errors.New("FI native v2 source seed has changed since original witness signing")
+  return errors.New("FI native first-release source seed has changed since original witness signing")
  }
  return nil
 }

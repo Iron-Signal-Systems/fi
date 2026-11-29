@@ -44,11 +44,11 @@ func verifyV2NativeResumeJournal(
  lowest,_:=strconv.ParseUint(journal.LowestValidUSN,10,64)
  head,_:=strconv.ParseUint(journal.NextUSN,10,64)
  if at<first||(lowest!=0&&at<lowest){
-  return fmt.Errorf("%w: original v2 USN %d aged out before native recovery (first=%d lowest=%d)",
+  return fmt.Errorf("%w: original FI v1 USN %d aged out before native recovery (first=%d lowest=%d)",
    usncapture.ErrGap,at,first,lowest)
  }
  if at>head{
-  return fmt.Errorf("%w: original v2 USN %d ahead of current journal %d",
+  return fmt.Errorf("%w: original FI v1 USN %d ahead of current journal %d",
    usncapture.ErrConflict,at,head)
  }
  return nil
@@ -67,15 +67,15 @@ func recoverNativeV2SourceAtStartup(
 )(*ficustody.DeferredCapture,error){
  if ctx==nil||value.Collector.USNMode!="volume-source-v1"||
     store==nil||query==nil{
-  return nil,errors.New("FI native v2 startup requires explicit source config and original owned queue")
+  return nil,errors.New("FI native first-release startup requires explicit source config and original owned queue")
  }
  nativeGUID,err:=usn.VerifyFirstReleaseCustodyWriterVolume(value)
  if err!=nil{return nil,err}
  if !strings.EqualFold(nativeGUID,group.VolumeIdentity.VolumeGUID){
-  return nil,errors.New("FI native v2 source is not on the exact FI custody writer volume")
+  return nil,errors.New("FI native first-release source is not on the exact FI custody writer volume")
  }
  seed,err:=loadNativeV2SourceSeed(queueDir,group)
- if err!=nil{return nil,fmt.Errorf("FI v2 protected original seed is missing/changed: %w",err)}
+ if err!=nil{return nil,fmt.Errorf("FI v1 protected original seed is missing/changed: %w",err)}
  cursor:=store.CaptureCursor()
  if cursor.ScopeID!=seed.CaptureScopeID||cursor.JournalID!=seed.JournalID||
     cursor.VolumeIdentity!=seed.VolumeIdentity{
@@ -123,7 +123,7 @@ func recoverNativeV2SourceAtStartup(
  deferred,err:=ficustody.RecoverDeferredCapture(store)
  if err!=nil{return nil,err}
  if deferred.DurableUSN()!=cursor.NextUSN{
-  return nil,errors.New("FI native v2 source recovery state differs from durable capture cursor")
+  return nil,errors.New("FI native first-release source recovery state differs from durable capture cursor")
  }
  // The FILE_ID and DACL checks above happen before any original USN cursor
  // is advanced. The service supervisor must still retain kernel ownership,

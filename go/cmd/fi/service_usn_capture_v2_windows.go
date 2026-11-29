@@ -17,7 +17,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 )
 
-// runServiceUSNRawCaptureDeferredStore owns the FAST volume-source-v2 lane.
+// runServiceUSNRawCaptureDeferredStore owns the FAST volume-source-v1 lane.
 // It must be called only by a supervisor holding the original per-volume
 // kernel owner and having independently reverified the native protected
 // custody seed. No service activation is granted by this worker definition.
@@ -47,7 +47,7 @@ func runServiceUSNRawCaptureDeferredWithReaders(
 )error{
  if ctx==nil||interval<=0||scopeID==""||root==""||store==nil||
     deferred==nil||query==nil||read==nil||appendRecord==nil{
-  return errors.New("FI v2 raw source worker missing native owned source, reader or reporter")
+  return errors.New("FI v1 raw source worker missing native owned source, reader or reporter")
  }
  cursor:=store.CaptureCursor()
  if cursor.ScopeID!=scopeID||cursor.NextUSN!=deferred.DurableUSN(){
@@ -82,7 +82,7 @@ func runServiceUSNRawCaptureDeferredWithReaders(
    if readErr!=nil{outcome=serviceOutcomeFailed}
    record:=serviceRuntimeRecord{
     Version:serviceRuntimeVersion,
-    RecordKind:"USNRawCaptureV2",
+    RecordKind:"USNRawCapture",
     ObservedAt:serviceNow(),
     USNInterval:interval.String(),Outcome:outcome,
     ScopeID:scopeID,
@@ -101,10 +101,10 @@ func runServiceUSNRawCaptureDeferredWithReaders(
     record.JournalNextUSN=health.NextUSN
    }else if readErr==nil{
     record.Outcome=serviceOutcomePartial
-    record.Error=fmt.Sprintf("FI v2 physical USN journal health query: %v",e)
+    record.Error=fmt.Sprintf("FI v1 physical USN journal health query: %v",e)
    }
    if err:=appendRecord(record);err!=nil{
-    return fmt.Errorf("persist independent FI v2 raw source status: %w",err)
+    return fmt.Errorf("persist independent FI v1 raw source status: %w",err)
    }
    readWindows=0
    deferredOnly=0

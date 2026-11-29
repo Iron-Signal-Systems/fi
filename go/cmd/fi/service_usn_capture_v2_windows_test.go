@@ -56,7 +56,7 @@ func TestV2RawSourceServiceDifferentiatesVolatileFIOnlyFromDurableEvidence(t *te
  if err!=nil{t.Fatal(err)}
  if len(reports)!=1{t.Fatalf("v2 source report count=%d",len(reports))}
  got:=reports[0]
- if got.RecordKind!="USNRawCaptureV2"||
+ if got.RecordKind!="USNRawCapture"||
     got.Outcome!=serviceOutcomeComplete||
     got.RawJournalReadWindows!=2||got.DeferredFIOnlyWindows!=1||
     got.CapturedBatches!=1||got.CaptureNextUSN!="180"||
@@ -86,7 +86,7 @@ func TestV2RawSourceWorkerReportsJournalReadFailureWithoutAdvancingCursor(t *tes
    return records.USNReadBatch{},failure
   },func(r serviceRuntimeRecord)error{report=r;return nil})
  if !errors.Is(err,failure)||report.Outcome!=serviceOutcomeFailed||
-    report.RecordKind!="USNRawCaptureV2"||
+    report.RecordKind!="USNRawCapture"||
     store.CaptureCursor().NextUSN!="100"||
     store.ProcessingCursor().NextUSN!="100"{
   t.Fatalf("FI v2 worker fabricated progress after broken journal read: report=%+v error=%v",report,err)
