@@ -21,7 +21,8 @@ import (
 
 func testScopedSpoolProof(seg Segment) ScopedPublicationProof {
 	return ScopedPublicationProof{
-		receipt: scopedProofPrefix + strings.Repeat("a",64),
+		receipt: volumeProofPrefix + strings.Repeat("a",64),
+        volumeRawVerified:true,
 		captureScopeID: seg.Batch.ScopeID,
 		journalID: seg.Batch.JournalID,
 		sourceBatchSHA256: seg.SHA256,
