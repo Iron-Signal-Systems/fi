@@ -144,6 +144,20 @@ func retireOwnedFIServices(programRoot string)error{
   if err:=s.Delete();err!=nil{s.Close();return fmt.Errorf("delete %s: %w",name,err)}
   if err:=s.Close();err!=nil{return err}
  }
+ // DeleteService is asynchronous in the SCM. A fresh install must never
+ // re-register an FI service still marked for deletion.
+ for _,name:=range overwriteServices{
+  deadline:=time.Now().Add(30*time.Second)
+  for {
+   s,err:=manager.OpenService(name)
+   if errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){break}
+   if err==nil{s.Close()} else if !errors.Is(err,windows.ERROR_SERVICE_MARKED_FOR_DELETE){
+    return fmt.Errorf("verify retired FI service %s: %w",name,err)
+   }
+   if time.Now().After(deadline){return fmt.Errorf("FI service %s still exists after DeleteService; fresh install blocked",name)}
+   time.Sleep(200*time.Millisecond)
+  }
+ }
  return nil
 }
 
