@@ -54,12 +54,12 @@ func localExclusionPair()(
     }
     return h,receipt
 }
-func TestUSNVolumeSourceV2RequiresExactSignedExclusionBinding(t *testing.T){
+func TestFirstReleaseV1VolumeSourceRequiresExactSignedExclusionBinding(t *testing.T){
     h,r:=localExclusionPair()
     if err:=validateUSNVolumeExclusionBinding(h,r);err!=nil{t.Fatal(err)}
     cases:=map[string]func(*usnVolumeHeaderPayload,*records.USNCustodyExclusionReceipt){
-        "legacy-unfiltered-claim":func(h *usnVolumeHeaderPayload,r *records.USNCustodyExclusionReceipt){
-            h.Version=usnOriginalVolumeVersion
+        "unreleased-second-source-version":func(h *usnVolumeHeaderPayload,r *records.USNCustodyExclusionReceipt){
+            h.Version="fi-usn-volume-source/2"
         },
         "hidden-excluded-event":func(h *usnVolumeHeaderPayload,r *records.USNCustodyExclusionReceipt){
             r.ExcludedRecordCount--
