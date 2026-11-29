@@ -17,7 +17,7 @@ import (
 )
 
 const (
-    VerifiedVolumeBootstrapVersion = "fi-volume-source-anchor/2"
+    VerifiedVolumeBootstrapVersion = "fi-volume-source-anchor/1"
     VerifiedVolumeBootstrapFile = "volume-source-anchor.json"
 )
 
@@ -91,7 +91,7 @@ func VerifiedVolumeBootstrapIdentities(custodyRoot string) ([]records.VolumeIden
         if _,duplicate:=volumes[derived];duplicate{
             return nil, errors.New("FI sender witness duplicates original NTFS volume")
         }
-        // The collector's /2 witness always leads with the physical
+        // The collector's first-release /1 witness always leads with the physical
         // NTFS source-root identity. Other governed roots are optional
         // downstream scopes. Never accept a governed root as the source.
         if v.Roots[0].ScopeID!=derived {
