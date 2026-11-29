@@ -275,6 +275,17 @@ func Parse(reader io.Reader) (Config, error) {
 		return Config{}, errors.New("at least one governed_root is required")
 	}
     if value.VersionID==Version11 {
+        // volume-source-v1 is unreleased and has no predecessor format to
+        // migrate. Every governed root must declare all lifecycle fields.
+        if value.Collector.USNMode=="volume-source-v1"{
+            for i,meta:=range value.RootBaselines{
+                for _,field:=range []string{"baseline","baselineDate","baselineCompletion"}{
+                    if !rootSettings[i][field]{
+                        return Config{},fmt.Errorf("governed_root %q missing required %s field",meta.Root,field)
+                    }
+                }
+            }
+        }
         for i,meta:=range value.RootBaselines{
             if meta.Baseline{
                 if !rootSettings[i]["baselineDate"] || meta.BaselineDate=="never" ||
