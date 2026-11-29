@@ -248,6 +248,9 @@ func TestVersion11LegacyRemainsDefaultAndVolumeSourceRequiresOptIn(t *testing.T)
         t.Fatalf("existing FI service compatibility changed: %q %v",legacy.Collector.USNMode,err)
     }
     source:=strings.Replace(validVersion11OperationalConfiguration(),
+        "governed_root: D:\\Shares\\Finance",
+        "governed_root: D:\\Shares\\Finance\n  baseline: false\n  baselineDate: never\n  baselineCompletion: never",1)
+    source=strings.Replace(source,
         "collector.usn_every = 10m",
         "collector.usn_every = 10m\ncollector.usn_mode = volume-source-v1\n"+
         "collector.usn_capture_max_bytes = 17179869184\n"+
