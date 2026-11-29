@@ -171,7 +171,13 @@ func findPublishedScopedUSNBatches(
                 return nil,fmt.Errorf("%w: malformed published record: %v",
                     usncapture.ErrAmbiguousPublication,err)
             }
-            if record.RecordKind!="USNScopedCapture"{continue}
+            // A raw source interval may span several verified FI batches.
+            // Cold recovery must collect its header, ALL source events and
+            // governed projections, not just the final scoped projection.
+            switch record.RecordKind {
+            case "USNVolumeHeader","USNVolumeChange","USNScopedCapture":
+            default: continue
+            }
             var v struct{
                 CaptureScopeID string `json:"capture_scope_id"`
                 JournalID string `json:"journal_id"`
