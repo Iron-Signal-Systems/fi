@@ -30,7 +30,7 @@ func runServiceIndependentNTFSObservationLoop(
     appendRecord serviceAppendRecordFunc,
 )error{
     if ctx==nil||interval<=0||source==nil||observations==nil||
-        len(roots)==0||len(paths)==0||volumeScopeID==""||appendRecord==nil{
+        paths==nil||volumeScopeID==""||appendRecord==nil{
         return errors.New("FI independent NTFS service requires governed original source and telemetry")
     }
     ticker:=time.NewTicker(interval)
