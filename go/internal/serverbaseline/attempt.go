@@ -1,0 +1,214 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+// Package serverbaseline owns immutable source/run identity and completion
+// evidence for a SERVER-WIDE baseline. It is intentionally not a USN cursor
+// and never writes governed-root configuration or capture state.
+package serverbaseline
+
+import (
+ "crypto/rand"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "io"
+ "os"
+ "path/filepath"
+ "strings"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+ "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
+)
+
+const AttemptVersion="fi-server-baseline-attempt/1"
+const ReceiptVersion="fi-server-baseline-receipt/1"
+
+type Source struct{
+    CaptureScopeID string `json:"capture_scope_id"`
+    Root string `json:"root"`
+    VolumeIdentity records.VolumeIdentity `json:"volume_identity"`
+}
+type Attempt struct{
+    Version string `json:"version"`
+    Source Source `json:"source"`
+    RunID string `json:"run_id"`
+    StartedUTC string `json:"started_utc"`
+    Mode string `json:"mode"` // Initial or ExplicitReevaluation
+}
+type Receipt struct{
+    Version string `json:"version"`
+    Attempt Attempt `json:"attempt"`
+    FinishedUTC string `json:"finished_utc"`
+    Outcome string `json:"outcome"` // TraversalCompleted or Partial
+    NotPointInTimeSnapshot bool `json:"not_point_in_time_snapshot"`
+    FileObservations int64 `json:"file_observations"`
+    CollectionErrors int64 `json:"collection_errors"`
+    HashErrors int64 `json:"hash_errors"`
+    TasksProcessed int64 `json:"tasks_processed"`
+    VerifiedBatches int64 `json:"verified_batches"`
+    ManifestCatalogSHA256 string `json:"manifest_catalog_sha256"`
+    ManifestCatalogPath string `json:"manifest_catalog_path"`
+    JournalTaskHead int64 `json:"journal_task_head"`
+    JournalTaskTail int64 `json:"journal_task_tail"`
+}
+
+func validateSource(source Source)error{
+    if source.Root==""||!filepath.IsAbs(source.Root){
+        return errors.New("server baseline requires an absolute local volume root")
+    }
+    scope,err:=usncapture.VolumeCaptureScopeID(source.VolumeIdentity)
+    if err!=nil{return fmt.Errorf("invalid server source volume: %w",err)}
+    if source.CaptureScopeID!=scope{
+        return fmt.Errorf("server baseline source mismatch: %q expected %q",source.CaptureScopeID,scope)
+    }
+    return nil
+}
+func validateAttempt(a Attempt,source Source,mode string)error{
+    if a.Version!=AttemptVersion||a.Mode!=mode||
+        a.RunID==""||a.StartedUTC==""||
+        a.Source.CaptureScopeID!=source.CaptureScopeID||
+        a.Source.Root!=source.Root||
+        !strings.EqualFold(a.Source.VolumeIdentity.VolumeGUID,source.VolumeIdentity.VolumeGUID)||
+        a.Source.VolumeIdentity.VolumeSerial!=source.VolumeIdentity.VolumeSerial||
+        a.Source.VolumeIdentity.MethodVersion!=source.VolumeIdentity.MethodVersion {
+        return errors.New("server baseline immutable run/volume/root identity changed")
+    }
+    at,err:=time.Parse(time.RFC3339Nano,a.StartedUTC)
+    if err!=nil||!at.Equal(at.UTC()){return errors.New("invalid server baseline UTC start time")}
+    return nil
+}
+func SourceStateDir(stateRoot string,source Source)(string,error){
+    if err:=validateSource(source);err!=nil{return "",err}
+    if !filepath.IsAbs(stateRoot){return "",errors.New("absolute FI state root required")}
+    return filepath.Join(stateRoot,"server-baselines",source.CaptureScopeID),nil
+}
+func newAttempt(source Source,mode string)(Attempt,error){
+    entropy:=make([]byte,12)
+    if _,err:=rand.Read(entropy);err!=nil{return Attempt{},err}
+    at:=time.Now().UTC()
+    return Attempt{Version:AttemptVersion,Source:source,Mode:mode,
+        StartedUTC:at.Format(time.RFC3339Nano),
+        RunID:at.Format("20060102T150405.000000000Z")+"-"+hex.EncodeToString(entropy)},nil
+}
+func saveNewJSON(path string,object any)error{
+    b,err:=json.Marshal(object)
+    if err!=nil{return err}
+    file,err:=os.OpenFile(path,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
+    if err!=nil{return err}
+    if _,err=file.Write(append(b,'\n'));err!=nil{_ =file.Close();return err}
+    if err=file.Sync();err!=nil{_ =file.Close();return err}
+    return file.Close()
+}
+func readStrictJSON(path string,out any)error{
+    file,err:=os.Open(path)
+    if err!=nil{return err}
+    defer file.Close()
+    decoder:=json.NewDecoder(io.LimitReader(file,1<<20))
+    decoder.DisallowUnknownFields()
+    if err:=decoder.Decode(out);err!=nil{return err}
+    var extra any
+    if err:=decoder.Decode(&extra);err!=io.EOF{
+        return errors.New("server baseline identity has trailing or invalid content")
+    }
+    return nil
+}
+// OpenInitial creates one durable initial attempt OR resumes exactly that
+// attempt after restart. A completed initial run must not be restarted:
+// callers must check its independently verified immutable receipt.
+func OpenInitial(stateRoot string,source Source)(Attempt,bool,error){
+    dir,err:=SourceStateDir(stateRoot,source)
+    if err!=nil{return Attempt{},false,err}
+    if err:=os.MkdirAll(dir,0700);err!=nil{return Attempt{},false,err}
+    path:=filepath.Join(dir,"initial.started.json")
+    var prior Attempt
+    if err:=readStrictJSON(path,&prior);err==nil{
+        if err:=validateAttempt(prior,source,"Initial");err!=nil{return Attempt{},false,err}
+        return prior,true,nil
+    }else if !errors.Is(err,os.ErrNotExist){return Attempt{},false,err}
+    attempt,err:=newAttempt(source,"Initial")
+    if err!=nil{return Attempt{},false,err}
+    if err:=saveNewJSON(path,attempt);err!=nil{return Attempt{},false,err}
+    return attempt,false,nil
+}
+// Explicit re-evaluation is an entirely new immutable attempt; never reset
+// the original or repurpose the initial marker.
+func BeginReevaluation(stateRoot string,source Source)(Attempt,error){
+    dir,err:=SourceStateDir(stateRoot,source)
+    if err!=nil{return Attempt{},err}
+    attempt,err:=newAttempt(source,"ExplicitReevaluation")
+    if err!=nil{return Attempt{},err}
+    path:=filepath.Join(dir,"runs",attempt.RunID)
+    if err:=os.MkdirAll(path,0700);err!=nil{return Attempt{},err}
+    if err:=saveNewJSON(filepath.Join(path,"started.json"),attempt);err!=nil{return Attempt{},err}
+    return attempt,nil
+}
+func RunDir(stateRoot string,attempt Attempt)(string,error){
+    dir,err:=SourceStateDir(stateRoot,attempt.Source)
+    if err!=nil{return "",err}
+    if err:=validateAttempt(attempt,attempt.Source,attempt.Mode);err!=nil{return "",err}
+    if strings.ContainsAny(attempt.RunID,`/\`)||strings.HasPrefix(attempt.RunID,"."){
+        return "",errors.New("invalid baseline run identifier")
+    }
+    return filepath.Join(dir,"runs",attempt.RunID),nil
+}
+// Seal only after the source worker has finished publishing VERIFIED FI
+// batches and the durable task queue is exhausted. An item-level error is
+// always a Partial receipt, never a completeness claim. Receipt is immutable.
+func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,error){
+    if journal==nil{return Receipt{},errors.New("server baseline journal required")}
+    runDir,err:=RunDir(stateRoot,attempt)
+    if err!=nil{return Receipt{},err}
+    if filepath.Clean(journal.Dir())!=filepath.Clean(runDir){
+        return Receipt{},errors.New("server baseline journal belongs to another run")
+    }
+    progress:=journal.Status()
+    if progress.Root!=attempt.Source.Root||progress.RunID!=attempt.RunID||
+        progress.StartedUTC!=attempt.StartedUTC||
+        progress.Head!=progress.Tail||progress.Entries==0{
+        return Receipt{},errors.New("server baseline work incomplete or identity mismatch")
+    }
+    // A catalog hash without validating the committed manifest count is NOT
+    // proof of complete batching. ForEachBatch validates catalog structure.
+    if err:=journal.ForEachBatch(func(rooteval.Batch)error{return nil});err!=nil{return Receipt{},err}
+    digest,err:=journal.CatalogSHA256()
+    if err!=nil{return Receipt{},err}
+    if len(digest)!=64{return Receipt{},errors.New("invalid server baseline catalog digest")}
+    outcome:="TraversalCompleted"
+    if progress.CollectionErrors!=0||progress.HashErrors!=0||progress.FileObservations==0||
+        progress.BatchCount==0 {
+        outcome="Partial"
+    }
+    receipt:=Receipt{Version:ReceiptVersion,Attempt:attempt,
+        FinishedUTC:time.Now().UTC().Format(time.RFC3339Nano),
+        Outcome:outcome,NotPointInTimeSnapshot:true,
+        FileObservations:progress.FileObservations,
+        CollectionErrors:progress.CollectionErrors,HashErrors:progress.HashErrors,
+        TasksProcessed:progress.Entries,VerifiedBatches:progress.BatchCount,
+        ManifestCatalogSHA256:digest,ManifestCatalogPath:journal.ManifestPath(),
+        JournalTaskHead:progress.Head,JournalTaskTail:progress.Tail,
+    }
+    dir,err:=SourceStateDir(stateRoot,attempt.Source)
+    if err!=nil{return Receipt{},err}
+    if err:=saveNewJSON(filepath.Join(dir,"run-"+attempt.RunID+".json"),receipt);err!=nil{
+        return Receipt{},fmt.Errorf("publish immutable server baseline receipt: %w",err)
+    }
+    return receipt,nil
+}
+func ReceiptSHA256(stateRoot string,attempt Attempt)(string,error){
+    dir,err:=SourceStateDir(stateRoot,attempt.Source)
+    if err!=nil{return "",err}
+    raw,err:=os.ReadFile(filepath.Join(dir,"run-"+attempt.RunID+".json"))
+    if err!=nil{return "",err}
+    var receipt Receipt
+    if err:=json.Unmarshal(raw,&receipt);err!=nil{return "",err}
+    if receipt.Version!=ReceiptVersion||receipt.Attempt!=attempt{
+        return "",errors.New("server baseline receipt does not match original identity")
+    }
+    sum:=sha256.Sum256(raw)
+    return "sha256:"+hex.EncodeToString(sum[:]),nil
+}
