@@ -20,7 +20,6 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
-    "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 )
 
 // A single exclusive owner and in-process Store mutex protect BOTH independent
