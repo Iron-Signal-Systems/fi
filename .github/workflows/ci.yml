@@ -21,6 +21,7 @@ on:
       - 'go/internal/spool/**'
       - 'go/internal/usncapture/**'
       - 'go/internal/rooteval/**'
+      - 'go/internal/serverbaseline/**'
       - 'go/internal/volumecoverage/**'
       - 'examples/windows/**'
       - 'examples/gmsa_provisioning/**'
@@ -36,6 +37,7 @@ on:
       - 'go/internal/spool/**'
       - 'go/internal/usncapture/**'
       - 'go/internal/rooteval/**'
+      - 'go/internal/serverbaseline/**'
       - 'go/internal/volumecoverage/**'
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
       - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
@@ -59,6 +61,7 @@ on:
       - 'go/internal/spool/**'
       - 'go/internal/usncapture/**'
       - 'go/internal/rooteval/**'
+      - 'go/internal/serverbaseline/**'
       - 'go/internal/volumecoverage/**'
       - 'examples/windows/**'
       - 'examples/gmsa_provisioning/**'
@@ -74,6 +77,7 @@ on:
       - 'go/internal/spool/**'
       - 'go/internal/usncapture/**'
       - 'go/internal/rooteval/**'
+      - 'go/internal/serverbaseline/**'
       - 'go/internal/volumecoverage/**'
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
       - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
@@ -175,7 +179,7 @@ jobs:
         run: >-
           go test -count=1
           ./cmd/fi ./cmd/fi-volume-inventory ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh
-          ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/volumecoverage ./internal/transportcrl ./internal/transportpackage
+          ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/serverbaseline ./internal/volumecoverage ./internal/transportcrl ./internal/transportpackage
           ./internal/transporttrust ./internal/transportsender
           ./internal/transportwire ./internal/releaselab ./internal/releasecms
 
