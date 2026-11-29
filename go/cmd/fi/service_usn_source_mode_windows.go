@@ -49,8 +49,8 @@ func runServiceUSNVolumeSourceLoop(
     }
     groups,err:=resolveServiceUSNVolumeCaptures(ctx,snapshot.GovernedRoots,usn.QueryJournal)
     if err!=nil{return fmt.Errorf("discover original NTFS volume source ownership: %w",err)}
-    // A partially initialized fresh source, even with two readable cursors,
-    // MUST NOT activate service workers until every baseline has completed.
+    // The only startup prerequisite is a VERIFIED original NTFS source anchor.
+    // A separate root inventory NEVER controls source capture or processing.
     if _,err:=loadVolumeBootstrapWitness(snapshot.USNCaptureDir);err!=nil{return err}
     spoolDir,err:=spool.DefaultDir()
     if err!=nil{return err}

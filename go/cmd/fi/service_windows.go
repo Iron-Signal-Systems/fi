@@ -148,9 +148,8 @@ func (service *fiWindowsService) Execute(
 
 	const workerCount = 3
 	done := make(chan error, workerCount)
-    // Fresh volume-source baselines must complete before root/security
-    // collection publishes any spool records. The volume capture worker
-    // owns the first source anchor while FIUSNReader is already running.
+    // Source setup is a short, original USN cursor operation; never scan or
+    // hash a governed tree inside the FICollector service startup path.
     sourceReady:=make(chan struct{})
     if service.operationalSnapshot.USNMode!="volume-source-v1"{
         close(sourceReady)
@@ -210,9 +209,8 @@ func (service *fiWindowsService) Execute(
 
 	go func() {
 		if service.operationalSnapshot.USNMode=="volume-source-v1"{
-            // Only the gMSA service identity may establish the initial
-            // immutable pre-baseline NTFS source and verification witness.
-            // The installer stages this service Manual, not Automatic.
+            // Initialize or recover only the durable source anchor under the
+            // collector gMSA; root inventory is a separate, one-shot process.
             if err:=ensureServiceUSNVolumeSourceBootstrap(
                 ctx,service.operationalSnapshot,initializeFreshUSNVolumeSources);err!=nil{
                 done<-err

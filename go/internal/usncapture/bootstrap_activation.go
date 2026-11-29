@@ -17,8 +17,8 @@ import (
 )
 
 const (
-    VerifiedVolumeBootstrapVersion = "fi-volume-bootstrap-verified/1"
-    VerifiedVolumeBootstrapFile = "volume-bootstrap-verified.json"
+    VerifiedVolumeBootstrapVersion = "fi-volume-source-anchor/1"
+    VerifiedVolumeBootstrapFile = "volume-source-anchor.json"
 )
 
 // VerifyVolumeBootstrapReady is a read-only cross-executable activation gate.
@@ -57,6 +57,7 @@ func VerifiedVolumeBootstrapIdentities(custodyRoot string) ([]records.VolumeIden
             JournalID string `json:"journal_id"`
             VolumeIdentity records.VolumeIdentity `json:"volume_identity"`
             OriginalNextUSN string `json:"original_next_usn"`
+            RecoveredFromInterruptedCapture bool `json:"recovered_from_interrupted_capture,omitempty"`
             Roots []struct{
                 Path string `json:"path"`
                 ScopeID string `json:"scope_id"`

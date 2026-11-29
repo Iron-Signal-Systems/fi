@@ -21,8 +21,8 @@ import (
 )
 
 const (
-    volumeBootstrapWitnessVersion = "fi-volume-bootstrap-verified/1"
-    volumeBootstrapWitnessFile = "volume-bootstrap-verified.json"
+    volumeBootstrapWitnessVersion = "fi-volume-source-anchor/1"
+    volumeBootstrapWitnessFile = "volume-source-anchor.json"
     maxVolumeBootstrapWitnessBytes = 1 << 20
 )
 
@@ -38,6 +38,7 @@ type volumeBootstrapWitnessVolume struct {
     JournalID string `json:"journal_id"`
     VolumeIdentity records.VolumeIdentity `json:"volume_identity"`
     OriginalNextUSN string `json:"original_next_usn"`
+    RecoveredFromInterruptedCapture bool `json:"recovered_from_interrupted_capture,omitempty"`
     Roots []volumeBootstrapRoot `json:"roots"`
 }
 type volumeBootstrapWitness struct {

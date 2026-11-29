@@ -36,9 +36,23 @@ func ensureServiceUSNVolumeSourceBootstrap(
     if !errors.Is(err,os.ErrNotExist){
         return fmt.Errorf("%w: existing original USN bootstrap evidence invalid; never reset",usncapture.ErrCorrupt)
     }
-    summary,err:=bootstrap(ctx)
-    if err!=nil{return fmt.Errorf("FI fresh original-USN baseline failed, original custody retained: %w",err)}
-    if summary.Status!="SourceAnchorsInitialized"||len(summary.Volumes)==0{
+    // A partially completed old evaluation may have left real, immutable
+    // original USN segments. Recover those exact cursors instead of starting
+    // a new baseline or inventing a later journal boundary.
+    entries,readErr:=os.ReadDir(snapshot.USNCaptureDir)
+    if readErr!=nil{return readErr}
+    var hasOriginalCustody bool
+    for _,entry:=range entries{
+        if entry.IsDir(){hasOriginalCustody=true;break}
+    }
+    var summary freshUSNBootstrapSummary
+    if hasOriginalCustody{
+        summary,err=recoverInterruptedVolumeSourceBootstrap(ctx,snapshot)
+    }else{
+        summary,err=bootstrap(ctx)
+    }
+    if err!=nil{return fmt.Errorf("FI original source anchor failed, exact custody retained: %w",err)}
+    if (summary.Status!="SourceAnchorsInitialized"&&summary.Status!="SourceAnchorsRecoveredFromCustody")||len(summary.Volumes)==0{
         return errors.New("FI gMSA bootstrap returned without fully accepted original source witnesses")
     }
     if err:=ctx.Err();err!=nil{return err}
