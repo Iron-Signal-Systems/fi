@@ -75,11 +75,30 @@ type rootPressureProbe struct{
     queue uintptr
     closed bool
 }
-func openRootPressureProbe(root string)(*rootPressureProbe,error){
+// The governed-root evaluator may scan a subdirectory on G:; logical G:
+// measurements correctly apply there. A SERVER volume mounted at
+// C:\\Mount\\Data\\ is a different disk from C:. Conservatively read
+// PhysicalDisk(_Total) if no separate drive-letter root exists. This can
+// over-throttle but must never misread C: as proof that the mounted disk is idle.
+func baselineDiskCounterPrefix(root string,serverVolumeRoot bool)(string,error){
     volume:=filepath.VolumeName(root)
-    if len(volume)!=2||volume[1]!=':'{
-        return nil,errors.New("baseline pressure probe requires local volume letter")
+    if len(volume)!=2||volume[1]!=':'||!filepath.IsAbs(root){
+        return "",errors.New("baseline pressure probe requires absolute local volume path")
     }
+    if serverVolumeRoot && len(filepath.Clean(root))>2 {
+        return "\\PhysicalDisk(_Total)\\",nil
+    }
+    return "\\LogicalDisk("+strings.ToUpper(volume)+")\\",nil
+}
+func openRootPressureProbe(root string)(*rootPressureProbe,error){
+    return openRootPressureProbeWithVolumeContext(root,false)
+}
+func openServerVolumePressureProbe(root string)(*rootPressureProbe,error){
+    return openRootPressureProbeWithVolumeContext(root,true)
+}
+func openRootPressureProbeWithVolumeContext(root string,serverVolumeRoot bool)(*rootPressureProbe,error){
+    disk,err:=baselineDiskCounterPrefix(root,serverVolumeRoot)
+    if err!=nil{return nil,err}
     var query uintptr
     result,_,_:=pdhOpenEval.Call(0,0,uintptr(unsafe.Pointer(&query)))
     if result!=0{return nil,fmt.Errorf("PdhOpenQueryW error=0x%x",result)}
@@ -100,7 +119,7 @@ func openRootPressureProbe(root string)(*rootPressureProbe,error){
     if g.smb,err=add("\\SMB Server Shares(_Total)\\Data Bytes/sec");err!=nil{
         if g.smb,err=add("\\Server\\Bytes Total/sec");err!=nil{return fail(err)}
     }
-    disk:="\\LogicalDisk("+strings.ToUpper(volume)+")\\"
+
     if g.latency,err=add(disk+"Avg. Disk sec/Transfer");err!=nil{return fail(err)}
     if g.queue,err=add(disk+"Current Disk Queue Length");err!=nil{return fail(err)}
     if status,_,_:=pdhCollectEval.Call(query);status!=0{
