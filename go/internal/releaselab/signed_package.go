@@ -140,6 +140,8 @@ func BuildSignedPackage(
 			Name: "fi-root-evaluation.exe",
 			Role: "FIRootEvaluation",
 		},
+        {Name:"fi-server-baseline.exe",Role:"FIServerBaseline"},
+        {Name:"fi-volume-inventory.exe",Role:"FIHostVolumeInventory"},
 		{
 			Name: "fi-root-config-updater.exe",
 			Role: "FIRootConfigUpdater",
