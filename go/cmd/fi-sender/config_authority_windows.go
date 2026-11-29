@@ -53,6 +53,7 @@ func parseSenderConfig() (senderConfig, error) {
 		SpoolDir:                      operational.Storage.SpoolDir,
         USNMode: operational.Collector.USNMode,
         USNCaptureDir: operational.Storage.USNCaptureDir,
+        CustodyRoot: operational.Storage.CustodyRoot,
 		StageDir:                      operational.Storage.StageDir,
 		Timeout:                       operational.Receiver.Timeout,
 		TransportCRLPath:              trust.TransportCRLPath,
@@ -182,12 +183,12 @@ func parseSenderConfig() (senderConfig, error) {
 	if err := validateSenderConfig(value); err != nil {
 		return senderConfig{}, err
 	}
-    // Configuration, not bootstrap progress, is the sender's startup authority.
-    // The validated governed roots identify captured volumes even before the
-    // collector finishes its baseline. Reject any FI write path on those volumes.
+    // The sender may check native FI custody placement before source startup.
+    // Its runtime separately requires the collector's ORIGINAL signed seed
+    // before publishing any Windows USN-derived FI spool batch.
     if operational.Collector.USNMode=="volume-source-v1" {
-        if err:=usn.VerifyVolumeSourceStorageIsolation(operational);err!=nil{
-            return senderConfig{},fmt.Errorf("FI sender configured source storage isolation: %w",err)
+        if _,err:=usn.VerifyFirstReleaseCustodyWriterVolume(operational);err!=nil{
+            return senderConfig{},fmt.Errorf("FI sender native source placement: %w",err)
         }
     }
 

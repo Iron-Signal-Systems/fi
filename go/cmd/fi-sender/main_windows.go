@@ -44,6 +44,7 @@ type senderConfig struct {
 	SpoolDir                      string
     USNMode string
     USNCaptureDir string
+    CustodyRoot string
 	StageDir                      string
 	Timeout                       time.Duration
 	TransportCRLPath              string

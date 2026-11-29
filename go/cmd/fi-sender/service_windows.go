@@ -10,6 +10,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+    "strings"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 	"golang.org/x/sys/windows/svc"
@@ -72,13 +77,14 @@ func runSenderRuntimeOwned(
 		return errors.New("context is required")
 	}
     if config.USNMode=="volume-source-v1"{
-        return errors.New("FI v1 sender startup blocked until native custody source and signed capture-to-SoR contract acceptance")
+        if err:=verifyFirstReleaseSenderRuntimeAdmission(config);err!=nil{
+            return fmt.Errorf("FI v1 sender startup blocked: %w",err)
+        }
     }
 
-    // FISender starts from the validated operational configuration.
-    // The source baseline witness does not govern SCM startup; FICollector
-    // alone owns and validates the original NTFS source before publishing
-    // USN-derived spool records.
+    // The sender publishes only signed spool evidence, never raw NTFS
+    // queues. The native collector independently verifies live FILE_ID,
+    // protected DACL and journal continuity before making that evidence.
 	if config.SpoolDir != "" {
 		return runSenderQueue(
 			ctx,
@@ -99,6 +105,27 @@ func runSenderRuntimeOwned(
 	printSenderResult(result)
 
 	return err
+}
+
+// FISender's second-process read-only authority check is not a replacement
+// for signed spool/receiver/SoR acceptance. All must pass independently.
+func verifyFirstReleaseSenderRuntimeAdmission(cfg senderConfig)error{
+    if cfg.USNMode!="volume-source-v1"||cfg.CustodyRoot==""||
+        cfg.USNCaptureDir==""||cfg.SpoolDir==""||cfg.StageDir==""{
+        return errors.New("FI v1 sender needs exact original native source and writer paths")
+    }
+    operational,_,err:=config.LoadDefault()
+    if err!=nil{return err}
+    if operational.Collector.USNMode!="volume-source-v1"||
+        !strings.EqualFold(cfg.CustodyRoot,operational.Storage.CustodyRoot)||
+        !strings.EqualFold(cfg.USNCaptureDir,operational.Storage.USNCaptureDir)||
+        !strings.EqualFold(cfg.SpoolDir,operational.Storage.SpoolDir)||
+        !strings.EqualFold(cfg.StageDir,operational.Storage.StageDir){
+        return errors.New("FI sender's native source configuration differs from installed operational authority")
+    }
+    custodyGUID,err:=usn.VerifyFirstReleaseCustodyWriterVolume(operational)
+    if err!=nil{return err}
+    return usncapture.VerifyFirstReleaseNativeSenderReady(cfg.USNCaptureDir,custodyGUID)
 }
 
 func runWindowsSenderServiceIfNeeded() (bool, error) {
