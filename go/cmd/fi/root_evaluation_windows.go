@@ -204,10 +204,9 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   if receiptOutcome(raw)!="TraversalCompleted"{
    return errors.New("existing root evaluation ended partially; explicit reevaluation required, never silently repeat")
   }
-  // A crash between a verified completion receipt and the atomic fi.conf
-  // update must reconcile the SAME receipt, not scan the tree again.
-  return reconcileCompletedRootEvaluation(configPath,root,receiptPath,
-      receiptFinishedUTC(raw),completion)
+  // The independent SYSTEM-only config status publisher reconciles this
+  // exact receipt. The gMSA evaluator NEVER gets write rights to fi.conf.
+  return nil
  }else if !errors.Is(err,os.ErrNotExist){return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
  probe,err:=openRootPressureProbe(root)
@@ -262,6 +261,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "root":root,"scope_id":scope,
   "started_utc":attempt.StartedUTC,"finished_utc":finished,
   "outcome":outcome,"not_point_in_time_snapshot":true,
+  "explicit_reevaluation":explicit,
   "file_observations":progress.FileObservations,
   "collection_errors":progress.CollectionErrors,
   "hash_errors":progress.HashErrors,
@@ -284,15 +284,14 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   return fmt.Errorf("root baseline partial: %d collection errors and %d hash errors; no completeness claim",
    progress.CollectionErrors,progress.HashErrors)
  }
- if err:=reconcileCompletedRootEvaluation(configPath,root,receiptPath,finished,completion);err!=nil{
-  return fmt.Errorf("root evaluation receipt retained; fi.conf completion not committed: %w",err)
- }
+ // Service identity has no authority to rewrite operator-controlled fi.conf.
+ // A separate LocalSystem, proof-constrained updater will publish metadata.
  _ =appendRootEvaluationEvent(stateDir,map[string]any{
   "run_id":attempt.RunID,"root":root,"at":finished,
-  "outcome":"Complete","receipt_sha256":completion,
-  "config_status":"baseline=true",
+  "outcome":"VerifiedReceiptAwaitingConfigPublication",
+  "receipt_sha256":completion,
  })
- fmt.Fprintf(os.Stdout,"FI ROOT EVALUATION COMPLETE root=%s receipt=%s finished=%s\n",
+ fmt.Fprintf(os.Stdout,"FI ROOT EVALUATION VERIFIED root=%s receipt=%s finished=%s status=pending-config-publisher\n",
   root,completion,finished)
  return nil
 }
@@ -362,7 +361,7 @@ func launchGovernedRootEvaluations(ctx context.Context,snapshot serviceOperation
             _ =appendRecord(serviceRuntimeRecord{
                 Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
                 ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
-                Outcome:serviceOutcomeComplete,
+                Outcome:"VerifiedReceiptAwaitingConfigPublication",
             })
         }
     }
