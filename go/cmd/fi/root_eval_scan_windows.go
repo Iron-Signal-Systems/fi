@@ -14,6 +14,7 @@ import (
  "fmt"
  "os"
  "path/filepath"
+ "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
@@ -50,20 +51,20 @@ func runRootEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
  minFreeBytes uint64)(rooteval.Progress,error){
  return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
-   "FileObservation","NTFSCollectionError")
+   "FileObservation","NTFSCollectionError",nil)
 }
 
 // Server baseline is a distinct process and separate evidence provenance.
 // It can reuse the bounded observation loop, never the capture cursor.
 func runServerEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
- minFreeBytes uint64)(rooteval.Progress,error){
+ minFreeBytes uint64,excludedPaths []string)(rooteval.Progress,error){
  return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
-   "ServerBaselineObservation","ServerBaselineCollectionError")
+   "ServerBaselineObservation","ServerBaselineCollectionError",excludedPaths)
 }
 func runEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
- minFreeBytes uint64,observationKind,errorKind string)(rooteval.Progress,error){
+ minFreeBytes uint64,observationKind,errorKind string,excludedPaths []string)(rooteval.Progress,error){
  if ctx==nil||j==nil||gate==nil||root==""||scope==""{
   return rooteval.Progress{},errors.New("root evaluator requires explicit independent workload authority")
  }
@@ -114,6 +115,23 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
    if !ok{break}
    if err:=gate(ctx);err!=nil{return j.Status(),err}
    counts.Entries++
+   if observationKind=="ServerBaselineObservation" && baselineInternalNamespace(path,excludedPaths){
+    exact,encErr:=pathUTF16LEBase64URL(path)
+    if encErr!=nil{return j.Status(),encErr}
+    counts.CollectionErrors++
+    if err:=writer.Append("ServerBaselineCollectionError",scope,serverBaselineErrorEnvelope{
+      Version:"fi-server-baseline-error/1",RunID:j.Status().RunID,
+      SourceVolumeScopeID:scope,Root:root,ObservedAt:serviceNow(),
+      Error:spooledCollectionError{
+        PathDisplay:path,PathUTF16LEBase64URL:exact,
+        Error:"FIInternalNamespaceExplicitlyExcludedFromServerBaselineToPreventFeedback",
+      },
+    });err!=nil{return j.Status(),err}
+    // Raw USN capture remains unfiltered. Explicitly mark partial coverage.
+    cursor=next
+    if cursor==progress.Tail{break}
+    continue
+   }
    observation,collectErr:=ntfs.CollectPath(
        ntfs.WithBackgroundIOGate(ctx,gate),scope,root,path)
    if collectErr!=nil{
@@ -187,4 +205,17 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
  if err:=writer.Close();err!=nil{return j.Status(),err}
  finished=true
  return j.Status(),nil
+}
+
+// baselineInternalNamespace does not filter original USN journal events.
+// Intentional exclusion of FI state/spool from server-wide tree enumeration
+// is published as an explicit collection gap, never silent completeness.
+func baselineInternalNamespace(path string,excludedPaths []string)bool{
+ current:=strings.TrimSuffix(strings.ToLower(filepath.Clean(path)),string(filepath.Separator))
+ for _,excluded:=range excludedPaths{
+  if excluded==""||!filepath.IsAbs(excluded){continue}
+  base:=strings.TrimSuffix(strings.ToLower(filepath.Clean(excluded)),string(filepath.Separator))
+  if current==base||strings.HasPrefix(current,base+string(filepath.Separator)){return true}
+ }
+ return false
 }
