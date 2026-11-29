@@ -318,7 +318,7 @@ func (s *Store) PendingAmbiguousPublication() (Segment, bool, error) {
 func (s *Store) CommitProcessed(seg Segment, publishedProof ScopedPublicationProof) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !validScopedSpoolProof(publishedProof.receipt) ||
+	if !publishedProof.volumeRawVerified || !validVolumeSpoolProof(publishedProof.receipt) ||
         publishedProof.sourceBatchSHA256!=seg.SHA256 ||
         publishedProof.captureScopeID!=seg.Batch.ScopeID ||
         publishedProof.journalID!=seg.Batch.JournalID ||
@@ -501,10 +501,20 @@ func (s *Store) recoverLocked() error {
 }
 
 const scopedProofPrefix = "verified-fi-usn-scoped-spool/1:"
+const volumeProofPrefix = "verified-fi-usn-volume-spool/2:"
 
 // A receipt asserts that verified FI spool publication completed. This string
 // is produced by VerifyScopedPublication only after hashing all finalized
 // manifests, and the queue's owner-only state directory protects the receipt.
+// Only an unfiltered, fully conserved original-volume USN publication can
+// authorize the production processed cursor. Scoped-only test proofs cannot.
+func validVolumeSpoolProof(proof string)bool{
+ if !strings.HasPrefix(proof,volumeProofPrefix)||len(proof)!=len(volumeProofPrefix)+64{
+  return false
+ }
+ raw,err:=hex.DecodeString(strings.TrimPrefix(proof,volumeProofPrefix))
+ return err==nil&&len(raw)==32
+}
 func validScopedSpoolProof(proof string) bool {
     if !strings.HasPrefix(proof,scopedProofPrefix) || len(proof)!=len(scopedProofPrefix)+64 {
         return false
