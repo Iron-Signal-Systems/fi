@@ -10,6 +10,7 @@ BEGIN;
 
 CREATE TABLE fi.usn_volume_header (
     source_record_id bigint PRIMARY KEY REFERENCES fi.source_record(source_record_id),
+    source_id text NOT NULL CHECK(source_id<>''),
     captured_at timestamptz NOT NULL,
     collection_method text NOT NULL CHECK (collection_method='WindowsNTFSUSNJournalV0'),
     capture_scope_id text NOT NULL CHECK (capture_scope_id LIKE 'volume-%'),
@@ -29,8 +30,14 @@ CREATE INDEX usn_volume_header_source_idx
 -- current full path). No per-event NTFS identity UPSERT is required.
 CREATE TABLE fi.usn_volume_change (
     source_record_id bigint PRIMARY KEY REFERENCES fi.source_record(source_record_id),
-    header_source_record_id bigint NOT NULL REFERENCES fi.usn_volume_header(source_record_id),
-    change_ordinal integer NOT NULL CHECK (change_ordinal>=0),
+    source_id text NOT NULL CHECK(source_id<>''),
+    capture_scope_id text NOT NULL CHECK(capture_scope_id LIKE 'volume-%'),
+    journal_id numeric(20,0) NOT NULL CHECK(journal_id>=0),
+    start_usn numeric(20,0) NOT NULL CHECK(start_usn>=0),
+    next_usn numeric(20,0) NOT NULL CHECK(next_usn>start_usn),
+    source_batch_sha256 bytea NOT NULL CHECK(octet_length(source_batch_sha256)=32),
+    source_record_count integer NOT NULL CHECK(source_record_count>0),
+    change_ordinal integer NOT NULL CHECK(change_ordinal>=0 AND change_ordinal<source_record_count),
     file_identity_method text NOT NULL,
     file_reference_number numeric(20,0) NOT NULL CHECK (file_reference_number>=0),
     file_sequence_number integer NOT NULL CHECK (file_sequence_number>=0),
@@ -46,10 +53,13 @@ CREATE TABLE fi.usn_volume_change (
     security_id bigint NOT NULL CHECK (security_id BETWEEN 0 AND 4294967295),
     file_attributes_raw bigint NOT NULL CHECK (file_attributes_raw BETWEEN 0 AND 4294967295),
     file_name_utf16le bytea NOT NULL,
-    UNIQUE(header_source_record_id,change_ordinal)
+    UNIQUE(source_id,capture_scope_id,journal_id,start_usn,next_usn,
+           source_batch_sha256,change_ordinal)
 );
+CREATE INDEX usn_volume_change_interval_idx
+    ON fi.usn_volume_change(source_id,capture_scope_id,journal_id,start_usn,next_usn,source_batch_sha256);
 CREATE INDEX usn_volume_change_file_idx
-    ON fi.usn_volume_change(header_source_record_id,file_reference_number,file_sequence_number,usn);
+    ON fi.usn_volume_change(source_id,capture_scope_id,file_reference_number,file_sequence_number,usn);
 
 -- A zero-record interval is verified by the header. For positive records,
 -- uniqueness of zero-based ordinals plus min/max and count proves no gaps.
@@ -64,8 +74,31 @@ SELECT h.source_record_id,h.capture_scope_id,h.ntfs_volume_id,h.journal_id,
               AND MAX(c.change_ordinal)=h.source_record_count-1
        END AS all_source_ordinals_present
 FROM fi.usn_volume_header h
-LEFT JOIN fi.usn_volume_change c ON c.header_source_record_id=h.source_record_id
+LEFT JOIN fi.usn_volume_change c
+ ON c.source_id=h.source_id
+ AND c.capture_scope_id=h.capture_scope_id
+ AND c.journal_id=h.journal_id
+ AND c.start_usn=h.start_usn
+ AND c.next_usn=h.next_usn
+ AND c.source_batch_sha256=h.source_batch_sha256
 GROUP BY h.source_record_id;
+
+-- A signed USN change may legitimately reach the SoR in a later generation.
+-- Its source row remains authoritative, but the original interval is not
+-- falsely called complete if its signed header has not yet been accepted.
+CREATE VIEW fi.usn_volume_unmatched_changes AS
+SELECT c.source_id,c.capture_scope_id,c.journal_id,c.start_usn,c.next_usn,
+       c.source_batch_sha256,COUNT(*)::bigint AS observed_changes
+FROM fi.usn_volume_change c
+WHERE NOT EXISTS (
+ SELECT 1 FROM fi.usn_volume_header h
+ WHERE h.source_id=c.source_id
+ AND h.capture_scope_id=c.capture_scope_id
+ AND h.journal_id=c.journal_id
+ AND h.start_usn=c.start_usn
+ AND h.next_usn=c.next_usn
+ AND h.source_batch_sha256=c.source_batch_sha256)
+GROUP BY c.source_id,c.capture_scope_id,c.journal_id,c.start_usn,c.next_usn,c.source_batch_sha256;
 
 -- Server baseline observations belong to a separate namespace, not to
 -- governed-root completion or ordinary file-access events.
@@ -97,6 +130,6 @@ CREATE TABLE fi.server_baseline_collection_error (
 
 GRANT SELECT,INSERT ON fi.usn_volume_header, fi.usn_volume_change,
     fi.server_baseline_observation, fi.server_baseline_collection_error TO fi_ingest;
-GRANT SELECT ON fi.usn_volume_interval_coverage TO fi_ingest;
+GRANT SELECT ON fi.usn_volume_interval_coverage,fi.usn_volume_unmatched_changes TO fi_ingest;
 
 COMMIT;
