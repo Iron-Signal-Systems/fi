@@ -99,8 +99,7 @@ func processCapturedUSNVolumeOnceWithHistory(
     }
     for index:=range seg.Batch.Records{
         if err:=ctx.Err();err!=nil{_ =writer.Abandon();return false,err}
-        event,err:=usncapture.OriginalVolumeChange(seg,index)
-        if err!=nil{_ =writer.Abandon();return false,err}
+        event:=usncapture.OriginalVolumeChangeAt(header,index,seg.Batch.Records[index])
         if err:=writer.Append("USNVolumeChange",seg.Batch.ScopeID,event);err!=nil{
             _ =writer.Abandon();return false,fmt.Errorf("publish original USN event %d: %w",index,err)
         }
