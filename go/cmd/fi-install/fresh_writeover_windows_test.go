@@ -6,6 +6,9 @@
 package main
 
 import (
+ "os"
+ "path/filepath"
+ "strings"
  "testing"
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
 )
@@ -63,4 +66,44 @@ func TestFIReplacementConfirmationExact(t *testing.T){
    t.Errorf("confirmation %q accepted=%t want=%t",v.input,got,v.allowed)
   }
  }
+}
+
+func TestRetiredFIResetDoesNotLoadObsoleteBaselineConfig(t *testing.T){
+ const retired=`version_id: 1.1
+governed_root: G:\FI-Test
+collector.usn_mode = volume-source-v1
+storage.spool_dir = C:\ProgramData\FI\spool
+storage.stage_dir = C:\ProgramData\FI\transport-v2-drain\stage
+storage.state_dir = C:\ProgramData\FI\state
+storage.usn_capture_dir = C:\ProgramData\FI\usn-capture
+`
+ if _,err:=config.Parse(strings.NewReader(retired));err==nil{
+  t.Fatal("old runtime config unexpectedly satisfies required baseline fields")
+ }
+ read:=func(raw string)(config.Config,error){
+  path:=filepath.Join(t.TempDir(),"retired.conf")
+  if err:=os.WriteFile(path,[]byte(raw),0600);err!=nil{t.Fatal(err)}
+  return readRetiredFIOwnership(path)
+ }
+ old,err:=read(retired)
+ if err!=nil{t.Fatalf("safe reset inventory rejected old dev config: %v",err)}
+ if len(old.GovernedRoots)!=1||old.GovernedRoots[0]!=`G:\FI-Test`{
+  t.Fatalf("incorrect retired roots: %v",old.GovernedRoots)
+ }
+ dirs,err:=writeoverOwnedTrees(`C:\ProgramData\FI`,`C:\Program Files\FI`,old,old.GovernedRoots)
+ if err!=nil{t.Fatal(err)}
+ if len(dirs)!=2{t.Fatalf("expected precisely two owned trees, got %v",dirs)}
+ for name,raw:=range map[string]string{
+  "unknown storage":retired+"storage.extra_dir = C:\\ProgramData\\FI\\extra\n",
+  "incomplete inventory":strings.Replace(retired,"storage.state_dir = C:\\ProgramData\\FI\\state\n","",1),
+  "unowned path":strings.Replace(retired,`C:\ProgramData\FI\spool`,`G:\Unrelated`,1),
+  "governed overlap":strings.Replace(retired,`C:\ProgramData\FI\spool`,`G:\FI-Test\FI\spool`,1),
+ }{
+  broken,err:=read(raw)
+  if err==nil{
+   _,err=writeoverOwnedTrees(`C:\ProgramData\FI`,`C:\Program Files\FI`,broken,broken.GovernedRoots)
+  }
+  if err==nil{t.Errorf("%s: unsafe or incomplete inventory accepted",name)}
+ }
+ if len(overwriteServices)!=6{t.Fatalf("fresh reset must retire all six FI services: %v",overwriteServices)}
 }
