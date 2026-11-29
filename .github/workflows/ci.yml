@@ -23,6 +23,7 @@ on:
       - 'go/internal/rooteval/**'
       - 'go/internal/serverbaseline/**'
       - 'go/internal/volumecoverage/**'
+      - 'go/internal/ficustody/**'
       - 'examples/windows/**'
       - 'examples/gmsa_provisioning/**'
       - 'go/cmd/fi-install/**'
@@ -39,6 +40,7 @@ on:
       - 'go/internal/rooteval/**'
       - 'go/internal/serverbaseline/**'
       - 'go/internal/volumecoverage/**'
+      - 'go/internal/ficustody/**'
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
       - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
       - 'tools/deployment/windows/Prepare-FI-USN-22B-Test.ps1'
@@ -63,6 +65,7 @@ on:
       - 'go/internal/rooteval/**'
       - 'go/internal/serverbaseline/**'
       - 'go/internal/volumecoverage/**'
+      - 'go/internal/ficustody/**'
       - 'examples/windows/**'
       - 'examples/gmsa_provisioning/**'
       - 'go/cmd/fi-install/**'
@@ -79,6 +82,7 @@ on:
       - 'go/internal/rooteval/**'
       - 'go/internal/serverbaseline/**'
       - 'go/internal/volumecoverage/**'
+      - 'go/internal/ficustody/**'
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
       - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
       - 'tools/deployment/windows/Prepare-FI-USN-22B-Test.ps1'
@@ -232,7 +236,7 @@ jobs:
         run: >-
           go test -count=1
           ./cmd/fi ./cmd/fi-volume-inventory ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh
-          ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/serverbaseline ./internal/volumecoverage ./internal/transportcrl ./internal/transportpackage
+          ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/serverbaseline ./internal/volumecoverage ./internal/ficustody ./internal/transportcrl ./internal/transportpackage
           ./internal/transporttrust ./internal/transportsender
           ./internal/transportwire ./internal/releaselab ./internal/releasecms
 
