@@ -11,29 +11,50 @@ import (
     "testing"
 )
 
+// First-release FI custody is a captured NTFS source. An approved DACL
+// permits the FI service writer to mutate but keeps SYSTEM and Administrators
+// read-only; the installer must converge to exactly that contract.
+func TestUSNCaptureACLVerifiedStateConvergesToNoChange(t *testing.T) {
+    const custody = `C:\ProgramData\FI\custody`
+    const capture = `C:\ProgramData\FI\custody\volumes`
+    const collector = `ISS\gFI-FS22B// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+//go:build windows
+
+package install
+
+import (
+    "strings"
+    "testing"
+)
+
 // The 22B native install had already written a protected, service-writable
 // volume-source custody DACL, but the planner looked for a different check
 // name than evaluateWritableRoot emitted. That caused a spurious RECONCILE
 // and unconditional rollback after every otherwise successful ACL apply.
 func TestUSNCaptureACLVerifiedStateConvergesToNoChange(t *testing.T) {
-    const capture = `C:\ProgramData\FI\usn-capture`
-    const collector = `ISS\gFI-FS22B$`
+
     report := Report{
-        Config: ConfigState{USNMode: "volume-source-v1", USNCaptureDir: capture},
+        Config: ConfigState{
+            USNMode:"volume-source-v1",
+            CustodyRoot:custody,USNCaptureDir:capture,
+        },
         ACLs: []ACLState{{
             Label: "FI USN capture directory",
             Path: capture,
             Owner: `BUILTIN\Administrators`,
             Protected: true,
             Entries: []ACLEntry{
-                {Account: `BUILTIN\Administrators`, Mask: fileFullControlMask, Type: "ALLOW"},
-                {Account: `NT AUTHORITY\SYSTEM`, Mask: fileFullControlMask, Type: "ALLOW"},
+                {Account: `BUILTIN\Administrators`, Mask: fileReadExecuteMask, Type: "ALLOW"},
+                {Account: `NT AUTHORITY\SYSTEM`, Mask: fileReadExecuteMask, Type: "ALLOW"},
                 {Account: collector, Mask: fileModifyMask, Type: "ALLOW"},
             },
         }},
     }
 
-    evaluateWritableRoot(&report, "FI USN capture directory", true, true, collector)
+    evaluateFirstReleaseNativeCustodyACL(&report, "FI USN capture directory", collector)
     verified, found := findCheck(report, "FI USN capture directory desired ACL contract")
     if !found || verified.Status != checkPass {
         t.Fatalf("native ACL verification must report PASS: found=%t check=%+v", found, verified)
