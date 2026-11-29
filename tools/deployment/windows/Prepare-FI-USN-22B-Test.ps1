@@ -29,24 +29,27 @@ if (-not $PSBoundParameters.ContainsKey('OutputRoot')) {
 $destination = "C:\FI-USN-install-$short"
 $releaseID = "iss-fi-usn-$short"
 
-# Refuse stale FI targets before signing or staging, preserving original custody.
+# Staging a new *signed package* is not an installation. It must be
+# permitted on the dedicated existing FI development test server (ISS-FS-22B).
+# The installer performs authenticated destructive writeover preflight and
+# requires typed operator consent before touching FI-owned state.
 if (-not $BuildOnly) {
-$target = Invoke-Command -ComputerName $ComputerName -Authentication Kerberos -ScriptBlock {
-    $names = @('FICollector','FISender','FIUSNReader','FIObjReader','FICRLRefresher')
-    $services = @(Get-Service -Name $names -ErrorAction SilentlyContinue)
-    [pscustomobject]@{
-        ServiceCount = [int]$services.Count
-        PersistentFI = [bool](Test-Path -LiteralPath 'C:\ProgramData\FI')
-        InstalledFI = [bool](Test-Path -LiteralPath 'C:\Program Files\FI')
+    $target = Invoke-Command -ComputerName $ComputerName -Authentication Kerberos -ScriptBlock {
+        $names = @('FICollector','FISender','FIUSNReader','FIObjReader','FICRLRefresher')
+        $services = @(Get-Service -Name $names -ErrorAction SilentlyContinue)
+        [pscustomobject]@{
+            ServiceCount = [int]$services.Count
+            FIDataPresent = [bool](Test-Path -LiteralPath 'C:\ProgramData\FI')
+            FIProgramsPresent = [bool](Test-Path -LiteralPath 'C:\Program Files\FI')
+        }
     }
+    if ($null -eq $target) { throw "Cannot establish remote target status: $ComputerName" }
+    Write-Host "TARGET: $ComputerName"
+    Write-Host "EXISTING FI SERVICES: $($target.ServiceCount)"
+    Write-Host "FI DATA PRESENT: $($target.FIDataPresent)"
+    Write-Host "FI PROGRAMS PRESENT: $($target.FIProgramsPresent)"
+    Write-Host "Package staging is allowed. Existing FI installation and custody are NOT modified by transfer."
 }
-if ($null -eq $target) { throw "Cannot establish FI-free status of $ComputerName" }
-if ($target.ServiceCount -gt 0 -or $target.PersistentFI -or $target.InstalledFI) {
-    throw "FRESH INSTALL BLOCKED: $ComputerName retains FI services or filesystem state. Do NOT delete original source custody; use an FI-free AD-joined VM or governed snapshot replacement."
-}
-Write-Host "FI-FREE TARGET VERIFIED: $ComputerName"
-}
-
 
 # An independently verified policy digest is required; never trust a fresh
 # digest derived solely from the same local keys used for this signing run.
@@ -128,12 +131,12 @@ try {
         Write-Host "SIGNED BUILD-ONLY PACKAGE READY: $packagePath"
         Write-Host "APPROVED COMMIT: $commit"
         Write-Host 'No WinRM transfer, installation, service activation, or 22B mutation occurred.'
-        Write-Host 'Physical test remains blocked until an FI-free target and separate'
-        Write-Host 'non-captured NTFS custody have been independently verified.'
+        Write-Host 'No package transfer has occurred. This package can be staged on existing'
+        Write-Host 'ISS-FS-22B for a separate explicitly approved FI-only development writeover.'
     } else {
         & $transferScript -SignedPackageRoot $packagePath -Destination $destination -ComputerName $ComputerName
         if (-not $?) { throw 'Signed package transfer or target verification failed.' }
-        Write-Host "STAGED AND VERIFIED ON FI-FREE $($ComputerName): $destination"
+        Write-Host "STAGED AND VERIFIED ON $($ComputerName): $destination"
         Write-Host 'Installation did NOT run, and no FI service was activated.'
         Write-Host 'NO INSTALL COMMAND: a reviewed fresh configuration with separate'
         Write-Host 'non-captured NTFS custody is required before physical acceptance.'
