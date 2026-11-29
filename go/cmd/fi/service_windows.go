@@ -101,6 +101,12 @@ func runWindowsService(
 	collectionInterval time.Duration,
 	supportingRefreshInterval time.Duration,
 ) error {
+    // The new source v2 needs a signed native custody seed and a v2 sender
+    // preflight before service activation. Never fall through to the legacy
+    // per-governed-root USN lane when it is configured but not yet wired.
+    if operationalSnapshot.USNMode=="volume-source-v2"{
+        return errors.New("FI volume-source-v2 requires native custody bootstrap and v2 sender gates; service activation blocked")
+    }
 	if collectionInterval <= 0 {
 		return errors.New("service collection interval must be greater than zero")
 	}
@@ -135,6 +141,9 @@ func (service *fiWindowsService) Execute(
 	statuses chan<- svc.Status,
 ) (bool, uint32) {
 	statuses <- svc.Status{State: svc.StartPending}
+    if service.operationalSnapshot.USNMode=="volume-source-v2"{
+        return false,1
+    }
 
 	// Startup recovery must finish before any independently scheduled writer is
 	// allowed to publish. After this boundary, each worker owns its own source
