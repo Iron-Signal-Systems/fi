@@ -9,6 +9,7 @@ param(
     [string]$ComputerName = 'ISS-FS-22B.iss.local',
     [string]$ApprovedPriorPackage = 'C:\FI-USN-install-2e02201',
     [ValidatePattern('^$|^[A-Fa-f0-9]{64}$')][string]$ApprovedReleasePolicySHA256 = '',
+    [switch]$BuildOnly,
     [string]$OutputRoot
 )
 $ErrorActionPreference = 'Stop'
@@ -29,6 +30,7 @@ $destination = "C:\FI-USN-install-$short"
 $releaseID = "iss-fi-usn-$short"
 
 # Refuse stale FI targets before signing or staging, preserving original custody.
+if (-not $BuildOnly) {
 $target = Invoke-Command -ComputerName $ComputerName -Authentication Kerberos -ScriptBlock {
     $names = @('FICollector','FISender','FIUSNReader','FIObjReader','FICRLRefresher')
     $services = @(Get-Service -Name $names -ErrorAction SilentlyContinue)
@@ -43,6 +45,8 @@ if ($target.ServiceCount -gt 0 -or $target.PersistentFI -or $target.InstalledFI)
     throw "FRESH INSTALL BLOCKED: $ComputerName retains FI services or filesystem state. Do NOT delete original source custody; use an FI-free AD-joined VM or governed snapshot replacement."
 }
 Write-Host "FI-FREE TARGET VERIFIED: $ComputerName"
+}
+
 
 # An independently verified policy digest is required; never trust a fresh
 # digest derived solely from the same local keys used for this signing run.
@@ -120,14 +124,20 @@ try {
     if (-not $?) { throw 'Signed package creation failed. Nothing is being staged.' }
 
     $packagePath = Join-Path $OutputRoot 'signed-package'
-    & $transferScript -SignedPackageRoot $packagePath -Destination $destination -ComputerName $ComputerName
-    if (-not $?) { throw 'Signed package transfer or 22B verification failed.' }
-
-    Write-Host ''
-    Write-Host "STAGED AND VERIFIED ON FI-FREE $($ComputerName): $destination"
-    Write-Host 'Installation did NOT run, and no FI service was activated.'
-    Write-Host 'NO INSTALL COMMAND: a reviewed fresh configuration with separate'
-    Write-Host 'non-captured NTFS custody is required before physical acceptance.'
+    if ($BuildOnly) {
+        Write-Host "SIGNED BUILD-ONLY PACKAGE READY: $packagePath"
+        Write-Host "APPROVED COMMIT: $commit"
+        Write-Host 'No WinRM transfer, installation, service activation, or 22B mutation occurred.'
+        Write-Host 'Physical test remains blocked until an FI-free target and separate'
+        Write-Host 'non-captured NTFS custody have been independently verified.'
+    } else {
+        & $transferScript -SignedPackageRoot $packagePath -Destination $destination -ComputerName $ComputerName
+        if (-not $?) { throw 'Signed package transfer or target verification failed.' }
+        Write-Host "STAGED AND VERIFIED ON FI-FREE $($ComputerName): $destination"
+        Write-Host 'Installation did NOT run, and no FI service was activated.'
+        Write-Host 'NO INSTALL COMMAND: a reviewed fresh configuration with separate'
+        Write-Host 'non-captured NTFS custody is required before physical acceptance.'
+    }
 } finally {
     # Never force-clean the developer checkout. Worktree removal only touches
     # the isolated, generated source, and refuses a modified worktree.
