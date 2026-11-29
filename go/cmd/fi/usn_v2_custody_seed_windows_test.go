@@ -72,7 +72,7 @@ func TestNativeV2SourceSeedRefusesChangedProtectedACLOrFileID(t *testing.T){
   RepresentativeRoot:`C:\`,
  }
  seed:=nativeV2Seed{
-  Version:"fi-native-v2-source-seed/1",
+  Version:"fi-native-source-seed/1",
   CaptureScopeID:scope,JournalID:"20",VolumeIdentity:volume,NextUSN:"100",
   NativeDirectorySnapshot:ficustody.Snapshot{
    Volume:volume,Root:deferredWindowsIdentity("5"),
