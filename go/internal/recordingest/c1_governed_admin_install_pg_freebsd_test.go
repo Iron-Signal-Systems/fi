@@ -161,7 +161,10 @@ func TestC1GovernedPendingOfflineInstallerFreshPostgres18(t *testing.T){
       (SELECT count(*) FROM information_schema.tables
        WHERE table_schema='fi')`).
        Scan(&pendingTables,&canonicalTables);err!=nil{t.Fatal(err)}
-    if pendingTables!=54||canonicalTables!=53{
+    // information_schema.tables includes the two audited USN views per schema.
+     // Migration 0008 adds four tables: canonical 57 tables + 2 views,
+     // governed pending 58 tables + 2 views (one control table).
+     if pendingTables!=60||canonicalTables!=59{
         t.Fatalf("one-shot governed install altered canonical schema or omitted Pending: pending=%d canonical=%d",
             pendingTables,canonicalTables)
     }
@@ -227,6 +230,6 @@ func TestC1GovernedPendingOfflineInstallerFreshPostgres18(t *testing.T){
     if generations2,accepted2,e:=before();e!=nil||generations2!=1||accepted2!=1{
         t.Fatal("second offline C1 governed installation mutated canonical Accepted")
     }
-    t.Log("PASS: fresh offline canonical 51-table database + existing Accepted preserved; forced DDL/role rollback, successful governed Pending publisher install and exact repeat refusal")
+    t.Log("PASS: fresh offline canonical 57-table database + existing Accepted preserved; forced DDL/role rollback, successful governed Pending publisher install and exact repeat refusal")
 }
 
