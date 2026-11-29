@@ -107,3 +107,63 @@ storage.usn_capture_dir = C:\ProgramData\FI\usn-capture
  }
  if len(overwriteServices)!=6{t.Fatalf("fresh reset must retire all six FI services: %v",overwriteServices)}
 }
+
+func TestFIWriteoverDiagnosticOnlyRollbackIsFresh(t *testing.T){
+ programData:=t.TempDir()
+ t.Setenv("ProgramData",programData)
+ dataRoot:=filepath.Join(programData,"FI")
+ logs:=filepath.Join(dataRoot,"install")
+ if err:=os.MkdirAll(logs,0700);err!=nil{t.Fatal(err)}
+ for _,name:=range []string{
+  "install.log","install-20261129T122227.534955000Z.json",
+ }{
+  if err:=os.WriteFile(filepath.Join(logs,name),[]byte("prior failed install"),0600);err!=nil{t.Fatal(err)}
+ }
+ present,err:=fiDataRootHasInstalledState(dataRoot)
+ if err!=nil||present{t.Fatalf("verified diagnostic-only rollback must be fresh, present=%v error=%v",present,err)}
+ if _,err:=os.Stat(filepath.Join(logs,"install.log"));err!=nil{
+  t.Fatalf("rollback classification must preserve diagnostic evidence: %v",err)
+ }
+ if _,err:=os.Stat(filepath.Join(dataRoot,"state"));!os.IsNotExist(err){
+  t.Fatalf("classification must not create FI state, got %v",err)
+ }
+}
+
+func TestFIWriteoverIncompleteRollbackFailsClosed(t *testing.T){
+ for _,tc:=range []struct{
+  name,extra string
+  inLog bool
+ }{
+  {"orphan configuration","config",false},
+  {"orphan capture","usn-capture",false},
+  {"unknown top-level content","unrelated",false},
+  {"unknown install artifact","unexpected.bin",true},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   programData:=t.TempDir()
+   t.Setenv("ProgramData",programData)
+   dataRoot:=filepath.Join(programData,"FI")
+   logs:=filepath.Join(dataRoot,"install")
+   if err:=os.MkdirAll(logs,0700);err!=nil{t.Fatal(err)}
+   if err:=os.WriteFile(filepath.Join(logs,"install.log"),[]byte("prior failure"),0600);err!=nil{t.Fatal(err)}
+   extraPath:=filepath.Join(dataRoot,tc.extra)
+   if tc.inLog{
+    extraPath=filepath.Join(logs,tc.extra)
+    if err:=os.WriteFile(extraPath,[]byte("unexpected"),0600);err!=nil{t.Fatal(err)}
+   }else if err:=os.Mkdir(extraPath,0700);err!=nil{t.Fatal(err)}
+   present,err:=fiDataRootHasInstalledState(dataRoot)
+   if err==nil||present{t.Fatalf("incomplete FI rollback must block, present=%v err=%v",present,err)}
+   if _,err:=os.Lstat(extraPath);err!=nil{t.Fatalf("unexpected state must be preserved for investigation: %v",err)}
+  })
+ }
+}
+
+func TestFIWriteoverExistingStateMustNotBeTreatedAsLogOnly(t *testing.T){
+ programData:=t.TempDir()
+ t.Setenv("ProgramData",programData)
+ dataRoot:=filepath.Join(programData,"FI")
+ state:=filepath.Join(dataRoot,"state")
+ if err:=os.MkdirAll(state,0700);err!=nil{t.Fatal(err)}
+ present,err:=fiDataRootHasInstalledState(dataRoot)
+ if err!=nil||!present{t.Fatalf("FI state requires installed-state preflight, present=%v err=%v",present,err)}
+}
