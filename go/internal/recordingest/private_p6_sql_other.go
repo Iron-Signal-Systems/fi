@@ -18,7 +18,7 @@ func(w *privateP6SQLCoordinator) other(ctx context.Context,
         if kind!="CollectorIdentity"&&kind!="DirectoryPrincipalSnapshot" &&
             kind!="LocalPrincipalSnapshot"&&kind!="NTFSCollectionError" &&
             kind!="SMBShareSnapshot"&&kind!="SupportingSourceCollectionError" &&
-            kind!="ServerBaselineObservation"&&kind!="ServerBaselineCollectionError"{
+            kind!="ServerBaselineObservation"&&kind!="ServerBaselineCollectionError"&&kind!="ServerBaselineReceipt"{
             return errors.New("FI P6 Other: unreviewed relational kind")
         }
         started:=time.Now()
