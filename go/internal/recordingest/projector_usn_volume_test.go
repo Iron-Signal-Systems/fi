@@ -7,7 +7,6 @@ package recordingest
 import (
  "strings"
  "testing"
- "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
@@ -83,10 +82,9 @@ func TestC1FullVolumeUSNAndServerBaselineP5P6KindParity(t *testing.T){
     if family!=privateFamilyUSN||p6!=privateP6USN{
      t.Fatalf("original USN event bypassed ordered dependency family: %d %d",family,p6)
     }
-   }else if family!=privateFamilyOther||p6!=privateP6Other{
+   }else if family!=privateFamilyOrderedOther||p6!=privateP6Other{
     t.Fatalf("server baseline was conflated with governed or USN records: %d %d",family,p6)
    }
   })
  }
- _=time.Now // keep fixture-independent time imports intentional if tests expand
 }
