@@ -118,6 +118,24 @@ func ownedFIServiceExecutable(programRoot,binaryPath string)bool{
  return !strings.EqualFold(exe,programRoot)&&nestedFIPath(programRoot,exe)
 }
 
+// Validate ALL existing SCM registrations before stopping or deleting ANY.
+// A hostile or unrelated service accidentally named FI must never be removed.
+func preflightOwnedFIServices(programRoot string)error{
+ manager,err:=mgr.Connect();if err!=nil{return err};defer manager.Disconnect()
+ for _,name:=range overwriteServices{
+  s,err:=manager.OpenService(name)
+  if errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){continue}
+  if err!=nil{return fmt.Errorf("inspect existing FI service %s: %w",name,err)}
+  cfg,err:=s.Config()
+  s.Close()
+  if err!=nil{return fmt.Errorf("inspect %s SCM configuration: %w",name,err)}
+  if !ownedFIServiceExecutable(programRoot,cfg.BinaryPathName){
+   return fmt.Errorf("FI writeover refuses service %s outside FI program tree: %q",name,cfg.BinaryPathName)
+  }
+ }
+ return nil
+}
+
 func retireOwnedFIServices(programRoot string)error{
  manager,err:=mgr.Connect();if err!=nil{return err};defer manager.Disconnect()
  for _,name:=range overwriteServices{
@@ -195,6 +213,9 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  }
  exe,err:=os.Executable();if err!=nil{return "",false,err}
  if nestedFIPath(programRoot,exe){return "",false,errors.New("FI writeover installer cannot run from installed FI program tree")}
+ if err:=preflightOwnedFIServices(programRoot);err!=nil{
+  return "",false,fmt.Errorf("FI-only SCM ownership preflight: %w",err)
+ }
  release:=install.Discover().Package
  if !release.ManifestValid||!release.PayloadHashesMatch||!release.InstallerAuthenticodeTrusted||
   !release.InstallerAuthenticodeSignerAuthorized||!release.AuthenticodeFilesTrusted||
