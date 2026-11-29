@@ -42,7 +42,7 @@ func TestVerifiedScopedPublicationRequiresExactSourceAndRoot(t *testing.T){
     batches:=writeScopedTestSpool(t,[]ScopedProjection{p})
     proof,err:=VerifyScopedPublication([]ScopedProjection{p},batches)
     if err!=nil||!strings.HasPrefix(proof.Receipt(),"verified-fi-usn-scoped-spool/1:"){
-        t.Fatalf("failed verified source publication: %q %v",proof,err)
+        t.Fatalf("failed verified source publication: %+v %v",proof,err)
     }
     forged:=p
     forged.CapturedAt="2030-01-01T00:00:00Z"
