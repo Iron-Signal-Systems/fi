@@ -1330,18 +1330,21 @@ func runningProcessIDsByName(name string) ([]uint32, error) {
 	return ids, nil
 }
 
-func verifyStagedSenderOwnership(sender ServiceState, processIDs []uint32) error {
+// verifyRunningSenderOwnership enforces one sender process, owned by the
+// Automatic/Running SCM service. Receiver connectivity and baseline work do
+// not alter this runtime ownership contract for volume-source-v1.
+func verifyRunningSenderOwnership(sender ServiceState, processIDs []uint32) error {
 	if sender.Presence != presencePresent ||
-		sender.StartType != "Manual" ||
-		sender.State != "Stopped" ||
-		sender.ProcessID != 0 {
+		sender.StartType != "Automatic" ||
+		sender.State != "Running" ||
+		sender.ProcessID == 0 {
 		return fmt.Errorf(
-			"staged sender requires a present Manual/Stopped service with PID 0; presence=%s start=%s state=%s pid=%d",
+			"sender requires a present Automatic/Running service with nonzero SCM PID; presence=%s start=%s state=%s pid=%d",
 			sender.Presence, sender.StartType, sender.State, sender.ProcessID,
 		)
 	}
-	if len(processIDs) != 0 {
-		return fmt.Errorf("staged sender has unauthorized fi-sender.exe process(es): %v", processIDs)
+	if len(processIDs) != 1 || processIDs[0] != sender.ProcessID {
+		return fmt.Errorf("sender process ownership mismatch: SCM PID=%d observed fi-sender.exe PID(s)=%v", sender.ProcessID, processIDs)
 	}
 	return nil
 }
@@ -1351,67 +1354,18 @@ func discoverSenderOwnership(
 	states map[string]ServiceState,
 ) {
 	sender := states["FISender"]
-
-	if report.Config.USNMode == "volume-source-v1" {
-		processIDs, err := runningProcessIDsByName("fi-sender.exe")
-		if err == nil {
-			err = verifyStagedSenderOwnership(sender, processIDs)
-		}
-		if err != nil {
-			report.addCheck(checkFail, "FISender singleton ownership", err.Error())
-			return
-		}
-		report.addCheck(
-			checkPass,
-			"FISender singleton ownership",
-			"volume-source-v1 staged sender is SCM Manual/Stopped with PID 0 and no fi-sender.exe processes",
-		)
-		return
-	}
-
-	if sender.State != "Running" || sender.ProcessID == 0 {
-		report.addCheck(
-			checkFail,
-			"FISender singleton ownership",
-			fmt.Sprintf(
-				"service state=%s service_pid=%d",
-				sender.State,
-				sender.ProcessID,
-			),
-		)
-		return
-	}
-
 	processIDs, err := runningProcessIDsByName("fi-sender.exe")
+	if err == nil {
+		err = verifyRunningSenderOwnership(sender, processIDs)
+	}
 	if err != nil {
-		report.addCheck(
-			checkFail,
-			"FISender singleton ownership",
-			err.Error(),
-		)
+		report.addCheck(checkFail, "FISender singleton ownership", err.Error())
 		return
 	}
-
-	if len(processIDs) != 1 || processIDs[0] != sender.ProcessID {
-		report.addCheck(
-			checkFail,
-			"FISender singleton ownership",
-			fmt.Sprintf(
-				"SCM PID=%d observed fi-sender.exe PID(s)=%v",
-				sender.ProcessID,
-				processIDs,
-			),
-		)
-		return
-	}
-
 	report.addCheck(
 		checkPass,
 		"FISender singleton ownership",
-		fmt.Sprintf(
-			"exactly one fi-sender.exe exists and is owned by SCM FISender PID=%d",
-			sender.ProcessID,
-		),
+		fmt.Sprintf("exactly one fi-sender.exe exists and is owned by Automatic/Running SCM FISender PID=%d", sender.ProcessID),
 	)
 }
 
