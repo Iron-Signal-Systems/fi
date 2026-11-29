@@ -28,9 +28,9 @@ func NewWindowsLayout(root string)(Layout,error){
     normalized,err:=normalizeWindowsDirectory(root)
     if err!=nil{return Layout{},err}
     return Layout{
-        Root:normalized, Volumes:normalized+`\\volumes`,
-        Spool:normalized+`\\spool`, Stage:normalized+`\\stage`,
-        State:normalized+`\\state`,
+        Root:normalized, Volumes:normalized+`\volumes`,
+        Spool:normalized+`\spool`, Stage:normalized+`\stage`,
+        State:normalized+`\state`,
     },nil
 }
 
@@ -46,7 +46,7 @@ func (l Layout) VolumeUSNQueue(scopeID string)(string,error){
             return "",fmt.Errorf("invalid FI volume scope ID %q",scopeID)
         }
     }
-    return l.Volumes+`\\`+scopeID+`\\usn`,nil
+    return l.Volumes+`\`+scopeID+`\usn`,nil
 }
 
 // VerifyConfiguredWriters checks the intended directory layout before native
@@ -75,9 +75,9 @@ func normalizeWindowsDirectory(path string)(string,error){
         path[3]=='\\' || strings.Contains(path,"/"){
         return "",fmt.Errorf("FI custody requires a local, absolute Windows directory under a drive letter: %q",path)
     }
-    path=strings.TrimRight(path,`\\`)
+    path=strings.TrimRight(path,`\`)
     if len(path)<4{return "",errors.New("FI custody root cannot be a drive root")}
-    components:=strings.Split(path[3:],`\\`)
+    components:=strings.Split(path[3:],`\`)
     for _,part:=range components{
         if part==""||part=="."||part==".."||strings.TrimRight(part," .")!=part{
             return "",fmt.Errorf("invalid or ambiguous FI custody directory component %q",part)
