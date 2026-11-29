@@ -33,12 +33,12 @@ type SourceWriterPath struct {
 // processing state and telemetry, and sender transport staging.
 func VerifyVolumeSourceStorageIsolation(value config.Config) error {
     if value.Collector.USNMode=="volume-source-v1"{
-        // Preliminary storage placement alone is NOT enough to exclude
-        // original NTFS facts. Block fresh installer and all services until
-        // native protected-root ACL, signed seed, first-release sender admission and
-        // cross-branch acceptance are connected. No silent legacy fallback.
-        if _,err:=VerifyFirstReleaseCustodyWriterVolume(value);err!=nil{return err}
-        return errors.New("FI first-release v1 installation/activation blocked: native custody seed, protected writer ownership and signed sender continuity not yet proven")
+        // Physical NTFS writer-placement preflight alone NEVER grants
+        // FI-only exclusion. The collector separately validates live
+        // native FILE_ID/DACL and journal continuity before any source
+        // worker runs; sender independently verifies immutable custody.
+        _,err:=VerifyFirstReleaseCustodyWriterVolume(value)
+        return err
     }
     if value.Collector.USNMode!="" && value.Collector.USNMode!="legacy"{
         return fmt.Errorf("FI first-release source mode %q is not authorized",value.Collector.USNMode)

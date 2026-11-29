@@ -43,6 +43,7 @@ type serviceUSNSourceBundle struct {
 func runServiceUSNVolumeSourceLoop(
     ctx context.Context,snapshot serviceOperationalSnapshot,
     appendRecord serviceAppendRecordFunc,
+    onReady ...func(),
 ) error {
     if ctx==nil || appendRecord==nil || snapshot.USNMode!="volume-source-v1" ||
         snapshot.USNCaptureDir=="" || snapshot.USNCaptureMaxBytes==0 ||
@@ -224,6 +225,10 @@ func runServiceUSNVolumeSourceLoop(
     // Failures are recorded independently and NEVER cancel live USN workers.
     go launchGovernedRootEvaluations(workers,snapshot,appendRecord)
     go launchServerVolumeBaselines(workers,appendRecord)
+    if len(onReady)>1{return errors.New("FI native source supervisor has multiple readiness callbacks")}
+    // Every source owner and lane has started. Native seed/journal/root
+    // preflight is complete, and StartPending may now become Running.
+    if len(onReady)==1&&onReady[0]!=nil{onReady[0]()}
     return superviseUSNSourceLanes(workers,count,exits,appendRecord)
 
 }

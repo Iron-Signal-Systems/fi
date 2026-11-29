@@ -104,12 +104,8 @@ func runWindowsService(
 	collectionInterval time.Duration,
 	supportingRefreshInterval time.Duration,
 ) error {
-    // The new source v2 needs a signed native custody seed and a v2 sender
-    // preflight before service activation. Never fall through to the legacy
-    // per-governed-root USN lane when it is configured but not yet wired.
-    if operationalSnapshot.USNMode=="volume-source-v1"{
-        return errors.New("FI volume-source-v1 first-release native custody bootstrap, supervisor and sender gates incomplete; service activation blocked")
-    }
+    // FI v1 native startup remains subject to the exclusive source
+    // supervisor and live proof before SCM may advertise Running.
 	if collectionInterval <= 0 {
 		return errors.New("service collection interval must be greater than zero")
 	}
@@ -144,10 +140,6 @@ func (service *fiWindowsService) Execute(
 	statuses chan<- svc.Status,
 ) (bool, uint32) {
 	statuses <- svc.Status{State: svc.StartPending}
-    if service.operationalSnapshot.USNMode=="volume-source-v1"{
-        return false,1
-    }
-
 	// Startup recovery must finish before any independently scheduled writer is
 	// allowed to publish. After this boundary, each worker owns its own source
 	// checkpoint and the shared spool publication boundary arbitrates publishing.
@@ -229,9 +221,9 @@ func (service *fiWindowsService) Execute(
                 sourceDone<-err
                 return
             }
-            close(sourceReady)
             sourceDone<-runServiceUSNVolumeSourceLoop(
-                ctx,service.operationalSnapshot,appendRecord)
+                ctx,service.operationalSnapshot,appendRecord,
+                func(){close(sourceReady)})
         }else{
             sourceDone <- runServiceUSNLoop(
                 ctx,service.usnInterval,
@@ -262,12 +254,29 @@ func (service *fiWindowsService) Execute(
 		State:   svc.Running,
 		Accepts: svc.AcceptStop | svc.AcceptShutdown,
 	}
+    volumeMode:=service.operationalSnapshot.USNMode=="volume-source-v1"
+    if volumeMode{
+        // Native source readiness is a prerequisite for SCM Running.
+        // No partial source witness, failed ACL, missing journal or
+        // unstarted worker can be mistaken for a healthy service.
+        select{
+        case <-sourceReady:
+        case err:=<-sourceDone:
+            cancel()
+            statuses<-svc.Status{State:svc.StopPending}
+            <-rootDone
+            <-securityDone
+            if err!=nil{
+                fmt.Fprintf(os.Stderr,"FI first-release native startup failed: %v\n",err)
+            }
+            return false,1
+        }
+    }
 	statuses <- runningStatus
 
     rootActive:=true
     sourceActive:=true
     securityActive:=true
-    volumeMode:=service.operationalSnapshot.USNMode=="volume-source-v1"
     var componentFailures error
     drain:=func(first error)error{
         cancel()

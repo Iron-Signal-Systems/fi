@@ -115,12 +115,14 @@ func TestSourceServiceRefusesImplicitActivation(t *testing.T){
 }
 
 
-func TestFirstReleaseV1ServiceStaysFailClosedBeforeNativeActivation(t *testing.T) {
+func TestFirstReleaseV1ServiceCannotClaimRunningWithInvalidIntervals(t *testing.T) {
+    // SCM is not entered until configuration checks pass. The old
+    // unconditional v1 rejection has been replaced with native admission.
     err:=runWindowsService(
       serviceOperationalSnapshot{USNMode:"volume-source-v1"},
-      time.Second,time.Second)
-    if err==nil||!strings.Contains(err.Error(),"activation blocked"){
-        t.Fatalf("unproven FI first-release native source activated old collector: %v",err)
+      0,time.Second)
+    if err==nil||!strings.Contains(err.Error(),"collection interval"){
+        t.Fatalf("FI service skipped first-release configuration checks: %v",err)
     }
 }
 
