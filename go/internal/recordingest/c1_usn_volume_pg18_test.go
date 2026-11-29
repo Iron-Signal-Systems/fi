@@ -11,7 +11,6 @@ import(
  "crypto/sha256"
  "encoding/hex"
  "encoding/json"
- "fmt"
  "testing"
  "time"
 
@@ -157,5 +156,4 @@ WHERE source_id=$1 AND capture_scope_id=$2 AND usn=$3::numeric
 `,sourceID,h.CaptureScopeID,fixture.Included[0].Source.USN).Scan(&distinct);err!=nil||distinct!=2{
   t.Fatalf("original USN duplicate numeric timestamp/USN events were improperly collapsed: %d %v",distinct,err)
  }
- _=fmt.Sprintf // keep independent fixture without framework output
 }
