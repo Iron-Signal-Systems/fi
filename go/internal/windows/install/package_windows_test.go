@@ -45,7 +45,7 @@ func TestLoadPackageManifestStrict(t *testing.T) {
 			value.ReleaseID,
 		)
 	}
-	if len(value.Files) != 5 {
+	if len(value.Files) != 7 {
 		t.Fatalf(
 			"files=%d",
 			len(value.Files),
