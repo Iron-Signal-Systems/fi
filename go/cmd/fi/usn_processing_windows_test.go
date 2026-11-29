@@ -199,6 +199,7 @@ func TestUSNProcessingPublishesAllGovernedRootsFromOneVolumeSegment(t *testing.T
     }
     entries,err:=os.ReadDir(spoolDir);if err!=nil{t.Fatal(err)}
     found:=make(map[string]usncapture.ScopedProjection)
+    rawHeaders,rawChanges:=0,0
     for _,entry:=range entries{
         if !strings.HasSuffix(entry.Name(),".manifest.json"){continue}
         verification,err:=spool.VerifyManifest(filepath.Join(spoolDir,entry.Name()))
@@ -214,7 +215,15 @@ func TestUSNProcessingPublishesAllGovernedRootsFromOneVolumeSegment(t *testing.T
             if err:=json.Unmarshal(scanner.Bytes(),&record);err!=nil{
                 _=file.Close();t.Fatal(err)
             }
-            if record.RecordKind!="USNScopedCapture"{
+            switch record.RecordKind{
+            case "USNVolumeHeader":
+                rawHeaders++
+                continue
+            case "USNVolumeChange":
+                rawChanges++
+                continue
+            case "USNScopedCapture":
+            default:
                 _=file.Close();t.Fatalf("unexpected publication kind %q",record.RecordKind)
             }
             var p usncapture.ScopedProjection
@@ -229,6 +238,7 @@ func TestUSNProcessingPublishesAllGovernedRootsFromOneVolumeSegment(t *testing.T
         if err:=scanner.Err();err!=nil{_ =file.Close();t.Fatal(err)}
         if err:=file.Close();err!=nil{t.Fatal(err)}
     }
+    if rawHeaders!=1||rawChanges!=1{t.Fatalf("ordinary volume USN not conserved alongside governed scopes: headers=%d events=%d",rawHeaders,rawChanges)}
     if len(found)!=2{t.Fatalf("expected two governed-root projections, got %d",len(found))}
     a,okA:=found["root-test"]
     b,okB:=found["root-second"]
@@ -284,6 +294,13 @@ func publishCapturedWithoutProcessingReceipt(
     })
     if err!=nil{t.Fatal(err)}
     if err:=store.BeginScopedPublication(seg);err!=nil{t.Fatal(err)}
+    header,err:=usncapture.OriginalVolumeHeader(seg)
+    if err!=nil{t.Fatal(err)}
+    if err:=writer.Append("USNVolumeHeader",seg.Batch.ScopeID,header);err!=nil{t.Fatal(err)}
+    for index,change:=range seg.Batch.Records{
+        record:=usncapture.OriginalVolumeChangeAt(header,index,change)
+        if err:=writer.Append("USNVolumeChange",seg.Batch.ScopeID,record);err!=nil{t.Fatal(err)}
+    }
     if firstRootOnly{projections=projections[:1]}
     for _,pr:=range projections{
         if err:=writer.Append("USNScopedCapture",pr.GovernedScopeID,pr);err!=nil{t.Fatal(err)}
