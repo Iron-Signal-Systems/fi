@@ -49,6 +49,7 @@ func aclTargetAbsenceRepairable(
 		generationRawDirectoryACLLabel,
 		spoolParentDirectoryACLLabel,
 		"FI USN capture directory",
+        nativeCustodyRootACLLabel,
 		"FI CRL activation directory",
 		"FI CRL active file",
 		"FI CRL refresher executable file",
@@ -302,6 +303,7 @@ func plannedACLTargets(
 			Label: "FI USN capture directory",
 			Path:  report.Config.USNCaptureDir,
 		})
+        targets=append(targets,aclTarget{Label:nativeCustodyRootACLLabel,Path:report.Config.CustodyRoot})
 	}
 
 	if report.ReleaseTrust.Installed.Present {
@@ -750,6 +752,7 @@ func discoverACLStates(
 			Label: "FI USN capture directory",
 			Path:  report.Config.USNCaptureDir,
 		})
+        targets=append(targets,aclTarget{Label:nativeCustodyRootACLLabel,Path:report.Config.CustodyRoot})
 	}
 
 	if info, err := os.Stat(installedReleaseTrustRoot); err == nil && info.IsDir() {
@@ -1732,6 +1735,22 @@ func evaluateDesiredACLContractsForAccounts(
 		},
 	)
 
+    if report.Config.USNMode=="volume-source-v1"{
+        // FI original captured source custody needs exclusive writer
+        // permission, not installer administrative FullControl.
+        for _,label:=range []string{
+            nativeCustodyRootACLLabel,
+            "FI USN capture directory",
+            "FI state directory",
+            "FI spool directory",
+            "FI stage directory",
+            spoolParentDirectoryACLLabel,
+            generationRawDirectoryACLLabel,
+            collectorWorkDirectoryACLLabel,
+        }{
+            evaluateFirstReleaseNativeCustodyACL(report,label,collector)
+        }
+    }else{
 	evaluateWritableRoot(
 		report,
 		"FI state directory",
@@ -1779,6 +1798,8 @@ func evaluateDesiredACLContractsForAccounts(
 			collector,
 		)
 	}
+
+    }
 
 	evaluatePKITrustRoot(
 		report,

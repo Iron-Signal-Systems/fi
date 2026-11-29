@@ -1396,6 +1396,9 @@ func planACLs(
         contracts=append(contracts,struct{check,target string}{
             check:"FI USN capture directory desired ACL contract",
             target:valueOrNotKnown(report.Config.USNCaptureDir),
+        },struct{check,target string}{
+            check:nativeCustodyRootACLLabel+" desired ACL contract",
+            target:valueOrNotKnown(report.Config.CustodyRoot),
         })
     }
 	for _, contract := range contracts {
