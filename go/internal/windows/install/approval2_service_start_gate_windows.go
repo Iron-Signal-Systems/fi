@@ -20,7 +20,7 @@ func verifyApproval2ServiceStartBoundary(
     // All normal capture/transport services retain their sealed identities.
     if contract.Name=="FIRootConfigUpdater" {
         if contract.Account!="LocalSystem"||
-            !strings.EqualFold(contract.Executable,`C:\Program Files\FI\fi-collector.exe`)||
+            !strings.EqualFold(contract.Executable,`C:\Program Files\FI\fi-root-config-updater.exe`)||
             len(contract.Args)!=1||contract.Args[0]!="-root-config-updater-service"{
             return fmt.Errorf("FI root config publisher service contract is not sealed")
         }
