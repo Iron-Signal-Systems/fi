@@ -56,6 +56,8 @@ func Build(volumes []DiscoveredVolume) (Plan,error) {
     if len(volumes)==0 {return Plan{},errors.New("FI server-wide coverage has no authoritative host-volume inventory")}
     var result Plan
     byScope:=make(map[string]int)
+    byGUID:=make(map[string]records.VolumeIdentity)
+    byPath:=make(map[string]string)
     for index,item:=range volumes {
         paths,err:=normalizeMountPaths(item.MountPaths)
         if err!=nil{return Plan{},fmt.Errorf("volume[%d] mount paths: %w",index,err)}
@@ -79,6 +81,23 @@ func Build(volumes []DiscoveredVolume) (Plan,error) {
         }
         scope,err:=usncapture.VolumeCaptureScopeID(item.Identity)
         if err!=nil{return Plan{},fmt.Errorf("volume[%d] NTFS identity unproven: %w",index,err)}
+        // Two different identities claiming the same native volume GUID, or
+        // two different native volumes claiming one mounted path, cannot both
+        // be true. Fail the inventory instead of creating duplicate USN owners.
+        guidKey:=strings.ToLower(item.Identity.VolumeGUID)
+        if previous,exists:=byGUID[guidKey];exists{
+            if previous.VolumeSerial!=item.Identity.VolumeSerial||
+                previous.MethodVersion!=item.Identity.MethodVersion{
+                return Plan{},fmt.Errorf("volume[%d] native volume GUID changed identity during inventory: %s",index,item.Identity.VolumeGUID)
+            }
+        }else{byGUID[guidKey]=item.Identity}
+        for _,path:=range paths{
+            pathKey:=strings.ToLower(path)
+            if previous,exists:=byPath[pathKey];exists && previous!=scope{
+                return Plan{},fmt.Errorf("volume[%d] mount path %q belongs to conflicting volume sources %s and %s",index,path,previous,scope)
+            }
+            byPath[pathKey]=scope
+        }
         if prior,found:=byScope[scope];found{
             source:=&result.Sources[prior]
             if !strings.EqualFold(source.VolumeIdentity.VolumeGUID,item.Identity.VolumeGUID)||
