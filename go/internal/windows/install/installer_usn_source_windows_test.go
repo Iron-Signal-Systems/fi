@@ -24,8 +24,8 @@ func TestSourceModeInstallerStagesCollectorAndSenderWithSeparateReaderService(t 
         return approval2ServiceContract{}
     }
     for _,name:=range []string{"FICollector","FISender"}{
-        if contract(name).StartType!=mgr.StartManual{
-            t.Fatalf("%s auto-starts before original source bootstrap",name)
+        if contract(name).StartType!=mgr.StartAutomatic{
+            t.Fatalf("%s must auto-start independently of root inventory",name)
         }
     }
     for _,name:=range []string{"FIUSNReader","FIObjReader"}{

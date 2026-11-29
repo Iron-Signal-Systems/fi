@@ -56,6 +56,7 @@ type GovernedRootBaseline struct {
     Root string
     Baseline bool
     BaselineDate string
+    BaselineCompletion string
 }
 
 type ReceiverSettings struct {
@@ -199,7 +200,7 @@ func Parse(reader io.Reader) (Config, error) {
         // The two optional root-local fields belong only to the most recent
         // governed_root directive. They cannot appear on their own or twice.
         if key,rawValue,ok:=strings.Cut(line,":");ok &&
-            (strings.TrimSpace(key)=="baseline"||strings.TrimSpace(key)=="baselineDate"){
+            (strings.TrimSpace(key)=="baseline"||strings.TrimSpace(key)=="baselineDate"||strings.TrimSpace(key)=="baselineCompletion"){
             key=strings.TrimSpace(key)
             rawValue=strings.TrimSpace(stripInlineComment(rawValue))
             if value.VersionID!=Version11 || activeRoot<0{
@@ -213,7 +214,7 @@ func Parse(reader io.Reader) (Config, error) {
                 status,err:=parseBool(key,rawValue)
                 if err!=nil{return Config{},fmt.Errorf("line %d: %w",lineNumber,err)}
                 value.RootBaselines[activeRoot].Baseline=status
-            }else{
+            }else if key=="baselineDate"{
                 if rawValue==""{return Config{},fmt.Errorf("line %d: baselineDate requires a value",lineNumber)}
                 if rawValue!="never" {
                     // Unambiguous RFC3339 UTC is mandatory for evidence times.
@@ -223,6 +224,13 @@ func Parse(reader io.Reader) (Config, error) {
                     }
                 }
                 value.RootBaselines[activeRoot].BaselineDate=rawValue
+            }else{
+                // This is the digest of the verified immutable completion
+                // receipt, never an inferred hash of a changing file tree.
+                if rawValue!="never" && !validBaselineCompletionHash(rawValue){
+                    return Config{},fmt.Errorf("line %d: baselineCompletion must be never or sha256:<64 lowercase hex digits>",lineNumber)
+                }
+                value.RootBaselines[activeRoot].BaselineCompletion=rawValue
             }
             continue
         }
@@ -269,13 +277,16 @@ func Parse(reader io.Reader) (Config, error) {
     if value.VersionID==Version11 {
         for i,meta:=range value.RootBaselines{
             if meta.Baseline{
-                if !rootSettings[i]["baselineDate"] || meta.BaselineDate=="never"{
-                    return Config{},fmt.Errorf("governed_root %q baseline=true requires a UTC baselineDate",meta.Root)
+                if !rootSettings[i]["baselineDate"] || meta.BaselineDate=="never" ||
+                    !rootSettings[i]["baselineCompletion"] || !validBaselineCompletionHash(meta.BaselineCompletion){
+                    return Config{},fmt.Errorf("governed_root %q baseline=true requires verified completion date and SHA-256 receipt reference",meta.Root)
                 }
-            }else if meta.BaselineDate!=""&&meta.BaselineDate!="never"{
-                return Config{},fmt.Errorf("governed_root %q baseline=false cannot claim a completed baselineDate",meta.Root)
+            }else if (meta.BaselineDate!=""&&meta.BaselineDate!="never") ||
+                (meta.BaselineCompletion!=""&&meta.BaselineCompletion!="never"){
+                return Config{},fmt.Errorf("governed_root %q baseline=false cannot claim completed baseline evidence",meta.Root)
             }
             if meta.BaselineDate==""{value.RootBaselines[i].BaselineDate="never"}
+            if meta.BaselineCompletion==""{value.RootBaselines[i].BaselineCompletion="never"}
         }
         if err := validateVersion11(&value, seenSettings); err != nil {
 			return Config{}, err
@@ -468,6 +479,15 @@ func assignSetting(value *Config, key string, rawValue string) error {
 		return fmt.Errorf("unknown setting %q", key)
 	}
 	return nil
+}
+
+func validBaselineCompletionHash(value string) bool {
+    const prefix="sha256:"
+    if !strings.HasPrefix(value,prefix) || len(value)!=len(prefix)+64{return false}
+    for _,ch:=range value[len(prefix):]{
+        if !((ch>='0'&&ch<='9')||(ch>='a'&&ch<='f')){return false}
+    }
+    return true
 }
 
 func governedRootKey(path string) string {

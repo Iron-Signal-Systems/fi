@@ -257,7 +257,7 @@ func approval2OperationalConfigValue(
     // Service mode will not infer it from the existence of USN anchors.
     for _,root:=range value.GovernedRoots{
         value.RootBaselines=append(value.RootBaselines,
-            config.GovernedRootBaseline{Root:root,Baseline:false,BaselineDate:"never"})
+            config.GovernedRootBaseline{Root:root,Baseline:false,BaselineDate:"never",BaselineCompletion:"never"})
     }
 	if _, err := renderApproval2OperationalConfig(value); err != nil {
 		return config.Config{}, err
@@ -826,7 +826,10 @@ func renderApproval2OperationalConfig(
             meta:=value.RootBaselines[index]
             date:=meta.BaselineDate
             if date==""{date="never"}
-            fmt.Fprintf(&builder,"  baseline: %t\n  baselineDate: %s\n",meta.Baseline,date)
+            completion:=meta.BaselineCompletion
+            if completion==""{completion="never"}
+            fmt.Fprintf(&builder,"  baseline: %t\n  baselineDate: %s\n  baselineCompletion: %s\n",
+                meta.Baseline,date,completion)
         }
 	}
 

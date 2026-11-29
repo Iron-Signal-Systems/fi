@@ -14,9 +14,11 @@ func TestPerRootBaselineStatusAndDate(t *testing.T) {
 governed_root: G:\FI-Test
   baseline: true
   baselineDate: 2026-11-12T12:12:23Z
+  baselineCompletion: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 governed_root: H:\Records
   baseline: false
   baselineDate: never
+  baselineCompletion: never
 `
     // Focus parsing of new per-root status fields without weakening the
     // strict operational version 1.1 contract. The other required values
@@ -47,13 +49,19 @@ receiver.timeout = 30s
     if len(cfg.RootBaselines)!=2 ||
         !cfg.RootBaselines[0].Baseline ||
         cfg.RootBaselines[0].BaselineDate!="2026-11-12T12:12:23Z"||
+        cfg.RootBaselines[0].BaselineCompletion!="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"||
         cfg.RootBaselines[1].Baseline ||
-        cfg.RootBaselines[1].BaselineDate!="never"{
+        cfg.RootBaselines[1].BaselineDate!="never"||
+        cfg.RootBaselines[1].BaselineCompletion!="never"{
         t.Fatalf("incorrect root baseline metadata: %+v",cfg.RootBaselines)
     }
     for _,bad:=range []string{
         "  baselineDate: 2026-11-12T12:12:23Z",
         "  baseline: true\n  baselineDate: never",
+        "  baseline: true\n  baselineDate: 2026-11-12T12:12:23Z",
+        "  baseline: true\n  baselineDate: 2026-11-12T12:12:23Z\n  baselineCompletion: sha256:abc",
+        "  baseline: true\n  baselineDate: 2026-11-12T12:12:23Z\n  baselineCompletion: sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "  baseline: false\n  baselineDate: never\n  baselineCompletion: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "  baseline: false\n  baselineDate: 2026-11-12T12:12:23Z",
         "  baseline: true\n  baselineDate: 11-12-2026 12:12:23",
         "  baseline: true\n  baselineDate: 2026-11-12T12:12:23Z\n  baselineDate: 2026-11-12T12:12:23Z",
