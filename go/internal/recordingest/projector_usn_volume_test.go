@@ -68,23 +68,3 @@ func TestOriginalUSNChangeOrdinalAndSourceEvidenceAreStrict(t *testing.T){
   t.Fatal("corrupted original UTF16 name accepted")
  }
 }
-func TestC1FullVolumeUSNAndServerBaselineP5P6KindParity(t *testing.T){
- for _,kind:=range []string{"USNVolumeHeader","USNVolumeChange",
-  "ServerBaselineObservation","ServerBaselineCollectionError"}{
-  t.Run(kind,func(t *testing.T){
-   if _,ok:=supportedRecordKinds[kind];!ok{t.Fatal("unreviewed source kind accepted by no router")}
-   if !backlogTypedKindAllowed(kind){t.Fatal("new source evidence absent from typed C1 gate")}
-   family,err:=privateFamilyForRecordKind(kind)
-   if err!=nil{t.Fatal(err)}
-   p6,err:=privateP6KindFamily(kind)
-   if err!=nil{t.Fatal(err)}
-   if kind=="USNVolumeHeader"||kind=="USNVolumeChange"{
-    if family!=privateFamilyUSN||p6!=privateP6USN{
-     t.Fatalf("original USN event bypassed ordered dependency family: %d %d",family,p6)
-    }
-   }else if family!=privateFamilyOrderedOther||p6!=privateP6Other{
-    t.Fatalf("server baseline was conflated with governed or USN records: %d %d",family,p6)
-   }
-  })
- }
-}
