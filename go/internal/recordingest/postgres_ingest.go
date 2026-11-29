@@ -853,6 +853,7 @@ WHERE sb.recorded_generation_id = $1
     WHEN 'USNObjectObservation' THEN NOT EXISTS (SELECT 1 FROM fi.usn_object_observation x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNReadBoundary' THEN NOT EXISTS (SELECT 1 FROM fi.usn_read_boundary x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNScopedCapture' THEN NOT EXISTS (SELECT 1 FROM fi.usn_scoped_capture x WHERE x.source_record_id=sr.source_record_id)
+    WHEN 'USNCustodyExclusion' THEN NOT EXISTS (SELECT 1 FROM fi.usn_custody_exclusion x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNVolumeHeader' THEN NOT EXISTS (SELECT 1 FROM fi.usn_volume_header x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNVolumeChange' THEN NOT EXISTS (SELECT 1 FROM fi.usn_volume_change x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'ServerBaselineObservation' THEN NOT EXISTS (SELECT 1 FROM fi.server_baseline_observation x WHERE x.source_record_id=sr.source_record_id)

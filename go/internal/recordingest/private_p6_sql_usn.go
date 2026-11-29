@@ -20,6 +20,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             r.prepared.Record.RecordKind!="USNScopedCapture" &&
             r.prepared.Record.RecordKind!="USNVolumeHeader" &&
             r.prepared.Record.RecordKind!="USNVolumeChange" &&
+            r.prepared.Record.RecordKind!="USNCustodyExclusion" &&
             r.prepared.Record.RecordKind!="USNSelectiveObservation" &&
             r.prepared.Record.RecordKind!="USNContinuityGap"{
             return errors.New("FI P6 USN: unreviewed dependent kind")

@@ -55,7 +55,7 @@ func validateUSNOriginalVolumeScope(scope string,v records.VolumeIdentity)error{
  return nil
 }
 func validateOriginalInterval(scope,version,journal,start,next,digest string,sourceRecordCount int)error{
- if scope==""||version!=usnOriginalVolumeVersion{
+ if scope==""||(version!=usnOriginalVolumeVersion && version!=USNVolumeWithExclusionsVersion){
   return errors.New("original USN volume source version/scope mismatch")
  }
  if _,err:=strictScopedDecimal(journal);err!=nil{return fmt.Errorf("noncanonical original journal id: %w",err)}
@@ -110,10 +110,10 @@ func projectUSNVolumeHeader(ctx context.Context,tx pgx.Tx,sourceID string,
  _,err=tx.Exec(ctx,`
 INSERT INTO fi.usn_volume_header
  (source_record_id,source_id,captured_at,collection_method,capture_scope_id,ntfs_volume_id,
-  journal_id,start_usn,next_usn,source_batch_sha256,source_record_count)
-VALUES ($1,$2,$3,$4,$5,$6,$7::numeric,$8::numeric,$9::numeric,$10,$11)
+  journal_id,start_usn,next_usn,source_batch_sha256,source_record_count,source_contract_version)
+VALUES ($1,$2,$3,$4,$5,$6,$7::numeric,$8::numeric,$9::numeric,$10,$11,$12)
 `,sourceRecordID,sourceID,at,p.CollectionMethod,scope,volumeID,
-  p.JournalID,p.StartUSN,p.NextUSN,digest,p.SourceRecordCount)
+  p.JournalID,p.StartUSN,p.NextUSN,digest,p.SourceRecordCount,p.Version)
  if err!=nil{return fmt.Errorf("insert original FI NTFS volume source: %w",err)}
  return nil
 }

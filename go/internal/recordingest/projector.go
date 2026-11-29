@@ -179,6 +179,13 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		}
 		return projectUSNScopedCapture(ctx, tx, sourceID, sourceRecordID, record.Record.ScopeID, value)
 
+    case "USNCustodyExclusion":
+        var value records.USNCustodyExclusionReceipt
+        if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{
+            return projectionDecodeError(record.Record.RecordKind,err)
+        }
+        return projectUSNCustodyExclusion(ctx,tx,sourceID,sourceRecordID,record.Record.ScopeID,value)
+
     case "USNVolumeHeader":
         var value usnVolumeHeaderPayload
         if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{

@@ -17,6 +17,7 @@ func TestBacklogTypedKindAdmissionIsExplicit(t *testing.T) {
 		"FileObservation":                 true,
 		"USNReadBoundary":                 true,
 		"USNScopedCapture":               true,
+        "USNCustodyExclusion":           true,
         "USNVolumeHeader":                true,
         "USNVolumeChange":                true,
         "ServerBaselineObservation":      true,
