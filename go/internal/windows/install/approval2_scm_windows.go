@@ -529,6 +529,7 @@ func startApproval2CreatedServices(
 		return err
 	}
 
+	if err :=start("FIRootConfigUpdater");err!=nil{return err}
 	if err :=
 		start(
 			"FISender",
@@ -594,6 +595,16 @@ func approval2Server2016ServiceContracts(
 			SIDType:     windows.SERVICE_SID_TYPE_NONE,
 			StartType:   mgr.StartAutomatic,
 		},
+		{
+            Account: "LocalSystem",
+            Args: []string{"-root-config-updater-service"},
+            DisplayName: "FI Root Configuration Updater",
+            Executable: `C:\Program Files\FI\fi-collector.exe`,
+            Name: "FIRootConfigUpdater",
+            Path: `"C:\Program Files\FI\fi-collector.exe" -root-config-updater-service`,
+            SIDType: windows.SERVICE_SID_TYPE_UNRESTRICTED,
+            StartType: mgr.StartAutomatic,
+        },
 		{
 			Account:     identities.CollectorSender.Account,
 			DisplayName: "FI Sender",

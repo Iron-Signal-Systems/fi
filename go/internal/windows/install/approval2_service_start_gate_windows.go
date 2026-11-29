@@ -15,6 +15,28 @@ func verifyApproval2ServiceStartBoundary(
 	contract approval2ServiceContract,
 	identities DesiredFIIdentities,
 ) error {
+    // Only this narrowly constrained SYSTEM metadata publisher may use an
+    // OS built-in identity instead of the sealed FI gMSA identity set.
+    // All normal capture/transport services retain their sealed identities.
+    if contract.Name=="FIRootConfigUpdater" {
+        if contract.Account!="LocalSystem"||
+            !strings.EqualFold(contract.Executable,`C:\Program Files\FI\fi-collector.exe`)||
+            len(contract.Args)!=1||contract.Args[0]!="-root-config-updater-service"{
+            return fmt.Errorf("FI root config publisher service contract is not sealed")
+        }
+        state,err:=discoverACL(contract.Executable,"FI root publisher executable")
+        if err!=nil{return err}
+        if !hasAllowMaskSID(state,"S-1-5-18",fileReadExecuteMask,0){
+            return fmt.Errorf("LocalSystem cannot execute FI root publisher binary")
+        }
+        for _,entry:=range state.Entries{
+            if entry.Type=="DENY"&&strings.EqualFold(entry.SID,"S-1-5-18")&&
+                entry.Mask&fileReadExecuteMask!=0{
+                return fmt.Errorf("root publisher executable denies LocalSystem execution")
+            }
+        }
+        return nil
+    }
 	identity, found :=
 		desiredFIIdentityByAccount(
 			identities,
