@@ -182,7 +182,11 @@ func TestFreshSourceModeFileApprovalRoundTripsEveryExactCustodySetting(t *testin
     report:=deploymentConfigTestReport()
     inputs:=deploymentConfigTestInputs()
     inputs.USNMode="volume-source-v1"
-    inputs.USNCaptureDir=`D:\FI\volume-source`
+    inputs.CustodyRoot=`C:\ProgramData\FI\custody`
+    inputs.USNCaptureDir=`C:\ProgramData\FI\custody\volumes`
+    inputs.SpoolDir=`C:\ProgramData\FI\custody\spool`
+    inputs.StageDir=`C:\ProgramData\FI\custody\stage`
+    inputs.StateDir=`C:\ProgramData\FI\custody\state`
     inputs.USNCaptureEvery=100*time.Millisecond
     inputs.USNProcessingEvery=250*time.Millisecond
     inputs.USNCaptureMaxBytes=64<<30
@@ -201,11 +205,13 @@ func TestFreshSourceModeFileApprovalRoundTripsEveryExactCustodySetting(t *testin
     if err!=nil{t.Fatalf("installer rejected its own source normalization contract: %v",err)}
     if !strings.Contains(string(loaded.Normalized),"collector.usn_mode = volume-source-v1") ||
         !strings.Contains(string(loaded.Normalized),"collector.usn_capture_every = 100ms") ||
-        !strings.Contains(string(loaded.Normalized),"storage.usn_capture_dir = D:\\FI\\volume-source") ||
+        !strings.Contains(string(loaded.Normalized),"storage.usn_capture_dir = C:\\ProgramData\\FI\\custody\\volumes") ||
+        !strings.Contains(string(loaded.Normalized),"storage.custody_root = C:\\ProgramData\\FI\\custody") ||
         !strings.EqualFold(proposal.NormalizedSHA256,loaded.NormalizedSHA256){
         t.Fatalf("source authority or exact approved bytes did not survive installer: %s",loaded.Normalized)
     }
-    if loaded.Inputs.USNCaptureEvery!=100*time.Millisecond ||
+    if loaded.Inputs.CustodyRoot!=inputs.CustodyRoot ||
+        loaded.Inputs.USNCaptureEvery!=100*time.Millisecond ||
         loaded.Inputs.USNProcessingEvery!=250*time.Millisecond ||
         loaded.Inputs.USNCaptureMaxBytes!=64<<30 ||
         loaded.Inputs.USNCaptureMinFreeBytes!=8<<30 ||
