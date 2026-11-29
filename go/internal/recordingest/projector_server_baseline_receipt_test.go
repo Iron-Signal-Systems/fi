@@ -24,8 +24,8 @@ func serverBaselineWindowsPublication(t *testing.T)(string,serverBaselinePublica
   VolumeSerial:"88888"}
  // Independent Windows wire-contract computation. Deliberately avoid a
  // dependency on the Windows-only capture package in backend-usn.
- canonical:="fi-volume-usn-capture/1\\x00"+volume.MethodVersion+"\\x00"+
-  strings.ToLower(volume.VolumeGUID)+"\\x00"+volume.VolumeSerial
+ canonical:="fi-volume-usn-capture/1\x00"+volume.MethodVersion+"\x00"+
+  strings.ToLower(volume.VolumeGUID)+"\x00"+volume.VolumeSerial
  scopeDigest:=sha256.Sum256([]byte(canonical))
  scope:="volume-"+hex.EncodeToString(scopeDigest[:16])
  receipt:=serverBaselineSealedReceipt{
