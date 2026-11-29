@@ -104,8 +104,8 @@ func TestSignedExcludedSourceRejectsEnvelopeTampering(t *testing.T){
 }
 
 func TestUnfilteredPhysicalNTFSSourceRejectsNativeExclusionEvidence(t *testing.T){
-    ordinary,_,anchor:=exampleStore(t,DefaultMaxPendingBytes)
-    batch:=exampleBatch(anchor,100,150)
+    ordinary,_:=exampleStore(t,DefaultMaxPendingBytes)
+    batch:=exampleBatch(exampleAnchor(),100,150)
     if err:=ordinary.Append(batch);err!=nil{t.Fatal(err)}
     if err:=ordinary.VerifyUnfilteredSourceHistory();err!=nil{
         t.Fatalf("ordinary volume USN source unexpectedly denied: %v",err)
