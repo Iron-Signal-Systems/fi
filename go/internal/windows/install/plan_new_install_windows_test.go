@@ -25,6 +25,7 @@ func TestInstallPlanModeAuthoritativeAbsenceIsNewInstall(
 			{Name: "FIUSNReader", Presence: presenceAbsent},
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
+            {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 		Binaries: []BinaryState{
@@ -32,6 +33,7 @@ func TestInstallPlanModeAuthoritativeAbsenceIsNewInstall(
 			{Name: "FIUSNReader", Presence: presenceAbsent},
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
+            {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 	}
@@ -58,6 +60,7 @@ func TestInstallPlanModeUnknownDoesNotBecomeNewInstall(
 			{Name: "FIUSNReader", Presence: presenceAbsent},
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
+            {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 		Binaries: []BinaryState{
@@ -65,6 +68,7 @@ func TestInstallPlanModeUnknownDoesNotBecomeNewInstall(
 			{Name: "FIUSNReader", Presence: presenceAbsent},
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
+            {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 	}
@@ -231,6 +235,7 @@ func TestPlanServicesAuthoritativeAbsenceCreates(
 			{Name: "FIUSNReader", Presence: presenceAbsent},
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
+            {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 	}
@@ -257,9 +262,9 @@ func TestPlanServicesAuthoritativeAbsenceCreates(
 			)
 		}
 	}
-	if creates != 5 {
+	if creates != 6 {
 		t.Fatalf(
-			"SCM CREATE actions=%d, want 5",
+			"SCM CREATE actions=%d, want 6",
 			creates,
 		)
 	}
@@ -284,6 +289,7 @@ func TestPlanServicesUnknownBlocksInsteadOfCreate(
 			{Name: "FIUSNReader", Presence: presenceAbsent},
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
+            {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 	}

@@ -11,15 +11,16 @@ import (
 	"testing"
 )
 
-func TestVolumeSourceDiscoveryStagesOnlyCollectorAndSender(t *testing.T) {
+func TestVolumeSourceDiscoveryRequiresAutomaticRunningServices(t *testing.T) {
 	for _, tc := range []struct {
 		mode, name, start, state string
 	}{
-		{"volume-source-v1", "FICollector", "Manual", "Stopped"},
-		{"volume-source-v1", "FISender", "Manual", "Stopped"},
+		{"volume-source-v1", "FICollector", "Automatic", "Running"},
+		{"volume-source-v1", "FISender", "Automatic", "Running"},
 		{"volume-source-v1", "FIUSNReader", "Automatic", "Running"},
 		{"volume-source-v1", "FIObjReader", "Automatic", "Running"},
 		{"volume-source-v1", "FICRLRefresher", "Automatic", "Running"},
+        {"volume-source-v1", "FIRootConfigUpdater", "Automatic", "Running"},
 		{"", "FICollector", "Automatic", "Running"},
 		{"", "FISender", "Automatic", "Running"},
 		{"legacy", "FISender", "Automatic", "Running"},

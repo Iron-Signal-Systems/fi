@@ -208,20 +208,18 @@ func TestReceiverPendingPlanConvertsAutomaticStoppedSender(
 	}
 
 	if senderSCM == nil ||
-		senderSCM.Action != planActionReconcile ||
-		!strings.Contains(senderSCM.Detail, "start=Manual") ||
-		!strings.Contains(senderSCM.Detail, receiverPendingPlanMarker) {
+        senderSCM.Action != planActionNoChange {
 		t.Fatalf(
-			"automatic/stopped FISender did not plan Manual receiver-pending SCM reconciliation: %+v",
+			"receiver pending changed automatic FI sender SCM contract: %+v",
 			senderSCM,
 		)
 	}
 
 	if senderRuntime == nil ||
-		senderRuntime.Action != planActionNoChange ||
-		!strings.Contains(senderRuntime.Detail, receiverPendingPlanMarker) {
+        senderRuntime.Action != planActionReconcile ||
+        !strings.Contains(senderRuntime.Detail, "desired runtime state=Running") {
 		t.Fatalf(
-			"stopped FISender did not remain stopped in receiver-pending runtime plan: %+v",
+			"stopped FI sender was not planned to restart despite receiver pending: %+v",
 			senderRuntime,
 		)
 	}

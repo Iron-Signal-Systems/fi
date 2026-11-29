@@ -121,20 +121,18 @@ func TestServer2016Approval2BackendPreservesReceiverPendingAcrossInstalledRedisc
 	}
 
 	if senderSCM == nil ||
-		senderSCM.Action != planActionReconcile ||
-		!strings.Contains(senderSCM.Detail, "start=Manual") ||
-		!strings.Contains(senderSCM.Detail, receiverPendingPlanMarker) {
+        senderSCM.Action != planActionNoChange {
 		t.Fatalf(
-			"installed Approval 2 rediscovery lost ReceiverPending SCM state: %+v",
+			"installed Approval 2 rediscovery incorrectly changed FISender automatic SCM state: %+v",
 			senderSCM,
 		)
 	}
 
 	if senderRuntime == nil ||
-		senderRuntime.Action != planActionNoChange ||
-		!strings.Contains(senderRuntime.Detail, receiverPendingPlanMarker) {
+        senderRuntime.Action != planActionReconcile ||
+        !strings.Contains(senderRuntime.Detail, "desired runtime state=Running") {
 		t.Fatalf(
-			"installed Approval 2 rediscovery lost ReceiverPending runtime state: %+v",
+			"installed Approval 2 rediscovery failed to restart FISender while receiver pending: %+v",
 			senderRuntime,
 		)
 	}

@@ -114,10 +114,10 @@ func TestWaitForFIServiceStabilityRejectsNonPositiveWindow(
 	}
 }
 
-func TestApproval2StagedVolumeSourceCollectorOnlyManualStopped(t *testing.T){
+func TestApproval2ServicesMustNotClaimManualStartupIsAcceptable(t *testing.T){
     for _,tc:=range []struct{name string;state svc.State;start uint32;allow bool}{
-        {"FICollector",svc.Stopped,mgr.StartManual,true},
-        {"FISender",svc.Stopped,mgr.StartManual,true},
+        {"FICollector",svc.Stopped,mgr.StartManual,false},
+        {"FISender",svc.Stopped,mgr.StartManual,false},
         {"FICollector",svc.Stopped,mgr.StartAutomatic,false},
         {"FIUSNReader",svc.Stopped,mgr.StartManual,false},
         {"FIObjReader",svc.Stopped,mgr.StartManual,false},

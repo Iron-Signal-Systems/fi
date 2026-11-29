@@ -117,10 +117,14 @@ func TestLocalReinstallRetainedTrustRequiresApproval2Only(
 		},
 		{
 			Name:     "FICRLRefresher",
-			Presence: presenceAbsent,
-		},
-		{
-			Name:     "FISender",
+            Presence: presenceAbsent,
+        },
+        {
+            Name: "FIRootConfigUpdater",
+            Presence: presenceAbsent,
+        },
+        {
+            Name:     "FISender",
 			Presence: presenceAbsent,
 		},
 	}
