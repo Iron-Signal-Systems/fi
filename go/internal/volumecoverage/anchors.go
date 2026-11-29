@@ -7,7 +7,7 @@ package volumecoverage
 import (
     "errors"
     "fmt"
-    "reflect"
+    "strings"
     "sort"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -54,7 +54,9 @@ func CompareAnchors(plan Plan,anchors []ExistingAnchor)(ActivationDelta,error){
     }
     for scope,candidate:=range bySource{
         if anchor,found:=old[scope];found{
-            if !reflect.DeepEqual(anchor.VolumeIdentity,candidate.VolumeIdentity){
+            if !strings.EqualFold(anchor.VolumeIdentity.VolumeGUID,candidate.VolumeIdentity.VolumeGUID)||
+                anchor.VolumeIdentity.MethodVersion!=candidate.VolumeIdentity.MethodVersion||
+                anchor.VolumeIdentity.VolumeSerial!=candidate.VolumeIdentity.VolumeSerial{
                 return ActivationDelta{},fmt.Errorf("volume source %s changed identity since original anchor",scope)
             }
             result.PreviouslyAnchored=append(result.PreviouslyAnchored,candidate)
