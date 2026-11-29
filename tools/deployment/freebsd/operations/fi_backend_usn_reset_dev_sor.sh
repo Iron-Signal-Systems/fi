@@ -4,25 +4,40 @@
 # Source Review License, Version 1.0, found in the repository root LICENSE file.
 #
 # Development-only, intentionally DESTRUCTIVE reset of the isolated FI database.
-# Run as root ON THE C220 HOST, with fi_receiver and fi_c1_sor_live stopped.
+# Run as root ON THE C220 HOST, with FI receiver and all C1 workers stopped.
+# Exact SHA-pinned 0009 backend only. --preflight is read-only; --execute
+# requires explicit reset authorization and makes a FI-only logical backup.
 # Does not reset the PG cluster, other databases, signed receiver custody,
 # verified cache, benchmark clusters, Pathfinder, or any other service.
 # This script remains fail-closed and never starts FI services.
 set -eu
+umask 077
 
 fail() { echo "FI BACKEND-USN RESET STOP: $*" >&2; exit 1; }
 say() { echo "===== $* ====="; }
+[ "$#" -eq 1 ] || fail "usage: sh $0 --preflight|--execute"
+case "$1" in
+    --preflight) MODE=preflight ;;
+    --execute)
+        [ "${FI_DEV_RESET_APPROVED:-}" = "DROP_ONLY_FI_DEV_FOR_BACKEND_0009" ] ||
+            fail "explicit FI_DEV_RESET_APPROVED=DROP_ONLY_FI_DEV_FOR_BACKEND_0009 required"
+        MODE=execute ;;
+    *) fail "unknown mode: $1" ;;
+esac
 
 [ "$(id -u)" = 0 ] || fail "requires C220 root"
 [ "$(hostname -s)" = c220 ] || fail "wrong host; requires c220"
 
-COMPILED_COMMIT=3683198102fd2c46fcd70d31bc84388dc82b52e7
-SRC_HOST=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-dev
-SRC_DEV=/home/jwood/fi-backend-usn-dev
-STAGE=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test-build
-RECEIVER=/fast/jails/roots/fi-receiver/usr/local/sbin/fi-receiver
-SOR=/fast/jails/roots/fi-sor/usr/local/sbin/fi-c1-sor-live
-ADMIN=/fast/jails/roots/fi-sor/usr/local/sbin/fi-c1-private-schema
+COMPILED_COMMIT=ebfaf19518ea6f5655a8721b1d78dc15b10d7919
+SRC_HOST=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
+SRC_DEV=/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
+STAGE=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test.ooM1p2Xc/binaries-ebfaf195
+SOR=/fast/jails/roots/fi-sor/usr/local/sbin/fi-c1-sor-usn-ebfaf195
+ADMIN=/fast/jails/roots/fi-sor/usr/local/sbin/fi-c1-private-schema-usn-ebfaf195
+DATASET=fast/data/fi/sor/pgdata
+SNAP="$DATASET@fi-backend-usn-pre-0008-20261129T163957Z"
+PGDATA_HOST=/fast/data/fi/sor/pgdata
+PGDATA_JAIL=/fast/jails/roots/fi-sor/var/db/fi/sor/postgres
 
 pg() {
     jexec -U postgres fi-sor psql -X -w -v ON_ERROR_STOP=1 \
@@ -55,9 +70,10 @@ if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1; th
 fi
 
 say "EXACT INSTALLED BINARIES"
-hash_is "$RECEIVER" 14c6d6414b3899d70ddc3bb69272a1bc27f19e6bbdeef6c276901321ea2c17de
-hash_is "$SOR" 4bee4c6a4fc2d89af80df2867d71ce7e0df3f173bf672c64904ec8e31732951a
-hash_is "$ADMIN" 54f8e40e9b65106a4159f31af384aef5d5f5e592c9568ab50d26b4be87933132
+hash_is "$SOR" 6772cdbce64671888896716fbe53ecf06d922c66c4559c8834d6db63f23145f0
+hash_is "$ADMIN" e42352315c6e4c4fc06deec2c421e52675282fde30d382f026d7cbeb4ec0fe7e
+hash_is "$STAGE/fi-c1-sor-local" 6772cdbce64671888896716fbe53ecf06d922c66c4559c8834d6db63f23145f0
+hash_is "$STAGE/fi-c1-private-schema" e42352315c6e4c4fc06deec2c421e52675282fde30d382f026d7cbeb4ec0fe7e
 grep -qx "FI_BACKEND_COMMIT=$COMPILED_COMMIT" "$STAGE/BUILD-MANIFEST.txt" ||
     fail "compiled binary manifest mismatch"
 
@@ -65,8 +81,8 @@ say "GIT CHECK INSIDE FI-DEV (NOT C220 HOST)"
 BRANCH=$(jexec -U jwood fi-dev git -C "$SRC_DEV" branch --show-current) ||
     fail "cannot identify fi-dev checkout"
 [ "$BRANCH" = backend-usn ] || fail "checkout is not backend-usn"
-jexec -U jwood fi-dev git -C "$SRC_DEV" merge-base --is-ancestor \
-    "$COMPILED_COMMIT" HEAD || fail "compiled source commit is not in backend-usn ancestry"
+[ "$(jexec -U jwood fi-dev git -C "$SRC_DEV" rev-parse HEAD)" = "$COMPILED_COMMIT" ] ||
+    fail "FI source HEAD differs from pinned CI-accepted build"
 CLEAN=$(jexec -U jwood fi-dev git -C "$SRC_DEV" status --porcelain) ||
     fail "cannot check fi-dev worktree"
 [ -z "$CLEAN" ] || fail "source checkout contains uncommitted changes"
@@ -83,7 +99,17 @@ hash_is "$SCHEMA/0004_security_field_name_index.sql" 9a2a54875828e82eed9dbbb36dd
 hash_is "$SCHEMA/0005_usn_capture_binding.sql" 687f45c9229e7c3cfd9edca51b565e17b8c3f3b9ca3d674a44787b632d438fab
 hash_is "$SCHEMA/0006_usn_scoped_capture.sql" 0afc7fb2229062bbf91c8d749f1956cdc3f40f2257a314c8605d52f12f3d953e
 hash_is "$SCHEMA/0007_usn_selective_observation.sql" 1285c6e9f4aacfcf2c1d68f89182ca096c7a75d1e23f355857b5c148baf5a3d3
+hash_is "$SCHEMA/0008_serverwide_ntfs_evidence.sql" 57ffbd5b4878bb444805570d2323ea8067f4fe2890a21c59d874d02ec1a4d2b0
+hash_is "$SCHEMA/0009_server_baseline_receipts.sql" 855e14be3924bea29cfcb6bb1580241673e42e6e84cc263e86d34770427dff76
 
+say "VERIFY ZFS BOUNDARY AND EXISTING ROLLBACK POINT"
+zfs list -H -t snapshot "$SNAP" >/dev/null || fail "required C220 rollback snapshot absent"
+mount -p | awk -v src="$PGDATA_HOST" -v dst="$PGDATA_JAIL" '
+    $1==src && $2==dst && $3=="nullfs" { found=1 }
+    END { exit !found }
+' || fail "expected PGDATA nullfs mapping absent"
+echo "ROLLBACK_SNAPSHOT=$SNAP"
+echo "NOTICE: ZFS rollback would rewind the ENTIRE PG cluster, including fi_telemetry."
 say "VERIFY EXACT POSTGRESQL CLUSTER AND FI DATABASE"
 PGDATA=$(scalar "SHOW data_directory")
 [ "$PGDATA" = /var/db/fi/sor/postgres ] ||
@@ -96,6 +122,8 @@ PGDATA=$(scalar "SHOW data_directory")
     fail "unexpected FI database owner"
 [ "$(scalar "SELECT pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype FROM pg_database WHERE datname='fi'")" = 'UTF8|C.UTF-8|C.UTF-8' ] ||
     fail "unexpected FI database encoding/locale"
+ [ "$(scalar "SELECT count(*) FROM pg_database WHERE datname='fi_telemetry' AND pg_get_userbyid(datdba)='postgres'")" = 1 ] ||
+    fail "unexpected telemetry database; FI-only scope cannot be proved"
 for role in fi_owner fi_ingest fi_c1_publisher; do
     [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='$role' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
         fail "missing or privileged role: $role"
@@ -113,6 +141,37 @@ AND NOT (
 [ "$OTHER_DEPS" = 0 ] ||
     fail "fi_c1_publisher has $OTHER_DEPS dependencies outside FI"
 
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 53 ] ||
+    fail "unexpected original FI schema; refusing reset"
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 54 ] ||
+    fail "unexpected original pending schema; refusing reset"
+[ "$(pg -d fi -At -c "SELECT count(*) FROM fi_c1_pending.generation_control")" = 0 ] ||
+    fail "unresolved pending FI work"
+if [ "$MODE" = preflight ]; then
+    echo "FI BACKEND-USN 0009 RESET PREFLIGHT PASS destructive=false"
+    exit 0
+fi
+
+say "BACK UP FI DATABASE ONLY OUTSIDE PGDATA"
+BACKUP_BASE=/home/jwood/fi-dev-sor-backups
+[ ! -L "$BACKUP_BASE" ] || fail "backup parent is symlink"
+mkdir -p -m 0700 "$BACKUP_BASE" || fail "cannot create FI-only backup directory"
+chmod 0700 "$BACKUP_BASE" || fail "cannot secure backup directory"
+BACKUP_DIR=$(mktemp -d "$BACKUP_BASE/fi-before-0009.XXXXXXXX") ||
+    fail "cannot create unique FI backup directory"
+BACKUP="$BACKUP_DIR/fi.dump"
+jexec -U postgres fi-sor pg_dump -Fc -h /var/db/fi/sor/run -p 5432 -d fi > "$BACKUP" ||
+    fail "FI pg_dump failed; original FI database unchanged"
+[ -s "$BACKUP" ] || fail "FI pg_dump is empty"
+jexec -U postgres fi-sor pg_restore -l - < "$BACKUP" > "$BACKUP_DIR/fi-archive-list.txt" ||
+    fail "FI pg_restore archive verification failed"
+echo "FI_LOGICAL_BACKUP=$BACKUP"
+echo "FI_LOGICAL_BACKUP_SHA256=$(sha256 -q "$BACKUP")"
+echo "BACKUP VERIFIED: original FI unchanged, fi_telemetry unchanged"
+
+say "RECHECK ACTIVE FI CONNECTIONS BEFORE DESTRUCTIVE GATE"
+[ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
+    fail "FI database connection appeared during backup"
 say "STAGE MIGRATIONS IN FI-SOR ONLY"
 DST=$(mktemp -d /fast/jails/roots/fi-sor/var/tmp/fi-usn-schema.XXXXXXXX) ||
     fail "cannot create FI-only SQL staging directory"
@@ -135,7 +194,9 @@ for name in \
     0004_security_field_name_index.sql \
     0005_usn_capture_binding.sql \
     0006_usn_scoped_capture.sql \
-    0007_usn_selective_observation.sql
+    0007_usn_selective_observation.sql \
+    0008_serverwide_ntfs_evidence.sql \
+    0009_server_baseline_receipts.sql
 do
     cp "$SCHEMA/$name" "$DST/$name" || fail "cannot stage $name"
     chmod 0644 "$DST/$name"
@@ -155,7 +216,7 @@ pg -d postgres -c 'DROP ROLE fi_c1_publisher'
 say "CREATE EMPTY FI DATABASE"
 pg -d postgres -c "CREATE DATABASE fi WITH OWNER=fi_owner TEMPLATE=template0 ENCODING='UTF8' LC_COLLATE='C.UTF-8' LC_CTYPE='C.UTF-8'"
 
-say "INSTALL EXACT SEVEN CANONICAL MIGRATIONS AS FI OWNER"
+say "INSTALL EXACT NINE SHA256-PINNED CANONICAL MIGRATIONS AS FI OWNER"
 # One psql session: SET ROLE remains active for each -f. Migration 0004
 # deliberately uses DROP INDEX CONCURRENTLY outside any transaction.
 pg -d fi -c 'SET ROLE fi_owner' \
@@ -165,18 +226,20 @@ pg -d fi -c 'SET ROLE fi_owner' \
     -f "$JAIL_DST/0004_security_field_name_index.sql" \
     -f "$JAIL_DST/0005_usn_capture_binding.sql" \
     -f "$JAIL_DST/0006_usn_scoped_capture.sql" \
-    -f "$JAIL_DST/0007_usn_selective_observation.sql"
+    -f "$JAIL_DST/0007_usn_selective_observation.sql" \
+    -f "$JAIL_DST/0008_serverwide_ntfs_evidence.sql" \
+    -f "$JAIL_DST/0009_server_baseline_receipts.sql"
 
 CANONICAL=$(pg -d fi -At -c "
 SELECT count(*) FROM information_schema.tables
 WHERE table_schema='fi' AND table_type='BASE TABLE'")
-[ "$CANONICAL" = 53 ] ||
+[ "$CANONICAL" = 58 ] ||
     fail "unexpected canonical table count: $CANONICAL; DO NOT rerun"
 
 say "INSTALL GOVERNED PENDING AND RESTRICTED PUBLISHER ROLE"
 jexec -U postgres fi-sor env \
     FI_C1_GOVERNED_PENDING_INSTALL_APPROVED=OFFLINE_EXISTING_FI_PENDING_AND_SQL_ROLES \
-    /usr/local/sbin/fi-c1-private-schema \
+    /usr/local/sbin/fi-c1-private-schema-usn-ebfaf195 \
     -governed-pending \
     -postgres-admin-local \
     'host=/var/db/fi/sor/run port=5432 dbname=fi user=postgres' ||
@@ -196,10 +259,16 @@ SELECT (SELECT count(*) FROM fi.recorded_generation) AS recorded_generations,
 PENDING=$(pg -d fi -At -c "
 SELECT count(*) FROM information_schema.tables
 WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")
-[ "$PENDING" = 54 ] || fail "unexpected Pending table count: $PENDING"
+[ "$PENDING" = 59 ] || fail "unexpected Pending table count: $PENDING"
 [ "$(pg -d fi -At -c "SELECT count(*) FROM fi.recorded_generation")" = 0 ] ||
     fail "new canonical database contains generations"
 [ "$(pg -d fi -At -c "SELECT count(*) FROM fi_c1_pending.generation_control")" = 0 ] ||
     fail "new Pending schema contains generations"
-echo "FI BACKEND-USN RESET PASS canonical=53 pending=54"
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi'")" = 3 ] ||
+    fail "expected exactly three canonical evidence views"
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi_c1_pending'")" = 3 ] ||
+    fail "expected exactly three pending evidence views"
+[ "$(pg -d fi -At -c "SELECT count(*) FROM pg_database WHERE datname='fi_telemetry' AND pg_get_userbyid(datdba)='postgres'")" = 1 ] ||
+    fail "fi_telemetry database identity changed"
+echo "FI BACKEND-USN RESET PASS canonical=58 pending=59 views=3+3"
 echo "FI SERVICES STOPPED; DO NOT RESTART BEFORE CUSTODY/READY REPLAY CHECK"
