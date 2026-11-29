@@ -73,3 +73,53 @@ governed_root: G:\FI-Test
         if err==nil{t.Errorf("accepted invalid metadata %q",bad)}
     }
 }
+
+
+func TestVolumeSourceRequiresExplicitCurrentRootLifecycleFields(t *testing.T){
+    const fields = "  baseline: false\n  baselineDate: never\n  baselineCompletion: never\n"
+    const settings = `
+collector.usn_mode = volume-source-v1
+collector.usn_capture_every = 200ms
+collector.usn_processing_every = 1s
+collector.usn_observation_every = 2s
+collector.usn_observation_max_objects_per_segment = 2048
+collector.usn_capture_max_bytes = 17179869184
+collector.usn_capture_min_free_bytes = 2147483648
+storage.usn_capture_dir = C:\FI\capture
+collector.collection_every = 1m
+collector.supporting_refresh_every = 30m
+collector.usn_every = 10m
+collector.windows_security_every = 1m
+spool.target_batch_bytes = 33554432
+spool.max_record_bytes = 67108864
+spool.max_batch_records = 262144
+storage.spool_dir = C:\FI\spool
+storage.stage_dir = C:\FI\stage
+storage.state_dir = C:\FI\state
+source.id = fs1.iss.local
+sender.poll_interval = 5s
+sender.retry_backoff = 5s
+sender.generation_interval = 10m
+sender.generation_max_encoded_bytes = 68719476736
+sender.generation_transfer_timeout = 2h
+receiver.address = 192.168.20.219:8443
+receiver.name = fi-receiver.iss.local
+receiver.timeout = 30s
+`
+    makeConfig:=func(fields string)string{
+        return "version_id: 1.1\n"+
+            "governed_root: G:\\FI-Test\n"+
+            fields+settings
+    }
+    if _,err:=Parse(strings.NewReader(makeConfig(fields)));err!=nil{
+        t.Fatalf("current installation root metadata rejected: %v",err)
+    }
+    for _,missing:=range []string{
+        "  baseline: false\n","  baselineDate: never\n","  baselineCompletion: never\n",
+    }{
+        malformed:=strings.Replace(makeConfig(fields),missing,"",1)
+        if _,err:=Parse(strings.NewReader(malformed));err==nil{
+            t.Fatalf("volume-source startup accepted missing %q",strings.TrimSpace(missing))
+        }
+    }
+}
