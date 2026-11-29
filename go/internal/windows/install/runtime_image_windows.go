@@ -16,8 +16,8 @@ func expectedFIServiceExecutablePath(
 	name string,
 ) (string, bool) {
 	switch name {
-	case "FICollector":
-		return `C:\Program Files\FI\fi-collector.exe`, true
+	case "FICollector","FIRootConfigUpdater":
+        return `C:\Program Files\FI\fi-collector.exe`, true
 	case "FIUSNReader":
 		return `C:\Program Files\FI\fi-usn-reader.exe`, true
 	case "FIObjReader":
@@ -49,7 +49,9 @@ func fiServiceBinaryPathForExecutable(
 
 	switch name {
 	case "FICollector":
-		return `"` + executable + `" -service`, nil
+        return `"` + executable + `" -service`, nil
+    case "FIRootConfigUpdater":
+        return `"`+executable+`" -root-config-updater-service`,nil
 
 	case "FIUSNReader",
 		"FIObjReader",
