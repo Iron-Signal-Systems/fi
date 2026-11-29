@@ -50,19 +50,42 @@ func approvedRootBaselineConfigUpdate(original []byte,root,date,completion strin
     meta:=current.RootBaselines[idx]
     eol:="\n"
     if bytes.Contains(original,[]byte("\r\n")){eol="\r\n"}
-    line:=func(key,value string)string{return "  "+key+": "+value+eol}
-    old:= "governed_root: "+meta.Root+eol+
-        line("baseline",fmt.Sprint(meta.Baseline))+
-        line("baselineDate",meta.BaselineDate)+
-        line("baselineCompletion",meta.BaselineCompletion)
-    next:= "governed_root: "+meta.Root+eol+
-        line("baseline","true")+
-        line("baselineDate",date)+
-        line("baselineCompletion",completion)
-    if bytes.Count(original,[]byte(old))!=1{
-        return nil,errors.New("root baseline status block differs from reviewed installer config; refuse write")
+    // Old installed FI configs may have no baseline metadata at all.
+    // Locate only the exact governed_root directive, without touching the
+    // other roots or any operational setting. On completion, add the three
+    // fields; on reevaluation, replace the three fields of this root only.
+    header:="governed_root: "+meta.Root+eol
+    if bytes.Count(original,[]byte(header))!=1{
+        return nil,errors.New("target root directive is absent or ambiguous in on-disk fi.conf")
     }
-    encoded:=bytes.Replace(original,[]byte(old),[]byte(next),1)
+    offset:=bytes.Index(original,[]byte(header))+len(header)
+    remainder:=original[offset:]
+    var block bytes.Buffer
+    for len(remainder)>0{
+        end:=bytes.IndexByte(remainder,'\n')
+        if end<0{end=len(remainder)-1}
+        line:=remainder[:end+1]
+        trimmed:=strings.TrimSpace(string(line))
+        if strings.HasPrefix(trimmed,"governed_root:")||strings.Contains(trimmed," = "){
+            break
+        }
+        key,_,hasColon:=strings.Cut(trimmed,":")
+        switch {
+        case hasColon&&(key=="baseline"||key=="baselineDate"||key=="baselineCompletion"):
+            // Replace only this root's three known status fields.
+        default:
+            block.Write(line) // preserve all comments and blank lines.
+        }
+        remainder=remainder[len(line):]
+    }
+    metadata:= "  baseline: true"+eol+
+        "  baselineDate: "+date+eol+
+        "  baselineCompletion: "+completion+eol
+    encoded:=make([]byte,0,len(original)+len(metadata))
+    encoded=append(encoded,original[:offset]...)
+    encoded=append(encoded,metadata...)
+    encoded=append(encoded,block.Bytes()...)
+    encoded=append(encoded,remainder...)
     updated,err:=config.Parse(bytes.NewReader(encoded))
     if err!=nil{return nil,fmt.Errorf("candidate FI baseline config rejected: %w",err)}
     current.RootBaselines[idx]=config.GovernedRootBaseline{
