@@ -21,8 +21,6 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
- "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
- "github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
 )
 
 func serverBaselineWorkerImage(collectorImage string)string{
@@ -39,10 +37,11 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if current.VersionID!=config.Version11||current.Collector.USNMode!="volume-source-v1"{
   return errors.New("server baseline requires signed volume-source development configuration")
  }
- inventory,err:=volumeinventory.Discover(ctx)
- if err!=nil{return fmt.Errorf("server baseline cannot prove host NTFS inventory: %w",err)}
- plan,err:=volumecoverage.Build(inventory)
- if err!=nil{return fmt.Errorf("server baseline volume source inventory conflicted: %w",err)}
+ // Use the EXACT custody-excluded source plan that owns the live USN
+ // journals. Server baseline may never independently scan FI's writer disk
+ // and then invent a source anchor that the collector deliberately excludes.
+ plan,err:=discoverServiceHostVolumePlan(ctx)
+ if err!=nil{return fmt.Errorf("server baseline cannot prove isolated host NTFS sources: %w",err)}
  var source *volumecoverage.Source
  for i:=range plan.Sources{
   candidate:=&plan.Sources[i]
