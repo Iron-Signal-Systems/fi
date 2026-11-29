@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
     "strings"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -192,6 +193,20 @@ func (service *fiSenderService) Execute(
 		context.Background(),
 	)
 	defer cancel()
+    if config.USNMode=="volume-source-v1"{
+        stopped,err:=awaitFirstReleaseSenderNativeReady(
+            ctx,config,requests,statuses,
+            verifyFirstReleaseSenderRuntimeAdmission,
+            2*time.Second,90*time.Second,
+        )
+        if stopped{return finish(nil)}
+        if err!=nil{
+            if persistErr:=persistSenderRuntimeError(err);persistErr!=nil{
+                err=errors.Join(err,persistErr)
+            }
+            return finish(err)
+        }
+    }
 
 	done := make(chan error, 1)
 
