@@ -94,7 +94,7 @@ func inspectNativeV2CustodySourceSeed(
   return nativeV2Seed{},errors.New("FI custody journal moved during native ACL/FILE_ID seed: no inferred baseline")
  }
  seed:=nativeV2Seed{
-  Version:"fi-native-v2-source-seed/1",
+  Version:"fi-native-source-seed/1",
   CaptureScopeID:before.ScopeID,JournalID:before.JournalID,
   NextUSN:before.NextUSN,VolumeIdentity:before.VolumeIdentity,
   NativeDirectorySnapshot:scan.Snapshot,
@@ -132,7 +132,7 @@ func validateV2NativeSourceJournal(group serviceUSNVolumeCapture,
 // A stored bootstrap seed cannot authorize FI custody omission merely
 // because its JSON parses and the protected directory still exists.
 func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)error{
- if seed.Version!="fi-native-v2-source-seed/1"||
+ if seed.Version!="fi-native-source-seed/1"||
     seed.CaptureScopeID!=group.CaptureScopeID||
     seed.JournalID!=group.JournalID||
     seed.VolumeIdentity!=group.VolumeIdentity||
