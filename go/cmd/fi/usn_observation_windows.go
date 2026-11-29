@@ -60,7 +60,7 @@ func processIndependentNTFSObservationsOnce(
     spoolDir string,collector spool.CollectorIdentity,
     policy usncapture.ObservationPolicy,read independentNTFSReader,
 )(bool,error){
-    if ctx==nil||source==nil||observations==nil||len(roots)==0||
+    if ctx==nil||source==nil||observations==nil||
         governedPaths==nil||spoolDir==""||read==nil{
         return false,errors.New("FI independent NTFS observation worker is incomplete")
     }
