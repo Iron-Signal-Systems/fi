@@ -21,6 +21,7 @@ func TestBacklogTypedKindAdmissionIsExplicit(t *testing.T) {
         "USNVolumeChange":                true,
         "ServerBaselineObservation":      true,
         "ServerBaselineCollectionError":  true,
+        "ServerBaselineReceipt":          true,
         "USNSelectiveObservation":        true,
 		"USNObjectObservation":            true,
 		"USNContinuityGap":                true,

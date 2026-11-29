@@ -29,15 +29,16 @@ func TestC1GovernedPendingPlanContainsOnlyAdditiveIsolatedDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 9 {
-        t.Fatalf("expected eight checksum-pinned migrations and lifecycle DDL, got %d", len(plan))
+	if len(plan) != 10 {
+        t.Fatalf("expected nine checksum-pinned migrations and lifecycle DDL, got %d", len(plan))
 	}
 	if plan[0].Name != "0001_relational.sql" ||
 		plan[4].Name != "0005_usn_capture_binding.sql" ||
 		plan[5].Name != "0006_usn_scoped_capture.sql" ||
 		plan[6].Name != "0007_usn_selective_observation.sql" ||
         plan[7].Name != "0008_serverwide_ntfs_evidence.sql" ||
-        plan[8].Name != "c1_governed_pending_control" {
+        plan[8].Name != "0009_server_baseline_receipts.sql" ||
+        plan[9].Name != "c1_governed_pending_control" {
 		t.Fatal("C1 pending: unapproved source migration order")
 	}
 	for _, step := range plan {
@@ -63,6 +64,7 @@ func TestC1GovernedPendingPlanContainsOnlyAdditiveIsolatedDDL(t *testing.T) {
         !strings.Contains(plan[5].SQL, "fi_c1_pending.usn_scoped_capture") ||
         !strings.Contains(plan[6].SQL, "fi_c1_pending.usn_selective_observation") ||
         !strings.Contains(plan[7].SQL, "fi_c1_pending.usn_volume_header") ||
+        !strings.Contains(plan[8].SQL, "fi_c1_pending.server_baseline_receipt") ||
 		!strings.Contains(plan[3].SQL,
 			"DROP INDEX fi_c1_pending.windows_security_event_field_name_idx;") {
 		t.Fatal("C1 pending: USN/Security DDL drift")

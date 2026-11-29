@@ -8,9 +8,9 @@ import (
  "testing"
 )
 
-func TestBootstrapSoRPlanCoversExactly57MigrationTables(t *testing.T) {
+func TestBootstrapSoRPlanCoversExactly58MigrationTables(t *testing.T) {
  ddl:=strings.Builder{}
- for _,file:=range []string{"0001_relational.sql","0002_source_families.sql","0006_usn_scoped_capture.sql","0007_usn_selective_observation.sql","0008_serverwide_ntfs_evidence.sql"}{
+ for _,file:=range []string{"0001_relational.sql","0002_source_families.sql","0006_usn_scoped_capture.sql","0007_usn_selective_observation.sql","0008_serverwide_ntfs_evidence.sql","0009_server_baseline_receipts.sql"}{
   b,err:=os.ReadFile(filepath.Join("..","..","..","database","schema",file))
   if err!=nil{t.Fatal(err)}
   ddl.Write(b)
@@ -19,10 +19,10 @@ func TestBootstrapSoRPlanCoversExactly57MigrationTables(t *testing.T) {
  matches:=re.FindAllStringSubmatch(ddl.String(),-1)
  var tables []string
  for _,match:=range matches {tables=append(tables,match[1])}
- if len(tables)!=57 {t.Fatalf("relational DDL changed: found %d table names",len(tables))}
+ if len(tables)!=58 {t.Fatalf("relational DDL changed: found %d table names",len(tables))}
  order,err:=bootstrapSoRPromotionOrder(tables,nil)
  if err!=nil {t.Fatal(err)}
- if len(order)!=56 {t.Fatal("promotion lost or duplicated one table")}
+ if len(order)!=57 {t.Fatal("promotion lost or duplicated one table")}
  if _,ok:=bootstrapIdentityColumns["source_record"];!ok {t.Fatal("source record identity omitted")}
 }
 
@@ -49,6 +49,7 @@ func TestBootstrapSoRPlanPreservesFKOrderAndFailsClosed(t *testing.T) {
   {"server_baseline_observation","ntfs_volume"},
   {"server_baseline_observation","ntfs_object"},
   {"server_baseline_collection_error","source_record"},
+  {"server_baseline_receipt","source_record"},
  }
  order,err:=bootstrapSoRPromotionOrder(tables,edges)
  if err!=nil {t.Fatal(err)}

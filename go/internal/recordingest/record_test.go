@@ -77,6 +77,7 @@ func TestSupportedRecordKindsExact(t *testing.T) {
         "USNVolumeChange": true,
         "ServerBaselineObservation": true,
         "ServerBaselineCollectionError": true,
+        "ServerBaselineReceipt": true,
         "WindowsSecurityContinuityGap": true,
         "WindowsSecurityCoverage": true,
         "WindowsSecurityEvent": true,
