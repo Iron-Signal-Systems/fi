@@ -144,6 +144,20 @@ psql -X -w -h "$offline_socket" -p 5434 -U postgres -d postgres -v ON_ERROR_STOP
 CREATE ROLE fi_c1_schema_test WITH LOGIN SUPERUSER;
 CREATE DATABASE fi OWNER fi_c1_schema_test;
 SQL
+
+# Exercise exactly the archive-verification shape used by the C220 FI-only
+# reset in a DISPOSABLE FreeBSD PostgreSQL 18 fixture (no C220 access).
+archive="$base/fi-stdin-archive.dump"
+list="$base/fi-stdin-archive.list"
+pg_dump -Fc -h "$offline_socket" -p 5434 -U postgres -d fi > "$archive" ||
+  fail "create disposable FI-only archive for reset backup regression"
+[ -s "$archive" ] || fail "disposable FI-only archive empty"
+pg_restore -l < "$archive" > "$list" ||
+  fail "pg_restore stdin catalogue regression"
+[ -s "$list" ] || fail "pg_restore stdin catalogue empty"
+pg_restore -f /dev/null < "$archive" ||
+  fail "pg_restore stdin payload verification regression"
+
 export FI_C1_CI_OFFLINE_INSTALL_APPROVED=ISOLATED_SECOND_PG18_CLUSTER_ONLY
 export FI_C1_CI_OFFLINE_INSTALL_DSN="host=$offline_socket port=5434 dbname=fi user=fi_c1_schema_test sslmode=disable"
 go test -tags 'fi_c1_sor_dev fi_c1_schema_pg_integration' -count=1 \
