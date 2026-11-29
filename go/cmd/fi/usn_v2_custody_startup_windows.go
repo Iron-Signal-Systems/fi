@@ -10,7 +10,6 @@ import(
  "context"
  "errors"
  "fmt"
- "reflect"
  "strconv"
  "strings"
 
@@ -132,4 +131,3 @@ func recoverNativeV2SourceAtStartup(
  return deferred,nil
 }
 
-var _ = reflect.DeepEqual
