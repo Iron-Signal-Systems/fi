@@ -118,3 +118,30 @@ func TestCustodyClassificationFailsOnForeignVolumeAndRootMutation(t *testing.T){
         t.Fatal("cyclic native directory edge accepted")
     }
 }
+
+// A SYSTEM or Administrator DACL change under custody is not an FI-created
+// event. It must be visible, and a changed directory must not continue
+// authorizing its descendants by stale parent FILE_ID ancestry.
+func TestCustodySecurityChangeInvalidatesFIOnlyClaim(t *testing.T){
+    root:=fixtureIdentity("5")
+    snapshot:=Snapshot{Volume:fixtureVolume(),Root:root,
+        Directories:[]DirectoryEdge{
+            {fixtureIdentity("10"),root},
+            {fixtureIdentity("30"),fixtureIdentity("10")},
+        }}
+    batch:=fixtureBatch(
+        fixtureChange("30","10","101","2048","16"), // USN_SECURITY_CHANGE
+        fixtureChange("40","30","102","2","32"),   // child now untrusted
+        fixtureChange("41","10","103","2","32"),   // separate FI child
+    )
+    out,err:=Classify(batch,snapshot)
+    if err!=nil{t.Fatal(err)}
+    if len(out.Retain)!=2||len(out.Excluded)!=1||
+        out.Retain[0].USN!="101"||out.Retain[1].USN!="102"{
+        t.Fatalf("source suppressed changed NTFS DACL ancestry: %+v",out)
+    }
+    follow,err:=Classify(fixtureBatch(fixtureChange("42","30","110","2","32")),out.Next)
+    if err!=nil||len(follow.Retain)!=1{
+        t.Fatalf("stale protected-custody directory ancestry granted hidden exclusion: %+v %v",follow,err)
+    }
+}
