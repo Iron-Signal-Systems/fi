@@ -33,11 +33,12 @@ type SourceWriterPath struct {
 // processing state and telemetry, and sender transport staging.
 func VerifyVolumeSourceStorageIsolation(value config.Config) error {
     if value.Collector.USNMode=="volume-source-v2"{
-        // Preliminary storage placement only; a positive NTFS ancestry
-        // snapshot, exclusive root ACL and signed source anchor are also
-        // required before the v2 service can filter ANY original event.
-        _,err:=VerifyV2CustodyWriterVolume(value)
-        return err
+        // Preliminary storage placement alone is NOT enough to exclude
+        // original NTFS facts. Block fresh installer and all services until
+        // native protected-root ACL, signed seed, v2 sender admission and
+        // cross-branch acceptance are connected. No silent legacy fallback.
+        if _,err:=VerifyV2CustodyWriterVolume(value);err!=nil{return err}
+        return errors.New("FI source v2 installation/activation blocked: native custody seed, protected writer ownership and signed sender continuity not yet proven")
     }
 	if value.Collector.USNMode != "volume-source-v1" {
 		return nil
