@@ -15,7 +15,6 @@ import(
  "os"
  "path/filepath"
 
- "golang.org/x/sys/windows"
 )
 
 const nativeV2SeedFilename="native-v2-protected-custody.json"
@@ -92,4 +91,3 @@ func loadNativeV2SourceSeed(queueDir string,group serviceUSNVolumeCapture)(nativ
 
 // NOTE: the protected root ACL, NTFS File-ID and journal identity must be
 // checked LIVE after this readback, not inferred from a past SHA-256 marker.
-var _ = windows.FILE_READ_DATA
