@@ -128,3 +128,19 @@ func TestSenderRefusesFirstReleaseInterruptedUnprovenBootstrap(t *testing.T) {
         t.Fatalf("sender accepted source identity reconstructed after interrupted bootstrap: %v",err)
     }
 }
+
+func TestFIv1BootstrapContractHasNeverReleasedSecondVersion(t *testing.T){
+    if VerifiedVolumeBootstrapVersion!="fi-volume-source-anchor/1"{
+        t.Fatalf("FI has zero releases; native original source authority must remain v1, got %q",VerifiedVolumeBootstrapVersion)
+    }
+    dir,_,raw:=verifiedBootstrapActivationFixture(t)
+    var witness map[string]any
+    if err:=json.Unmarshal(raw,&witness);err!=nil{t.Fatal(err)}
+    witness["version"]="fi-volume-source-anchor/2"
+    changed,err:=json.Marshal(witness)
+    if err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(dir,VerifiedVolumeBootstrapFile),changed,0600);err!=nil{t.Fatal(err)}
+    if err:=VerifyVolumeBootstrapReady(dir);err==nil{
+        t.Fatal("FI sender accepted an unpublished second bootstrap contract")
+    }
+}
