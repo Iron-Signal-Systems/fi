@@ -247,21 +247,7 @@ func TestVersion11LegacyRemainsDefaultAndVolumeSourceRequiresOptIn(t *testing.T)
     if err!=nil||legacy.Collector.USNMode!=""{
         t.Fatalf("existing FI service compatibility changed: %q %v",legacy.Collector.USNMode,err)
     }
-    source:=strings.Replace(validVersion11OperationalConfiguration(),
-        "governed_root: D:\\Shares\\Finance",
-        "governed_root: D:\\Shares\\Finance\n  baseline: false\n  baselineDate: never\n  baselineCompletion: never",1)
-    source=strings.Replace(source,
-        "collector.usn_every = 10m",
-        "collector.usn_every = 10m\ncollector.usn_mode = volume-source-v1\n"+
-        "collector.usn_capture_max_bytes = 17179869184\n"+
-        "collector.usn_capture_min_free_bytes = 2147483648\n"+
-        "collector.usn_capture_every = 100ms\n"+
-        "collector.usn_processing_every = 100ms\n"+
-        "collector.usn_observation_every = 2s\n"+
-        "collector.usn_observation_max_objects_per_segment = 2048",1)
-    source=strings.Replace(source,"storage.state_dir = C:\\ProgramData\\FI\\state",
-        "storage.state_dir = C:\\ProgramData\\FI\\state\n"+
-        "storage.usn_capture_dir = D:\\FI\\volume-source",1)
+    source:=validSingleCustodySourceConfiguration()
     v,err:=Parse(strings.NewReader(source))
     if err!=nil{t.Fatalf("valid explicit FI source mode rejected: %v",err)}
     if v.Collector.USNMode!="volume-source-v1" ||
@@ -271,7 +257,7 @@ func TestVersion11LegacyRemainsDefaultAndVolumeSourceRequiresOptIn(t *testing.T)
         v.Collector.USNProcessingEvery!=100*time.Millisecond ||
         v.Collector.USNObservationEvery!=2*time.Second ||
         v.Collector.USNObservationMaxObjectsPerSegment!=2048 ||
-        v.Storage.USNCaptureDir!=`D:\FI\volume-source`{
+        v.Storage.USNCaptureDir!=`C:\ProgramData\FI\custody\volumes`{
         t.Fatalf("incorrect volume-capture authority: %+v %+v",v.Collector,v.Storage)
     }
     for name,bad:=range map[string]string{
@@ -285,10 +271,10 @@ func TestVersion11LegacyRemainsDefaultAndVolumeSourceRequiresOptIn(t *testing.T)
             "collector.usn_observation_max_objects_per_segment = 2000000",1),
         "missing-reserve":strings.Replace(source,"collector.usn_capture_min_free_bytes = 2147483648\n","",1),
         "missing-capacity":strings.Replace(source,"collector.usn_capture_max_bytes = 17179869184\n","",1),
-        "missing-queue":strings.Replace(source,"storage.usn_capture_dir = D:\\FI\\volume-source\n","",1),
-        "overlap-spool":strings.Replace(source,"storage.usn_capture_dir = D:\\FI\\volume-source",
+        "missing-queue":strings.Replace(source,"storage.usn_capture_dir = C:\\ProgramData\\FI\\custody\\volumes\n","",1),
+        "overlap-spool":strings.Replace(source,"storage.usn_capture_dir = C:\\ProgramData\\FI\\custody\\volumes",
             "storage.usn_capture_dir = D:\\FI\\spool\\queue",1),
-        "overlap-stage":strings.Replace(source,"storage.usn_capture_dir = D:\\FI\\volume-source",
+        "overlap-stage":strings.Replace(source,"storage.usn_capture_dir = C:\\ProgramData\\FI\\custody\\volumes",
             "storage.usn_capture_dir = C:\\ProgramData\\FI\\stage\\capture",1),
     }{
         t.Run(name,func(t *testing.T){

@@ -14,7 +14,7 @@ import(
 
 func TestV2CustodyWriterRootNativeVolumePreflight(t *testing.T){
  cfg:=config.Config{
-  Collector:config.CollectorSettings{USNMode:"volume-source-v2"},
+  Collector:config.CollectorSettings{USNMode:"volume-source-v1"},
   Storage:config.StorageSettings{
    CustodyRoot:`C:\ProgramData\FI\custody`,
    USNCaptureDir:`C:\ProgramData\FI\custody\volumes`,

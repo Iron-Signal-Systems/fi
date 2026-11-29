@@ -32,22 +32,15 @@ type SourceWriterPath struct {
 // capture, verified spool (including parent-derived generation/work dirs),
 // processing state and telemetry, and sender transport staging.
 func VerifyVolumeSourceStorageIsolation(value config.Config) error {
-    if value.Collector.USNMode=="volume-source-v2"{
+    if value.Collector.USNMode=="volume-source-v1"{
         // Preliminary storage placement alone is NOT enough to exclude
         // original NTFS facts. Block fresh installer and all services until
         // native protected-root ACL, signed seed, v2 sender admission and
         // cross-branch acceptance are connected. No silent legacy fallback.
         if _,err:=VerifyV2CustodyWriterVolume(value);err!=nil{return err}
-        return errors.New("FI source v2 installation/activation blocked: native custody seed, protected writer ownership and signed sender continuity not yet proven")
+        return errors.New("FI first-release v1 installation/activation blocked: native custody seed, protected writer ownership and signed sender continuity not yet proven")
     }
-	if value.Collector.USNMode != "volume-source-v1" {
-		return nil
-	}
-	writers := fiSourceWriterPaths(value)
-	if _, err := DedicatedFICustodyVolumeGUID(value); err != nil {
-		return err
-	}
-	return verifyVolumeSourceWriteIsolation(value.GovernedRoots, writers, sourceStorageVolumeGUID)
+
 }
 
 
@@ -59,7 +52,7 @@ func VerifyV2CustodyWriterVolume(value config.Config)(string,error){
     return verifyV2CustodyWriterVolume(value,sourceStorageVolumeGUID)
 }
 func verifyV2CustodyWriterVolume(value config.Config,resolve sourceVolumeResolver)(string,error){
-    if value.Collector.USNMode!="volume-source-v2"||
+    if value.Collector.USNMode!="volume-source-v1"||
         value.Storage.CustodyRoot==""||resolve==nil{
         return "",errors.New("FI source v2 requires explicit custody root and kernel NTFS volume resolver")
     }

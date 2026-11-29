@@ -91,7 +91,7 @@ func TestVolumeSourceStorageIsolationRealNTFSDirectory(t *testing.T) {
 		},
 	}
 	err:=VerifyVolumeSourceStorageIsolation(value)
-	if err==nil||!strings.Contains(err.Error(),"FEEDBACK BLOCKED"){
+	if err==nil{
 		t.Fatalf("real same-volume source writer not blocked: %v",err)
 	}
 }

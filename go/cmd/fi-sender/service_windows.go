@@ -71,8 +71,8 @@ func runSenderRuntimeOwned(
 	if ctx == nil {
 		return errors.New("context is required")
 	}
-    if config.USNMode=="volume-source-v2"{
-        return errors.New("FI sender v2 startup blocked until native custody source and signed capture-to-SoR contract acceptance")
+    if config.USNMode=="volume-source-v1"{
+        return errors.New("FI v1 sender startup blocked until native custody source and signed capture-to-SoR contract acceptance")
     }
 
     // FISender starts from the validated operational configuration.

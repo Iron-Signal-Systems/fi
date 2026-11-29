@@ -44,7 +44,7 @@ func inspectNativeV2CustodySourceSeed(
  ctx context.Context,value config.Config,
  group serviceUSNVolumeCapture,query captureQuery,
 )(nativeV2Seed,error){
- if ctx==nil||query==nil||value.Collector.USNMode!="volume-source-v2"{
+ if ctx==nil||query==nil||value.Collector.USNMode!="volume-source-v1"{
   return nativeV2Seed{},errors.New("FI native v2 seed requires explicit source mode, journal reader and context")
  }
  nativeGUID,err:=usn.VerifyV2CustodyWriterVolume(value)

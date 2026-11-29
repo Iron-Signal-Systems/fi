@@ -67,13 +67,11 @@ func TestSingleServerCustodyConfiguredWithoutExtraDisk(t *testing.T){
     }
 }
 
-func TestFreshSingleRootV2RequiresExplicitModeAndAllWriterPaths(t *testing.T){
-    source:=strings.Replace(validSingleCustodySourceConfiguration(),
-        "collector.usn_mode = volume-source-v1",
-        "collector.usn_mode = volume-source-v2",1)
+func TestFirstReleaseSingleRootV1RequiresExplicitModeAndAllWriterPaths(t *testing.T){
+    source:=validSingleCustodySourceConfiguration()
     parsed,err:=Parse(strings.NewReader(source))
-    if err!=nil{t.Fatalf("correct, fresh v2 single-root config rejected: %v",err)}
-    if parsed.Collector.USNMode!="volume-source-v2"||
+    if err!=nil{t.Fatalf("correct, first-release v1 single-root config rejected: %v",err)}
+    if parsed.Collector.USNMode!="volume-source-v1"||
         parsed.Storage.CustodyRoot!="C:\\ProgramData\\FI\\custody"{
         t.Fatal("FI configuration converted v2 into legacy/excluded-volume mode")
     }
@@ -92,8 +90,8 @@ func TestFreshSingleRootV2RequiresExplicitModeAndAllWriterPaths(t *testing.T){
         t.Fatal("v2 FI source allowed spool outside verified custody root")
     }
     if _,err:=Parse(strings.NewReader(strings.Replace(source,
-        "collector.usn_mode = volume-source-v2",
-        "collector.usn_mode = mystery-v3",1)));err==nil{
+        "collector.usn_mode = volume-source-v1",
+        "collector.usn_mode = volume-source-v2",1)));err==nil{
         t.Fatal("unknown original USN mode was accepted")
     }
 }

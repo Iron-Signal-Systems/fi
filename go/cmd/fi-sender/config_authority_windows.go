@@ -185,8 +185,7 @@ func parseSenderConfig() (senderConfig, error) {
     // Configuration, not bootstrap progress, is the sender's startup authority.
     // The validated governed roots identify captured volumes even before the
     // collector finishes its baseline. Reject any FI write path on those volumes.
-    if operational.Collector.USNMode=="volume-source-v1"||
-        operational.Collector.USNMode=="volume-source-v2" {
+    if operational.Collector.USNMode=="volume-source-v1" {
         if err:=usn.VerifyVolumeSourceStorageIsolation(operational);err!=nil{
             return senderConfig{},fmt.Errorf("FI sender configured source storage isolation: %w",err)
         }

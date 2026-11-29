@@ -65,7 +65,7 @@ func recoverNativeV2SourceAtStartup(
  queueDir string,store *usncapture.Store,
  query captureQuery,
 )(*ficustody.DeferredCapture,error){
- if ctx==nil||value.Collector.USNMode!="volume-source-v2"||
+ if ctx==nil||value.Collector.USNMode!="volume-source-v1"||
     store==nil||query==nil{
   return nil,errors.New("FI native v2 startup requires explicit source config and original owned queue")
  }

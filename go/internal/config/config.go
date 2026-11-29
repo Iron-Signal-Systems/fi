@@ -280,7 +280,7 @@ func Parse(reader io.Reader) (Config, error) {
     if value.VersionID==Version11 {
         // volume-source-v1 is unreleased and has no predecessor format to
         // migrate. Every governed root must declare all lifecycle fields.
-        if value.Collector.USNMode=="volume-source-v1"||value.Collector.USNMode=="volume-source-v2"{
+        if value.Collector.USNMode=="volume-source-v1"{
             for i,meta:=range value.RootBaselines{
                 for _,field:=range []string{"baseline","baselineDate","baselineCompletion"}{
                     if !rootSettings[i][field]{
@@ -324,8 +324,8 @@ func assignSetting(value *Config, key string, rawValue string) error {
 		}
 		value.Collector.SupportingRefreshEvery = duration
 	case "collector.usn_mode":
-        if rawValue!="legacy" && rawValue!="volume-source-v1" && rawValue!="volume-source-v2" {
-            return fmt.Errorf("%s must be legacy, volume-source-v1 or volume-source-v2",key)
+        if rawValue!="legacy" && rawValue!="volume-source-v1" {
+            return fmt.Errorf("%s must be legacy or volume-source-v1",key)
         }
         value.Collector.USNMode=rawValue
     case "collector.usn_observation_every":
@@ -610,7 +610,7 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
 	// Omitted USN mode is the exact legacy v1.1 wire/configuration default.
     // Do not normalize it to a nonempty string: installer approval requires
     // lossless round-tripping of the original immutable config values.
-    if value.Collector.USNMode=="volume-source-v1" || value.Collector.USNMode=="volume-source-v2" {
+    if value.Collector.USNMode=="volume-source-v1" {
         // Unreleased volume-source-v1 uses one strict, current configuration.
         // Missing per-root lifecycle fields are invalid, not a migration case.
         for _,meta:=range value.RootBaselines{
@@ -629,8 +629,8 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
         if value.Collector.USNCaptureEvery>time.Second {
             return errors.New("volume source raw journal polling may not exceed 1s; legacy 10m USN interval is unsafe under sustained change")
         }
-        if value.Collector.USNMode=="volume-source-v2" && value.Storage.CustodyRoot=="" {
-            return errors.New("volume-source-v2 requires a declared single FI custody root")
+        if value.Collector.USNMode=="volume-source-v1" && value.Storage.CustodyRoot=="" {
+            return errors.New("volume-source-v1 requires a declared single FI custody root")
         }
         if value.Storage.CustodyRoot!=""{
             layout,err:=ficustody.NewWindowsLayout(value.Storage.CustodyRoot)
@@ -655,7 +655,7 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
         value.Collector.USNCaptureMinFreeBytes!=0 ||
         value.Collector.USNObservationEvery!=0 ||
         value.Collector.USNObservationMaxObjectsPerSegment!=0 {
-        return errors.New("volume USN capture settings require collector.usn_mode=volume-source-v1 or volume-source-v2")
+        return errors.New("volume USN capture settings require collector.usn_mode=volume-source-v1")
     }
 	if value.Sender.RecoveryThresholdBytes != 0 && value.Sender.RecoveryTimeout <= 0 {
 		return errors.New("sender.recovery_timeout must be greater than zero when recovery is enabled")

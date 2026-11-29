@@ -51,9 +51,6 @@ func discoverServiceHostVolumePlanWithConfig(
 func discoveryCustodyVolume(value config.Config)(string,error){
  switch value.Collector.USNMode{
  case "volume-source-v1":
-  if err:=usn.VerifyVolumeSourceStorageIsolation(value);err!=nil{return "",err}
-  return usn.DedicatedFICustodyVolumeGUID(value)
- case "volume-source-v2":
   return usn.VerifyV2CustodyWriterVolume(value)
  default:
   return "",errors.New("FI host source discovery needs explicit reviewed source mode")
@@ -65,10 +62,7 @@ func discoveryCustodyVolume(value config.Config)(string,error){
 // volume proves its identity; a native protected FILE_ID root is still
 // required before allowing source filtering.
 func applyServiceHostCustodyPolicy(plan volumecoverage.Plan,mode,custody string)(volumecoverage.Plan,error){
- if mode=="volume-source-v1"{
-  return volumecoverage.ExcludeDedicatedCustodyVolume(plan,custody)
- }
- if mode!="volume-source-v2"||custody==""{
+ if mode!="volume-source-v1"||custody==""{
   return volumecoverage.Plan{},errors.New("FI v2 custody plan requires exact verified NTFS volume")
  }
  found:=false
@@ -166,7 +160,7 @@ func discoverLiveHostUSNSourceGroups(ctx context.Context,governed []string)(
  // read-only discovery boundary. This proves C: remains a physical source
  // rather than an implicit gap and G: remains unfiltered. It is NOT a
  // grant to start capture or omit FI-owned records.
- if value.Collector.USNMode=="volume-source-v2"{
+ if value.Collector.USNMode=="volume-source-v1"{
   custody,err:=usn.VerifyV2CustodyWriterVolume(value)
   if err!=nil{return nil,gaps,err}
   if _,err:=planFirstReleasePhysicalSources(groups,custody);err!=nil{
