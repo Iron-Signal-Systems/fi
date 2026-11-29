@@ -146,7 +146,6 @@ func readRetiredFIOwnership(path string)(config.Config,error){
  for _,key:=range []string{"storage.spool_dir","storage.stage_dir","storage.state_dir","storage.usn_capture_dir"}{
   if !paths[key]{return config.Config{},fmt.Errorf("retired FI ownership inventory missing %s",key)}
  }
- }
  return result,nil
 }
 
