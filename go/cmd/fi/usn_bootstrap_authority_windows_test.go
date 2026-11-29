@@ -23,7 +23,12 @@ func fixtureVolumeBootstrapWitness(t *testing.T) (volumeBootstrapWitness,[]servi
     if err!=nil{t.Fatal(err)}
     roots:=[]string{`G:\FI-Test`,`G:\FI-Second`}
     identities:=map[string]records.NTFSObjectIdentity{}
-    witnessRoots:=make([]volumeBootstrapRoot,0,len(roots))
+    physicalRoot:=`G:\`
+    physicalID:=records.NTFSObjectIdentity{MethodVersion:"ntfs-file-id/1",
+        FileReferenceNumber:"1",SequenceNumber:"1"}
+    identities[physicalRoot]=physicalID
+    witnessRoots:=[]volumeBootstrapRoot{{Path:physicalRoot,
+        ScopeID:id,Identity:physicalID}}
     for i,root:=range roots{
         identity:=records.NTFSObjectIdentity{
             MethodVersion:"ntfs-file-id/1",
@@ -40,7 +45,7 @@ func fixtureVolumeBootstrapWitness(t *testing.T) (volumeBootstrapWitness,[]servi
         OriginalNextUSN:"100",Roots:witnessRoots,
     }
     groups:=[]serviceUSNVolumeCapture{{
-        CaptureScopeID:id,RepresentativeRoot:roots[0],
+        CaptureScopeID:id,RepresentativeRoot:physicalRoot,
         GovernedRoots:roots,JournalID:sample.JournalID,
         VolumeIdentity:sample.VolumeIdentity,
     }}
