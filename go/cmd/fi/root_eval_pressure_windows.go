@@ -85,7 +85,7 @@ func baselineDiskCounterPrefix(root string,serverVolumeRoot bool)(string,error){
     if len(volume)!=2||volume[1]!=':'||!filepath.IsAbs(root){
         return "",errors.New("baseline pressure probe requires absolute local volume path")
     }
-    if serverVolumeRoot && len(filepath.Clean(root))>2 {
+    if serverVolumeRoot && len(filepath.Clean(root))>len(volume)+1 {
         return "\\PhysicalDisk(_Total)\\",nil
     }
     return "\\LogicalDisk("+strings.ToUpper(volume)+")\\",nil
