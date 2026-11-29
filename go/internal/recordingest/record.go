@@ -163,6 +163,7 @@ func SupportedRecordKinds() []string {
 		"USNObjectObservation",
 		"USNReadBoundary",
 		"USNScopedCapture",
+        "USNCustodyExclusion",
         "USNVolumeHeader",
         "USNVolumeChange",
         "ServerBaselineObservation",
