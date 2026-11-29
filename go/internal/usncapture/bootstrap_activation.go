@@ -77,6 +77,12 @@ func VerifiedVolumeBootstrapIdentities(custodyRoot string) ([]records.VolumeIden
     roots:=make(map[string]struct{})
     identities:=make([]records.VolumeIdentity,0,len(witness.Volumes))
     for _,v:=range witness.Volumes{
+        // A freshly observed root after an interrupted bootstrap is not
+        // evidence of its identity at the original journal boundary. The
+        // sender may never turn such a partial witness into acceptance.
+        if v.RecoveredFromInterruptedCapture {
+            return nil, fmt.Errorf("%w: source bootstrap recovered without original governed-root identity proof",ErrConflict)
+        }
         derived,err:=VolumeCaptureScopeID(v.VolumeIdentity)
         if err!=nil||derived!=v.CaptureScopeID||!canonicalDecimal(v.JournalID)||
             !canonicalDecimal(v.OriginalNextUSN)||len(v.Roots)==0{
