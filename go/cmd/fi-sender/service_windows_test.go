@@ -453,3 +453,11 @@ func TestFISenderV2RefusesUnverifiedRuntimeEvenWhenCalledDirectly(t *testing.T){
         t.Fatalf("v2 sender bypassed source custody gate: %v",err)
     }
 }
+
+
+func TestFirstReleaseSenderCannotPublishBeforeNativeCustodyAcceptance(t *testing.T) {
+    err:=runSenderRuntimeOwned(context.Background(),senderConfig{USNMode:"volume-source-v1"})
+    if err==nil||!strings.Contains(err.Error(),"startup blocked"){
+        t.Fatalf("FI first-release sender started without native source/signed SoR acceptance: %v",err)
+    }
+}

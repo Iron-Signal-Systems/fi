@@ -113,3 +113,13 @@ func TestSourceServiceRefusesImplicitActivation(t *testing.T){
         t.Fatalf("incomplete source owner/capacity preflight did not fail: %v",err)
     }
 }
+
+
+func TestFirstReleaseV1ServiceStaysFailClosedBeforeNativeActivation(t *testing.T) {
+    err:=runWindowsService(
+      serviceOperationalSnapshot{USNMode:"volume-source-v1"},
+      time.Second,time.Second)
+    if err==nil||!strings.Contains(err.Error(),"activation blocked"){
+        t.Fatalf("unproven FI first-release native source activated old collector: %v",err)
+    }
+}

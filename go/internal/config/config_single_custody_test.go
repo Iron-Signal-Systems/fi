@@ -95,3 +95,22 @@ func TestFirstReleaseSingleRootV1RequiresExplicitModeAndAllWriterPaths(t *testin
         t.Fatal("unknown original USN mode was accepted")
     }
 }
+
+
+func TestOnlyFirstReleaseV1SourceModeAcceptedForSingleCustody(t *testing.T) {
+    original:=validSingleCustodySourceConfiguration()
+    for _,unsupported:=range []string{"volume-source-v2","volume-source-v3","volume-source-legacy"}{
+        changed:=strings.Replace(original,
+            "collector.usn_mode = volume-source-v1",
+            "collector.usn_mode = "+unsupported,1)
+        if changed==original{t.Fatal("test never changed source mode")}
+        if _,err:=Parse(strings.NewReader(changed));err==nil{
+            t.Fatalf("FI first release accepted a second unreleased source mode: %s",unsupported)
+        }
+    }
+    withoutRoot:=strings.Replace(original,
+        "storage.custody_root = C:\\ProgramData\\FI\\custody","",1)
+    if _,err:=Parse(strings.NewReader(withoutRoot));err==nil{
+        t.Fatal("FI v1 accepted deprecated no-custody-root source design")
+    }
+}
