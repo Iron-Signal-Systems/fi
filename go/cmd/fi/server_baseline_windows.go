@@ -86,7 +86,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if errors.Is(err,serverbaseline.ErrAlreadySealed){return nil}
  if err!=nil{return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
- probe,err:=openRootPressureProbe(authoritative)
+ probe,err:=openServerVolumePressureProbe(authoritative)
  if err!=nil{return fmt.Errorf("server baseline cannot prove file-server headroom: %w",err)}
  defer probe.Close()
  if err:=applyConfiguredSpoolPolicy(current);err!=nil{return err}
