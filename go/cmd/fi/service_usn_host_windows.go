@@ -24,11 +24,17 @@ import (
 type nativeHostVolumeSourcePlan func(context.Context)(volumecoverage.Plan,error)
 
 func discoverServiceHostVolumePlan(ctx context.Context)(volumecoverage.Plan,error){
- // This is a read-only inventory operation. v2 may inventory ALL
- // physical NTFS sources before its native protected-ACL bootstrap exists;
- // it must not call the separate mutation/SCM activation blocker.
  current,_,err:=config.LoadDefault()
  if err!=nil{return volumecoverage.Plan{},err}
+ return discoverServiceHostVolumePlanWithConfig(ctx,current)
+}
+
+func discoverServiceHostVolumePlanWithConfig(
+ ctx context.Context,current config.Config,
+)(volumecoverage.Plan,error){
+ // Read-only native inventory is separate from activation. A single
+ // immutable configuration snapshot must govern both discovery and the
+ // first-release physical source routing decision.
  custody,err:=discoveryCustodyVolume(current)
  if err!=nil{return volumecoverage.Plan{},fmt.Errorf("FI read-only source custody discovery preflight: %w",err)}
  inventory,err:=volumeinventory.Discover(ctx)
@@ -149,14 +155,17 @@ func resolveServiceHostVolumeCaptures(ctx context.Context,governed []string,
 func discoverLiveHostUSNSourceGroups(ctx context.Context,governed []string)(
  []serviceUSNVolumeCapture,[]volumecoverage.Gap,error,
 ){
- groups,gaps,err:=resolveServiceHostVolumeCaptures(ctx,governed,usn.QueryJournal,discoverServiceHostVolumePlan)
+ value,_,err:=config.LoadDefault()
+ if err!=nil{return nil,nil,err}
+ groups,gaps,err:=resolveServiceHostVolumeCaptures(ctx,governed,usn.QueryJournal,
+  func(ctx context.Context)(volumecoverage.Plan,error){
+   return discoverServiceHostVolumePlanWithConfig(ctx,value)
+  })
  if err!=nil{return nil,gaps,err}
  // Stage the first-release single-custody-root source policy at the
  // read-only discovery boundary. This proves C: remains a physical source
  // rather than an implicit gap and G: remains unfiltered. It is NOT a
  // grant to start capture or omit FI-owned records.
- value,_,err:=config.LoadDefault()
- if err!=nil{return nil,gaps,err}
  if value.Collector.USNMode=="volume-source-v2"{
   custody,err:=usn.VerifyV2CustodyWriterVolume(value)
   if err!=nil{return nil,gaps,err}
