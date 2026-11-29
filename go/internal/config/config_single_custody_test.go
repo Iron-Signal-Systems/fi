@@ -26,7 +26,7 @@ func validSingleCustodySourceConfiguration()string{
         "storage.spool_dir = D:\\FI\\spool",
         "storage.spool_dir = C:\\ProgramData\\FI\\custody\\spool",1)
     source=strings.Replace(source,
-        "storage.stage_dir = C:\\ProgramData\\FI\\transport-v2-drain\\stage",
+        "storage.stage_dir = C:\\ProgramData\\FI\\stage",
         "storage.stage_dir = C:\\ProgramData\\FI\\custody\\stage",1)
     source=strings.Replace(source,
         "storage.state_dir = C:\\ProgramData\\FI\\state",
