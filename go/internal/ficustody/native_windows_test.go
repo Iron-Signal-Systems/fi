@@ -7,6 +7,7 @@ package ficustody
 
 import(
     "context"
+ "fmt"
     "os"
     "path/filepath"
     "testing"
@@ -51,5 +52,18 @@ func TestNativeCustodyTaintsPreexistingOutsideHardlink(t *testing.T){
     if err!=nil{t.Fatal(err)}
     if len(got.Snapshot.Tainted)!=1{
         t.Fatalf("preexisting external hardlink FILE_ID was silently trusted: %+v",got.Snapshot.Tainted)
+    }
+}
+
+func TestNativeCustodySeedRefusesUnboundedFileEnumeration(t *testing.T){
+    root:=t.TempDir()
+    for i:=0;i<17;i++{
+        path:=filepath.Join(root,fmt.Sprintf("fi-own-%03d",i))
+        if err:=os.WriteFile(path,[]byte("custody"),0600);err!=nil{t.Fatal(err)}
+    }
+    // One trusted root directory permits only a finite number of source
+    // entries before the scan refuses to publish a truncated native seed.
+    if _,err:=InspectNativeCustodyDirectories(context.Background(),root,1);err==nil{
+        t.Fatal("native custody seed scanned unbounded FI-generated files")
     }
 }
