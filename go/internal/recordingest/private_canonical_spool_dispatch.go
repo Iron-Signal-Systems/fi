@@ -46,7 +46,7 @@ func classifyCanonicalSpoolRecord(raw []byte) (string, spoolDispatchFamily, erro
         !bytes.HasPrefix(tail[end:], canonicalSpoolKindSuffix) {
         return "", 0, errors.New("FI header dispatch: invalid record_kind field")
     }
-    // All 13 accepted typed-window kinds have an explicit dispatch destination.
+    // Every supported canonical sender kind has an explicit family destination.
     switch string(tail[:end]) {
     case "WindowsSecurityEvent":
         return "WindowsSecurityEvent", spoolDispatchSecurity, nil
@@ -60,6 +60,10 @@ func classifyCanonicalSpoolRecord(raw []byte) (string, spoolDispatchFamily, erro
         return "USNReadBoundary", spoolDispatchUSN, nil
     case "USNObjectObservation":
         return "USNObjectObservation", spoolDispatchUSN, nil
+    case "USNScopedCapture":
+        return "USNScopedCapture", spoolDispatchUSN, nil
+    case "USNSelectiveObservation":
+        return "USNSelectiveObservation", spoolDispatchUSN, nil
     case "USNContinuityGap":
         return "USNContinuityGap", spoolDispatchUSN, nil
     case "NTFSCollectionError":

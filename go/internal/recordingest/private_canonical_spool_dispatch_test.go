@@ -25,6 +25,8 @@ func TestCanonicalDispatchAllSupportedKinds(t *testing.T) {
         {"WindowsSecurityCoverage", spoolDispatchCoverage},
         {"USNReadBoundary", spoolDispatchUSN},
         {"USNObjectObservation", spoolDispatchUSN},
+        {"USNScopedCapture", spoolDispatchUSN},
+        {"USNSelectiveObservation", spoolDispatchUSN},
         {"USNContinuityGap", spoolDispatchUSN},
         {"NTFSCollectionError", spoolDispatchOther},
         {"SupportingSourceCollectionError", spoolDispatchOther},
@@ -59,8 +61,77 @@ func TestCanonicalDispatchRejectsNoncanonicalOrUnknownKinds(t *testing.T) {
     }
 }
 
+
+// TestCanonicalDispatchReal22BKindDistribution reproduces the five record-kind
+// counts in the signed 2026-11-29 22B generation. It is a synthetic header-only
+// stream: it does not claim to reproduce original record ordering or payloads.
+// In particular, ordinal 558 must dispatch USNScopedCapture, not abort.
+func TestCanonicalDispatchReal22BKindDistribution(t *testing.T) {
+    kinds := make([]string, 0, 1102)
+    for i := 0; i < 557; i++ { kinds = append(kinds, "FileObservation") }
+    kinds = append(kinds, "USNScopedCapture") // observed failing ordinal 558
+    for i := 0; i < 504; i++ { kinds = append(kinds, "FileObservation") }
+    for i := 0; i < 25; i++ { kinds = append(kinds, "WindowsSecurityCoverage") }
+    for i := 0; i < 12; i++ { kinds = append(kinds, "WindowsSecurityEvent") }
+    kinds = append(kinds, "USNScopedCapture", "USNSelectiveObservation", "USNSelectiveObservation")
+    if len(kinds) != 1102 { t.Fatalf("fixture has %d records, expected 1102", len(kinds)) }
+
+    var source bytes.Buffer
+    for _, kind := range kinds {
+        source.Write(canonicalDispatchFixture(kind, "{}"))
+    }
+
+    seen := 0
+    counts := make(map[string]int)
+    stats, err := streamCanonicalSpoolBlocks(
+        context.Background(), &source, 257, 4096,
+        func(_ []byte, kind string, family spoolDispatchFamily) error {
+            if seen >= len(kinds) || kind != kinds[seen] {
+                t.Fatalf("ordinal %d: kind=%q, want=%q", seen+1, kind, kinds[seen])
+            }
+            var expectedFamily spoolDispatchFamily
+            var expectedP6 privateP6Family
+            switch kind {
+            case "FileObservation":
+                expectedFamily, expectedP6 = spoolDispatchFile, privateP6File
+            case "WindowsSecurityCoverage":
+                expectedFamily, expectedP6 = spoolDispatchCoverage, privateP6Coverage
+            case "WindowsSecurityEvent":
+                expectedFamily, expectedP6 = spoolDispatchSecurity, privateP6Security
+            case "USNScopedCapture", "USNSelectiveObservation":
+                expectedFamily, expectedP6 = spoolDispatchUSN, privateP6USN
+            default:
+                t.Fatalf("unreviewed fixture kind %q", kind)
+            }
+            if family != expectedFamily {
+                t.Fatalf("ordinal %d: family=%d want=%d", seen+1, family, expectedFamily)
+            }
+            p6Family, e := privateP6KindFamily(kind)
+            if e != nil || p6Family != expectedP6 {
+                t.Fatalf("ordinal %d: P6 family=%d err=%v want=%d", seen+1, p6Family, e, expectedP6)
+            }
+            counts[kind]++
+            seen++
+            return nil
+        },
+    )
+    if err != nil { t.Fatal(err) }
+    if stats.Records != 1102 || seen != 1102 {
+        t.Fatalf("stream dispatched %d records (metrics=%d), expected 1102", seen, stats.Records)
+    }
+    for kind, want := range map[string]int{
+        "FileObservation": 1061, "WindowsSecurityCoverage": 25,
+        "WindowsSecurityEvent": 12, "USNScopedCapture": 2,
+        "USNSelectiveObservation": 2,
+    } {
+        if got := counts[kind]; got != want {
+            t.Fatalf("%s records=%d want=%d", kind, got, want)
+        }
+    }
+}
+
 func TestCanonicalDispatchBlockSplitsPreserveEveryByte(t *testing.T) {
-    kinds := []string{"WindowsSecurityEvent", "FileObservation", "WindowsSecurityCoverage", "USNObjectObservation", "CollectorIdentity"}
+    kinds := []string{"WindowsSecurityEvent", "FileObservation", "WindowsSecurityCoverage", "USNObjectObservation", "USNScopedCapture", "USNSelectiveObservation", "CollectorIdentity"}
     var expected [][]byte
     var data []byte
     for i, kind := range kinds {
