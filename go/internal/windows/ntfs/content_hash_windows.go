@@ -42,6 +42,7 @@ func (reader contextReader) Read(buffer []byte) (int, error) {
 	if err := reader.ctx.Err(); err != nil {
 		return 0, err
 	}
+	if err:=waitForBackgroundIO(reader.ctx);err!=nil{return 0,err}
 	return reader.reader.Read(buffer)
 }
 

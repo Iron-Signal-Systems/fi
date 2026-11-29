@@ -67,10 +67,14 @@ func writeSpoolRoot(
 	ctx context.Context,
 	scopeID string,
 	governedRoot string,
+    optionalBackgroundGate ...func(context.Context) error,
 ) (spoolRunSummary, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+    if len(optionalBackgroundGate)>0 && optionalBackgroundGate[0]!=nil {
+        ctx=ntfs.WithBackgroundIOGate(ctx,optionalBackgroundGate[0])
+    }
 
 	// Gather the slower-changing supporting sources before opening the baseline
 	// batch writer. Collector identity is required. SMB/local failures remain

@@ -87,12 +87,14 @@ func walkGovernedRootWithSACLReader(
 		return &Error{Stage: StageGovernedRoot, Op: "ValidatePath", Err: err}
 	}
 
+	if err := waitForBackgroundIO(ctx); err != nil { return err }
 	root, err := openGovernedRoot(scopeID, rootPath)
 	if err != nil {
 		return err
 	}
 	defer syscall.CloseHandle(root.handle)
 
+	if err := waitForBackgroundIO(ctx); err != nil { return err }
 	rootObservation, err := collectWalkPath(ctx, root, governedRoot, readSACL)
 	if err != nil {
 		return err
@@ -148,6 +150,7 @@ func walkDirectory(
 	readSACL SACLDescriptorReader,
 	visit WalkVisitFunc,
 ) error {
+	if err := waitForBackgroundIO(ctx); err != nil { return err }
 	directory, err := os.Open(directoryPath)
 	if err != nil {
 		if root {
@@ -169,6 +172,7 @@ func walkDirectory(
 			return err
 		}
 
+		if err := waitForBackgroundIO(ctx); err != nil { return err }
 		entries, readErr := directory.ReadDir(walkDirectoryBatchSize)
 		for _, entry := range entries {
 			childPath := filepath.Join(directoryPath, entry.Name())
@@ -205,6 +209,7 @@ func walkObject(
 		return err
 	}
 
+	if err := waitForBackgroundIO(ctx); err != nil { return err }
 	observation, collectErr := collectWalkPath(ctx, root, path, readSACL)
 	if collectErr != nil {
 		return visit(path, Observation{}, collectErr)
