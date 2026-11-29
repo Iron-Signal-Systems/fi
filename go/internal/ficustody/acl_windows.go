@@ -136,3 +136,15 @@ func InspectExclusiveCustodyACL(path,expectedWriterSID string)(CustodyACLWitness
 func isOwnedCustodyACL(w CustodyACLWitness,writerSID string)bool{
  return ValidateExclusiveCustodyACL(w,strings.TrimSpace(writerSID))==nil
 }
+
+// CurrentWriterTokenSID is the exact primary Windows service identity, not
+// a configured account name or a current impersonated thread token. The
+// native protected custody ACL must explicitly allow this SID.
+func CurrentWriterTokenSID()(string,error){
+ token:=windows.GetCurrentProcessToken()
+ user,err:=token.GetTokenUser()
+ if err!=nil||user==nil||user.User.Sid==nil{
+  return "",errors.New("FI source writer primary Windows token SID unavailable")
+ }
+ return user.User.Sid.String(),nil
+}
