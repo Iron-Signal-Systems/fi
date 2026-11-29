@@ -76,7 +76,9 @@ func SelectPolicyObservations(
         policy.MaxObjectsPerSegment<=0 || policy.MaxObjectsPerSegment>65536 {
         return ObservationSelection{},errors.New("FI selective NTFS policy must be versioned and bounded")
     }
-    if len(roots)==0{return ObservationSelection{},errors.New("FI independent observation requires governed roots")}
+    // No governed roots is valid for a server-wide original USN source.
+    // No per-file governed observation is scheduled, but a durable NO-WORK
+    // source interval receipt must still advance the independent cursor.
     if seg.SHA256=="" || seg.Name!=segmentNameMust(seg.Batch.StartUSN){
         return ObservationSelection{},errors.New("FI observation must refer to an immutable original source")
     }
