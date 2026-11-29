@@ -23,6 +23,7 @@ import (
     "unsafe"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
@@ -72,132 +73,206 @@ func acquireRootEvaluationMutex(scope string)(func(),error){
         _,_,_=procEvalCloseHandle.Call(handle)
     },nil
 }
+type initialEvaluationAttempt struct{
+ Version string `json:"version"`
+ Root string `json:"root"`
+ RunID string `json:"run_id"`
+ StartedUTC string `json:"started_utc"`
+ Status string `json:"status"`
+ SourceConfig string `json:"source_config"`
+}
+func newEvaluationAttempt(root,configPath string)(initialEvaluationAttempt,error){
+ entropy:=make([]byte,8)
+ if _,err:=rand.Read(entropy);err!=nil{return initialEvaluationAttempt{},err}
+ started:=time.Now().UTC()
+ return initialEvaluationAttempt{
+  Version:rootEvaluationRunVersion,Root:root,
+  RunID:started.Format("20060102T150405.000000000Z")+"-"+hex.EncodeToString(entropy),
+  StartedUTC:started.Format(time.RFC3339Nano),
+  Status:"StartedNotYetVerified",SourceConfig:configPath,
+ },nil
+}
+func acquireInitialEvaluationAttempt(stateDir,root,configPath string,
+ explicit bool)(initialEvaluationAttempt,bool,error){
+ marker:=filepath.Join(stateDir,"initial.started.json")
+ if explicit{
+  a,err:=newEvaluationAttempt(root,configPath)
+  return a,false,err
+ }
+ raw,err:=os.ReadFile(marker)
+ if err==nil{
+  var previous initialEvaluationAttempt
+  if err:=json.Unmarshal(raw,&previous);err!=nil{return previous,false,err}
+  if previous.Version!=rootEvaluationRunVersion||previous.Root!=root||
+    previous.SourceConfig!=configPath||previous.RunID==""||
+    previous.StartedUTC==""||previous.Status!="StartedNotYetVerified"{
+   return previous,false,errors.New("root evaluation attempt identity changed; no inferred restart or reset")
+  }
+  return previous,true,nil
+ }
+ if !errors.Is(err,os.ErrNotExist){return initialEvaluationAttempt{},false,err}
+ a,err:=newEvaluationAttempt(root,configPath)
+ if err!=nil{return a,false,err}
+ if err:=durableRootEvalJSON(marker,a);err!=nil{return a,false,err}
+ return a,false,nil
+}
+// All previously committed baseline batches must survive a reboot intact.
+// The evaluator cannot use a checkpoint that references lost or changed spool
+// data, nor can it silently re-hash a new file to replace missing evidence.
+func verifyRootEvaluationRecordedBatches(ctx context.Context,
+ batches []rooteval.Batch,gate func(context.Context)error)error{
+ for _,b:=range batches{
+  if err:=gate(ctx);err!=nil{return err}
+  result,err:=spool.VerifyManifest(b.ManifestPath)
+  if err!=nil{return fmt.Errorf("recovery of finalized root evidence %q: %w",b.ManifestPath,err)}
+  if !result.Verified||result.Manifest.DataSHA256!=b.DataSHA256||
+   result.Manifest.RecordCount!=b.RecordCount{
+   return fmt.Errorf("root evaluation verified batch evidence changed: %s",b.ManifestPath)
+  }
+  raw,err:=os.ReadFile(b.ManifestPath)
+  if err!=nil{return err}
+  digest:=sha256.Sum256(raw)
+  if hex.EncodeToString(digest[:])!=b.ManifestSHA256{
+   return fmt.Errorf("root evaluation manifest digest changed: %s",b.ManifestPath)
+  }
+ }
+ return nil
+}
 func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)error{
-    if ctx==nil{return errors.New("evaluation context required")}
-    value,configPath,err:=config.LoadDefault()
-    if err!=nil{return err}
-    if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"{
-        return errors.New("root evaluation requires governed volume-source-v1 config")
-    }
-    index:=-1
-    for i,candidate:=range value.GovernedRoots{
-        if strings.EqualFold(filepath.Clean(candidate),filepath.Clean(root)){index=i;break}
-    }
-    if index<0{return fmt.Errorf("root %q is not an authorized governed root",root)}
-    // The CLI is not an authority to change roots or source checkpoints.
-    root=value.GovernedRoots[index]
-    scope:=configuredScopeID(root)
-    stateDir:=rootEvaluationStateDir(value.Storage.StateDir,root)
-    if err:=os.MkdirAll(stateDir,0700);err!=nil{return err}
-    unlock,err:=acquireRootEvaluationMutex(scope)
-    if err!=nil{return err}
-    defer unlock()
-    if !explicit{
-        if value.RootBaselines[index].Baseline{
-            return errors.New("configured baseline already completed; explicit root reevaluation required")
-        }
-        if _,err:=os.Lstat(filepath.Join(stateDir,"initial.started.json"));err==nil{
-            return errors.New("initial root evaluation already attempted; no automatic restart or duplicate evidence")
-        }else if !errors.Is(err,os.ErrNotExist){return err}
-    }
-    if err:=lowerRootEvaluationPriority();err!=nil{return err}
-    probe,err:=openRootPressureProbe(root)
-    if err!=nil{return fmt.Errorf("baseline cannot prove safe production load headroom: %w",err)}
-    defer probe.Close()
-    if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}
-    entropy:=make([]byte,8)
-    if _,err:=rand.Read(entropy);err!=nil{return err}
-    start:=time.Now().UTC()
-    runID:=start.Format("20060102T150405.000000000Z")+"-"+hex.EncodeToString(entropy)
-    initialPath:=filepath.Join(stateDir,"initial.started.json")
-    // Do not imply completion. A crash leaves this durable attempt evidence,
-    // blocking a silent rewalk on reboot until explicit reevaluation.
-    if !explicit{
-        if err:=durableRootEvalJSON(initialPath,map[string]any{
-            "version":rootEvaluationRunVersion,"root":root,
-            "run_id":runID,"started_utc":start.Format(time.RFC3339Nano),
-            "status":"StartedNotYetVerified","source_config":configPath,
-        });err!=nil{return err}
-    }
-    _ =appendRootEvaluationEvent(stateDir,map[string]any{
-        "run_id":runID,"root":root,"at":start.Format(time.RFC3339Nano),
-        "outcome":"Started","explicit_reevaluation":explicit,
-    })
-    gate:=newRootEvaluationGate(probe)
-    result,scanErr:=writeSpoolRoot(ctx,scope,root,gate.BeforeIO)
-    outcome:="TraversalCompleted"
-    if scanErr!=nil {outcome="InterruptedOrFailed"}
-    if scanErr==nil&&(result.CollectionErrors>0||result.HashErrors>0||
-        result.SupportingSourceErrors>0){outcome="Partial"}
-    batches:=make([]map[string]any,0,len(result.Batches))
-    verified:=true
-    for _,item:=range result.Batches{
-        if err:=gate.BeforeIO(ctx);err!=nil{
-            scanErr=errors.Join(scanErr,err)
-            verified=false
-            break
-        }
-        check,err:=spool.VerifyManifest(item.ManifestPath)
-        if err!=nil||!check.Verified {
-            scanErr=errors.Join(scanErr,fmt.Errorf("baseline batch %s not verified: %v",item.ManifestPath,err))
-            verified=false
-            break
-        }
-        raw,err:=os.ReadFile(item.ManifestPath)
-        if err!=nil {scanErr=errors.Join(scanErr,err);verified=false;break}
-        digest:=sha256.Sum256(raw)
-        batches=append(batches,map[string]any{
-            "batch_id":check.Manifest.BatchID,
-            "manifest_sha256":hex.EncodeToString(digest[:]),
-            "data_sha256":check.Manifest.DataSHA256,
-            "record_count":check.Manifest.RecordCount,
-        })
-    }
-    if !verified{outcome="FailedBatchVerification"}
-    completed:=time.Now().UTC().Format(time.RFC3339Nano)
-    receipt:=map[string]any{
-        "version":rootEvaluationRunVersion,"run_id":runID,
-        "root":root,"scope_id":scope,
-        "started_utc":start.Format(time.RFC3339Nano),
-        "finished_utc":completed,
-        "outcome":outcome,
-        "not_point_in_time_snapshot":true,
-        "file_observations":result.FileObservations,
-        "collection_errors":result.CollectionErrors,
-        "hash_errors":result.HashErrors,
-        "supporting_source_errors":result.SupportingSourceErrors,
-        "verified_batches":len(batches),
-        "batch_evidence":batches,
-    }
-    if scanErr!=nil{receipt["error"]=scanErr.Error()}
-    // The receipt is a fixed record of exactly what was actually observed,
-    // not a hash of a continuously changing tree or a claim of older history.
-    encoded,err:=json.Marshal(receipt)
-    if err!=nil{return errors.Join(scanErr,err)}
-    // Hash the exact persisted receipt bytes, including its final newline.
-    digest:=sha256.Sum256(append(encoded,'\n'))
-    completion:="sha256:"+hex.EncodeToString(digest[:])
-    if err:=durableRootEvalJSON(filepath.Join(stateDir,"run-"+runID+".json"),receipt);err!=nil{
-        return errors.Join(scanErr,err)
-    }
-    _ =appendRootEvaluationEvent(stateDir,map[string]any{
-        "run_id":runID,"root":root,"at":completed,"outcome":outcome,
-        "receipt_sha256":completion,
-    })
-    if scanErr!=nil{return scanErr}
-    if outcome!="TraversalCompleted" {
-        return fmt.Errorf("root evaluation is %s; not authorized to claim baseline completion",outcome)
-    }
-    if err:=reconcileCompletedRootEvaluation(configPath,root,
-        filepath.Join(stateDir,"run-"+runID+".json"),completed,completion);err!=nil{
-        return fmt.Errorf("verified baseline receipt retained; config status not reconciled: %w",err)
-    }
-    _ =appendRootEvaluationEvent(stateDir,map[string]any{
-        "run_id":runID,"root":root,"at":completed,"outcome":"Complete",
-        "receipt_sha256":completion,"config_status":"baseline=true",
-    })
-    fmt.Fprintf(os.Stdout,"FI ROOT EVALUATION COMPLETE root=%s receipt=%s date=%s\n",root,completion,completed)
-    return nil
+ if ctx==nil{return errors.New("evaluation context required")}
+ value,configPath,err:=config.LoadDefault()
+ if err!=nil{return err}
+ if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"{
+  return errors.New("root evaluation requires current governed volume-source-v1 config")
+ }
+ index:=-1
+ for i,candidate:=range value.GovernedRoots{
+  if strings.EqualFold(filepath.Clean(candidate),filepath.Clean(root)){index=i;break}
+ }
+ if index<0{return fmt.Errorf("root %q is not an authorized governed root",root)}
+ root=value.GovernedRoots[index]
+ scope:=configuredScopeID(root)
+ stateDir:=rootEvaluationStateDir(value.Storage.StateDir,root)
+ if err:=os.MkdirAll(stateDir,0700);err!=nil{return err}
+ unlock,err:=acquireRootEvaluationMutex(scope)
+ if err!=nil{return err}
+ defer unlock()
+ if !explicit && value.RootBaselines[index].Baseline{
+  return errors.New("root evaluation already completed; only an explicit reevaluation can start another run")
+ }
+ // The attempt marker is a durable identity for this one-shot work, NOT a
+ // block on resuming an interrupted run. Completed attempts stay done.
+ attempt,resumed,err:=acquireInitialEvaluationAttempt(stateDir,root,configPath,explicit)
+ if err!=nil{return err}
+ receiptPath:=filepath.Join(stateDir,"run-"+attempt.RunID+".json")
+ if raw,err:=os.ReadFile(receiptPath);err==nil{
+  sum:=sha256.Sum256(raw)
+  completion:="sha256:"+hex.EncodeToString(sum[:])
+  if err:=verifyRootEvaluationCompletionReference(stateDir,root,
+      receiptFinishedUTC(raw),completion);err!=nil{return err}
+  if receiptOutcome(raw)!="TraversalCompleted"{
+   return errors.New("existing root evaluation ended partially; explicit reevaluation required, never silently repeat")
+  }
+  // A crash between a verified completion receipt and the atomic fi.conf
+  // update must reconcile the SAME receipt, not scan the tree again.
+  return reconcileCompletedRootEvaluation(configPath,root,receiptPath,
+      receiptFinishedUTC(raw),completion)
+ }else if !errors.Is(err,os.ErrNotExist){return err}
+ if err:=lowerRootEvaluationPriority();err!=nil{return err}
+ probe,err:=openRootPressureProbe(root)
+ if err!=nil{return fmt.Errorf("root evaluation cannot prove safe file-server headroom: %w",err)}
+ defer probe.Close()
+ if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}
+ gate:=newRootEvaluationGate(probe)
+ runDir:=filepath.Join(stateDir,"runs",attempt.RunID)
+ j,err:=rooteval.Open(runDir,root,attempt.RunID,attempt.StartedUTC)
+ if err!=nil{return err}
+ defer j.Close()
+ if resumed{
+  if err:=verifyRootEvaluationRecordedBatches(ctx,j.Status().Batches,gate.BeforeIO);err!=nil{
+   return fmt.Errorf("original root evaluation checkpoint evidence rejected: %w",err)
+  }
+ }
+ if err:=appendRootEvaluationEvent(stateDir,map[string]any{
+  "run_id":attempt.RunID,"root":root,"at":time.Now().UTC().Format(time.RFC3339Nano),
+  "outcome":map[bool]string{true:"ResumedFromDurableCheckpoint",false:"Started"}[resumed],
+  "checkpoint_head":j.Status().Head,"checkpoint_tail":j.Status().Tail,
+  "explicit_reevaluation":explicit,
+ });err!=nil{return err}
+ progress,scanErr:=runRootEvaluationQueue(ctx,root,scope,j,gate.BeforeIO,
+    value.Collector.USNCaptureMinFreeBytes)
+ if scanErr!=nil{
+  // An interruption is not a completed evaluation and does not get a
+  // completion receipt. The next service start resumes its exact run.
+  _ =appendRootEvaluationEvent(stateDir,map[string]any{
+   "run_id":attempt.RunID,"root":root,
+   "at":time.Now().UTC().Format(time.RFC3339Nano),
+   "outcome":"InterruptedCheckpointRetained",
+   "checkpoint_head":progress.Head,"checkpoint_tail":progress.Tail,
+   "error":scanErr.Error(),
+  })
+  return scanErr
+ }
+ if progress.Head!=progress.Tail{
+  return errors.New("root evaluation cannot complete with durable tasks outstanding")
+ }
+ if err:=verifyRootEvaluationRecordedBatches(ctx,progress.Batches,gate.BeforeIO);err!=nil{
+  return fmt.Errorf("root evaluation final manifest validation: %w",err)
+ }
+ outcome:="TraversalCompleted"
+ if progress.CollectionErrors!=0||progress.HashErrors!=0||progress.FileObservations==0{
+  outcome="Partial"
+ }
+ finished:=time.Now().UTC().Format(time.RFC3339Nano)
+ receipt:=map[string]any{
+  "version":rootEvaluationRunVersion,"run_id":attempt.RunID,
+  "root":root,"scope_id":scope,
+  "started_utc":attempt.StartedUTC,"finished_utc":finished,
+  "outcome":outcome,"not_point_in_time_snapshot":true,
+  "file_observations":progress.FileObservations,
+  "collection_errors":progress.CollectionErrors,
+  "hash_errors":progress.HashErrors,
+  "verified_batches":len(progress.Batches),
+  "batch_evidence":progress.Batches,
+  "tasks_processed":progress.Entries,
+  "journal_task_head":progress.Head,"journal_task_tail":progress.Tail,
+ }
+ if err:=durableRootEvalJSON(receiptPath,receipt);err!=nil{return err}
+ raw,err:=os.ReadFile(receiptPath)
+ if err!=nil{return err}
+ sum:=sha256.Sum256(raw)
+ completion:="sha256:"+hex.EncodeToString(sum[:])
+ if err:=appendRootEvaluationEvent(stateDir,map[string]any{
+  "run_id":attempt.RunID,"root":root,"at":finished,"outcome":outcome,
+  "receipt_sha256":completion,
+ });err!=nil{return err}
+ if outcome!="TraversalCompleted"{
+  return fmt.Errorf("root baseline partial: %d collection errors and %d hash errors; no completeness claim",
+   progress.CollectionErrors,progress.HashErrors)
+ }
+ if err:=reconcileCompletedRootEvaluation(configPath,root,receiptPath,finished,completion);err!=nil{
+  return fmt.Errorf("root evaluation receipt retained; fi.conf completion not committed: %w",err)
+ }
+ _ =appendRootEvaluationEvent(stateDir,map[string]any{
+  "run_id":attempt.RunID,"root":root,"at":finished,
+  "outcome":"Complete","receipt_sha256":completion,
+  "config_status":"baseline=true",
+ })
+ fmt.Fprintf(os.Stdout,"FI ROOT EVALUATION COMPLETE root=%s receipt=%s finished=%s\n",
+  root,completion,finished)
+ return nil
+}
+// Receipt fields are extracted without guessing a completion time. A
+// malformed/tampered record cannot become config=true evidence.
+func receiptFinishedUTC(raw []byte)string{
+ var v struct{Finished string `json:"finished_utc"`}
+ if json.Unmarshal(raw,&v)!=nil{return ""}
+ return v.Finished
+}
+func receiptOutcome(raw []byte)string{
+ var v struct{Outcome string `json:"outcome"`}
+ if json.Unmarshal(raw,&v)!=nil{return ""}
+ return v.Outcome
 }
 
 // FICollector launches this as a SEPARATE OS process after starting all three
@@ -229,16 +304,10 @@ func launchGovernedRootEvaluations(ctx context.Context,snapshot serviceOperation
             }
             continue
         }
-        if _,err:=os.Stat(filepath.Join(stateDir,"initial.started.json"));err==nil{
-            _ =appendRecord(serviceRuntimeRecord{
-                Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
-                ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
-                Outcome:serviceOutcomePartial,
-                Error:"earlier evaluation attempt exists with no completed config status; source continues, never silently rescan",
-            })
-            continue
-        }
-        if err!=nil&&!errors.Is(err,os.ErrNotExist){
+        // Existing attempt marker is an invitation to resume verified durable
+        // work, NOT a reason to stop monitoring or lose scan progress.
+        if _,err:=os.Stat(filepath.Join(stateDir,"initial.started.json"));err!=nil &&
+           !errors.Is(err,os.ErrNotExist){
             fmt.Fprintf(os.Stderr,"FI baseline status inspect %s: %v\n",root,err);continue
         }
         command:=exec.CommandContext(ctx,binary,"-root-evaluation",root)
