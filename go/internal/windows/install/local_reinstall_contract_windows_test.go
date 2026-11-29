@@ -308,9 +308,9 @@ func TestLocalReinstallRetainedTrustRequiresApproval2Only(
 		}
 	}
 
-	if serviceCreates != 5 {
+	if serviceCreates != 6 {
 		t.Fatalf(
-			"SCM CREATE count=%d want=5 actions=%+v",
+			"SCM CREATE count=%d want=6 actions=%+v",
 			serviceCreates,
 			plan.Actions,
 		)
