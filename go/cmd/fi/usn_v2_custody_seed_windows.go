@@ -14,6 +14,7 @@ import(
  "fmt"
  "reflect"
  "strings"
+ "strconv"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
@@ -114,6 +115,15 @@ func validateV2NativeSourceJournal(group serviceUSNVolumeCapture,
  if state.ScopeID!=group.CaptureScopeID||state.JournalID!=group.JournalID||
     !reflect.DeepEqual(state.VolumeIdentity,group.VolumeIdentity){
   return errors.New("FI custody native seed did not observe the exact inventoried NTFS journal")
+ }
+ first,err:=strconv.ParseUint(state.FirstUSN,10,64)
+ if err!=nil{return err}
+ next,err:=strconv.ParseUint(state.NextUSN,10,64)
+ if err!=nil{return err}
+ low,err:=strconv.ParseUint(state.LowestValidUSN,10,64)
+ if err!=nil{return err}
+ if first>next||(low!=0&&low>next){
+  return errors.New("FI custody native seed journal interval is internally inconsistent")
  }
  return nil
 }
