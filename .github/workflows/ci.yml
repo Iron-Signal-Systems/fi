@@ -159,6 +159,53 @@ jobs:
           }
       - name: Compile complete Windows package and release signer
         run: go build ./cmd/fi ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh ./cmd/fi-usn ./cmd/fi-obj ./cmd/fi-release-lab ./cmd/usnprobe ./cmd/fi-volume-inventory
+      - name: Discover native Windows NTFS volumes without changing USN state
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inventory = & go run ./cmd/fi-volume-inventory | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Native FI host-volume discovery failed.'
+          }
+          if ($inventory.version -ne 'fi-server-volume-discovery/1' -or
+              -not $inventory.read_only -or
+              -not $inventory.live_usn_unchanged) {
+            throw 'Native FI inventory claimed unexpected mutation authority.'
+          }
+          if (@($inventory.sources).Count -lt 1) {
+            throw 'No accessible local NTFS volume was discovered on Windows runner.'
+          }
+          foreach ($source in @($inventory.sources)) {
+            if ($source.CaptureScopeID -notmatch '^volume-[a-f0-9]{32}
+        shell: pwsh
+        run: |
+          $pin = 'D524AFD8581C237F131FC4BB351BE9345FFDB08323DFB03EC6B950A0FF6C0A51'
+          go build -trimpath -ldflags "-X github.com/Iron-Signal-Systems/fi/go/internal/windows/install.bootstrapReleasePolicyAuthoritySPKISHA256=$pin" -o fi-install-pinned-ci.exe ./cmd/fi-install
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned installer build failed' }
+          $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'fi-install-pinned-ci.exe'))
+          if (-not [Text.Encoding]::ASCII.GetString($bytes).Contains($pin)) {
+            throw 'Compiled FI installer PE lacks the pinned release-policy authority'
+          }
+          Write-Host "Installer PE embeds the trusted release-policy authority SPKI SHA256: $pin"
+          $env:FI_TEST_EXPECTED_RELEASE_POLICY_SPKI = $pin
+          go test -count=1 -ldflags "-X github.com/Iron-Signal-Systems/fi/go/internal/windows/install.bootstrapReleasePolicyAuthoritySPKISHA256=$pin" ./internal/windows/install -run '^TestReleasePolicyAuthorityLinkPinFromBuild$'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Compiled release-policy authority value did not match the approved pin'
+          }
+      - name: Test actual Windows collector and sender packages
+        run: >-
+          go test -count=1
+          ./cmd/fi ./cmd/fi-volume-inventory ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh
+          ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/serverbaseline ./internal/volumecoverage ./internal/transportcrl ./internal/transportpackage
+          ./internal/transporttrust ./internal/transportsender
+          ./internal/transportwire ./internal/releaselab ./internal/releasecms
+
+) {
+              throw 'An NTFS source has an invalid persistent volume identity.'
+            }
+          }
+          Write-Host "Read-only NTFS sources discovered: $(@($inventory.sources).Count)"
+          Write-Host "Explicit non-NTFS/unmounted/unreadable gaps: $(@($inventory.gaps).Count)"
       - name: Prove FI installer is built with pinned release-policy authority
         shell: pwsh
         run: |
