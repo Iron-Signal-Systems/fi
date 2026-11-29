@@ -149,17 +149,49 @@ func readRetiredFIOwnership(path string)(config.Config,error){
  return result,nil
 }
 
-func existingFIState(dataRoot,programRoot string)(bool,error){
- for _,p:=range []string{dataRoot,programRoot}{
-  if _,err:=os.Lstat(p);err==nil{return true,nil}else if !errors.Is(err,os.ErrNotExist){return false,err}
+// A rolled-back FI development installation retains diagnostic logs but no
+// installed config, state, binaries, or services. Reuse the strict, read-only
+// SACL root audit to distinguish that state from an incomplete installation.
+// Unknown content is never deleted, ignored, or treated as a fresh install.
+func fiDataRootHasInstalledState(dataRoot string)(bool,error){
+ info,err:=os.Lstat(dataRoot)
+ if errors.Is(err,os.ErrNotExist){return false,nil}
+ if err!=nil{return false,fmt.Errorf("inspect FI data root: %w",err)}
+ if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{
+  return false,fmt.Errorf("FI data root is not a normal directory: %s",dataRoot)
  }
- manager,err:=mgr.Connect();if err!=nil{return false,err};defer manager.Disconnect()
- for _,name:=range overwriteServices{
-  s,err:=manager.OpenService(name)
-  if err==nil{s.Close();return true,nil}
-  if !errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){return false,err}
+ state:=filepath.Join(dataRoot,"state")
+ _,err=os.Lstat(state)
+ if err==nil{return true,nil}
+ if !errors.Is(err,os.ErrNotExist){
+  return false,fmt.Errorf("inspect FI persistent state: %w",err)
+ }
+ // RecoverPendingWindowsSACLTransactions rejects anything except the
+ // allowlisted install log directory when FI/state is absent, including
+ // incomplete journal artifacts or unrelated state. It does not mutate.
+ if err:=install.RecoverPendingWindowsSACLTransactions();err!=nil{
+  return false,fmt.Errorf("FI data root without persistent state is not a verified diagnostic-only rollback: %w",err)
  }
  return false,nil
+}
+
+func existingFIState(dataRoot,programRoot string)(bool,error){
+ // Installed program files and any existing FI service always mean that
+ // this is NOT a fresh install, regardless of the ProgramData root.
+ if _,err:=os.Lstat(programRoot);err==nil{
+  return true,nil
+ }else if !errors.Is(err,os.ErrNotExist){
+  return false,fmt.Errorf("inspect FI program root: %w",err)
+ }
+ manager,err:=mgr.Connect()
+ if err!=nil{return false,err}
+ defer manager.Disconnect()
+ for _,name:=range overwriteServices{
+  service,err:=manager.OpenService(name)
+  if err==nil{service.Close();return true,nil}
+  if !errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){return false,err}
+ }
+ return fiDataRootHasInstalledState(dataRoot)
 }
 // A service can have a quoted executable and arguments. Reject ambiguous
 // unquoted paths with spaces, path traversal, and execution outside the FI
