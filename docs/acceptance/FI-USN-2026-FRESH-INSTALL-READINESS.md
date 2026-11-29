@@ -2,6 +2,54 @@
 
 **Status: NOT READY / NOT ACCEPTED / PRE-ALPHA — development branches only.**
 
+### November 29 three-process development addendum — staging gate
+
+The three distinct Windows process images are `fi-collector.exe` (live source),
+`fi-server-baseline.exe` (ordinary system and data NTFS volumes), and
+`fi-root-evaluation.exe` (configured governed roots). The LocalSystem
+`fi-root-config-updater.exe` is a separate constrained metadata helper,
+not a substitute for either independent baseline worker. Both baseline
+families must run and fail independently of live USN capture, selective
+NTFS observation, Windows Security, and FISender.
+
+**FI custody volume limitation:** Windows discovers every local NTFS volume,
+but a single independently journaled writer volume containing *all*
+raw-capture, spool, stage, and state/receipt writers is intentionally excluded
+from original USN capture and server-wide baseline. This exclusion is explicitly
+reported as `FIInternalCustodyVolumeExcluded`, not falsely counted as
+covered. A governed root on the writer volume, inconsistent writer GUIDs,
+unverified mount aliases, or a missing source volume is a fail-closed install
+blocker. C: and G: are source candidates on 22B; they must not be reused for
+high-rate FI write custody. Do not assume an H: volume exists without native
+discovery and available-capacity evidence.
+
+**Preflight before any 22B FI-only replacement:**
+1. Pin exact Windows and backend commits and record all Windows CI/CodeQL/
+   Security Validation and backend runtime/native FreeBSD PG18/CodeQL/security
+   conclusions. The disposable FreeBSD job must verify the SHA-pinned Windows
+   issuer-to-backend *actual Go-type wire fixture*, not merely a cloned test.
+2. Build/sign on AdminBox from an immutable clean `windows-usn` HEAD,
+   under the already approved signing authority. Verify all ten package
+   executables and Authenticode signatures on the staged, untouched 22B host.
+3. Establish an independent, adequately sized non-captured FI custody NTFS
+   writer volume; use native GUID resolution for all four FI write paths.
+   Verify no governed files, sender stage, or original USN queue is reset
+   by package staging. Preserve existing FI evidence and a verified rollback
+   point before an explicitly approved FI-only replacement.
+4. Verify backend `backend-usn` migration/schema and the approved
+   controlled FI-only database reset plan **without touching the running
+   receiver, current SoR or its telemetry** until the operator approves the
+   physical acceptance window.
+5. Only then perform controlled 22B replacement, independent live and
+   baseline process proof, verified custody, SoR readback and negative/
+   partial/crash recovery. The 20-million-file workload is blocked until
+   ordinary controlled acceptance is proven.
+
+**This is a development protocol, not an installation authorization or a
+claim that signed AdminBox staging, C220 deployment, or physical acceptance
+has already happened.**
+
+
 **Scope:** one complete integrated FI product from a completely FI-free,
 AD-joined Windows Server sender, through verified local spool and FIGT
 transport, to the currently governed FreeBSD receiver/C1/PostgreSQL SoR. A
