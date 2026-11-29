@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
 
 const (
@@ -86,6 +88,7 @@ type SpoolSettings struct {
 }
 
 type StorageSettings struct {
+    CustodyRoot string
     USNCaptureDir string
 	SpoolDir string
 	StageDir string
@@ -438,6 +441,9 @@ func assignSetting(value *Config, key string, rawValue string) error {
 			return fmt.Errorf("%s must be a positive base-10 integer", key)
 		}
 		value.Spool.TargetBatchBytes = number
+	case "storage.custody_root":
+        if err:=validateWindowsPath(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
+        value.Storage.CustodyRoot=rawValue
 	case "storage.usn_capture_dir":
         if err:=validateWindowsPath(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
         value.Storage.USNCaptureDir=rawValue
@@ -623,6 +629,14 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
         if value.Collector.USNCaptureEvery>time.Second {
             return errors.New("volume source raw journal polling may not exceed 1s; legacy 10m USN interval is unsafe under sustained change")
         }
+        if value.Storage.CustodyRoot!=""{
+            layout,err:=ficustody.NewWindowsLayout(value.Storage.CustodyRoot)
+            if err!=nil{return fmt.Errorf("storage.custody_root: %w",err)}
+            if err:=layout.VerifyConfiguredWriters(value.Storage.USNCaptureDir,
+                value.Storage.SpoolDir,value.Storage.StageDir,value.Storage.StateDir);err!=nil{
+                return fmt.Errorf("single-root FI custody: %w",err)
+            }
+        }
         queue:=strings.ToLower(strings.TrimRight(value.Storage.USNCaptureDir,"\\"))
         spool:=strings.ToLower(strings.TrimRight(value.Storage.SpoolDir,"\\"))
         stage:=strings.ToLower(strings.TrimRight(value.Storage.StageDir,"\\"))
@@ -632,7 +646,7 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
             stage==queue || strings.HasPrefix(stage,queue+"\\") {
             return errors.New("volume USN capture custody must be separate from FI spool and stage directories")
         }
-    } else if value.Storage.USNCaptureDir!="" || value.Collector.USNCaptureMaxBytes!=0 ||
+    } else if value.Storage.CustodyRoot!="" || value.Storage.USNCaptureDir!="" || value.Collector.USNCaptureMaxBytes!=0 ||
         value.Collector.USNProcessingEvery!=0 ||
         value.Collector.USNCaptureEvery!=0 ||
         value.Collector.USNCaptureMinFreeBytes!=0 ||
