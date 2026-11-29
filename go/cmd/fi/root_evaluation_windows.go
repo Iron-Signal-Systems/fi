@@ -174,7 +174,8 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
     // not a hash of a continuously changing tree or a claim of older history.
     encoded,err:=json.Marshal(receipt)
     if err!=nil{return errors.Join(scanErr,err)}
-    digest:=sha256.Sum256(encoded)
+    // Hash the exact persisted receipt bytes, including its final newline.
+    digest:=sha256.Sum256(append(encoded,'\n'))
     completion:="sha256:"+hex.EncodeToString(digest[:])
     if err:=durableRootEvalJSON(filepath.Join(stateDir,"run-"+runID+".json"),receipt);err!=nil{
         return errors.Join(scanErr,err)
