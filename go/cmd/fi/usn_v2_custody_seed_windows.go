@@ -1,0 +1,112 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package main
+
+import(
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "reflect"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
+)
+
+// nativeV2Seed is a READ-ONLY preflight result. It is not a committed source
+// cursor and cannot authorize a running collector until the exact journal
+// boundary, protected DACL, inventory and queue seed are sealed together.
+type nativeV2Seed struct{
+ Version string `json:"version"`
+ CaptureScopeID string `json:"capture_scope_id"`
+ JournalID string `json:"journal_id"`
+ NextUSN string `json:"next_usn"`
+ VolumeIdentity records.VolumeIdentity `json:"volume_identity"`
+ NativeDirectorySnapshot ficustody.Snapshot `json:"native_directory_snapshot"`
+ ProtectedDACLHashes []string `json:"protected_dacl_hashes"`
+ WitnessSHA256 string `json:"witness_sha256"`
+}
+
+// inspectNativeV2CustodySourceSeed enforces a quiet-journal window across
+// native Windows ACL reads and the bounded NTFS ancestry walk. The caller
+// MUST obtain exclusive per-volume ownership and persist the exact seed;
+// no present-day reseed can recover a lost original USN interval.
+func inspectNativeV2CustodySourceSeed(
+ ctx context.Context,value config.Config,
+ group serviceUSNVolumeCapture,query captureQuery,
+)(nativeV2Seed,error){
+ if ctx==nil||query==nil||value.Collector.USNMode!="volume-source-v2"{
+  return nativeV2Seed{},errors.New("FI native v2 seed requires explicit source mode, journal reader and context")
+ }
+ nativeGUID,err:=usn.VerifyV2CustodyWriterVolume(value)
+ if err!=nil{return nativeV2Seed{},err}
+ if !strings.EqualFold(group.VolumeIdentity.VolumeGUID,nativeGUID){
+  return nativeV2Seed{},errors.New("FI native source v2 custody seed is not on the exact FI writer NTFS volume")
+ }
+ if group.CaptureScopeID==""||group.JournalID==""||group.RepresentativeRoot==""{
+  return nativeV2Seed{},errors.New("FI native source v2 inventory group incomplete")
+ }
+ writerSID,err:=ficustody.CurrentWriterTokenSID()
+ if err!=nil{return nativeV2Seed{},err}
+ before,err:=query(ctx,group.CaptureScopeID,group.RepresentativeRoot)
+ if err!=nil{return nativeV2Seed{},err}
+ if err:=records.ValidateUSNJournalState(before);err!=nil{return nativeV2Seed{},err}
+ if before.ScopeID!=group.CaptureScopeID||before.JournalID!=group.JournalID||
+  !reflect.DeepEqual(before.VolumeIdentity,group.VolumeIdentity){
+  return nativeV2Seed{},errors.New("FI initial custody USN journal is not the inventoried physical NTFS source")
+ }
+ paths:=[]string{
+  value.Storage.CustodyRoot,value.Storage.USNCaptureDir,
+  value.Storage.SpoolDir,value.Storage.StageDir,value.Storage.StateDir,
+ }
+ hashes:=make([]string,0,len(paths))
+ for _,path:=range paths{
+  if err:=ctx.Err();err!=nil{return nativeV2Seed{},err}
+  _,digest,err:=ficustody.InspectExclusiveCustodyACL(path,writerSID)
+  if err!=nil{return nativeV2Seed{},fmt.Errorf("FI custody protected native ACL %q: %w",path,err)}
+  hashes=append(hashes,digest)
+ }
+ scan,err:=ficustody.InspectNativeCustodyDirectories(ctx,value.Storage.CustodyRoot,1024)
+ if err!=nil{return nativeV2Seed{},err}
+ if scan.Snapshot.Volume!=group.VolumeIdentity{
+  return nativeV2Seed{},errors.New("FI custody native FILE_ID scan switched NTFS volume")
+ }
+ for i,path:=range paths{
+  if err:=ctx.Err();err!=nil{return nativeV2Seed{},err}
+  _,digest,err:=ficustody.InspectExclusiveCustodyACL(path,writerSID)
+  if err!=nil||digest!=hashes[i]{
+   return nativeV2Seed{},fmt.Errorf("FI custody protected ACL changed during source seed at %q: %v",path,err)
+  }
+ }
+ after,err:=query(ctx,group.CaptureScopeID,group.RepresentativeRoot)
+ if err!=nil{return nativeV2Seed{},err}
+ if err:=records.ValidateUSNJournalState(after);err!=nil{return nativeV2Seed{},err}
+ if after.ScopeID!=before.ScopeID||
+  after.VolumeIdentity!=before.VolumeIdentity||
+  after.JournalID!=before.JournalID||
+  after.FirstUSN!=before.FirstUSN||
+  after.LowestValidUSN!=before.LowestValidUSN||
+  after.NextUSN!=before.NextUSN{
+  return nativeV2Seed{},errors.New("FI custody journal moved during native ACL/FILE_ID seed: no inferred baseline")
+ }
+ seed:=nativeV2Seed{
+  Version:"fi-native-v2-source-seed/1",
+  CaptureScopeID:before.ScopeID,JournalID:before.JournalID,
+  NextUSN:before.NextUSN,VolumeIdentity:before.VolumeIdentity,
+  NativeDirectorySnapshot:scan.Snapshot,
+  ProtectedDACLHashes:hashes,
+ }
+ sealed,err:=json.Marshal(seed)
+ if err!=nil{return nativeV2Seed{},err}
+ sha:=sha256.Sum256(sealed)
+ seed.WitnessSHA256=hex.EncodeToString(sha[:])
+ return seed,nil
+}
