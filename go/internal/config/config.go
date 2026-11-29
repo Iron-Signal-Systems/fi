@@ -39,6 +39,7 @@ type CollectorSettings struct {
 type Config struct {
 	VersionID     string
 	GovernedRoots []string
+    RootBaselines []GovernedRootBaseline
 	Collector     CollectorSettings
 	Receiver      ReceiverSettings
 	Sender        SenderSettings
@@ -46,6 +47,15 @@ type Config struct {
 	Spool         SpoolSettings
 	Storage       StorageSettings
 	Troubleshoot  TroubleshootSettings
+}
+
+// GovernedRootBaseline is OPERATOR-READABLE STATUS, not original NTFS
+// evidence. A root must have a separately verified one-shot evaluation
+// completion record before an operator can rely upon Baseline=true.
+type GovernedRootBaseline struct {
+    Root string
+    Baseline bool
+    BaselineDate string
 }
 
 type ReceiverSettings struct {
@@ -126,6 +136,8 @@ func Parse(reader io.Reader) (Config, error) {
 	seenRoots := make(map[string]struct{})
 	seenSettings := make(map[string]struct{})
 	lineNumber := 0
+    activeRoot := -1
+    rootSettings := make([]map[string]bool,0)
 
 	for scanner.Scan() {
 		lineNumber++
@@ -178,8 +190,42 @@ func Parse(reader io.Reader) (Config, error) {
 			}
 			seenRoots[rootKey] = struct{}{}
 			value.GovernedRoots = append(value.GovernedRoots, rawValue)
+            value.RootBaselines=append(value.RootBaselines,GovernedRootBaseline{Root:rawValue})
+            rootSettings=append(rootSettings,map[string]bool{})
+            activeRoot=len(value.GovernedRoots)-1
 			continue
 		}
+
+        // The two optional root-local fields belong only to the most recent
+        // governed_root directive. They cannot appear on their own or twice.
+        if key,rawValue,ok:=strings.Cut(line,":");ok &&
+            (strings.TrimSpace(key)=="baseline"||strings.TrimSpace(key)=="baselineDate"){
+            key=strings.TrimSpace(key)
+            rawValue=strings.TrimSpace(stripInlineComment(rawValue))
+            if value.VersionID!=Version11 || activeRoot<0{
+                return Config{},fmt.Errorf("line %d: %s requires a version 1.1 governed_root",lineNumber,key)
+            }
+            if rootSettings[activeRoot][key]{
+                return Config{},fmt.Errorf("line %d: duplicate %s for governed root %q",lineNumber,key,value.GovernedRoots[activeRoot])
+            }
+            rootSettings[activeRoot][key]=true
+            if key=="baseline"{
+                status,err:=parseBool(key,rawValue)
+                if err!=nil{return Config{},fmt.Errorf("line %d: %w",lineNumber,err)}
+                value.RootBaselines[activeRoot].Baseline=status
+            }else{
+                if rawValue==""{return Config{},fmt.Errorf("line %d: baselineDate requires a value",lineNumber)}
+                if rawValue!="never" {
+                    // Unambiguous RFC3339 UTC is mandatory for evidence times.
+                    parsed,err:=time.Parse(time.RFC3339,rawValue)
+                    if err!=nil||parsed.Location()!=time.UTC || !strings.HasSuffix(rawValue,"Z"){
+                        return Config{},fmt.Errorf("line %d: baselineDate must be never or UTC RFC3339 (2026-11-12T12:12:23Z)",lineNumber)
+                    }
+                }
+                value.RootBaselines[activeRoot].BaselineDate=rawValue
+            }
+            continue
+        }
 
 		if value.VersionID == Version1 {
 			key := line
@@ -220,8 +266,18 @@ func Parse(reader io.Reader) (Config, error) {
 	if len(value.GovernedRoots) == 0 {
 		return Config{}, errors.New("at least one governed_root is required")
 	}
-	if value.VersionID == Version11 {
-		if err := validateVersion11(&value, seenSettings); err != nil {
+    if value.VersionID==Version11 {
+        for i,meta:=range value.RootBaselines{
+            if meta.Baseline{
+                if !rootSettings[i]["baselineDate"] || meta.BaselineDate=="never"{
+                    return Config{},fmt.Errorf("governed_root %q baseline=true requires a UTC baselineDate",meta.Root)
+                }
+            }else if meta.BaselineDate!=""&&meta.BaselineDate!="never"{
+                return Config{},fmt.Errorf("governed_root %q baseline=false cannot claim a completed baselineDate",meta.Root)
+            }
+            if meta.BaselineDate==""{value.RootBaselines[i].BaselineDate="never"}
+        }
+        if err := validateVersion11(&value, seenSettings); err != nil {
 			return Config{}, err
 		}
 	}

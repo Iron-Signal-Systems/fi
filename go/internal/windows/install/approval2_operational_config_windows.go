@@ -253,6 +253,12 @@ func approval2OperationalConfigValue(
         return config.Config{},errors.New("FI source mode values cannot activate without explicit versioned opt-in")
     }
 
+    // Fresh installation always begins with NO verified inventory completion.
+    // Service mode will not infer it from the existence of USN anchors.
+    for _,root:=range value.GovernedRoots{
+        value.RootBaselines=append(value.RootBaselines,
+            config.GovernedRootBaseline{Root:root,Baseline:false,BaselineDate:"never"})
+    }
 	if _, err := renderApproval2OperationalConfig(value); err != nil {
 		return config.Config{}, err
 	}
@@ -810,8 +816,18 @@ func renderApproval2OperationalConfig(
 	var builder strings.Builder
 
 	fmt.Fprintf(&builder, "version_id: %s\n\n", value.VersionID)
-	for _, root := range value.GovernedRoots {
+	for index, root := range value.GovernedRoots {
 		fmt.Fprintf(&builder, "governed_root: %s\n", root)
+        if value.VersionID==config.Version11{
+            if len(value.RootBaselines)!=len(value.GovernedRoots) ||
+                value.RootBaselines[index].Root!=root{
+                return nil,fmt.Errorf("FI root baseline status missing or misordered for %q",root)
+            }
+            meta:=value.RootBaselines[index]
+            date:=meta.BaselineDate
+            if date==""{date="never"}
+            fmt.Fprintf(&builder,"  baseline: %t\n  baselineDate: %s\n",meta.Baseline,date)
+        }
 	}
 
 	fmt.Fprintf(
@@ -910,6 +926,10 @@ func sameApproval2OperationalConfig(
 		}
 	}
 
+    if len(left.RootBaselines)!=len(right.RootBaselines){return false}
+    for index:=range left.RootBaselines{
+        if left.RootBaselines[index]!=right.RootBaselines[index]{return false}
+    }
 	return left.Collector == right.Collector &&
 		left.Receiver == right.Receiver &&
 		left.Sender == right.Sender &&
