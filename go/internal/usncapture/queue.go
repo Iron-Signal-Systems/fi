@@ -648,7 +648,7 @@ func (s *Store) recoverLocked() error {
 }
 
 const scopedProofPrefix = "verified-fi-usn-scoped-spool/1:"
-const volumeProofPrefix = "verified-fi-usn-volume-spool/2:"
+const volumeProofPrefix = "verified-fi-usn-volume-spool/1:"
 
 // A receipt asserts that verified FI spool publication completed. This string
 // is produced by VerifyScopedPublication only after hashing all finalized

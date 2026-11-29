@@ -16,7 +16,10 @@ import (
 )
 
 const VolumeSourceRecordVersion="fi-usn-volume-source/1"
-const VolumeSourceAttestedVersion="fi-usn-volume-source/2"
+// Both unfiltered and protected-custody evidence are FI's FIRST v1 wire
+// contract. The separately signed USNCustodyExclusion receipt, not a v2
+// product/version label, distinguishes an omission-attested source interval.
+const VolumeSourceAttestedVersion=VolumeSourceRecordVersion
 
 // VolumeSourceHeader is the canonical, immutable original volume/journal/USN
 // interval with the complete source byte digest and cardinality. It is the
@@ -66,7 +69,7 @@ func OriginalVolumeHeader(seg Segment)(VolumeSourceHeader,error){
    r.VolumeIdentity!=seg.Batch.VolumeIdentity||r.StartUSN!=seg.Batch.StartUSN||
    r.NextUSN!=seg.Batch.NextUSN||r.RetainedBatchSHA256!=seg.SHA256||
    r.RetainedRecordCount!=len(seg.Batch.Records){
-   return VolumeSourceHeader{},errors.New("FI custody v2 source differs from immutable retained USN segment")
+   return VolumeSourceHeader{},errors.New("FI v1 native custody source differs from immutable retained USN segment")
   }
   version=VolumeSourceAttestedVersion
  }

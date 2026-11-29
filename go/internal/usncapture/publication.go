@@ -219,7 +219,7 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
     sort.Strings(receipts)
     digest:=sha256.Sum256([]byte(strings.Join(receipts,"\n")))
     return ScopedPublicationProof{
-        receipt:map[bool]string{true:"verified-fi-usn-volume-spool/2:",false:"verified-fi-usn-scoped-spool/1:"}[original!=nil]+hex.EncodeToString(digest[:]),
+        receipt:map[bool]string{true:"verified-fi-usn-volume-spool/1:",false:"verified-fi-usn-scoped-spool/1:"}[original!=nil]+hex.EncodeToString(digest[:]),
         captureScopeID:anchor.CaptureScopeID,journalID:anchor.JournalID,
         sourceBatchSHA256:anchor.SourceBatchSHA256,
         startUSN:anchor.StartUSN,nextUSN:anchor.NextUSN,
