@@ -66,3 +66,14 @@ func TestConflictingNativeGUIDOrMountAliasesBlockCoverage(t *testing.T){
         {Identity:vol("666666666666"),FileSystem:"NTFS",Local:true,MountPaths:[]string{`c:\`}},
     });err==nil{t.Fatal("mount alias conflict incorrectly yielded two capture owners")}
 }
+
+func TestRepresentativeRootPrefersDriveLetterOverOtherVolumeMountFolder(t *testing.T){
+    plan,err:=Build([]DiscoveredVolume{{
+        Identity:vol("777777777777"),FileSystem:"NTFS",Local:true,
+        MountPaths:[]string{`C:\Mount\AnotherVolume\`,`G:\`},
+    }})
+    if err!=nil{t.Fatal(err)}
+    if len(plan.Sources)!=1||plan.Sources[0].RepresentativeRoot!=`G:\`{
+        t.Fatalf("root selection could measure the mounting disk, not source: %+v",plan.Sources)
+    }
+}
