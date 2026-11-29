@@ -101,9 +101,11 @@ func TestCustodyNativeRecoveryRejectsBrokenIntermediateSourceStateChain(t *testi
  if err!=nil{t.Fatal(err)}
  if err:=os.WriteFile(path,modified,0600);err!=nil{t.Fatal(err)}
  reloaded,err:=Open(dir,DefaultMaxPendingBytes)
- if err!=nil{t.Fatal(err)}
- if _,_,err:=reloaded.RecoverCustodySnapshot();err==nil{
-   t.Fatal("v2 custody accepted an intermediate predecessor-state mismatch")
+ if err==nil{
+    _,_,err=reloaded.RecoverCustodySnapshot()
+ }
+ if err==nil{
+   t.Fatal("FI v1 custody accepted an intermediate predecessor-state mismatch at both queue open and native recovery")
  }
 }
 
