@@ -46,8 +46,8 @@ func processCapturedUSNVolumeOnceWithHistory(
     collector spool.CollectorIdentity,
     history *usncapture.DirectoryHistoryIndex,
 ) (bool,error) {
-    if ctx == nil || store == nil || len(roots)==0 || spoolDir=="" {
-        return false,errors.New("FI USN processing requires capture store, governed roots and spool")
+    if ctx == nil || store == nil || spoolDir=="" {
+        return false,errors.New("FI USN processing requires verified physical capture store and spool")
     }
     if err:=ctx.Err();err!=nil{return false,err}
     seg,ok,err:=store.Next()
@@ -60,7 +60,7 @@ func processCapturedUSNVolumeOnceWithHistory(
         }
         expected,buildErr:=usncapture.BuildVolumeProjections(pending,roots)
         if buildErr!=nil{return false,buildErr}
-        published,recoverErr:=findPublishedScopedUSNBatches(ctx,spoolDir,expected)
+        published,recoverErr:=findPublishedScopedUSNBatches(ctx,spoolDir,pending,expected)
         if recoverErr!=nil{return false,recoverErr}
         proof,proofErr:=usncapture.VerifyVolumeSourcePublication(pending,expected,published)
         if proofErr!=nil{
@@ -133,12 +133,13 @@ func processCapturedUSNVolumeOnceWithHistory(
 // If the sender already moved the data, processing remains safely blocked
 // pending durable transport/receiver-side reconciliation.
 func findPublishedScopedUSNBatches(
-    ctx context.Context, spoolDir string, expected []usncapture.ScopedProjection,
+    ctx context.Context, spoolDir string, original usncapture.Segment, expected []usncapture.ScopedProjection,
 ) ([]spool.FinalizedBatch,error) {
-    if ctx==nil || spoolDir=="" || len(expected)==0 {
-        return nil,errors.New("FI scoped recovery requires original source and spool")
+    if ctx==nil || spoolDir=="" {
+        return nil,errors.New("FI source recovery requires original volume and spool")
     }
-    anchor:=expected[0]
+    anchor,err:=usncapture.OriginalVolumeHeader(original)
+    if err!=nil{return nil,fmt.Errorf("invalid original raw volume interval: %w",err)}
     entries,err:=os.ReadDir(spoolDir)
     if err!=nil{
         return nil,fmt.Errorf("%w: cannot inspect original FI spool: %v",
