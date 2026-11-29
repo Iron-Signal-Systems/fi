@@ -12,6 +12,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh'
       - 'tools/deployment/freebsd/build-fi-c1-dev.sh'
       - 'tools/deployment/freebsd/build-fi-backend-usn.sh'
+      - 'tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh'
       - 'go/internal/generationrecorder/**'
       - 'go/internal/transportreceiver/**'
       - 'go/cmd/fi-receiver/**'
@@ -57,6 +58,7 @@ jobs:
           sh -n tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
           sh -n tools/deployment/freebsd/build-fi-c1-dev.sh
           sh -n tools/deployment/freebsd/build-fi-backend-usn.sh
+          sh -n tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
       - name: Build and test disposable PG18 recovery/DDL on real FreeBSD 15.1
