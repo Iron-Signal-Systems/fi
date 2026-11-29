@@ -59,7 +59,7 @@ jobs:
       - name: Checkout exact Windows baseline issuer for cross-branch wire acceptance
         uses: actions/checkout@v4
         with:
-          ref: '556f5b11ecb1462692a0b373bdcddf5cc38b6c00'
+          ref: 'd5dd827d287eee59266325874f5dc2bc4c60e1fa'
           path: windows-issuer
           persist-credentials: false
       - name: Reject malformed FreeBSD PostgreSQL and C220 read-only gate shell syntax
@@ -112,7 +112,7 @@ jobs:
             git config --global --add safe.directory "$(pwd -P)"
             git config --global --add safe.directory "$(pwd -P)/windows-issuer"
             [ "$(git rev-parse --is-inside-work-tree)" = true ]
-            [ "$(git -C windows-issuer rev-parse HEAD)" = '556f5b11ecb1462692a0b373bdcddf5cc38b6c00' ]
+            [ "$(git -C windows-issuer rev-parse HEAD)" = 'd5dd827d287eee59266325874f5dc2bc4c60e1fa' ]
             # The emitter is compiled from the actual SHA-pinned Windows source
             # and the FreeBSD SoR decoder checks its exact JSON+SHA wire bytes.
             fixture="$(mktemp /var/tmp/fi-windows-baseline-wire.XXXXXXXX)"
@@ -127,7 +127,7 @@ jobs:
             # change. Remove only its exact CI-owned tree after both tests,
             # otherwise the governed backend build rejects untracked input.
             [ -f windows-issuer/go/go.mod ]
-            [ "$(git -C windows-issuer rev-parse HEAD)" = '556f5b11ecb1462692a0b373bdcddf5cc38b6c00' ]
+            [ "$(git -C windows-issuer rev-parse HEAD)" = 'd5dd827d287eee59266325874f5dc2bc4c60e1fa' ]
             rm -rf -- windows-issuer
             [ -z "$(git status --porcelain)" ]
             (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
