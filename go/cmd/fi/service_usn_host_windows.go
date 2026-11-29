@@ -149,5 +149,20 @@ func resolveServiceHostVolumeCaptures(ctx context.Context,governed []string,
 func discoverLiveHostUSNSourceGroups(ctx context.Context,governed []string)(
  []serviceUSNVolumeCapture,[]volumecoverage.Gap,error,
 ){
- return resolveServiceHostVolumeCaptures(ctx,governed,usn.QueryJournal,discoverServiceHostVolumePlan)
+ groups,gaps,err:=resolveServiceHostVolumeCaptures(ctx,governed,usn.QueryJournal,discoverServiceHostVolumePlan)
+ if err!=nil{return nil,gaps,err}
+ // Stage the first-release single-custody-root source policy at the
+ // read-only discovery boundary. This proves C: remains a physical source
+ // rather than an implicit gap and G: remains unfiltered. It is NOT a
+ // grant to start capture or omit FI-owned records.
+ value,_,err:=config.LoadDefault()
+ if err!=nil{return nil,gaps,err}
+ if value.Collector.USNMode=="volume-source-v2"{
+  custody,err:=usn.VerifyV2CustodyWriterVolume(value)
+  if err!=nil{return nil,gaps,err}
+  if _,err:=planFirstReleasePhysicalSources(groups,custody);err!=nil{
+   return nil,gaps,fmt.Errorf("FI first-release physical source routing: %w",err)
+  }
+ }
+ return groups,gaps,nil
 }
