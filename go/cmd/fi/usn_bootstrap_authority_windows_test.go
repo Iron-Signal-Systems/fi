@@ -111,3 +111,15 @@ func TestFirstReleaseBootstrapRefusesInterruptedIdentityReconstruction(t *testin
         t.Fatal("service activated from an unproven interrupted source")
     }
 }
+
+func TestFirstReleaseWitnessRejectsNoncanonicalOriginalUSN(t *testing.T){
+    witness,_,_:=fixtureVolumeBootstrapWitness(t)
+    for _,value:=range []string{"0100","","-1","18446744073709551616"}{
+        changed:=witness
+        changed.Volumes=append([]volumeBootstrapWitnessVolume(nil),witness.Volumes...)
+        changed.Volumes[0].OriginalNextUSN=value
+        if err:=validateVolumeBootstrapWitness(changed);err==nil{
+            t.Fatalf("FI original physical journal checkpoint %q accepted",value)
+        }
+    }
+}

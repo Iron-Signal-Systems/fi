@@ -102,3 +102,17 @@ func TestSignedExcludedSourceRejectsEnvelopeTampering(t *testing.T){
     t.Fatal("changed signed exclusion count survived original source recovery")
  }
 }
+
+func TestUnfilteredPhysicalNTFSSourceRejectsNativeExclusionEvidence(t *testing.T){
+    ordinary,_,anchor:=exampleStore(t,DefaultMaxPendingBytes)
+    batch:=exampleBatch(anchor,100,150)
+    if err:=ordinary.Append(batch);err!=nil{t.Fatal(err)}
+    if err:=ordinary.VerifyUnfilteredSourceHistory();err!=nil{
+        t.Fatalf("ordinary volume USN source unexpectedly denied: %v",err)
+    }
+    signed,_,_,captured,receipt,state:=signedExcludedQueueFixture(t)
+    if err:=signed.AppendAttested(captured,receipt,state);err!=nil{t.Fatal(err)}
+    if err:=signed.VerifyUnfilteredSourceHistory();err==nil{
+        t.Fatal("FI custody omission was laundered into an ordinary unfiltered NTFS source")
+    }
+}

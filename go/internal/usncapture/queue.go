@@ -359,6 +359,29 @@ func (s *Store) append(batch records.USNReadBatch,
 	return nil
 }
 
+// VerifyUnfilteredSourceHistory is a startup-only audit for ordinary NTFS
+// volumes, whose complete original journal records must never be filtered.
+// It scans retained immutable intervals; source processing may proceed only
+// if no classifier or FI-omission receipt exists on this physical source.
+func (s *Store) VerifyUnfilteredSourceHistory()error{
+    if s==nil{return errors.New("FI unfiltered native source store missing")}
+    s.mu.Lock()
+    defer s.mu.Unlock()
+    if s.nativeChainReady{
+        return fmt.Errorf("%w: FI protected custody source cannot masquerade as unfiltered NTFS",ErrConflict)
+    }
+    names,err:=s.listLocked()
+    if err!=nil{return err}
+    for _,name:=range names{
+        seg,err:=s.loadSegmentLocked(name)
+        if err!=nil{return err}
+        if seg.Exclusion!=nil||len(seg.CustodyState)!=0||seg.CustodyPreviousStateSHA256!=""{
+            return fmt.Errorf("%w: unfiltered NTFS source %s contains protected exclusion evidence",ErrConflict,name)
+        }
+    }
+    return nil
+}
+
 // Next returns the earliest unprocessed segment, even if NTFS has now aged
 // its underlying change records out of the live journal. The immutable cached
 // records can still be processed, but re-observation sees current NTFS state.

@@ -15,6 +15,7 @@ import (
     "os"
     "path/filepath"
     "reflect"
+    "strconv"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -69,6 +70,13 @@ func validateVolumeBootstrapWitness(w volumeBootstrapWitness) error {
             return errors.New("FI verified volume bootstrap duplicated volume")
         }
         visited[v.CaptureScopeID]=struct{}{}
+        // The anchor is an original physical USN checkpoint, not an
+        // operator-entered identifier. Never accept equivalent but
+        // ambiguous decimal strings or an invalid original cursor.
+        first,parseErr:=strconv.ParseUint(v.OriginalNextUSN,10,64)
+        if parseErr!=nil||strconv.FormatUint(first,10)!=v.OriginalNextUSN{
+            return errors.New("FI first-release original source bootstrap USN not canonical")
+        }
         // A source witness ALWAYS contains the physical NTFS volume root as
         // the first identity. Governed roots are optional downstream scopes.
         if v.Roots[0].ScopeID!=v.CaptureScopeID {
