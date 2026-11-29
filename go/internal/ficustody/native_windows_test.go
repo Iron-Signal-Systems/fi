@@ -39,3 +39,17 @@ func TestNativeCustodyRejectsNonExistingRoot(t *testing.T){
         t.Fatal("unverifiable FI custody root accepted")
     }
 }
+
+func TestNativeCustodyTaintsPreexistingOutsideHardlink(t *testing.T){
+    root:=t.TempDir()
+    actual:=filepath.Join(root,"queue", "FI-writer-item")
+    if err:=os.MkdirAll(filepath.Dir(actual),0700);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(actual,[]byte("source-sensitive"),0600);err!=nil{t.Fatal(err)}
+    external:=filepath.Join(t.TempDir(),"non-FI-alias")
+    if err:=os.Link(actual,external);err!=nil{t.Fatalf("NTFS hardlink test requires supported local volume: %v",err)}
+    got,err:=InspectNativeCustodyDirectories(context.Background(),root,16)
+    if err!=nil{t.Fatal(err)}
+    if len(got.Snapshot.Tainted)!=1{
+        t.Fatalf("preexisting external hardlink FILE_ID was silently trusted: %+v",got.Snapshot.Tainted)
+    }
+}
