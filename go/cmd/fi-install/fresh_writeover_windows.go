@@ -27,7 +27,7 @@ import (
  "golang.org/x/sys/windows/svc/mgr"
 )
 
-var overwriteServices=[]string{"FISender","FICollector","FIObjReader","FIUSNReader","FICRLRefresher"}
+var overwriteServices=[]string{"FISender","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater"}
 
 func nestedFIPath(parent,child string)bool{
  p:=strings.TrimRight(strings.ToLower(filepath.Clean(parent)),"\\")
@@ -85,6 +85,71 @@ func readInstalledWriteoverConfig(path string)([]byte,config.Config,error){
  if c.VersionID!=config.Version11{return nil,config.Config{},errors.New("FI replacement requires version 1.1 config")}
  return b,c,nil
 }
+// readRetiredFIOwnership inventories directories and governed roots solely for
+// a destructive, explicitly approved development reset. Old runtime settings
+// are not loaded, migrated, or accepted as a current FI configuration. This
+// prevents a new required field (such as root baseline status) from blocking
+// safe removal of the previous unreleased build.
+func readRetiredFIOwnership(path string)(config.Config,error){
+ info,err:=os.Lstat(path)
+ if err!=nil{return config.Config{},err}
+ if !info.Mode().IsRegular()||info.Size()<1||info.Size()>1<<20{
+  return config.Config{},errors.New("retired FI configuration must be a bounded regular file")
+ }
+ raw,err:=os.ReadFile(path)
+ if err!=nil{return config.Config{},err}
+ var result config.Config
+ var foundVersion bool
+ roots:=make(map[string]bool)
+ paths:=make(map[string]bool)
+ scanner:=bufio.NewScanner(bytes.NewReader(raw))
+ scanner.Buffer(make([]byte,4096),1024*1024)
+ for scanner.Scan(){
+  line:=strings.TrimSpace(scanner.Text())
+  if line==""||strings.HasPrefix(line,"#"){continue}
+  if !foundVersion{
+   if line!="version_id: 1.1"{
+    return config.Config{},errors.New("retired FI configuration must declare version_id: 1.1")
+   }
+   foundVersion=true
+   continue
+  }
+  if key,value,ok:=strings.Cut(line,":");ok&&strings.TrimSpace(key)=="governed_root"{
+   root:=strings.TrimSpace(value)
+   if !filepath.IsAbs(root){return config.Config{},fmt.Errorf("retired FI governed root must be absolute: %q",root)}
+   normalized:=strings.ToLower(filepath.Clean(root))
+   if roots[normalized]{return config.Config{},fmt.Errorf("duplicate retired FI governed root %q",root)}
+   roots[normalized]=true
+   result.GovernedRoots=append(result.GovernedRoots,root)
+   continue
+  }
+  key,value,ok:=strings.Cut(line,"=")
+  if !ok{continue}
+  key=strings.TrimSpace(key)
+  if !strings.HasPrefix(key,"storage."){continue}
+  value=strings.TrimSpace(value)
+  if paths[key]{return config.Config{},fmt.Errorf("duplicate retired FI storage setting %s",key)}
+  paths[key]=true
+  if !filepath.IsAbs(value){return config.Config{},fmt.Errorf("retired FI storage %s must be absolute: %q",key,value)}
+  switch key{
+  case "storage.spool_dir": result.Storage.SpoolDir=value
+  case "storage.stage_dir": result.Storage.StageDir=value
+  case "storage.state_dir": result.Storage.StateDir=value
+  case "storage.usn_capture_dir": result.Storage.USNCaptureDir=value
+  default:return config.Config{},fmt.Errorf("unknown retired FI storage ownership %s; refusing reset",key)
+  }
+ }
+ if err:=scanner.Err();err!=nil{return config.Config{},err}
+ if !foundVersion||len(result.GovernedRoots)==0{
+  return config.Config{},errors.New("retired FI ownership inventory lacks version or governed roots")
+ }
+ for _,key:=range []string{"storage.spool_dir","storage.stage_dir","storage.state_dir","storage.usn_capture_dir"}{
+  if !paths[key]{return config.Config{},fmt.Errorf("retired FI ownership inventory missing %s",key)}
+ }
+ }
+ return result,nil
+}
+
 func existingFIState(dataRoot,programRoot string)(bool,error){
  for _,p:=range []string{dataRoot,programRoot}{
   if _,err:=os.Lstat(p);err==nil{return true,nil}else if !errors.Is(err,os.ErrNotExist){return false,err}
@@ -195,13 +260,12 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  if !present{return configArgument,false,nil}
  if inline{return "",false,errors.New("existing FI requires a complete replacement -config or no deployment flags to reuse installed config")}
  oldPath:=filepath.Join(dataRoot,"config","fi.conf")
- oldRaw,old,err:=readInstalledWriteoverConfig(oldPath)
+ old,err:=readRetiredFIOwnership(oldPath)
  if err!=nil{return "",false,fmt.Errorf("cannot locate prior FI persistent storage; replacement refused: %w",err)}
  selectedPath:=strings.TrimSpace(configArgument)
  if selectedPath==""{selectedPath=oldPath}
  raw,selected,err:=readInstalledWriteoverConfig(selectedPath)
  if err!=nil{return "",false,fmt.Errorf("selected FI replacement config %q: %w",selectedPath,err)}
- _=oldRaw
  if err:=usn.VerifyVolumeSourceStorageIsolation(selected);err!=nil{
   return "",false,fmt.Errorf("selected configuration would recreate volume USN capture feedback; supply corrected -config: %w",err)
  }
