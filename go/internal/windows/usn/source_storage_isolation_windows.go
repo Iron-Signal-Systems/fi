@@ -18,9 +18,9 @@ import (
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 )
 
-// SourceWriterPath identifies a durable FI write path that must NOT reside on
-// any NTFS volume whose complete journal the volume-source collector captures.
-// Suppressing FI-generated journal records would silently violate source custody.
+// SourceWriterPath identifies an FI durable writer. The retired dedicated-disk
+// prototype used physical-volume isolation; first-release FI v1 instead requires
+// protected native custody proof before any self-generated USN exclusion.
 type SourceWriterPath struct {
 	Name string
 	Path string
@@ -37,35 +37,38 @@ func VerifyVolumeSourceStorageIsolation(value config.Config) error {
         // original NTFS facts. Block fresh installer and all services until
         // native protected-root ACL, signed seed, first-release sender admission and
         // cross-branch acceptance are connected. No silent legacy fallback.
-        if _,err:=VerifyV2CustodyWriterVolume(value);err!=nil{return err}
+        if _,err:=VerifyFirstReleaseCustodyWriterVolume(value);err!=nil{return err}
         return errors.New("FI first-release v1 installation/activation blocked: native custody seed, protected writer ownership and signed sender continuity not yet proven")
+    }
+    if value.Collector.USNMode!="" && value.Collector.USNMode!="legacy"{
+        return fmt.Errorf("FI first-release source mode %q is not authorized",value.Collector.USNMode)
     }
     return nil
 }
 
 
-// VerifyV2CustodyWriterVolume checks physical writer-volume placement without
+// VerifyFirstReleaseCustodyWriterVolume checks physical writer-volume placement without
 // pretending that a volume GUID proves FI-exclusive NTFS directory ownership.
-// v2 deliberately INCLUDES this volume in source capture; suppression must
+// FI v1 deliberately INCLUDES this volume in source capture; suppression must
 // still be authorized per actual FILE_ID ancestry and signed source evidence.
-func VerifyV2CustodyWriterVolume(value config.Config)(string,error){
-    return verifyV2CustodyWriterVolume(value,sourceStorageVolumeGUID)
+func VerifyFirstReleaseCustodyWriterVolume(value config.Config)(string,error){
+    return verifyFirstReleaseCustodyWriterVolume(value,sourceStorageVolumeGUID)
 }
-func verifyV2CustodyWriterVolume(value config.Config,resolve sourceVolumeResolver)(string,error){
+func verifyFirstReleaseCustodyWriterVolume(value config.Config,resolve sourceVolumeResolver)(string,error){
     if value.Collector.USNMode!="volume-source-v1"||
         value.Storage.CustodyRoot==""||resolve==nil{
-        return "",errors.New("FI source v2 requires explicit custody root and kernel NTFS volume resolver")
+        return "",errors.New("FI first-release source v1 requires explicit custody root and kernel NTFS volume resolver")
     }
     if !filepath.IsAbs(value.Storage.CustodyRoot){
-        return "",errors.New("FI source v2 custody root must be absolute")
+        return "",errors.New("FI first-release source v1 custody root must be absolute")
     }
     root,err:=resolve(value.Storage.CustodyRoot)
     if err!=nil||root==""{
-        return "",fmt.Errorf("FI source v2 native custody-root volume unproven: %v",err)
+        return "",fmt.Errorf("FI first-release source v1 native custody-root volume unproven: %v",err)
     }
     root=strings.ToLower(root)
     if !strings.HasPrefix(root,`\\?\volume{`)||!strings.HasSuffix(root,`}\`){
-        return "",errors.New("FI source v2 native custody-root volume GUID invalid")
+        return "",errors.New("FI first-release source v1 native custody-root volume GUID invalid")
     }
     expected:=[]string{
         filepath.Join(value.Storage.CustodyRoot,"volumes"),
@@ -76,14 +79,14 @@ func verifyV2CustodyWriterVolume(value config.Config,resolve sourceVolumeResolve
     for index,writer:=range fiSourceWriterPaths(value){
         if !filepath.IsAbs(writer.Path)||
             !strings.EqualFold(writer.Path,expected[index]){
-            return "",fmt.Errorf("FI source v2 writer %q is not inside its dedicated FI custody child directory",writer.Name)
+            return "",fmt.Errorf("FI first-release source v1 writer %q is not inside its dedicated FI custody child directory",writer.Name)
         }
         volume,e:=resolve(writer.Path)
         if e!=nil||volume==""{
-            return "",fmt.Errorf("FI source v2 writer %q native volume unproven: %v",writer.Name,e)
+            return "",fmt.Errorf("FI first-release source v1 writer %q native volume unproven: %v",writer.Name,e)
         }
         if strings.ToLower(volume)!=root{
-            return "",fmt.Errorf("FI source v2 writer %q escaped physical custody volume",writer.Name)
+            return "",fmt.Errorf("FI first-release source v1 writer %q escaped physical custody volume",writer.Name)
         }
     }
     return root,nil

@@ -29,7 +29,7 @@ func TestV2CustodyWriterRootNativeVolumePreflight(t *testing.T){
   if path==""{return "",errors.New("empty")}
   return first,nil
  }
- got,err:=verifyV2CustodyWriterVolume(cfg,resolve)
+ got,err:=verifyFirstReleaseCustodyWriterVolume(cfg,resolve)
  if err!=nil||got!=`\\?\volume{11111111-2222-3333-4444-555555555555}\`{
   t.Fatalf("single root FI custody refused: %q %v",got,err)
  }
@@ -37,16 +37,16 @@ func TestV2CustodyWriterRootNativeVolumePreflight(t *testing.T){
   if path==cfg.Storage.StageDir{return other,nil}
   return first,nil
  }
- if _,err:=verifyV2CustodyWriterVolume(cfg,escaped);err==nil{
+ if _,err:=verifyFirstReleaseCustodyWriterVolume(cfg,escaped);err==nil{
   t.Fatal("FI sender staged outside actual custody volume")
  }
  missing:=cfg
  missing.Storage.CustodyRoot=""
- if _,err:=verifyV2CustodyWriterVolume(missing,resolve);err==nil{
+ if _,err:=verifyFirstReleaseCustodyWriterVolume(missing,resolve);err==nil{
   t.Fatal("missing source native custody root was authorized")
  }
  failed:=func(path string)(string,error){return "",errors.New("unproven")}
- if _,err:=verifyV2CustodyWriterVolume(cfg,failed);err==nil{
+ if _,err:=verifyFirstReleaseCustodyWriterVolume(cfg,failed);err==nil{
   t.Fatal("unresolved FI NTFS volume accepted")
  }
 }

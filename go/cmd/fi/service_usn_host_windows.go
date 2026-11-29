@@ -45,25 +45,24 @@ func discoverServiceHostVolumePlanWithConfig(
 }
 
 // Discovery is not authority to open queues, mutate an NTFS journal, or
-// activate FICollector. v2 intentionally allows a captured C: custody disk
+// activate FICollector. FI v1 deliberately includes the C: custody disk
 // in the inventory, while the distinct installer/service preflight stays
 // closed pending native FILE_ID/DACL and sender acceptance.
 func discoveryCustodyVolume(value config.Config)(string,error){
  switch value.Collector.USNMode{
  case "volume-source-v1":
-  return usn.VerifyV2CustodyWriterVolume(value)
+  return usn.VerifyFirstReleaseCustodyWriterVolume(value)
  default:
   return "",errors.New("FI host source discovery needs explicit reviewed source mode")
  }
 }
 
-// v1 excludes the independently journaled FI writer volume and publishes a
-// gap. v2 deliberately includes it, but only if a real enumerated NTFS
-// volume proves its identity; a native protected FILE_ID root is still
-// required before allowing source filtering.
+// First-release FI v1 includes the custody NTFS volume as a physical source.
+// A native directory identity and protected ACL must still authorize each
+// independently attested FI-only exclusion; discovery never grants it.
 func applyServiceHostCustodyPolicy(plan volumecoverage.Plan,mode,custody string)(volumecoverage.Plan,error){
  if mode!="volume-source-v1"||custody==""{
-  return volumecoverage.Plan{},errors.New("FI v2 custody plan requires exact verified NTFS volume")
+  return volumecoverage.Plan{},errors.New("FI first-release custody plan requires exact verified NTFS volume")
  }
  found:=false
  for _,source:=range plan.Sources{
@@ -73,7 +72,7 @@ func applyServiceHostCustodyPolicy(plan volumecoverage.Plan,mode,custody string)
   }
  }
  if !found{
-  return volumecoverage.Plan{},errors.New("FI v2 custody root volume is not in the authoritative NTFS source inventory")
+  return volumecoverage.Plan{},errors.New("FI first-release custody root volume is not in the authoritative NTFS source inventory")
  }
  return plan,nil
 }
@@ -161,7 +160,7 @@ func discoverLiveHostUSNSourceGroups(ctx context.Context,governed []string)(
  // rather than an implicit gap and G: remains unfiltered. It is NOT a
  // grant to start capture or omit FI-owned records.
  if value.Collector.USNMode=="volume-source-v1"{
-  custody,err:=usn.VerifyV2CustodyWriterVolume(value)
+  custody,err:=usn.VerifyFirstReleaseCustodyWriterVolume(value)
   if err!=nil{return nil,gaps,err}
   if _,err:=planFirstReleasePhysicalSources(groups,custody);err!=nil{
    return nil,gaps,fmt.Errorf("FI first-release physical source routing: %w",err)

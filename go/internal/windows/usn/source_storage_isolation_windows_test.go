@@ -127,3 +127,12 @@ func TestSenderWriterIsolationUsesVerifiedBootstrapGUIDs(t *testing.T) {
         t.Fatal("sender accepted duplicate bootstrap identities")
     }
 }
+
+func TestFirstReleaseStorageGateRejectsUnrecognizedSourceMode(t *testing.T) {
+    for _,mode:=range []string{"volume-source-v2","volume-source-v3","unreviewed"}{
+        value:=config.Config{Collector:config.CollectorSettings{USNMode:mode}}
+        if err:=VerifyVolumeSourceStorageIsolation(value);err==nil{
+            t.Fatalf("unknown internal source mode %q bypassed FI custody gate",mode)
+        }
+    }
+}

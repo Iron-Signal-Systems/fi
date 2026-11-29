@@ -47,7 +47,7 @@ func inspectNativeV2CustodySourceSeed(
  if ctx==nil||query==nil||value.Collector.USNMode!="volume-source-v1"{
   return nativeV2Seed{},errors.New("FI native v2 seed requires explicit source mode, journal reader and context")
  }
- nativeGUID,err:=usn.VerifyV2CustodyWriterVolume(value)
+ nativeGUID,err:=usn.VerifyFirstReleaseCustodyWriterVolume(value)
  if err!=nil{return nativeV2Seed{},err}
  if !strings.EqualFold(group.VolumeIdentity.VolumeGUID,nativeGUID){
   return nativeV2Seed{},errors.New("FI native source v2 custody seed is not on the exact FI writer NTFS volume")

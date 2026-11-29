@@ -69,7 +69,7 @@ func recoverNativeV2SourceAtStartup(
     store==nil||query==nil{
   return nil,errors.New("FI native v2 startup requires explicit source config and original owned queue")
  }
- nativeGUID,err:=usn.VerifyV2CustodyWriterVolume(value)
+ nativeGUID,err:=usn.VerifyFirstReleaseCustodyWriterVolume(value)
  if err!=nil{return nil,err}
  if !strings.EqualFold(nativeGUID,group.VolumeIdentity.VolumeGUID){
   return nil,errors.New("FI native v2 source is not on the exact FI custody writer volume")
