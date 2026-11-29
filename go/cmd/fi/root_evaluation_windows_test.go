@@ -7,6 +7,7 @@
 package main
 
 import (
+    "strings"
     "crypto/sha256"
     "encoding/json"
     "errors"
@@ -33,4 +34,15 @@ func TestRootEvaluationReceiptHashMatchesPersistedBytes(t *testing.T){
     if err!=nil{t.Fatal(err)}
     observed:=sha256.Sum256(persisted)
     if observed!=digest{t.Fatal("completion receipt hash does not match actual durable bytes")}
+}
+
+func TestRootEvaluationChildConsoleIsBounded(t *testing.T){
+    w:=&boundedRootEvalOutput{}
+    data:=strings.Repeat("a",maxRootEvalOutput+4096)+"final-log-tail"
+    n,err:=w.Write([]byte(data))
+    if err!=nil||n!=len(data){t.Fatalf("writer failed: %d %v",n,err)}
+    got:=w.String()
+    if len(got)!=maxRootEvalOutput||!strings.HasSuffix(got,"final-log-tail"){
+        t.Fatalf("unbounded or missing diagnostic suffix: length=%d",len(got))
+    }
 }

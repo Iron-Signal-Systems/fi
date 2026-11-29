@@ -19,6 +19,7 @@ import (
     "path/filepath"
     "strings"
     "syscall"
+    "sync"
     "time"
     "unsafe"
 
@@ -28,6 +29,36 @@ import (
 )
 
 const rootEvaluationRunVersion="fi-root-evaluation/1"
+
+// A child can stay alive for days under a production file-server load.
+// Never accumulate its console output unbounded in FICollector RAM.
+type boundedRootEvalOutput struct{
+ mu sync.Mutex
+ data []byte
+}
+const maxRootEvalOutput=64*1024
+func (w *boundedRootEvalOutput)Write(data []byte)(int,error){
+ w.mu.Lock()
+ defer w.mu.Unlock()
+ length:=len(data)
+ if length>=maxRootEvalOutput{
+  w.data=append(w.data[:0],data[length-maxRootEvalOutput:]...)
+  return length,nil
+ }
+ if len(w.data)+length>maxRootEvalOutput{
+  excess:=len(w.data)+length-maxRootEvalOutput
+  copy(w.data,w.data[excess:])
+  w.data=w.data[:len(w.data)-excess]
+ }
+ w.data=append(w.data,data...)
+ return length,nil
+}
+func (w *boundedRootEvalOutput)String()string{
+ w.mu.Lock()
+ defer w.mu.Unlock()
+ return string(w.data)
+}
+
 
 func rootEvaluationStateDir(stateDir,root string)string{
     return filepath.Join(stateDir,"root-evaluations",configuredScopeID(root))
@@ -313,9 +344,12 @@ func launchGovernedRootEvaluations(ctx context.Context,snapshot serviceOperation
         command:=exec.CommandContext(ctx,binary,"-root-evaluation",root)
         // The same gMSA starts the child in its own process. Its own code
         // must switch to Windows background CPU/disk priority before work.
-        output,runErr:=command.CombinedOutput()
+        logs:=&boundedRootEvalOutput{}
+        command.Stdout=logs
+        command.Stderr=logs
+        runErr:=command.Run()
         if runErr!=nil && ctx.Err()==nil{
-            msg:=fmt.Sprintf("root=%s error=%v output=%s",root,runErr,string(output))
+            msg:=fmt.Sprintf("root=%s error=%v output_tail=%s",root,runErr,logs.String())
             _ =appendRecord(serviceRuntimeRecord{
                 Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
                 ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
