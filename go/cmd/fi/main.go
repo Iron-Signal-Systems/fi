@@ -48,6 +48,7 @@ func main() {
 
 	runMode := flag.Bool("run", false, "run one configured FI collection cycle")
 	serviceMode := flag.Bool("service", false, "run FI under the Windows Service Control Manager")
+    rootConfigPublisherMode:=flag.Bool("root-config-updater-service",false,"run privileged FI root completion metadata publisher under SCM")
 	serviceCollectionEvery := flag.String("service-collection-every", "", "configured collection interval for -service, for example 1m")
 	serviceSupportingRefreshEvery := flag.String("service-supporting-refresh-every", "", "supporting-source refresh interval for -service, for example 30m")
 	supportingRefreshMode := flag.Bool("supporting-refresh", false, "run one bounded SMB/local/AD supporting-source refresh")
@@ -89,6 +90,7 @@ func main() {
 	for _, selected := range []bool{
 		*runMode,
 		*serviceMode,
+        *rootConfigPublisherMode,
 		*supportingRefreshMode,
 		*configMode,
 		*collectPath,
@@ -162,6 +164,13 @@ func main() {
 	}
 
 	switch {
+    case *rootConfigPublisherMode:
+        if flag.NArg()!=0{printUsage();os.Exit(2)}
+        if err:=runRootConfigUpdaterService();err!=nil{
+            fmt.Fprintln(os.Stderr,"ERROR: root config updater service:",err)
+            os.Exit(1)
+        }
+        return
 	case *runMode:
 		if flag.NArg() != 0 {
 			printUsage()
