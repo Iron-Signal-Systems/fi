@@ -21,6 +21,7 @@ import (
 // governed-root configuration. MountPaths are Windows local volume mount paths
 // (drive-letter roots or mounted folders) and can contain aliases.
 type DiscoveredVolume struct {
+    NativeVolumeName string
     Identity records.VolumeIdentity
     FileSystem string
     Local bool
@@ -39,6 +40,7 @@ type Source struct {
 
 // Gap represents a volume with unproven coverage. Never omit such volumes.
 type Gap struct {
+    NativeVolumeName string
     MountPaths []string
     Code string
     Detail string
@@ -61,22 +63,25 @@ func Build(volumes []DiscoveredVolume) (Plan,error) {
     for index,item:=range volumes {
         paths,err:=normalizeMountPaths(item.MountPaths)
         if err!=nil{return Plan{},fmt.Errorf("volume[%d] mount paths: %w",index,err)}
+        volumeName:=item.NativeVolumeName
+        if volumeName==""{volumeName=item.Identity.VolumeGUID}
+        gap:=func(code,detail string){
+            result.Gaps=append(result.Gaps,Gap{NativeVolumeName:volumeName,MountPaths:paths,Code:code,Detail:detail})
+        }
         if item.DiscoveryError!=""{
-            result.Gaps=append(result.Gaps,Gap{paths,"VolumeDiscoveryFailed",item.DiscoveryError})
+            gap("VolumeDiscoveryFailed",item.DiscoveryError)
             continue
         }
         if !item.Local {
-            result.Gaps=append(result.Gaps,Gap{paths,"NonLocalVolume","not a local physical NTFS source"})
+            gap("NonLocalVolume","not a local physical NTFS source")
             continue
         }
         if !strings.EqualFold(strings.TrimSpace(item.FileSystem),"NTFS"){
-            result.Gaps=append(result.Gaps,Gap{paths,"NonNTFSVolume",
-                fmt.Sprintf("filesystem=%q; unsupported for native NTFS/USN collection",item.FileSystem)})
+            gap("NonNTFSVolume",fmt.Sprintf("filesystem=%q; unsupported for native NTFS/USN collection",item.FileSystem))
             continue
         }
         if len(paths)==0 {
-            result.Gaps=append(result.Gaps,Gap{paths,"UnMountedNTFSVolume",
-                "local NTFS volume has no proven accessible mount path"})
+            gap("UnMountedNTFSVolume","local NTFS volume has no proven accessible mount path")
             continue
         }
         scope,err:=usncapture.VolumeCaptureScopeID(item.Identity)
@@ -118,6 +123,9 @@ func Build(volumes []DiscoveredVolume) (Plan,error) {
     sort.Slice(result.Sources,func(i,j int)bool{return result.Sources[i].CaptureScopeID<result.Sources[j].CaptureScopeID})
     sort.Slice(result.Gaps,func(i,j int)bool{
         if result.Gaps[i].Code!=result.Gaps[j].Code{return result.Gaps[i].Code<result.Gaps[j].Code}
+        if result.Gaps[i].NativeVolumeName!=result.Gaps[j].NativeVolumeName{
+            return result.Gaps[i].NativeVolumeName<result.Gaps[j].NativeVolumeName
+        }
         return strings.Join(result.Gaps[i].MountPaths,";")<strings.Join(result.Gaps[j].MountPaths,";")
     })
     return result,nil
