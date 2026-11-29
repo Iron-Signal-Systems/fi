@@ -17,6 +17,10 @@ func TestBacklogTypedKindAdmissionIsExplicit(t *testing.T) {
 		"FileObservation":                 true,
 		"USNReadBoundary":                 true,
 		"USNScopedCapture":               true,
+        "USNVolumeHeader":                true,
+        "USNVolumeChange":                true,
+        "ServerBaselineObservation":      true,
+        "ServerBaselineCollectionError":  true,
         "USNSelectiveObservation":        true,
 		"USNObjectObservation":            true,
 		"USNContinuityGap":                true,
@@ -27,11 +31,11 @@ func TestBacklogTypedKindAdmissionIsExplicit(t *testing.T) {
 		"WindowsSecurityContinuityGap":    true,
 	}
 	kinds := SupportedRecordKinds()
-	if len(kinds) != 15 {
+	if len(kinds) != len(allowed) {
 		t.Fatalf("FI added or removed a record kind: review backlog admission (got %d)", len(kinds))
 	}
 	for _, kind := range kinds {
-		if backlogTypedKindAllowed(kind) != allowed[kind] {
+		if !allowed[kind] || !backlogTypedKindAllowed(kind) {
 			t.Errorf("unsupported or missing typed-window kind admission %q", kind)
 		}
 	}

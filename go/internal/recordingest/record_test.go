@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"strings"
 	"testing"
 )
 
@@ -59,21 +58,41 @@ func TestPrepareSourceRecordRejectsUnknownKind(t *testing.T) {
 }
 
 func TestSupportedRecordKindsExact(t *testing.T) {
-	kinds := SupportedRecordKinds()
-	if len(kinds) != 15 {
-		t.Fatalf("supported kinds = %d, want 15", len(kinds))
-	}
-	joined := strings.Join(kinds, "\n")
-	for _, want := range []string{
-		"FileObservation",
-		"USNObjectObservation",
-        "USNSelectiveObservation",
-		"WindowsSecurityEvent",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("supported kinds missing %q", want)
-		}
-	}
+    // Exact reviewed allowlist: new collector kinds require deliberate
+    // backend admission, not just a relaxed count when the schema grows.
+    wanted := map[string]bool{
+        "CollectorIdentity": true,
+        "DirectoryPrincipalSnapshot": true,
+        "FileObservation": true,
+        "LocalPrincipalSnapshot": true,
+        "NTFSCollectionError": true,
+        "SMBShareSnapshot": true,
+        "SupportingSourceCollectionError": true,
+        "USNContinuityGap": true,
+        "USNObjectObservation": true,
+        "USNReadBoundary": true,
+        "USNScopedCapture": true,
+        "USNSelectiveObservation": true,
+        "USNVolumeHeader": true,
+        "USNVolumeChange": true,
+        "ServerBaselineObservation": true,
+        "ServerBaselineCollectionError": true,
+        "WindowsSecurityContinuityGap": true,
+        "WindowsSecurityCoverage": true,
+        "WindowsSecurityEvent": true,
+    }
+    kinds := SupportedRecordKinds()
+    if len(kinds) != len(wanted) {
+        t.Fatalf("supported kinds = %d, reviewed kinds = %d", len(kinds), len(wanted))
+    }
+    for _,kind := range kinds {
+        if !wanted[kind] { t.Errorf("unreviewed FI record kind %q",kind) }
+    }
+    for kind := range wanted {
+        found := false
+        for _,got := range kinds { if got == kind { found = true; break } }
+        if !found { t.Errorf("missing reviewed FI record kind %q",kind) }
+    }
 }
 
 func TestOwnedSourceRecordAvoidsSecondRawCopyWithoutChangingEvidence(t *testing.T) {
