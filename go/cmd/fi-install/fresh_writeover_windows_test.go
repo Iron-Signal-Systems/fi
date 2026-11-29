@@ -167,3 +167,17 @@ func TestFIWriteoverExistingStateMustNotBeTreatedAsLogOnly(t *testing.T){
  present,err:=fiDataRootHasInstalledState(dataRoot)
  if err!=nil||!present{t.Fatalf("FI state requires installed-state preflight, present=%v err=%v",present,err)}
 }
+
+func TestFIv1ReplacementRequiresNewExplicitConfigNotRetiredDevConfig(t *testing.T){
+ old:=`C:\ProgramData\FI\config\fi.conf`
+ for _,candidate:=range []string{""," ","  "+old,"c:\programdata\fi\config\FI.CONF",`fi.conf`} {
+  if selected,err:=selectFreshReplacementConfig(candidate,old);err==nil{
+   t.Fatalf("FI reused retired or ambiguous config %q as new first-release config %q",candidate,selected)
+  }
+ }
+ fresh:=`C:\FI-v1-first-release.conf`
+ selected,err:=selectFreshReplacementConfig(fresh,old)
+ if err!=nil||selected!=fresh{
+  t.Fatalf("explicit first-release FI v1 config rejected: path=%q error=%v",selected,err)
+ }
+}
