@@ -23,6 +23,25 @@ import (
 )
 
 const rootEvaluationCheckpointEvery=512
+
+// Distinct signed-file provenance: a server-wide observation is NOT a
+// governed-root policy observation, even when the observed file is inside
+// a governed directory. Run identity is immutable across durable resume.
+type serverBaselineObservationEnvelope struct{
+    Version string `json:"version"`
+    RunID string `json:"run_id"`
+    SourceVolumeScopeID string `json:"source_volume_scope_id"`
+    Root string `json:"root"`
+    Evidence spooledFileObservation `json:"evidence"`
+}
+type serverBaselineErrorEnvelope struct{
+    Version string `json:"version"`
+    RunID string `json:"run_id"`
+    SourceVolumeScopeID string `json:"source_volume_scope_id"`
+    Root string `json:"root"`
+    ObservedAt string `json:"observed_at"`
+    Error spooledCollectionError `json:"error"`
+}
 // runRootEvaluationQueue is a SEPARATE-process evidence writer. The original
 // USN capture, independent USN processor and FISender do not depend on its
 // checkpoint or completion. The persistent task queue is evaluator staging:
@@ -101,10 +120,17 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
     exact,encErr:=pathUTF16LEBase64URL(path)
     if encErr!=nil{return j.Status(),encErr}
     counts.CollectionErrors++
-    if err:=writer.Append(errorKind,scope,spooledCollectionError{
+    errValue:=spooledCollectionError{
        PathDisplay:path,PathUTF16LEBase64URL:exact,
        Error:collectErr.Error(),
-    });err!=nil{return j.Status(),err}
+    }
+    if errorKind=="ServerBaselineCollectionError"{
+        if err:=writer.Append(errorKind,scope,serverBaselineErrorEnvelope{
+            Version:"fi-server-baseline-error/1",
+            RunID:j.Status().RunID,SourceVolumeScopeID:scope,
+            Root:root,ObservedAt:serviceNow(),Error:errValue,
+        });err!=nil{return j.Status(),err}
+    }else if err:=writer.Append(errorKind,scope,errValue);err!=nil{return j.Status(),err}
    }else{
     if observation.ContentHashes==nil{
      return j.Status(),fmt.Errorf("root evaluation observation %q lacks integrated content result",path)
@@ -119,9 +145,14 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
     }
     spooled:=observation
     spooled.ContentHashes=nil
-    if err:=writer.Append(observationKind,scope,spooledFileObservation{
-      NTFS:spooled,ContentHashes:hashes,
-    });err!=nil{return j.Status(),err}
+    fileValue:=spooledFileObservation{NTFS:spooled,ContentHashes:hashes}
+    if observationKind=="ServerBaselineObservation"{
+        if err:=writer.Append(observationKind,scope,serverBaselineObservationEnvelope{
+            Version:"fi-server-baseline-observation/1",
+            RunID:j.Status().RunID,SourceVolumeScopeID:scope,Root:root,
+            Evidence:fileValue,
+        });err!=nil{return j.Status(),err}
+    }else if err:=writer.Append(observationKind,scope,fileValue);err!=nil{return j.Status(),err}
     counts.FileObservations++
     if observation.SubjectKind==records.SubjectDirectory &&
        observation.Reparse.State!=records.ReparseStatePresent{
