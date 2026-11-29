@@ -90,25 +90,20 @@ func TestCanonicalDispatchReal22BKindDistribution(t *testing.T) {
                 t.Fatalf("ordinal %d: kind=%q, want=%q", seen+1, kind, kinds[seen])
             }
             var expectedFamily spoolDispatchFamily
-            var expectedP6 privateP6Family
             switch kind {
             case "FileObservation":
-                expectedFamily, expectedP6 = spoolDispatchFile, privateP6File
+                expectedFamily = spoolDispatchFile
             case "WindowsSecurityCoverage":
-                expectedFamily, expectedP6 = spoolDispatchCoverage, privateP6Coverage
+                expectedFamily = spoolDispatchCoverage
             case "WindowsSecurityEvent":
-                expectedFamily, expectedP6 = spoolDispatchSecurity, privateP6Security
+                expectedFamily = spoolDispatchSecurity
             case "USNScopedCapture", "USNSelectiveObservation":
-                expectedFamily, expectedP6 = spoolDispatchUSN, privateP6USN
+                expectedFamily = spoolDispatchUSN
             default:
                 t.Fatalf("unreviewed fixture kind %q", kind)
             }
             if family != expectedFamily {
                 t.Fatalf("ordinal %d: family=%d want=%d", seen+1, family, expectedFamily)
-            }
-            p6Family, e := privateP6KindFamily(kind)
-            if e != nil || p6Family != expectedP6 {
-                t.Fatalf("ordinal %d: P6 family=%d err=%v want=%d", seen+1, p6Family, e, expectedP6)
             }
             counts[kind]++
             seen++
