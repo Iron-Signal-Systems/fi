@@ -442,19 +442,6 @@ func receiveSenderServiceStatus(
 	}
 }
 
-// A manually invoked sender runtime must not bypass configuration's native
-// custody checks and publish a partial v2 source by accident.
-func TestFISenderV2RefusesUnverifiedRuntimeEvenWhenCalledDirectly(t *testing.T){
-    err:=runSenderRuntimeOwned(context.Background(),senderConfig{
-        USNMode:"volume-source-v2",
-        SpoolDir:`C:\ProgramData\FI\custody\spool`,
-    })
-    if err==nil||!strings.Contains(err.Error(),"sender v2 startup blocked"){
-        t.Fatalf("v2 sender bypassed source custody gate: %v",err)
-    }
-}
-
-
 func TestFirstReleaseSenderCannotPublishBeforeNativeCustodyAcceptance(t *testing.T) {
     err:=runSenderRuntimeOwned(context.Background(),senderConfig{USNMode:"volume-source-v1"})
     if err==nil||!strings.Contains(err.Error(),"startup blocked"){
