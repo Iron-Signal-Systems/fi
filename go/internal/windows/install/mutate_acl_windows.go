@@ -103,6 +103,14 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
 	rotatingSpool := desiredProtectedSpoolSDDL(
 		collectorSID.String(),
 	)
+    // The FIRST RELEASE FI v1 custody is on the CAPTURED NTFS volume.
+    // Protect its entire writer tree against administrator/SYSTEM mutation,
+    // otherwise every raw USN record under that root could not be proven FI-only.
+    nativeCustody:=desiredFirstReleaseNativeCustodySDDL(collectorSID.String())
+    if report.Config.USNMode=="volume-source-v1"{
+        writableCollector=nativeCustody
+        rotatingSpool=nativeCustody
+    }
 	readOnlyCollector := desiredProtectedDirectorySDDL([]sddlACE{
 		{Mask: fileReadExecuteMask, SID: collectorSID.String()},
 	})
@@ -175,14 +183,39 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
 		{path: report.Config.StageDir, sddl: writableCollector, target: valueOrNotKnown(report.Config.StageDir)},
 	}
     if report.Config.USNMode=="volume-source-v1"{
-        if strings.TrimSpace(report.Config.USNCaptureDir)==""{
-            return nil,errors.New("FI source custody ACL requires explicit original queue root")
+        if strings.TrimSpace(report.Config.USNCaptureDir)==""||
+            strings.TrimSpace(report.Config.CustodyRoot)==""{
+            return nil,errors.New("FI v1 original native custody ACL requires the root and original queue child")
         }
-        contracts=append(contracts,contract{
-            path:report.Config.USNCaptureDir,
-            sddl:writableCollector,
-            target:report.Config.USNCaptureDir,
-        })
+        // The ordinary spool-parent shortcut grants only an add-directory
+        // ACE, which is insufficient (and not an exclusive FI-only witness)
+        // for the actual protected C: custody root. Every FI-owned writer
+        // and its work/rotation directories use the identical protected
+        // native gMSA-only mutation contract.
+        for i:=range contracts{
+            for _,path:=range []string{
+                report.Config.CustodyRoot,report.Config.USNCaptureDir,
+                report.Config.SpoolDir,report.Config.StageDir,
+                report.Config.StateDir,
+                spoolParentDirectoryTarget(report.Config.SpoolDir),
+                generationRawDirectoryTarget(report.Config.SpoolDir),
+                collectorWorkDirectoryTarget(report.Config.SpoolDir),
+            }{
+                if strings.EqualFold(contracts[i].path,path){
+                    contracts[i].sddl=nativeCustody
+                    contracts[i].useRestorePrivilege=true
+                    break
+                }
+            }
+        }
+        contracts=append(contracts,
+            contract{path:report.Config.USNCaptureDir,
+                sddl:nativeCustody,target:report.Config.USNCaptureDir,
+                useRestorePrivilege:true},
+            contract{path:report.Config.CustodyRoot,
+                sddl:nativeCustody,target:report.Config.CustodyRoot,
+                useRestorePrivilege:true},
+        )
     }
 	if legacyTransportTrustDirectoryRequired(
 		report,
@@ -279,7 +312,7 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
 		)
 
 		apply := func() error {
-			if strings.EqualFold(
+			if report.Config.USNMode!="volume-source-v1"&&strings.EqualFold(
 				item.target,
 				spoolParentDirectoryTarget(report.Config.SpoolDir),
 			) {
