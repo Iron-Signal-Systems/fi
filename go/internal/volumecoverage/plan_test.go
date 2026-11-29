@@ -52,3 +52,17 @@ func TestInvalidIdentityAndUnknownInventoryFailClosed(t *testing.T){
         t.Fatal("network share became local capture source")
     }
 }
+
+func TestConflictingNativeGUIDOrMountAliasesBlockCoverage(t *testing.T){
+    original:=vol("555555555555")
+    changed:=original
+    changed.VolumeSerial="999"
+    if _,err:=Build([]DiscoveredVolume{
+        {Identity:original,FileSystem:"NTFS",Local:true,MountPaths:[]string{`C:\`}},
+        {Identity:changed,FileSystem:"NTFS",Local:true,MountPaths:[]string{`D:\`}},
+    });err==nil{t.Fatal("one native GUID assigned multiple source identities")}
+    if _,err:=Build([]DiscoveredVolume{
+        {Identity:vol("555555555555"),FileSystem:"NTFS",Local:true,MountPaths:[]string{`C:\`}},
+        {Identity:vol("666666666666"),FileSystem:"NTFS",Local:true,MountPaths:[]string{`c:\`}},
+    });err==nil{t.Fatal("mount alias conflict incorrectly yielded two capture owners")}
+}
