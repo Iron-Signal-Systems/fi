@@ -18,7 +18,7 @@ import (
  "strings"
 )
 
-const Version="fi-root-eval-work/1"
+const Version="fi-root-eval-work/2"
 const maxTaskBytes=256*1024
 
 type Batch struct {
@@ -36,12 +36,13 @@ type Progress struct {
  Tail int64 `json:"tail"`
  Entries int64 `json:"entries"`
  FileObservations int64 `json:"file_observations"`
+ IncompleteObservations int64 `json:"incomplete_observations"`
  CollectionErrors int64 `json:"collection_errors"`
  HashErrors int64 `json:"hash_errors"`
  ManifestTail int64 `json:"manifest_tail"`
  BatchCount int64 `json:"batch_count"`
 }
-type Counters struct{ Entries,FileObservations,CollectionErrors,HashErrors int64 }
+type Counters struct{ Entries,FileObservations,IncompleteObservations,CollectionErrors,HashErrors int64 }
 type Journal struct{
  dir string
  queue *os.File
@@ -97,7 +98,7 @@ func Open(dir,root,runID,started string)(*Journal,error){
  if p.Version!=Version||p.Root!=root||p.RunID!=runID||p.StartedUTC!=started||
   p.Head<0||p.Tail<=0||p.Head>p.Tail||p.Entries<0||
   p.ManifestTail<0||p.BatchCount<0||p.FileObservations<0||
-  p.CollectionErrors<0||p.HashErrors<0{
+  p.CollectionErrors<0||p.HashErrors<0||p.IncompleteObservations<0{
   return nil,errors.New("root-evaluation checkpoint version, identity or offsets invalid")
  }
  f,err:=os.OpenFile(filepath.Join(dir,"tasks.jsonl"),os.O_RDWR,0600)
@@ -176,7 +177,7 @@ func (j *Journal) Commit(nextHead int64,counts Counters,newBatches []Batch)error
   return errors.New("invalid root-evaluation durable cursor movement")
  }
  if counts.Entries<0||counts.FileObservations<0||
-  counts.CollectionErrors<0||counts.HashErrors<0{
+  counts.CollectionErrors<0||counts.HashErrors<0||counts.IncompleteObservations<0{
   return errors.New("negative root-evaluation evidence counts")
  }
  for _,b:=range newBatches{
@@ -199,6 +200,7 @@ func (j *Journal) Commit(nextHead int64,counts Counters,newBatches []Batch)error
  next.Tail=j.pendingTail
  next.Entries+=counts.Entries
  next.FileObservations+=counts.FileObservations
+ next.IncompleteObservations+=counts.IncompleteObservations
  next.CollectionErrors+=counts.CollectionErrors
  next.HashErrors+=counts.HashErrors
  next.ManifestTail=j.pendingManifestTail
