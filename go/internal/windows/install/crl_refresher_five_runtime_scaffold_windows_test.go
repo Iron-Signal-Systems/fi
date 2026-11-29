@@ -206,7 +206,7 @@ func TestPrivilegedRootConfigPublisherUsesOnlyOSServiceIdentity(t *testing.T){
   if contract.Account!="LocalSystem"||
    contract.StartType!=2 || // Windows SERVICE_AUTO_START
    contract.SIDType!=windows.SERVICE_SID_TYPE_UNRESTRICTED||
-   contract.Executable!=`C:\Program Files\FI\fi-collector.exe`||
+   contract.Executable!=`C:\Program Files\FI\fi-root-config-updater.exe`||
    len(contract.Args)!=1||contract.Args[0]!="-root-config-updater-service"{
    t.Fatalf("privileged status publisher contract not sealed: %+v",contract)
   }
