@@ -111,3 +111,45 @@ func TestV1StagedNativeProofRejectsPartialOrReplacedPhysicalSource(t *testing.T)
         })
     }
 }
+
+
+func TestV1NativePreActivationRejectsLiveJournalRolloverOrReset(t *testing.T){
+    root,groups,roots,custody,_,_:=stagedFirstReleaseNativeCAndG(t)
+    proofs,err:=verifyFirstReleaseStagedSources(
+        root,custody,groups,roots,usncapture.DefaultMaxPendingBytes)
+    if err!=nil{t.Fatal(err)}
+    fresh:=func()map[string]records.USNJournalState{
+        live:=make(map[string]records.USNJournalState,len(groups))
+        for _,group:=range groups{
+            state:=testVolumeJournal(group.CaptureScopeID,group.VolumeIdentity.VolumeSerial)
+            state.ScopeID=group.CaptureScopeID
+            state.JournalID=group.JournalID
+            state.VolumeIdentity=group.VolumeIdentity
+            state.FirstUSN="90"
+            state.LowestValidUSN="0"
+            state.NextUSN="400"
+            live[group.CaptureScopeID]=state
+        }
+        return live
+    }
+    if err:=verifyFirstReleaseLiveSourceContinuity(groups,proofs,fresh());err!=nil{
+        t.Fatalf("both native C/G source journals should be admitted: %v",err)
+    }
+    c:=groups[0].CaptureScopeID
+    g:=groups[1].CaptureScopeID
+    for _,tc:=range []struct{name string;mutate func(map[string]records.USNJournalState)}{
+        {"C journal overwritten",func(v map[string]records.USNJournalState){s:=v[c];s.FirstUSN="101";v[c]=s}},
+        {"G journal reset",func(v map[string]records.USNJournalState){s:=v[g];s.JournalID="999";v[g]=s}},
+        {"C journal behind checkpoint",func(v map[string]records.USNJournalState){s:=v[c];s.NextUSN="99";v[c]=s}},
+        {"G journal missing",func(v map[string]records.USNJournalState){delete(v,g)}},
+        {"unreviewed extra journal",func(v map[string]records.USNJournalState){v["unknown-volume"]=v[c]}},
+    }{
+        t.Run(tc.name,func(t *testing.T){
+            journals:=fresh()
+            tc.mutate(journals)
+            if err:=verifyFirstReleaseLiveSourceContinuity(groups,proofs,journals);err==nil{
+                t.Fatal("FI v1 accepted missing, reset, overwritten or unreviewed physical USN journal")
+            }
+        })
+    }
+}

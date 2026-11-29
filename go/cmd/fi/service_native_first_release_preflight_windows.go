@@ -127,3 +127,37 @@ func verifyFirstReleaseStagedSources(
     }
     return proofs,nil
 }
+
+
+ // verifyFirstReleaseLiveSourceContinuity binds every previously validated
+ // physical source queue to its independently queried current NTFS journal.
+ // The map must be populated with fresh OS observations after acquiring the
+ // source owners. This function performs no journal read or mutation itself.
+func verifyFirstReleaseLiveSourceContinuity(
+    groups []serviceUSNVolumeCapture,
+    staged []firstReleaseStagedSourceProof,
+    live map[string]records.USNJournalState,
+)error{
+    if len(groups)==0||len(groups)!=len(staged)||len(groups)!=len(live){
+        return fmt.Errorf("%w: FI first-release live NTFS journal set incomplete or unreviewed",usncapture.ErrConflict)
+    }
+    seen:=make(map[string]bool,len(groups))
+    for i,group:=range groups{
+        proof:=staged[i]
+        if proof.CaptureScopeID!=group.CaptureScopeID||seen[proof.CaptureScopeID]{
+            return fmt.Errorf("%w: first-release live source/queue ordering differs",usncapture.ErrConflict)
+        }
+        seen[proof.CaptureScopeID]=true
+        journal,ok:=live[group.CaptureScopeID]
+        if !ok{return fmt.Errorf("%w: physical NTFS volume has no fresh journal witness",usncapture.ErrConflict)}
+        cursor:=usncapture.Cursor{
+            Version:usncapture.SchemaVersion,
+            ScopeID:proof.CaptureScopeID,JournalID:group.JournalID,
+            VolumeIdentity:group.VolumeIdentity,NextUSN:proof.DurableNextUSN,
+        }
+        if err:=verifyV2NativeResumeJournal(group,cursor,journal);err!=nil{
+            return fmt.Errorf("FI original source %s continuity: %w",group.CaptureScopeID,err)
+        }
+    }
+    return nil
+}
