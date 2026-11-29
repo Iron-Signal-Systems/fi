@@ -226,9 +226,11 @@ func TestFreshSourceModeFileApprovalRoundTripsEveryExactCustodySetting(t *testin
     if _,err:=loadDeploymentConfigProposalWithIsolation(report,path,contractOnly);err==nil{
         t.Fatal("unsafe legacy source capture interval accepted in exact installer file")
     }
-    // The real installer must not approve the original C: spool/state paths
-    // when the C: NTFS journal is among the governed source volumes.
-    if _,err:=BuildManualDeploymentConfigProposal(report,inputs);err==nil{
-        t.Fatal("production installer approved C: source self-feedback")
+    // FI v1 intentionally captures the NTFS volume containing its protected
+    // custody root. The real installer must accept the exact, single-root
+    // configuration; separate native ACL/FILE_ID proof still controls whether
+    // any FI-generated USN event may be excluded.
+    if _,err:=BuildManualDeploymentConfigProposal(report,inputs);err!=nil{
+        t.Fatalf("production installer rejected FI v1 protected C: custody layout: %v",err)
     }
 }
