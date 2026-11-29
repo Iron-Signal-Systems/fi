@@ -30,6 +30,21 @@ const rootEvaluationCheckpointEvery=512
 func runRootEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
  minFreeBytes uint64)(rooteval.Progress,error){
+ return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
+   "FileObservation","NTFSCollectionError")
+}
+
+// Server baseline is a distinct process and separate evidence provenance.
+// It can reuse the bounded observation loop, never the capture cursor.
+func runServerEvaluationQueue(ctx context.Context,root,scope string,
+ j *rooteval.Journal,gate func(context.Context)error,
+ minFreeBytes uint64)(rooteval.Progress,error){
+ return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
+   "ServerBaselineObservation","ServerBaselineCollectionError")
+}
+func runEvaluationQueue(ctx context.Context,root,scope string,
+ j *rooteval.Journal,gate func(context.Context)error,
+ minFreeBytes uint64,observationKind,errorKind string)(rooteval.Progress,error){
  if ctx==nil||j==nil||gate==nil||root==""||scope==""{
   return rooteval.Progress{},errors.New("root evaluator requires explicit independent workload authority")
  }
@@ -86,7 +101,7 @@ func runRootEvaluationQueue(ctx context.Context,root,scope string,
     exact,encErr:=pathUTF16LEBase64URL(path)
     if encErr!=nil{return j.Status(),encErr}
     counts.CollectionErrors++
-    if err:=writer.Append("NTFSCollectionError",scope,spooledCollectionError{
+    if err:=writer.Append(errorKind,scope,spooledCollectionError{
        PathDisplay:path,PathUTF16LEBase64URL:exact,
        Error:collectErr.Error(),
     });err!=nil{return j.Status(),err}
@@ -104,7 +119,7 @@ func runRootEvaluationQueue(ctx context.Context,root,scope string,
     }
     spooled:=observation
     spooled.ContentHashes=nil
-    if err:=writer.Append("FileObservation",scope,spooledFileObservation{
+    if err:=writer.Append(observationKind,scope,spooledFileObservation{
       NTFS:spooled,ContentHashes:hashes,
     });err!=nil{return j.Status(),err}
     counts.FileObservations++
