@@ -7,6 +7,8 @@ package rooteval
 import (
  "bufio"
  "bytes"
+ "crypto/sha256"
+ "encoding/hex"
  "encoding/json"
  "errors"
  "fmt"
@@ -36,14 +38,17 @@ type Progress struct {
  FileObservations int64 `json:"file_observations"`
  CollectionErrors int64 `json:"collection_errors"`
  HashErrors int64 `json:"hash_errors"`
- Batches []Batch `json:"batches"`
+ ManifestTail int64 `json:"manifest_tail"`
+ BatchCount int64 `json:"batch_count"`
 }
 type Counters struct{ Entries,FileObservations,CollectionErrors,HashErrors int64 }
 type Journal struct{
  dir string
  queue *os.File
+ manifests *os.File
  progress Progress
  pendingTail int64
+ pendingManifestTail int64
 }
 func encodeTask(path string)([]byte,error){
  if path==""||strings.ContainsRune(path,0)||len(path)>maxTaskBytes/2{return nil,errors.New("invalid bounded root-evaluation task path")}
@@ -55,28 +60,34 @@ func encodeTask(path string)([]byte,error){
 func initialize(dir,root,runID,started string)(*Journal,error){
  if root==""||runID==""||started==""{return nil,errors.New("root-evaluation run needs root, run id and start time")}
  if err:=os.MkdirAll(dir,0700);err!=nil{return nil,err}
- queuePath:=filepath.Join(dir,"tasks.jsonl")
- f,err:=os.OpenFile(queuePath,os.O_CREATE|os.O_EXCL|os.O_RDWR,0600)
+ f,err:=os.OpenFile(filepath.Join(dir,"tasks.jsonl"),os.O_CREATE|os.O_EXCL|os.O_RDWR,0600)
  if err!=nil{return nil,err}
- j:=&Journal{dir:dir,queue:f}
- task,err:=encodeTask(root)
+ m,err:=os.OpenFile(filepath.Join(dir,"manifests.jsonl"),os.O_CREATE|os.O_EXCL|os.O_RDWR,0600)
  if err!=nil{_ =f.Close();return nil,err}
- if _,err=f.Write(task);err!=nil{_ =f.Close();return nil,err}
- if err=f.Sync();err!=nil{_ =f.Close();return nil,err}
+ j:=&Journal{dir:dir,queue:f,manifests:m}
+ task,err:=encodeTask(root)
+ if err!=nil{_ =j.Close();return nil,err}
+ if _,err=f.Write(task);err!=nil{_ =j.Close();return nil,err}
+ if err=f.Sync();err!=nil{_ =j.Close();return nil,err}
+ if err=m.Sync();err!=nil{_ =j.Close();return nil,err}
  j.progress=Progress{Version:Version,Root:root,RunID:runID,StartedUTC:started,
-  Head:0,Tail:int64(len(task)),Batches:[]Batch{}}
+  Head:0,Tail:int64(len(task)),ManifestTail:0,BatchCount:0}
  j.pendingTail=j.progress.Tail
- if err:=j.saveProgress(true);err!=nil{_ =f.Close();return nil,err}
+ if err:=j.saveProgress(true);err!=nil{_ =j.Close();return nil,err}
  return j,nil
 }
-// Open resumes an EXISTING evaluation. It NEVER invents initial progress from
-// the current live root or advances a cursor beyond committed work.
+// Open never guesses a lost checkpoint or moves a USN cursor. Data after the
+// last committed evaluator head/tail is UNCOMMITTED staging only; FI spool
+// evidence lives outside this journal and is NEVER truncated by recovery.
 func Open(dir,root,runID,started string)(*Journal,error){
  if root==""||runID==""||started==""{return nil,errors.New("root-evaluation recovery authority incomplete")}
  raw,err:=os.ReadFile(filepath.Join(dir,"progress.json"))
  if errors.Is(err,os.ErrNotExist){
   if _,statErr:=os.Lstat(filepath.Join(dir,"tasks.jsonl"));statErr==nil{
    return nil,errors.New("queue exists but committed checkpoint is missing; cannot guess recovery position")
+  }else if !errors.Is(statErr,os.ErrNotExist){return nil,statErr}
+  if _,statErr:=os.Lstat(filepath.Join(dir,"manifests.jsonl"));statErr==nil{
+   return nil,errors.New("manifest catalog exists without committed checkpoint")
   }else if !errors.Is(statErr,os.ErrNotExist){return nil,statErr}
   return initialize(dir,root,runID,started)
  }
@@ -85,44 +96,57 @@ func Open(dir,root,runID,started string)(*Journal,error){
  if err:=json.Unmarshal(raw,&p);err!=nil{return nil,fmt.Errorf("root-evaluation checkpoint invalid: %w",err)}
  if p.Version!=Version||p.Root!=root||p.RunID!=runID||p.StartedUTC!=started||
   p.Head<0||p.Tail<=0||p.Head>p.Tail||p.Entries<0||
-  p.FileObservations<0||p.CollectionErrors<0||p.HashErrors<0{
-  return nil,errors.New("root-evaluation checkpoint version, run identity or offsets invalid")
+  p.ManifestTail<0||p.BatchCount<0||p.FileObservations<0||
+  p.CollectionErrors<0||p.HashErrors<0{
+  return nil,errors.New("root-evaluation checkpoint version, identity or offsets invalid")
  }
  f,err:=os.OpenFile(filepath.Join(dir,"tasks.jsonl"),os.O_RDWR,0600)
  if err!=nil{return nil,err}
- stat,err:=f.Stat()
+ m,err:=os.OpenFile(filepath.Join(dir,"manifests.jsonl"),os.O_RDWR,0600)
  if err!=nil{_ =f.Close();return nil,err}
- if stat.Size()<p.Tail{
-  _ =f.Close()
-  return nil,fmt.Errorf("root-evaluation queue truncated: length=%d committed=%d",stat.Size(),p.Tail)
+ j:=&Journal{dir:dir,queue:f,manifests:m,progress:p}
+ for _,pair:=range []struct{name string;file *os.File;tail int64}{
+  {"tasks",f,p.Tail},{"manifests",m,p.ManifestTail},
+ }{
+  info,err:=pair.file.Stat()
+  if err!=nil{_ =j.Close();return nil,err}
+  if info.Size()<pair.tail{
+   _ =j.Close()
+   return nil,fmt.Errorf("root evaluation %s truncated: length=%d committed=%d",
+    pair.name,info.Size(),pair.tail)
+  }
+  if info.Size()>pair.tail{
+   if err:=pair.file.Truncate(pair.tail);err!=nil{_ =j.Close();return nil,err}
+   if err:=pair.file.Sync();err!=nil{_ =j.Close();return nil,err}
+  }
  }
- // Trailing entries came from an interrupted UNCOMMITTED directory listing.
- // This is evaluator staging, never raw USN evidence or published batches.
- if stat.Size()>p.Tail{
-  if err:=f.Truncate(p.Tail);err!=nil{_ =f.Close();return nil,err}
-  if err:=f.Sync();err!=nil{_ =f.Close();return nil,err}
- }
- return &Journal{dir:dir,queue:f,progress:p,pendingTail:p.Tail},nil
+ j.pendingTail=p.Tail
+ j.pendingManifestTail=p.ManifestTail
+ return j,nil
 }
 func (j *Journal) Dir()string{
  if j==nil{return ""}
  return j.dir
 }
+func (j *Journal) ManifestPath()string{
+ if j==nil{return ""}
+ return filepath.Join(j.dir,"manifests.jsonl")
+}
 func (j *Journal) Close()error{
- if j==nil||j.queue==nil{return nil}
- return j.queue.Close()
+ if j==nil{return nil}
+ var errs []error
+ if j.queue!=nil{errs=append(errs,j.queue.Close());j.queue=nil}
+ if j.manifests!=nil{errs=append(errs,j.manifests.Close());j.manifests=nil}
+ return errors.Join(errs...)
 }
 func (j *Journal) Status()Progress{
- p:=j.progress
- p.Batches=append([]Batch(nil),p.Batches...)
- return p
+ if j==nil{return Progress{}}
+ return j.progress
 }
 func (j *Journal) Next()(path string,nextHead int64,ok bool,err error){
  if j==nil{return "",0,false,errors.New("nil root evaluation journal")}
  return j.NextAt(j.progress.Head)
 }
-// NextAt supports bounded checkpoint groups without moving the committed
-// cursor. No new task becomes readable before its parent is durably committed.
 func (j *Journal) NextAt(cursor int64)(path string,nextHead int64,ok bool,err error){
  if j==nil||j.queue==nil{return "",0,false,errors.New("root-evaluation journal not open")}
  if cursor<j.progress.Head||cursor>j.progress.Tail{return "",0,false,errors.New("uncommitted evaluation queue position")}
@@ -146,29 +170,68 @@ func (j *Journal) AppendChild(path string)error{
  j.pendingTail+=int64(n)
  return nil
 }
-// Commit happens AFTER the writer publishes and verifies all included spool
-// manifests. A crash earlier replays the same task, with no false advancement.
 func (j *Journal) Commit(nextHead int64,counts Counters,newBatches []Batch)error{
- if j==nil||j.queue==nil{return errors.New("root-evaluation journal not open")}
- if nextHead<j.progress.Head||nextHead>j.progress.Tail||
-  j.pendingTail<j.progress.Tail{return errors.New("invalid root-evaluation durable cursor movement")}
+ if j==nil||j.queue==nil||j.manifests==nil{return errors.New("root-evaluation journal not open")}
+ if nextHead<j.progress.Head||nextHead>j.progress.Tail||j.pendingTail<j.progress.Tail{
+  return errors.New("invalid root-evaluation durable cursor movement")
+ }
  if counts.Entries<0||counts.FileObservations<0||
   counts.CollectionErrors<0||counts.HashErrors<0{
   return errors.New("negative root-evaluation evidence counts")
  }
+ for _,b:=range newBatches{
+  if b.ManifestPath==""||len(b.ManifestSHA256)!=64||
+   len(b.DataSHA256)!=64||b.RecordCount<1{
+   return errors.New("root-evaluation checkpoint refuses unverified batch metadata")
+  }
+  encoded,err:=json.Marshal(b)
+  if err!=nil{return err}
+  encoded=append(encoded,'\n')
+  n,err:=j.manifests.WriteAt(encoded,j.pendingManifestTail)
+  if err!=nil{return err}
+  if n!=len(encoded){return io.ErrShortWrite}
+  j.pendingManifestTail+=int64(n)
+ }
  if err:=j.queue.Sync();err!=nil{return err}
- candidate:=j.progress
- candidate.Head=nextHead
- candidate.Tail=j.pendingTail
- candidate.Entries+=counts.Entries
- candidate.FileObservations+=counts.FileObservations
- candidate.CollectionErrors+=counts.CollectionErrors
- candidate.HashErrors+=counts.HashErrors
- candidate.Batches=append(append([]Batch(nil),j.progress.Batches...),newBatches...)
+ if err:=j.manifests.Sync();err!=nil{return err}
+ next:=j.progress
+ next.Head=nextHead
+ next.Tail=j.pendingTail
+ next.Entries+=counts.Entries
+ next.FileObservations+=counts.FileObservations
+ next.CollectionErrors+=counts.CollectionErrors
+ next.HashErrors+=counts.HashErrors
+ next.ManifestTail=j.pendingManifestTail
+ next.BatchCount+=int64(len(newBatches))
  prior:=j.progress
- j.progress=candidate
+ j.progress=next
  if err:=j.saveProgress(false);err!=nil{j.progress=prior;return err}
  return nil
+}
+func (j *Journal) ForEachBatch(visit func(Batch)error)error{
+ if j==nil||j.manifests==nil||visit==nil{return errors.New("root manifest journal requires visitor")}
+ reader:=bufio.NewReaderSize(io.NewSectionReader(j.manifests,0,j.progress.ManifestTail),32*1024)
+ count:=int64(0)
+ for{
+  line,err:=reader.ReadBytes('\n')
+  if err==io.EOF {if len(line)!=0{return errors.New("truncated root manifest catalog")};break}
+  if err!=nil{return err}
+  if len(line)>maxTaskBytes{return errors.New("unbounded root manifest catalog entry")}
+  var b Batch
+  if err:=json.Unmarshal(bytes.TrimSpace(line),&b);err!=nil{return err}
+  if b.ManifestPath==""||len(b.ManifestSHA256)!=64||
+   len(b.DataSHA256)!=64||b.RecordCount<1{return errors.New("invalid root manifest record")}
+  if err:=visit(b);err!=nil{return err}
+  count++
+ }
+ if count!=j.progress.BatchCount{return errors.New("root evaluation verified-batch count does not match catalog")}
+ return nil
+}
+func (j *Journal) CatalogSHA256()(string,error){
+ if j==nil||j.manifests==nil{return "",errors.New("manifest journal not open")}
+ digest:=sha256.New()
+ if _,err:=io.Copy(digest,io.NewSectionReader(j.manifests,0,j.progress.ManifestTail));err!=nil{return "",err}
+ return hex.EncodeToString(digest.Sum(nil)),nil
 }
 func (j *Journal) saveProgress(exclusive bool)error{
  data,err:=json.Marshal(j.progress)

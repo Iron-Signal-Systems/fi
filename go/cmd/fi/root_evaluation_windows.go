@@ -151,8 +151,8 @@ func acquireInitialEvaluationAttempt(stateDir,root,configPath string,
 // The evaluator cannot use a checkpoint that references lost or changed spool
 // data, nor can it silently re-hash a new file to replace missing evidence.
 func verifyRootEvaluationRecordedBatches(ctx context.Context,
- batches []rooteval.Batch,gate func(context.Context)error)error{
- for _,b:=range batches{
+ journal *rooteval.Journal,gate func(context.Context)error)error{
+ return journal.ForEachBatch(func(b rooteval.Batch)error{
   if err:=gate(ctx);err!=nil{return err}
   result,err:=spool.VerifyManifest(b.ManifestPath)
   if err!=nil{return fmt.Errorf("recovery of finalized root evidence %q: %w",b.ManifestPath,err)}
@@ -220,7 +220,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  if err!=nil{return err}
  defer j.Close()
  if resumed{
-  if err:=verifyRootEvaluationRecordedBatches(ctx,j.Status().Batches,gate.BeforeIO);err!=nil{
+  if err:=verifyRootEvaluationRecordedBatches(ctx,j,gate.BeforeIO);err!=nil{
    return fmt.Errorf("original root evaluation checkpoint evidence rejected: %w",err)
   }
  }
@@ -247,13 +247,15 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  if progress.Head!=progress.Tail{
   return errors.New("root evaluation cannot complete with durable tasks outstanding")
  }
- if err:=verifyRootEvaluationRecordedBatches(ctx,progress.Batches,gate.BeforeIO);err!=nil{
+ if err:=verifyRootEvaluationRecordedBatches(ctx,j,gate.BeforeIO);err!=nil{
   return fmt.Errorf("root evaluation final manifest validation: %w",err)
  }
  outcome:="TraversalCompleted"
  if progress.CollectionErrors!=0||progress.HashErrors!=0||progress.FileObservations==0{
   outcome="Partial"
  }
+ catalogSHA,err:=j.CatalogSHA256()
+ if err!=nil{return err}
  finished:=time.Now().UTC().Format(time.RFC3339Nano)
  receipt:=map[string]any{
   "version":rootEvaluationRunVersion,"run_id":attempt.RunID,
@@ -263,8 +265,9 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "file_observations":progress.FileObservations,
   "collection_errors":progress.CollectionErrors,
   "hash_errors":progress.HashErrors,
-  "verified_batches":len(progress.Batches),
-  "batch_evidence":progress.Batches,
+  "verified_batches":progress.BatchCount,
+  "batch_catalog_path":j.ManifestPath(),
+  "batch_catalog_sha256":catalogSHA,
   "tasks_processed":progress.Entries,
   "journal_task_head":progress.Head,"journal_task_tail":progress.Tail,
  }
