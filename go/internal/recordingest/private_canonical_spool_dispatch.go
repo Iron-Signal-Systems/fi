@@ -62,12 +62,20 @@ func classifyCanonicalSpoolRecord(raw []byte) (string, spoolDispatchFamily, erro
         return "USNObjectObservation", spoolDispatchUSN, nil
     case "USNScopedCapture":
         return "USNScopedCapture", spoolDispatchUSN, nil
+    case "USNVolumeHeader":
+        return "USNVolumeHeader", spoolDispatchUSN, nil
+    case "USNVolumeChange":
+        return "USNVolumeChange", spoolDispatchUSN, nil
     case "USNSelectiveObservation":
         return "USNSelectiveObservation", spoolDispatchUSN, nil
     case "USNContinuityGap":
         return "USNContinuityGap", spoolDispatchUSN, nil
     case "NTFSCollectionError":
         return "NTFSCollectionError", spoolDispatchOther, nil
+    case "ServerBaselineObservation":
+        return "ServerBaselineObservation", spoolDispatchOther, nil
+    case "ServerBaselineCollectionError":
+        return "ServerBaselineCollectionError", spoolDispatchOther, nil
     case "SupportingSourceCollectionError":
         return "SupportingSourceCollectionError", spoolDispatchOther, nil
     case "CollectorIdentity":
