@@ -87,6 +87,10 @@ func TestServerBaselinePartialReceiptIsImmutableAndNeverAutoRepeated(t *testing.
     if receipt.Outcome!="Partial"||receipt.NotPointInTimeSnapshot!=true{
         t.Fatalf("partial coverage was overstated: %+v",receipt)
     }
+    evidence,localReceipt,verifyErr:=VerifySealedReceipt(state,attempt)
+    if verifyErr!=nil||evidence.Outcome!="Partial"||localReceipt==""{
+      t.Fatalf("partial sealed receipt was not verifiable or misreported: %+v %s %v",evidence,localReceipt,verifyErr)
+    }
     hash,err:=ReceiptSHA256(state,attempt)
     if err!=nil||!strings.HasPrefix(hash,"sha256:"){t.Fatalf("receipt hash=%q err=%v",hash,err)}
     if _,err:=Seal(state,attempt,journal);!errors.Is(err,os.ErrExist){
@@ -120,6 +124,10 @@ func TestServerBaselineCompleteRequiresVerifiedCatalogAndMatchedMarker(t *testin
     }
     receipt,err:=Seal(state,attempt,journal)
     if err!=nil{t.Fatal(err)}
+    persisted,sha,verifyErr:=VerifySealedReceipt(state,attempt)
+    if verifyErr!=nil||persisted.Outcome!="TraversalCompleted"||sha==""{
+        t.Fatalf("complete sealed baseline did not reverify: %s %v",sha,verifyErr)
+    }
     if receipt.Outcome!="TraversalCompleted"||receipt.VerifiedBatches!=1||
         receipt.FileObservations!=1 || receipt.ManifestCatalogSHA256==""{
         t.Fatalf("committed proof was not retained: %+v",receipt)
