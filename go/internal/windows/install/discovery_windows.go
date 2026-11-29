@@ -243,6 +243,8 @@ func discoverBinaries(report *Report) {
 	}{
 		{name: "FICollector", path: `C:\Program Files\FI\fi-collector.exe`},
 		{name: "FIRootEvaluation", path: `C:\Program Files\FI\fi-root-evaluation.exe`},
+        {name:"FIServerBaseline",path:`C:\Program Files\FI\fi-server-baseline.exe`},
+        {name:"FIHostVolumeInventory",path:`C:\Program Files\FI\fi-volume-inventory.exe`},
 		{name: "FIRootConfigUpdater", path: `C:\Program Files\FI\fi-root-config-updater.exe`},
 		{name: "FIUSNReader", path: `C:\Program Files\FI\fi-usn-reader.exe`},
 		{name: "FIObjReader", path: `C:\Program Files\FI\fi-obj-reader.exe`},
@@ -1522,7 +1524,7 @@ func discoverServices(report *Report) {
 		{
             DisplayName: "FI Root Configuration Updater",
             Name: "FIRootConfigUpdater",
-            Path: `"C:\Program Files\FI\fi-collector.exe" -root-config-updater-service`,
+            Path: `"C:\Program Files\FI\fi-root-config-updater.exe" -root-config-updater-service`,
             SIDType: windows.SERVICE_SID_TYPE_UNRESTRICTED,
         },
 		{
