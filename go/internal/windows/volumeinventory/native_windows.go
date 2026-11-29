@@ -89,7 +89,7 @@ func Discover(ctx context.Context)([]volumecoverage.DiscoveredVolume,error){
 }
 
 func readVolume(ctx context.Context,root string)volumecoverage.DiscoveredVolume{
-    item:=volumecoverage.DiscoveredVolume{}
+    item:=volumecoverage.DiscoveredVolume{NativeVolumeName:root}
     fail:=func(stage string,err error)volumecoverage.DiscoveredVolume{
         item.DiscoveryError=stage+": "+err.Error()
         return item
