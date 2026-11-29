@@ -324,8 +324,12 @@ func launchGovernedRootEvaluations(ctx context.Context,snapshot serviceOperation
         fmt.Fprintf(os.Stderr,"FI root-evaluation launcher config: %v\n",err)
         return
     }
-    binary,err:=os.Executable()
+    collectorImage,err:=os.Executable()
     if err!=nil{return}
+    // Separate signed PE image names make independent FI workers legible in
+    // Windows Task Manager and keep their runtime roles auditable. Never
+    // fall back to spawning another undifferentiated fi-collector.exe.
+    binary:=filepath.Join(filepath.Dir(collectorImage),"fi-root-evaluation.exe")
     for i,root:=range configValue.GovernedRoots{
         if ctx.Err()!=nil{return}
         if i>=len(configValue.RootBaselines){continue}
