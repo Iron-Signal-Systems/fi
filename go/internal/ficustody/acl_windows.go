@@ -103,6 +103,9 @@ func InspectExclusiveCustodyACL(path,expectedWriterSID string)(CustodyACLWitness
  if err!=nil{return CustodyACLWitness{},"",err}
  dacl,_,err:=sd.DACL()
  if err!=nil||dacl==nil{return CustodyACLWitness{},"",errors.New("FI custody DACL missing or null")}
+ if dacl.AceCount==0||dacl.AceCount>256{
+  return CustodyACLWitness{},"",errors.New("FI custody native DACL ACE count outside reviewed bounds")
+ }
  result:=CustodyACLWitness{
   OwnerSID:owner.String(),Protected:control&windows.SE_DACL_PROTECTED!=0,
   Entries:make([]CustodyACLEntry,0,int(dacl.AceCount)),
