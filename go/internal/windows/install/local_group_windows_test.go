@@ -32,6 +32,10 @@ func TestResolveLocalGroupNameUsesWellKnownBuiltinSID(
 			label: "Event Log Readers",
 			sid:   localEventLogReadersSID,
 		},
+		{
+			label: "Performance Monitor Users",
+			sid:   localPerformanceMonitorUsersSID,
+		},
 	} {
 		t.Run(
 			test.label,
