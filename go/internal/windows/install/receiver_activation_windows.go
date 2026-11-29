@@ -302,17 +302,8 @@ func RebuildInstalledApproval2ForReceiverPending(
 		}
 
 		senderActivationFound = true
-		if !strings.Contains(
-			action.Detail,
-			receiverPendingPlanMarker,
-		) {
-			return InstallPlan{}, inputs, fmt.Errorf(
-				"receiver-pending FISender action is missing the pending marker: authority=%s action=%s detail=%q",
-				action.Authority,
-				action.Action,
-				action.Detail,
-			)
-		}
+		// Receiver unavailability never changes FI service startup
+        // or hides a stopped sender from the authoritative plan.
 	}
 	if !senderActivationFound {
 		return InstallPlan{}, inputs, errors.New(
@@ -338,93 +329,14 @@ func RequiresReceiverActivation(plan InstallPlan) bool {
 	return false
 }
 
-func NormalizeReceiverPendingReport(
-	report Report,
-) (Report, error) {
-	sender, found := findService(report.Services, "FISender")
-	if !found {
-		return report, errors.New(
-			"receiver-pending state cannot be proven because FISender discovery is unavailable",
-		)
-	}
-	if sender.Presence != presencePresent ||
-		sender.ManagedAccount != "true" ||
-		sender.StartType != "Manual" ||
-		sender.State != "Stopped" ||
-		sender.ProcessID != 0 ||
-		sender.SIDType != "NONE" ||
-		!strings.EqualFold(
-			strings.TrimSpace(sender.BinaryPath),
-			`"C:\Program Files\FI\fi-sender.exe"`,
-		) {
-		return report, fmt.Errorf(
-			"receiver-pending FISender state is not exact: presence=%s managed=%s start=%s state=%s pid=%d sid=%s path=%q",
-			sender.Presence,
-			sender.ManagedAccount,
-			sender.StartType,
-			sender.State,
-			sender.ProcessID,
-			sender.SIDType,
-			sender.BinaryPath,
-		)
-	}
-	if strings.TrimSpace(sender.Account) == "" {
-		return report, errors.New(
-			"receiver-pending FISender service account is unavailable",
-		)
-	}
-
-	processIDs, err := runningProcessIDsByName("fi-sender.exe")
-	if err != nil {
-		return report, fmt.Errorf(
-			"prove receiver-pending sender process absence: %w",
-			err,
-		)
-	}
-	if len(processIDs) != 0 {
-		return report, fmt.Errorf(
-			"receiver-pending FISender is Stopped but fi-sender.exe process(es) remain: %v",
-			processIDs,
-		)
-	}
-
-	normalized := report
-	normalized.Checks = append([]Check(nil), report.Checks...)
-	for index := range normalized.Checks {
-		switch normalized.Checks[index].Name {
-		case "FISender service":
-			normalized.Checks[index].Status = checkInfo
-			normalized.Checks[index].Detail =
-				receiverPendingPlanMarker + "; service is intentionally Manual/Stopped until receiver mTLS activation succeeds"
-		case "FISender singleton ownership":
-			normalized.Checks[index].Status = checkInfo
-			normalized.Checks[index].Detail =
-				receiverPendingPlanMarker + "; FISender intentionally has no running process"
-		}
-	}
-	return normalized, nil
+// ReceiverPending is transport telemetry, never permission to report a
+// stopped sender as healthy or to hide Windows-service discovery failures.
+func NormalizeReceiverPendingReport(report Report)(Report,error){
+    return report,nil
 }
 
-func NormalizeReceiverPendingPlan(
-	plan InstallPlan,
-) InstallPlan {
-	normalized := plan
-	normalized.Actions = append([]PlanAction(nil), plan.Actions...)
-	for index := range normalized.Actions {
-		action := &normalized.Actions[index]
-		if !strings.EqualFold(strings.TrimSpace(action.Target), "FISender") {
-			continue
-		}
-		switch action.Authority {
-		case "SCM":
-			action.Action = planActionNoChange
-			action.Detail = receiverPendingPlanMarker + "; FISender matches intentional Manual receiver-pending service configuration"
-		case "RUNTIME":
-			action.Action = planActionNoChange
-			action.Detail = receiverPendingPlanMarker + "; FISender is intentionally Stopped until receiver activation succeeds"
-		}
-	}
-	return normalized
+func NormalizeReceiverPendingPlan(plan InstallPlan)InstallPlan{
+    return plan // preserve SCM and RUNTIME mutations unchanged
 }
 
 func BuildReceiverPendingPlan(
@@ -437,14 +349,9 @@ func BuildReceiverPendingPlan(
 	return NormalizeReceiverPendingPlan(BuildPlan(normalized)), nil
 }
 
-func receiverPendingFromPlan(plan InstallPlan) bool {
-	for _, action := range plan.Actions {
-		if strings.EqualFold(strings.TrimSpace(action.Target), "FISender") &&
-			strings.Contains(action.Detail, receiverPendingPlanMarker) {
-			return true
-		}
-	}
-	return false
+func receiverPendingFromPlan(plan InstallPlan)bool{
+    _=plan
+    return false // never demote sender or collector because receiver is offline
 }
 
 func loadReceiverActivationCRL(

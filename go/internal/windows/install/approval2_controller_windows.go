@@ -756,7 +756,7 @@ func executeApproval2ControllerWithBackend(
 		)
 		fmt.Fprintln(
 			writer,
-			"Authoritative local installation converged; FISender is intentionally Manual/Stopped pending a successful receiver mTLS activation probe.",
+			"Authoritative local installation converged with FI services Automatic/Running; receiver unavailable; the sender retries transport independently of source capture.",
 		)
 	} else {
 		fmt.Fprintln(

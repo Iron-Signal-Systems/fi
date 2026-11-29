@@ -28,46 +28,16 @@ func TestReceiverPendingPlanInputIsTransient(t *testing.T) {
 	}
 }
 
-func TestNormalizeReceiverPendingPlanChangesOnlySenderActivation(t *testing.T) {
-	t.Parallel()
-
-	plan := InstallPlan{
-		Actions: []PlanAction{
-			{
-				Action:    planActionReconcile,
-				Authority: "SCM",
-				Detail:    "sender automatic",
-				Target:    "FISender",
-			},
-			{
-				Action:    planActionReconcile,
-				Authority: "RUNTIME",
-				Detail:    "sender running",
-				Target:    "FISender",
-			},
-			{
-				Action:    planActionReconcile,
-				Authority: "RUNTIME",
-				Detail:    "collector running",
-				Target:    "FICollector",
-			},
-		},
-	}
-
-	normalized := NormalizeReceiverPendingPlan(plan)
-	if normalized.Actions[0].Action != planActionNoChange ||
-		normalized.Actions[1].Action != planActionNoChange {
-		t.Fatalf("FISender pending actions were not normalized: %+v", normalized.Actions)
-	}
-	if !strings.Contains(normalized.Actions[0].Detail, receiverPendingPlanMarker) ||
-		!strings.Contains(normalized.Actions[1].Detail, receiverPendingPlanMarker) {
-		t.Fatalf("FISender pending marker missing: %+v", normalized.Actions)
-	}
-	if normalized.Actions[2] != plan.Actions[2] {
-		t.Fatalf("non-sender action changed: got=%+v want=%+v", normalized.Actions[2], plan.Actions[2])
-	}
+func TestReceiverPendingDoesNotSuppressSCMOrRuntimeRepairs(t *testing.T){
+    plan:=InstallPlan{Actions:[]PlanAction{
+       {Action:planActionReconcile,Authority:"SCM",Target:"FISender",Detail:"Automatic"},
+       {Action:planActionReconcile,Authority:"RUNTIME",Target:"FISender",Detail:"Running"},
+    }}
+    normalized:=NormalizeReceiverPendingPlan(plan)
+    for i,action:=range normalized.Actions{
+        if action!=plan.Actions[i]{t.Fatalf("receiver pending suppressed FI service action: %+v",action)}
+    }
 }
-
 func TestRequiresReceiverActivation(t *testing.T) {
 	t.Parallel()
 
