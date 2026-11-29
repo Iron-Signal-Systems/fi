@@ -56,6 +56,11 @@ func proveOriginalVolumeUSNPostgres18(t *testing.T,ctx context.Context,admin *pg
  addBatch:=func(label string,recordCount int)int64{
   t.Helper()
   var generationID int64
+  // The two disposable generations have distinct transfer and receipt
+  // identities. Reusing a fixture SHA across generations would rightly
+  // violate canonical custody uniqueness before the USN test even begins.
+  transfer:=sha256.Sum256([]byte("original-usn-transfer/"+label))
+  receipt:=sha256.Sum256([]byte("original-usn-receipt/"+label))
   err:=tx.QueryRow(ctx,`
 INSERT INTO fi.recorded_generation
  (receipt_version,descriptor_version,source_id,generation_id,canonical_version,
@@ -64,9 +69,9 @@ INSERT INTO fi.recorded_generation
   transfer_bytes,transfer_sha256,batch_count,data_bytes,record_count,
   receipt_bytes,receipt_sha256,ingest_version)
 VALUES ('ci/1','ci/1',$1,$2,'fi-canonical/0.1','none',2,2048,2048,$3,
-        2048,$3,120,$3,2168,$3,1,2048,$4,120,$3,'ci-only')
+        2048,$3,120,$3,2168,$5,1,2048,$4,120,$6,'ci-only')
 RETURNING recorded_generation_id
-`,sourceID,label,fake[:],recordCount).Scan(&generationID)
+`,sourceID,label,fake[:],recordCount,transfer[:],receipt[:]).Scan(&generationID)
   if err!=nil{t.Fatal(err)}
   var batchID int64
   err=tx.QueryRow(ctx,`
