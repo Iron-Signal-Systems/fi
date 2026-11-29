@@ -1523,15 +1523,12 @@ func discoverService(
 	return state, nil
 }
 
-// expectedFIServiceDiscoveryRuntime must agree with planServices and the
-// Approval-2 SCM contract. Only volume-source-v1 stages collector and sender;
-// the USN/object reader and CRL refresher must still be Automatic/Running.
+// All installed FI services are Automatic/Running. Neither a pending NTFS
+// root inventory nor receiver availability permits silent monitor downtime.
 func expectedFIServiceDiscoveryRuntime(usnMode, serviceName string) (string, string) {
-	if usnMode == "volume-source-v1" &&
-		(serviceName == "FICollector" || serviceName == "FISender") {
-		return "Manual", "Stopped"
-	}
-	return "Automatic", "Running"
+    _ = usnMode
+    _ = serviceName
+    return "Automatic","Running"
 }
 
 func discoverServices(report *Report) {
@@ -1560,6 +1557,12 @@ func discoverServices(report *Report) {
 			Path:        `"C:\Program Files\FI\fi-crl-refresher.exe"`,
 			SIDType:     windows.SERVICE_SID_TYPE_NONE,
 		},
+		{
+            DisplayName: "FI Root Configuration Updater",
+            Name: "FIRootConfigUpdater",
+            Path: `"C:\Program Files\FI\fi-collector.exe" -root-config-updater-service`,
+            SIDType: windows.SERVICE_SID_TYPE_UNRESTRICTED,
+        },
 		{
 			DisplayName: "FI Sender",
 			Name:        "FISender",

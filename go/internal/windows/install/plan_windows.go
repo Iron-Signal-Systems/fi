@@ -1483,10 +1483,8 @@ func planServices(
 	identityErr error,
 	receiverPendingOption ...bool,
 ) {
-	receiverPending := false
-	if len(receiverPendingOption) != 0 {
-		receiverPending = receiverPendingOption[0]
-	}
+	// The receiver's current availability never controls FI service startup.
+    _ = receiverPendingOption
 
 	if identityErr != nil {
 		return
@@ -1533,6 +1531,14 @@ func planServices(
 			startType:    "Automatic",
 		},
 		{
+            account: "LocalSystem",
+            name: "FIRootConfigUpdater",
+            path: `"C:\Program Files\FI\fi-collector.exe" -root-config-updater-service`,
+            runtimeState: "Running",
+            sidType: "UNRESTRICTED",
+            startType: "Automatic",
+        },
+		{
 			account:      identities.CollectorSender.Account,
 			name:         "FISender",
 			path:         `"C:\Program Files\FI\fi-sender.exe"`,
@@ -1545,18 +1551,11 @@ func planServices(
     // All FI services are Automatic by the installed runtime contract.
     // USN baseline progress must not switch SCM into Manual startup.
 
-	if receiverPending {
-		for index := range expected {
-			if expected[index].name == "FISender" {
-				expected[index].startType = "Manual"
-				expected[index].runtimeState = "Stopped"
-			}
-		}
-	}
+
 
 	for _, desired := range expected {
 		marker := ""
-		if receiverPending && desired.name == "FISender" {
+		if false {
 			marker = receiverPendingPlanMarker + "; "
 		}
 

@@ -544,18 +544,11 @@ func approval2Server2016ServiceContracts(
 	identities DesiredFIIdentities,
 	receiverPendingOption ...bool,
 ) []approval2ServiceContract {
-	receiverPending := false
-	if len(receiverPendingOption) != 0 {
-		receiverPending = receiverPendingOption[0]
-	}
-
-	senderStartType := uint32(mgr.StartAutomatic)
+	// Receiver/bootstrap readiness controls publishing evidence, not SCM.
+    // An unavailable receiver MUST NOT demote FISender to Manual.
+    _ = receiverPendingOption
+    senderStartType:=uint32(mgr.StartAutomatic)
     collectorStartType:=uint32(mgr.StartAutomatic)
-	if receiverPending {
-		senderStartType = uint32(mgr.StartManual)
-	}
-    // Source mode does not change service startup authority: installed
-    // fi.conf controls runtime mode, while SCM remains Automatic.
 
 	return []approval2ServiceContract{
 		{
