@@ -55,7 +55,7 @@ func privateFamilyForRecordKind(kind string) (privateContinuousFamily, error) {
     case "USNReadBoundary", "USNObjectObservation", "USNScopedCapture", "USNSelectiveObservation", "USNVolumeHeader", "USNVolumeChange", "USNContinuityGap":
         return privateFamilyUSN, nil
     case "CollectorIdentity", "DirectoryPrincipalSnapshot", "LocalPrincipalSnapshot",
-        "NTFSCollectionError", "SMBShareSnapshot", "SupportingSourceCollectionError", "ServerBaselineObservation", "ServerBaselineCollectionError":
+        "NTFSCollectionError", "SMBShareSnapshot", "SupportingSourceCollectionError", "ServerBaselineObservation", "ServerBaselineCollectionError", "ServerBaselineReceipt":
         return privateFamilyOrderedOther, nil
     default:
         return 0, fmt.Errorf("FI continuous family: unrecognized record kind %q", kind)
