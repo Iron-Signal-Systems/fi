@@ -103,7 +103,7 @@ func verifyFreshSourceReserve(free, reserve uint64) error {
 // workers then begin immediately; root inventory is a separate one-shot job.
 func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSummary,error){
     result:=freshUSNBootstrapSummary{Status:"Rejected",
-        Version:"fi-usn-volume-anchor/1",Volumes:[]freshVolumeBootstrap{}}
+        Version:"fi-usn-volume-anchor/2",Volumes:[]freshVolumeBootstrap{}}
     if ctx==nil{return result,errors.New("FI source anchor requires context")}
     value,_,err:=config.LoadDefault()
     if err!=nil{return result,err}
@@ -115,7 +115,7 @@ func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSumma
     if err!=nil{return result,err}
     if err:=verifyFreshSourceReserve(free,value.Collector.USNCaptureMinFreeBytes);err!=nil{return result,err}
     if err:=applyConfiguredSpoolPolicy(value);err!=nil{return result,err}
-    groups,err:=resolveServiceUSNVolumeCaptures(ctx,value.GovernedRoots,usn.QueryJournal)
+    groups,_,err:=discoverLiveHostUSNSourceGroups(ctx,value.GovernedRoots)
     if err!=nil{return result,err}
     type prepared struct{
         group serviceUSNVolumeCapture
@@ -128,7 +128,16 @@ func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSumma
             JournalID:group.JournalID,
             QueueDir:filepath.Join(value.Storage.USNCaptureDir,group.CaptureScopeID),
             RootCount:len(group.GovernedRoots)}
-        anchors:=make([]baselineAnchor,0,len(group.GovernedRoots))
+        anchors:=make([]baselineAnchor,0,1+len(group.GovernedRoots))
+        // Physical volume root is the independent raw journal authority.
+        // Governed roots are additional scope witnesses, not source owners.
+        source,err:=captureBaselineAnchor(ctx,group.CaptureScopeID,group.RepresentativeRoot)
+        if err!=nil{return result,fmt.Errorf("original physical NTFS source identity %q: %w",group.RepresentativeRoot,err)}
+        if source.JournalState.JournalID!=group.JournalID ||
+            !reflect.DeepEqual(source.JournalState.VolumeIdentity,group.VolumeIdentity){
+            return result,fmt.Errorf("%w: source journal identity changed during physical volume bootstrap",usncapture.ErrConflict)
+        }
+        anchors=append(anchors,source)
         for _,root:=range group.GovernedRoots{
             anchor,err:=captureBaselineAnchor(ctx,configuredScopeID(root),root)
             if err!=nil{return result,fmt.Errorf("original source root identity %q: %w",root,err)}
@@ -177,12 +186,16 @@ func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSumma
         entry:=volumeBootstrapWitnessVolume{
             CaptureScopeID:p.group.CaptureScopeID,JournalID:original.JournalID,
             VolumeIdentity:original.VolumeIdentity,OriginalNextUSN:cursor.NextUSN,
-            Roots:make([]volumeBootstrapRoot,0,len(p.group.GovernedRoots)),
+            Roots:make([]volumeBootstrapRoot,0,1+len(p.group.GovernedRoots)),
         }
+        entry.Roots=append(entry.Roots,volumeBootstrapRoot{
+            Path:p.group.RepresentativeRoot,ScopeID:p.group.CaptureScopeID,
+            Identity:p.anchors[0].GovernedRoot.ObjectIdentity,
+        })
         for j,root:=range p.group.GovernedRoots{
             entry.Roots=append(entry.Roots,volumeBootstrapRoot{
                 Path:root,ScopeID:configuredScopeID(root),
-                Identity:p.anchors[j].GovernedRoot.ObjectIdentity,
+                Identity:p.anchors[j+1].GovernedRoot.ObjectIdentity,
             })
         }
         witness.Volumes=append(witness.Volumes,entry)
@@ -202,8 +215,8 @@ func initializeFreshUSNVolumeSources(ctx context.Context)(freshUSNBootstrapSumma
 func recoverInterruptedVolumeSourceBootstrap(ctx context.Context,
     snapshot serviceOperationalSnapshot)(freshUSNBootstrapSummary,error){
     result:=freshUSNBootstrapSummary{Status:"Rejected",
-        Version:"fi-usn-volume-anchor/1",Volumes:[]freshVolumeBootstrap{}}
-    groups,err:=resolveServiceUSNVolumeCaptures(ctx,snapshot.GovernedRoots,usn.QueryJournal)
+        Version:"fi-usn-volume-anchor/2",Volumes:[]freshVolumeBootstrap{}}
+    groups,_,err:=discoverLiveHostUSNSourceGroups(ctx,snapshot.GovernedRoots)
     if err!=nil{return result,err}
     witness:=volumeBootstrapWitness{Version:volumeBootstrapWitnessVersion,
         Volumes:make([]volumeBootstrapWitnessVolume,0,len(groups))}
@@ -244,8 +257,18 @@ func recoverInterruptedVolumeSourceBootstrap(ctx context.Context,
             CaptureScopeID:group.CaptureScopeID,JournalID:group.JournalID,
             VolumeIdentity:group.VolumeIdentity,OriginalNextUSN:processed.NextUSN,
             RecoveredFromInterruptedCapture:true,
-            Roots:make([]volumeBootstrapRoot,0,len(group.GovernedRoots)),
+            Roots:make([]volumeBootstrapRoot,0,1+len(group.GovernedRoots)),
         }
+        physical,err:=captureBaselineAnchor(ctx,group.CaptureScopeID,group.RepresentativeRoot)
+        if err!=nil{return result,fmt.Errorf("recover physical NTFS source root %q: %w",group.RepresentativeRoot,err)}
+        if physical.JournalState.JournalID!=group.JournalID ||
+            !reflect.DeepEqual(physical.JournalState.VolumeIdentity,group.VolumeIdentity){
+            return result,fmt.Errorf("%w: physical volume identity changed during original recovery",usncapture.ErrConflict)
+        }
+        entry.Roots=append(entry.Roots,volumeBootstrapRoot{
+            Path:group.RepresentativeRoot,ScopeID:group.CaptureScopeID,
+            Identity:physical.GovernedRoot.ObjectIdentity,
+        })
         for _,root:=range group.GovernedRoots{
             identity,err:=captureBaselineAnchor(ctx,configuredScopeID(root),root)
             if err!=nil{return result,fmt.Errorf("recover CURRENT governed root %q: %w",root,err)}
