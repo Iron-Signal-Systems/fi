@@ -89,6 +89,8 @@ try {
         'fi-install.exe' = './cmd/fi-install'
         'fi-collector.exe' = './cmd/fi'
         'fi-root-evaluation.exe' = './cmd/fi'
+        'fi-server-baseline.exe' = './cmd/fi'
+        'fi-volume-inventory.exe' = './cmd/fi-volume-inventory'
         'fi-root-config-updater.exe' = './cmd/fi'
         'fi-usn-reader.exe' = './cmd/fi-usn'
         'fi-obj-reader.exe' = './cmd/fi-obj'
