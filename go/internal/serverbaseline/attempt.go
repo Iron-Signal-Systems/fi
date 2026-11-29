@@ -226,3 +226,48 @@ func ReceiptSHA256(stateRoot string,attempt Attempt)(string,error){
     sum:=sha256.Sum256(raw)
     return "sha256:"+hex.EncodeToString(sum[:]),nil
 }
+
+// VerifySealedReceipt proves the immutable on-disk receipt against the
+// originally committed durable task and manifest catalog, not just the JSON
+// file's own hash. A prior partial run must never become silently complete.
+func VerifySealedReceipt(stateRoot string,attempt Attempt)(Receipt,string,error){
+ var receipt Receipt
+ if err:=validateAttempt(attempt,attempt.Source,attempt.Mode);err!=nil{return receipt,"",err}
+ runDir,err:=RunDir(stateRoot,attempt)
+ if err!=nil{return receipt,"",err}
+ dir,err:=SourceStateDir(stateRoot,attempt.Source)
+ if err!=nil{return receipt,"",err}
+ raw,err:=os.ReadFile(filepath.Join(dir,"run-"+attempt.RunID+".json"))
+ if err!=nil{return receipt,"",err}
+ if err:=json.Unmarshal(raw,&receipt);err!=nil{return receipt,"",err}
+ if receipt.Version!=ReceiptVersion||receipt.Attempt!=attempt||
+    !receipt.NotPointInTimeSnapshot ||
+    receipt.FinishedUTC==""||
+    (receipt.Outcome!="Partial"&&receipt.Outcome!="TraversalCompleted")||
+    receipt.ManifestCatalogPath!=filepath.Join(runDir,"manifests.jsonl"){
+  return receipt,"",errors.New("server baseline receipt identity or evidence reference invalid")
+ }
+ j,err:=rooteval.Open(runDir,attempt.Source.Root,attempt.RunID,attempt.StartedUTC)
+ if err!=nil{return receipt,"",fmt.Errorf("verify persisted server baseline task journal: %w",err)}
+ defer j.Close()
+ p:=j.Status()
+ if p.Head!=p.Tail||p.Head!=receipt.JournalTaskHead||
+    p.Tail!=receipt.JournalTaskTail||
+    p.Entries!=receipt.TasksProcessed||
+    p.FileObservations!=receipt.FileObservations||
+    p.IncompleteObservations!=receipt.IncompleteObservations||
+    p.CollectionErrors!=receipt.CollectionErrors||
+    p.HashErrors!=receipt.HashErrors||
+    p.BatchCount!=receipt.VerifiedBatches||
+    rooteval.TraversalOutcome(p)!=receipt.Outcome{
+  return receipt,"",errors.New("server baseline sealed receipt contradicts durable observed evidence")
+ }
+ if err:=j.ForEachBatch(func(rooteval.Batch)error{return nil});err!=nil{return receipt,"",err}
+ digest,err:=j.CatalogSHA256()
+ if err!=nil{return receipt,"",err}
+ if digest!=receipt.ManifestCatalogSHA256{
+  return receipt,"",errors.New("server baseline manifest catalog changed after receipt sealing")
+ }
+ sum:=sha256.Sum256(raw)
+ return receipt,"sha256:"+hex.EncodeToString(sum[:]),nil
+}
