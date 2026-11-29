@@ -63,6 +63,12 @@ func (w *boundedRootEvalOutput)String()string{
 func rootEvaluationStateDir(stateDir,root string)string{
     return filepath.Join(stateDir,"root-evaluations",configuredScopeID(root))
 }
+// Windows uses the image basename as the process identity in Task Manager.
+// The evaluator is built and signed separately even though it shares source
+// with FICollector, and MUST never launch as a second fi-collector.exe.
+func rootEvaluationWorkerImage(collectorImage string)string{
+    return filepath.Join(filepath.Dir(collectorImage),"fi-root-evaluation.exe")
+}
 func durableRootEvalJSON(path string,value any)error{
     raw,err:=json.Marshal(value)
     if err!=nil{return err}
@@ -329,7 +335,7 @@ func launchGovernedRootEvaluations(ctx context.Context,snapshot serviceOperation
     // Separate signed PE image names make independent FI workers legible in
     // Windows Task Manager and keep their runtime roles auditable. Never
     // fall back to spawning another undifferentiated fi-collector.exe.
-    binary:=filepath.Join(filepath.Dir(collectorImage),"fi-root-evaluation.exe")
+    binary:=rootEvaluationWorkerImage(collectorImage)
     for i,root:=range configValue.GovernedRoots{
         if ctx.Err()!=nil{return}
         if i>=len(configValue.RootBaselines){continue}
