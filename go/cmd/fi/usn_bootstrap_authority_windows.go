@@ -21,7 +21,7 @@ import (
 )
 
 const (
-    volumeBootstrapWitnessVersion = "fi-volume-source-anchor/1"
+    volumeBootstrapWitnessVersion = usncapture.VerifiedVolumeBootstrapVersion
     volumeBootstrapWitnessFile = "volume-source-anchor.json"
     maxVolumeBootstrapWitnessBytes = 1 << 20
 )
