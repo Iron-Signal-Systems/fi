@@ -83,7 +83,16 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  }else{
   attempt,resumed,err=serverbaseline.OpenInitial(current.Storage.StateDir,workload)
  }
- if errors.Is(err,serverbaseline.ErrAlreadySealed){return nil}
+ if errors.Is(err,serverbaseline.ErrAlreadySealed){
+  receipt,digest,verifyErr:=serverbaseline.VerifySealedReceipt(current.Storage.StateDir,attempt)
+  if verifyErr!=nil{return fmt.Errorf("previous baseline receipt failed independent verification: %w",verifyErr)}
+  if receipt.Outcome!="TraversalCompleted"{
+   return fmt.Errorf("previous server baseline run %s was Partial; explicit re-evaluation required, receipt=%s",attempt.RunID,digest)
+  }
+  fmt.Fprintf(os.Stdout,"FI SERVER BASELINE VERIFIED PREVIOUS LOCAL RECEIPT volume=%s run=%s receipt=%s; SoR acceptance NOT YET PROVEN\n",
+   source.CaptureScopeID,attempt.RunID,digest)
+  return nil
+ }
  if err!=nil{return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
  probe,err:=openServerVolumePressureProbe(authoritative)
