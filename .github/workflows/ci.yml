@@ -8,6 +8,7 @@ on:
       - 'go/cmd/fi/**'
       - 'go/cmd/fi-sender/**'
       - 'go/cmd/fi-source/**'
+      - 'go/cmd/fi-volume-inventory/**'
       - 'go/cmd/fi-usn/**'
       - 'go/cmd/usnprobe/**'
       - 'go/cmd/collectorboundaryprobe/**'
@@ -45,6 +46,7 @@ on:
       - 'go/cmd/fi/**'
       - 'go/cmd/fi-sender/**'
       - 'go/cmd/fi-source/**'
+      - 'go/cmd/fi-volume-inventory/**'
       - 'go/cmd/fi-usn/**'
       - 'go/cmd/usnprobe/**'
       - 'go/cmd/collectorboundaryprobe/**'
@@ -152,7 +154,7 @@ jobs:
             Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
           }
       - name: Compile complete Windows package and release signer
-        run: go build ./cmd/fi ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh ./cmd/fi-usn ./cmd/fi-obj ./cmd/fi-release-lab ./cmd/usnprobe
+        run: go build ./cmd/fi ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh ./cmd/fi-usn ./cmd/fi-obj ./cmd/fi-release-lab ./cmd/usnprobe ./cmd/fi-volume-inventory
       - name: Prove FI installer is built with pinned release-policy authority
         shell: pwsh
         run: |
@@ -172,7 +174,7 @@ jobs:
       - name: Test actual Windows collector and sender packages
         run: >-
           go test -count=1
-          ./cmd/fi ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh
+          ./cmd/fi ./cmd/fi-volume-inventory ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh
           ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/volumecoverage ./internal/transportcrl ./internal/transportpackage
           ./internal/transporttrust ./internal/transportsender
           ./internal/transportwire ./internal/releaselab ./internal/releasecms
