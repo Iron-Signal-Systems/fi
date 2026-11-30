@@ -175,7 +175,7 @@ func fiDataRootHasInstalledState(dataRoot string)(bool,error){
  // Route this exact state to the explicit same-volume archival approval.
  entries,err:=os.ReadDir(dataRoot)
  if err!=nil{return false,fmt.Errorf("inspect FI residual data root: %w",err)}
- if len(entries)==1&&strings.EqualFold(entries[0].Name(),"custody")&&entries[0].IsDir(){
+ if isFailedFIv1CustodyOnlyRoots(entries) {
   return true,nil
  }
  // RecoverPendingWindowsSACLTransactions rejects anything except the
