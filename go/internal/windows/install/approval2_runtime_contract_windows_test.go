@@ -95,7 +95,7 @@ func TestPlanLocalGroupsRequiresCollectorEventLogReaders(t *testing.T) {
 	t.Fatalf("missing GROUPS action for %s", target)
 }
 
-func TestRollbackApproval2CreatedDirectoriesRemovesPopulatedTree(t *testing.T) {
+func TestRollbackApproval2CreatedDirectoriesRetainsPopulatedSourceEvidence(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "FI")
 	state := filepath.Join(root, "state")
@@ -111,14 +111,16 @@ func TestRollbackApproval2CreatedDirectoriesRemovesPopulatedTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := rollbackApproval2CreatedDirectories(
-		[]string{root, state},
-	); err != nil {
-		t.Fatalf("rollback populated transaction tree: %v", err)
+	err := rollbackApproval2CreatedDirectories([]string{root,state})
+	if err == nil || !strings.Contains(err.Error(),"retained") {
+		t.Fatalf("populated FI runtime evidence must block automatic recursive rollback: %v",err)
 	}
-
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Fatalf("transaction-created root still exists; stat err=%v", err)
+	contents,readErr := os.ReadFile(filepath.Join(state,"service-runtime.jsonl"))
+	if readErr!=nil||string(contents)!="{}\n"{
+		t.Fatalf("rollback erased or modified original service runtime evidence: %v",readErr)
+	}
+	if info,statErr:=os.Stat(root);statErr!=nil||!info.IsDir(){
+		t.Fatalf("FI root was removed despite retaining runtime evidence: %v",statErr)
 	}
 }
 
