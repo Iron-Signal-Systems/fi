@@ -1,0 +1,123 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+
+//go:build windows
+
+package usnbroker
+
+import (
+ "encoding/json"
+ "errors"
+ "fmt"
+ "os"
+ "path/filepath"
+ "strings"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnraw"
+ "golang.org/x/sys/windows"
+)
+
+const serverBaselinePrivilegedAuditVersion="fi-server-baseline-privileged-sacl/1"
+
+// A source baseline is NOT a governed-root SACL read. Only exact, frozen,
+// locally inventoried NTFS volume roots are accepted; an active durable
+// server-baseline attempt for that source is required on EVERY request.
+func (authority authoritySnapshot) authorizeServerBaselineSACL(stateRoot string,value request)(serverbaseline.Source,error){
+ if value.Operation!=operationServerBaselineSACL{
+  return serverbaseline.Source{},errors.New("not a server-baseline privileged operation")
+ }
+ if value.GovernedRoot==""||len(value.GovernedRoot)>512||value.FileReferenceNumber>=1<<48{
+  return serverbaseline.Source{},errors.New("invalid server-baseline NTFS object authority")
+ }
+ drive,err:=usnraw.DriveForRoot(value.GovernedRoot)
+ if err!=nil{return serverbaseline.Source{},err}
+ source,exists:=authority.serverSources[strings.ToUpper(drive)]
+ if !exists||!strings.EqualFold(source.Root,value.GovernedRoot){
+  return serverbaseline.Source{},errors.New("server-baseline SACL requires exact inventoried local NTFS volume root")
+ }
+ if source.CaptureScopeID!=value.BaselineScopeID||
+    !validBaselineBrokerToken(value.BaselineRunID){
+  return serverbaseline.Source{},errors.New("server-baseline privileged source/run identity mismatch")
+ }
+ if err:=serverbaseline.VerifyActiveReadAuthority(stateRoot,source,value.BaselineRunID);err!=nil{
+  return serverbaseline.Source{},fmt.Errorf("original server-baseline run not authorized: %w",err)
+ }
+ return source,nil
+}
+
+type serverBaselinePrivilegedAccessAudit struct{
+ Version string `json:"version"`
+ ObservedUTC string `json:"observed_utc"`
+ Operation string `json:"operation"`
+ Outcome string `json:"outcome"`
+ SourceScopeID string `json:"source_scope_id"`
+ VolumeRoot string `json:"volume_root"`
+ RunID string `json:"run_id"`
+ FileReferenceNumber uint64 `json:"file_reference_number"`
+ SequenceNumber uint16 `json:"sequence_number"`
+ ResultBytes int `json:"result_bytes"`
+ Error string `json:"error,omitempty"`
+}
+
+// A separate LocalSystem-owned custody stream records every attempt before a
+// privileged read and the final result. Failure to durably sync the request
+// means NO PRIVILEGED READ; failure to sync the outcome means NO DATA returned.
+// This stream is kept outside the scanned roots by FI state-path exclusion.
+func appendServerBaselinePrivilegedAccessAudit(stateRoot string,item serverBaselinePrivilegedAccessAudit)error{
+ if !filepath.IsAbs(stateRoot){return errors.New("FI privileged audit requires absolute state path")}
+ dir:=filepath.Join(stateRoot,"privileged-access")
+ if err:=os.MkdirAll(dir,0700);err!=nil{return err}
+ payload,err:=json.Marshal(item)
+ if err!=nil{return err}
+ if len(payload)>4096{return errors.New("FI privileged audit record exceeded bound")}
+ file,err:=os.OpenFile(filepath.Join(dir,"server-baseline-sacl.jsonl"),
+   os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600)
+ if err!=nil{return err}
+ if _,err=file.Write(append(payload,'\n'));err!=nil{_ =file.Close();return err}
+ if err=file.Sync();err!=nil{_ =file.Close();return err}
+ return file.Close()
+}
+
+func serveServerBaselineSACL(stream handleIO,authority authoritySnapshot,stateRoot string,value request)error{
+ audit:=serverBaselinePrivilegedAccessAudit{
+  Version:serverBaselinePrivilegedAuditVersion,
+  Operation:"ServerBaselineReadSACL",SourceScopeID:value.BaselineScopeID,
+  VolumeRoot:value.GovernedRoot,RunID:value.BaselineRunID,
+  FileReferenceNumber:value.FileReferenceNumber,SequenceNumber:value.SequenceNumber,
+ }
+ record:=func(outcome string,resultBytes int,problem error)error{
+  audit.ObservedUTC=time.Now().UTC().Format(time.RFC3339Nano)
+  audit.Outcome=outcome
+  audit.ResultBytes=resultBytes
+  audit.Error=""
+  if problem!=nil{audit.Error=boundedError(problem)}
+  return appendServerBaselinePrivilegedAccessAudit(stateRoot,audit)
+ }
+ if err:=record("Requested",0,nil);err!=nil{
+  return writeFailure(stream,fmt.Errorf("FI privileged SACL denied: cannot durably audit request: %w",err))
+ }
+ _,err:=authority.authorizeServerBaselineSACL(stateRoot,value)
+ if err!=nil{
+  if auditErr:=record("Denied",0,err);auditErr!=nil{
+   return writeFailure(stream,fmt.Errorf("FI privileged SACL denied and final audit unavailable: %w",auditErr))
+  }
+  return writeFailureCode(stream,uint32(windows.ERROR_ACCESS_DENIED),"FI server-baseline read is not authorized: "+boundedError(err))
+ }
+ data,readErr:=usnraw.ReadSACL(value.GovernedRoot,value.FileReferenceNumber,value.SequenceNumber)
+ if readErr==nil&&(len(data)==0||len(data)>MaxSACLDescriptorBytes){
+  readErr=errors.New("FI privileged server-baseline SACL read exceeded descriptor limit")
+ }
+ if readErr!=nil{
+  if auditErr:=record("ReadFailed",0,readErr);auditErr!=nil{
+   return writeFailure(stream,fmt.Errorf("FI privileged SACL read failed and final audit unavailable: %w",auditErr))
+  }
+  return writeFailure(stream,readErr)
+ }
+ if err:=record("ReadSucceeded",len(data),nil);err!=nil{
+  return writeFailure(stream,fmt.Errorf("FI privileged SACL result withheld: durable outcome audit failed: %w",err))
+ }
+ return writeResponse(stream,response{Data:data})
+}
