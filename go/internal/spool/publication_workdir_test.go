@@ -176,7 +176,7 @@ func TestOpenWriterDoesNotHoldPublicationBoundary(
 
 	go func() {
 		guard, err :=
-			AcquirePublishBoundary()
+			AcquirePublishBoundary(spoolDir)
 
 		result <- boundaryResult{
 			guard: guard,

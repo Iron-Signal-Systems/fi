@@ -66,7 +66,7 @@ func TestInterruptedPublicationRecoveryCompletesManifest(
 	}
 
 	guard, err :=
-		AcquirePublishBoundary()
+		AcquirePublishBoundary(spoolDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestRolloverRecoveryIgnoresUnstartedPreparedPair(
 	)
 
 	guard, err :=
-		AcquirePublishBoundary()
+		AcquirePublishBoundary(spoolDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestInterruptedRecoveryRejectsMissingPreparedData(
 	}
 
 	guard, err :=
-		AcquirePublishBoundary()
+		AcquirePublishBoundary(spoolDir)
 	if err != nil {
 		t.Fatal(err)
 	}
