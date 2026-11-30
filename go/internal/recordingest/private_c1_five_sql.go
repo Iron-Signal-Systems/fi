@@ -31,11 +31,11 @@ const privateC1MaxFamilyHandoffsInFlight = 4
 const privateC1DefaultSQLWorkersMax = 5
 const privateC1HardSQLWorkersMax = 32
 const privateC1SQLWorkerIdleRetire = 30 * time.Second
-// USN SQL is still strictly serial, but its admission is asynchronous.
-// Each retained buffer obeys the existing per-family limits (including the
-// governed oversize-single-record exception). The queue cannot grow without
-// bound; it creates no extra PostgreSQL connections or SQL workers.
+// Stateful USN jobs retain exact, committed-order processing. Independent
+// volume-change-only jobs may execute in parallel (bounded by this limit),
+// using the existing adaptive worker pool and signed source parent fences.
 const privateC1MaxPendingUSNHandoffs = 64
+const privateC1MaxParallelUSNVolumeHandoffs = 8
 
 // Parent ACKs are broadcast fences: multiple child transactions can depend
 // on the same committed source prefix without stealing an acknowledgment.
@@ -107,6 +107,7 @@ type privateC1FiveSQL struct {
     usnFileWaitWall time.Duration // dispatcher writes, mu protects reads
     usnSQLWaitWall time.Duration // dispatcher writes, mu protects reads
     usnCompleted int64 // dispatcher writes, mu protects reads
+    usnVolumeParallelPeak int // dispatcher writes, mu protects reads
     dsn,pgdata string
     maxWorkers int
     mu sync.Mutex
@@ -155,9 +156,8 @@ func (w *privateC1FiveSQL) familyLimit() int {
     }
     return w.maxWorkers
 }
-// USN admission is buffered independently of USN execution. The dispatcher
-// submits only one USN job at a time to the SAME shared SQL worker pool,
-// and waits for that transaction to commit before submitting its successor.
+// All USN handoffs are bounded. Stateful evidence must commit serially;
+// volume-change-only handoffs can overlap after their SourceParent fences.
 // The 64-slot bound applies backpressure only when genuinely saturated.
 func (w *privateC1FiveSQL) familyHandoffLimit(f privateP6Family) int {
     if f==privateP6USN {
@@ -275,7 +275,7 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
     go w.runSource()
     w.usnWG.Add(1)
     go w.runUSNDispatcher()
-    fmt.Printf("FI C1 ASYNC USN DISPATCH START queue_max=%d ordered_SQL_commits=true file_dependencies=commit_fences shared_sql_workers=true extra_pg_connections=0\n",privateC1MaxPendingUSNHandoffs)
+    fmt.Printf("FI C1 ASYNC USN DISPATCH START queue_max=%d volume_parallel_max=%d stateful_ordered_commits=true file_dependencies=commit_fences shared_sql_workers=true extra_pg_connections=0\n",privateC1MaxPendingUSNHandoffs,privateC1MaxParallelUSNVolumeHandoffs)
     fmt.Printf("FI C1 P6 NATIVE SQL BACKENDS parent=1 shared_workers_initial=1 workers_max=%d distinct_pids=2 fi_sor_sql_phase=true clone_only=%t\n",max,cloneOnly)
     return w,nil
 }
@@ -398,16 +398,49 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
     }
 }
 
-// runUSNDispatcher never touches the signed reader's outstanding slices.
-// It submits exactly one USN job to the shared pool at a time. Each USN
-// handoff carries broadcast commit fences for ALL earlier File handoffs,
-// including those already running on different PostgreSQL connections.
-// A SQL error fails this USN and every subsequently queued USN handoff;
-// no incomplete generation can be published.
+// A volume-change-only job has no read-boundary/capture-state prerequisite:
+// its exact signed interval/ordinal are original payload facts and its only
+// relational dependency is the committed source_record FK. These jobs may
+// commit in parallel. Every other USN handoff retains ordered commit fencing.
+func privateC1IndependentVolumeChangeJob(job privateC1SQLJob) bool {
+    if job.family!=privateP6USN || len(job.rows)==0{return false}
+    for _,row:=range job.rows{
+        if row.prepared.Record.RecordKind!="USNVolumeChange"{return false}
+    }
+    return true
+}
+
+// runUSNDispatcher never consumes the signed reader's result channels.
+// Stateless volume-only jobs use bounded overlap; all stateful jobs drain
+// that overlap first, then execute in original order. Any SQL failure is
+// fail-closed. All previously submitted jobs complete their ACKs before close.
 func (w *privateC1FiveSQL) runUSNDispatcher(){
     defer w.usnWG.Done()
+    max:=w.maxWorkers
+    if max>privateC1MaxParallelUSNVolumeHandoffs{
+        max=privateC1MaxParallelUSNVolumeHandoffs
+    }
+    if max<1{max=1}
+    pending:=make([]*privateC1SourceAck,0,max)
     var failed error
+    drainOne:=func(){
+        if len(pending)==0{return}
+        started:=time.Now()
+        err:=privateC1AwaitSource(w.ctx,pending[0])
+        w.mu.Lock()
+        w.usnSQLWaitWall+=time.Since(started)
+        w.mu.Unlock()
+        pending[0]=nil
+        pending=pending[1:]
+        if failed==nil && err!=nil{failed=err}
+    }
+    drainAll:=func(){
+        for len(pending)>0{drainOne()}
+    }
     for job:=range w.usnPending{
+        independent:=privateC1IndependentVolumeChangeJob(job)
+        if failed==nil && !independent {drainAll()}
+        if failed==nil && len(pending)>=max {drainOne()}
         if failed==nil{
             waitStarted:=time.Now()
             for _,fileAck:=range job.filePrerequisites{
@@ -425,26 +458,27 @@ func (w *privateC1FiveSQL) runUSNDispatcher(){
             case <-w.ctx.Done():
                 failed=w.ctx.Err()
             case w.jobs<-job:
-                // Shared SQL worker checks the exact source-parent ACK.
-            }
-            if failed==nil{
-                waitStarted:=time.Now()
-                failed=privateC1AwaitSource(w.ctx,job.committed)
-                w.mu.Lock()
-                w.usnSQLWaitWall+=time.Since(waitStarted)
-                w.mu.Unlock()
-                // The worker owns job.done; this branch MUST NOT consume
-                // the result reserved for WaitFamily/the signed reader.
+                pending=append(pending,job.committed)
+                if independent {
+                    w.mu.Lock()
+                    if len(pending)>w.usnVolumeParallelPeak{
+                        w.usnVolumeParallelPeak=len(pending)
+                    }
+                    w.mu.Unlock()
+                } else {
+                    drainOne()
+                }
                 continue
             }
         }
-        // The job was never submitted to a SQL worker. Publish the
-        // failure to BOTH independent ACK recipients without dropping it.
+        // This job was never submitted. Both ACK recipients must receive
+        // the exact failure, and no source record can be marked Accepted.
         job.committed.err=failed
         close(job.committed.done)
         job.done<-failed
         close(job.done)
     }
+    drainAll()
 }
 
 func privateC1AwaitSource(ctx context.Context, ack *privateC1SourceAck) error {
@@ -824,6 +858,12 @@ func(w *privateC1FiveSQL) Family(ctx context.Context,f privateP6Family,rows []pr
         if len(lane.outstanding)>w.usnPeakOutstanding{
             w.usnPeakOutstanding=len(lane.outstanding)
         }
+        // SQL workers are still shared with the other four families. Grow
+        // only on actual ready-queue pressure, never one worker per record.
+        if err:=w.growWorkers(ctx);err!=nil{
+            w.failed=fmt.Errorf("FI C1: adaptive USN SQL pool could not scale: %w",err)
+            return w.failed
+        }
         return nil
     }
     select{
@@ -944,11 +984,11 @@ func(w *privateC1FiveSQL) Stats()(int64,int64,[privateP6FamilyCount]int64){
             lane.backpressureWaits,lane.backpressureWaitWall,len(lane.outstanding))
     }
     w.mu.Lock()
-    fmt.Printf("FI C1 ASYNC USN DISPATCH COMPLETE queue_max=%d peak_outstanding=%d committed_handoffs=%d file_dependency_wait=%s ordered_sql_wait=%s reader_backpressure_waits=%d reader_backpressure_wall=%s ordered_commit=true shared_sql=true\n",
+    fmt.Printf("FI C1 ASYNC USN DISPATCH COMPLETE queue_max=%d peak_outstanding=%d committed_handoffs=%d file_dependency_wait=%s sql_wait=%s reader_backpressure_waits=%d reader_backpressure_wall=%s stateful_ordered=true volume_parallel_peak=%d shared_sql=true\n",
         privateC1MaxPendingUSNHandoffs,w.usnPeakOutstanding,
         w.usnCompleted,w.usnFileWaitWall,w.usnSQLWaitWall,
         w.lanes[privateP6USN].backpressureWaits,
-        w.lanes[privateP6USN].backpressureWaitWall)
+        w.lanes[privateP6USN].backpressureWaitWall,w.usnVolumeParallelPeak)
     w.mu.Unlock()
     s:=w.lanes[privateP6Security].securityCopies
     fmt.Printf("FI C1 SECURITY COPY PROFILE batches=%d events=%d scopes=%d fields=%d source_bytes=%d source_copy=%s event_copy=%s scope_copy=%s field_copy=%s child_prepare=%s bulk_id_lookup=%s bulk_prepare=%s\n",
