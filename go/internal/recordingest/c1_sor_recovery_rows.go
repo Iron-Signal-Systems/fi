@@ -122,12 +122,6 @@ SELECT o.position,
             SELECT 1 FROM fi_recovery_projection.directory_principal_snapshot x WHERE x.source_record_id=sr.source_record_id)
          WHEN 'FileObservation' THEN EXISTS (
             SELECT 1 FROM fi_recovery_projection.file_observation x WHERE x.source_record_id=sr.source_record_id)
-         WHEN 'ServerBaselineObservation' THEN EXISTS (
-            SELECT 1 FROM fi_recovery_projection.server_baseline_observation x WHERE x.source_record_id=sr.source_record_id)
-         WHEN 'ServerBaselineCollectionError' THEN EXISTS (
-            SELECT 1 FROM fi_recovery_projection.server_baseline_collection_error x WHERE x.source_record_id=sr.source_record_id)
-         WHEN 'ServerBaselineReceipt' THEN EXISTS (
-            SELECT 1 FROM fi_recovery_projection.server_baseline_receipt x WHERE x.source_record_id=sr.source_record_id)
          WHEN 'LocalPrincipalSnapshot' THEN EXISTS (
             SELECT 1 FROM fi_recovery_projection.local_principal_snapshot x WHERE x.source_record_id=sr.source_record_id)
          WHEN 'NTFSCollectionError' THEN EXISTS (
@@ -156,7 +150,22 @@ LEFT JOIN fi_recovery_projection.source_record sr
 ORDER BY o.position`
     // Both options are compile-time whitelisted; no signed-frame input can
     // become a SQL identifier in the independent evidence readback.
-    scopedQuery:=strings.ReplaceAll(query,privateProjectionSchema+".",schema+".")
+    // Server-baseline typed roots are part of canonical FI v1 only. Older
+    // isolated Pending/clone recovery fixture schemas do not contain them.
+    // Inject this fixed SQL solely when auditing the real canonical "fi"
+    // schema; source-supplied names never become SQL identifiers.
+    scopedQuery:=query
+    if schema=="fi"{
+        const canonicalBaselineCases=`         WHEN 'ServerBaselineObservation' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.server_baseline_observation x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'ServerBaselineCollectionError' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.server_baseline_collection_error x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'ServerBaselineReceipt' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.server_baseline_receipt x WHERE x.source_record_id=sr.source_record_id)
+`
+        scopedQuery=strings.Replace(scopedQuery,"         ELSE false",canonicalBaselineCases+"         ELSE false",1)
+    }
+    scopedQuery=strings.ReplaceAll(scopedQuery,privateProjectionSchema+".",schema+".")
     result,err:=tx.Query(ctx,scopedQuery,batches,ordinals)
     if err!=nil{return nil,err}
     state:=make([]C1RecoveryRowState,0,len(rows))
