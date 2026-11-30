@@ -1,0 +1,67 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+//go:build windows
+
+package main
+
+import (
+    "os"
+    "path/filepath"
+    "strings"
+    "testing"
+)
+
+func testFailedFIv1RollbackTree(t *testing.T) string {
+    t.Helper()
+    root:=filepath.Join(t.TempDir(),"FI")
+    for _,relative:=range []string{
+        filepath.Join("custody","volumes","volume-test"),
+        filepath.Join("custody","state","root-evaluations","root-test"),
+        filepath.Join("custody","stage","generations"),
+        "install",
+        "state",
+    } {
+        if err:=os.MkdirAll(filepath.Join(root,relative),0700);err!=nil{t.Fatal(err)}
+    }
+    for name,data:=range map[string]string{
+        filepath.Join("custody","volumes","volume-test","capture-owner.lock"):"",
+        filepath.Join("custody","state","root-evaluations","root-test","events.jsonl"):"saved",
+        filepath.Join("custody","stage","generations",".fi-generation-build"):"1",
+        filepath.Join("state","windows-security.json"):"saved",
+        filepath.Join("state","windows-security-local-operations.jsonl"):"saved",
+        filepath.Join("install","install.log"):"failure",
+    } {
+        if err:=os.WriteFile(filepath.Join(root,name),[]byte(data),0600);err!=nil{t.Fatal(err)}
+    }
+    return root
+}
+
+func TestFIv1FailedApproval2EvidenceInventoryPreservesEveryOriginalFile(t *testing.T) {
+    root:=testFailedFIv1RollbackTree(t)
+    count,err:=inspectFailedFIOnlyRollbackEvidence(root)
+    if err!=nil{t.Fatal(err)}
+    if count!=18{t.Fatalf("unexpected inventory count %d",count)}
+    if _,err:=os.Stat(filepath.Join(root,"state","windows-security.json"));err!=nil{
+        t.Fatalf("read-only inventory changed retained FI Windows Security evidence: %v",err)
+    }
+}
+
+func TestFIv1FailedApproval2EvidenceInventoryRejectsForeignEntry(t *testing.T) {
+    root:=testFailedFIv1RollbackTree(t)
+    if err:=os.Mkdir(filepath.Join(root,"unknown-data"),0700);err!=nil{t.Fatal(err)}
+    _,err:=inspectFailedFIOnlyRollbackEvidence(root)
+    if err==nil||!strings.Contains(err.Error(),"exactly custody/install/state"){
+        t.Fatalf("unknown FI root must fail closed, got %v",err)
+    }
+    if _,err:=os.Stat(filepath.Join(root,"unknown-data"));err!=nil{
+        t.Fatalf("failure must not delete or rename unknown evidence: %v",err)
+    }
+}
+
+func TestFIv1FailedApproval2EvidenceInventoryRejectsMissingState(t *testing.T) {
+    root:=testFailedFIv1RollbackTree(t)
+    if err:=os.RemoveAll(filepath.Join(root,"state"));err!=nil{t.Fatal(err)}
+    if _,err:=inspectFailedFIOnlyRollbackEvidence(root);err==nil{
+        t.Fatal("incomplete rollback-tree layout was accepted")
+    }
+}
