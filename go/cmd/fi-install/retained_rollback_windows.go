@@ -39,16 +39,25 @@ func inspectFailedFIOnlyRollbackEvidence(dataRoot string) (int, error) {
     if err != nil {
         return 0, err
     }
+    // Two exact states are permitted. Approval-2 failure retains the
+    // original custody/install/state tree; an interrupted authorized v1
+    // REPLACE can delete install and state before hitting a protected gMSA
+    // custody child. That custody-only tree MUST be retained as evidence.
+    // No other subset, arbitrary entry or reparse point is authorized.
     expected := map[string]bool{"custody":false, "install":false, "state":false}
-    if len(entries) != len(expected) {
-        return 0, fmt.Errorf("retained FI rollback root has %d top-level entries, expected exactly custody/install/state; nothing archived", len(entries))
+    if len(entries)!=1 && len(entries)!=len(expected){
+        return 0,fmt.Errorf("retained FI rollback root has %d top-level entries; only custody or custody/install/state allowed; nothing archived",len(entries))
     }
-    for _, entry := range entries {
-        key := strings.ToLower(entry.Name())
-        if _, ok := expected[key]; !ok || !entry.IsDir() {
-            return 0, fmt.Errorf("unrecognized FI rollback entry %q; no automatic archival", entry.Name())
+    for _,entry:=range entries{
+        key:=strings.ToLower(entry.Name())
+        if _,ok:=expected[key];!ok||!entry.IsDir(){
+            return 0,fmt.Errorf("unrecognized FI rollback entry %q; no automatic archival",entry.Name())
         }
-        expected[key] = true
+        expected[key]=true
+    }
+    if !expected["custody"] || (len(entries)==1 && (expected["install"]||expected["state"])) ||
+        (len(entries)==3 && (!expected["install"]||!expected["state"])){
+        return 0,errors.New("FI retained evidence must contain only custody or exactly custody/install/state")
     }
     count := 0
     err = filepath.WalkDir(dataRoot, func(path string, entry fs.DirEntry, walkErr error) error {
