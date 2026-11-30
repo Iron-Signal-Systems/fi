@@ -22,6 +22,7 @@ on:
       - 'go/cmd/fi-receiver/**'
       - 'go/cmd/fi-c1-sor-local/**'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh'
+      - 'tools/deployment/freebsd/operations/fi_c1_c220_22b_usn_attestation_audit.sh'
       - 'go/internal/recordingest/c1_*.go'
       - 'go/internal/recordingest/projector_usn_scoped*.go'
       - 'go/internal/recordingest/projector_usn_selective*.go'
@@ -80,6 +81,8 @@ jobs:
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_v1_evidence_safe_c1_cutover.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
+          sh -n tools/deployment/freebsd/operations/fi_c1_c220_22b_usn_attestation_audit.sh
+          sh tools/deployment/freebsd/operations/fi_c1_c220_22b_usn_attestation_audit.sh --selftest
       - name: Reject FI-only backup archive verification regressions
         run: |
           reset=tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
