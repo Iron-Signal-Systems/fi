@@ -52,7 +52,7 @@ func TestFIv1FailedApproval2EvidenceInventoryRejectsForeignEntry(t *testing.T) {
     root:=testFailedFIv1RollbackTree(t)
     if err:=os.Mkdir(filepath.Join(root,"unknown-data"),0700);err!=nil{t.Fatal(err)}
     _,err:=inspectFailedFIOnlyRollbackEvidence(root)
-    if err==nil||!strings.Contains(err.Error(),"only custody or custody/install/state"){
+    if err==nil||!strings.Contains(err.Error(),"unrecognized FI rollback entry"){
         t.Fatalf("unknown FI root must fail closed, got %v",err)
     }
     if _,err:=os.Stat(filepath.Join(root,"unknown-data"));err!=nil{
