@@ -16,8 +16,10 @@ func expectedFIServiceExecutablePath(
 	name string,
 ) (string, bool) {
 	switch name {
-	case "FICollector","FIRootConfigUpdater":
+	case "FICollector":
         return `C:\Program Files\FI\fi-collector.exe`, true
+    case "FIRootConfigUpdater":
+        return `C:\Program Files\FI\fi-root-config-updater.exe`, true
 	case "FIUSNReader":
 		return `C:\Program Files\FI\fi-usn-reader.exe`, true
 	case "FIObjReader":
