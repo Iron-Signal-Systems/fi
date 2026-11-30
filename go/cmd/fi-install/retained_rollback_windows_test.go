@@ -50,7 +50,7 @@ func TestFIv1FailedApproval2EvidenceInventoryRejectsForeignEntry(t *testing.T) {
     root:=testFailedFIv1RollbackTree(t)
     if err:=os.Mkdir(filepath.Join(root,"unknown-data"),0700);err!=nil{t.Fatal(err)}
     _,err:=inspectFailedFIOnlyRollbackEvidence(root)
-    if err==nil||!strings.Contains(err.Error(),"exactly custody/install/state"){
+    if err==nil||!strings.Contains(err.Error(),"unrecognized FI rollback entry"){
         t.Fatalf("unknown FI root must fail closed, got %v",err)
     }
     if _,err:=os.Stat(filepath.Join(root,"unknown-data"));err!=nil{
@@ -64,4 +64,35 @@ func TestFIv1FailedApproval2EvidenceInventoryRejectsMissingState(t *testing.T) {
     if _,err:=inspectFailedFIOnlyRollbackEvidence(root);err==nil{
         t.Fatal("incomplete rollback-tree layout was accepted")
     }
+}
+
+func TestFIv1InterruptedReplacementCustodyOnlyRetainedWithoutDeletingEvidence(t *testing.T){
+ root:=testFailedFIv1RollbackTree(t)
+ for _,name:=range []string{"install","state"}{
+  if err:=os.RemoveAll(filepath.Join(root,name));err!=nil{t.Fatal(err)}
+ }
+ retainedFile:=filepath.Join(root,"custody","volumes","volume-test","capture-owner.lock")
+ prior,err:=os.ReadFile(retainedFile);if err!=nil{t.Fatal(err)}
+ count,err:=inspectFailedFIOnlyRollbackEvidence(root)
+ if err!=nil||count<3{t.Fatalf("protected custody-only evidence rejected: %d, %v",count,err)}
+ present,err:=fiDataRootHasInstalledState(root)
+ if err!=nil||!present{t.Fatalf("custody-only remnant wrongly classified clean: present=%t, err=%v",present,err)}
+ after,err:=os.ReadFile(retainedFile);if err!=nil||string(after)!=string(prior){
+  t.Fatalf("read-only interrupted-replace inspection changed custody file: %v",err)
+ }
+}
+
+func TestFIv1InterruptedReplaceRefusesUnknownOrExtraRemnants(t *testing.T){
+ for _,extra:=range []string{"unknown","install","state"}{
+  t.Run(extra,func(t *testing.T){
+   root:=testFailedFIv1RollbackTree(t)
+   for _,name:=range []string{"install","state"}{
+    if err:=os.RemoveAll(filepath.Join(root,name));err!=nil{t.Fatal(err)}
+   }
+   if err:=os.Mkdir(filepath.Join(root,extra),0700);err!=nil{t.Fatal(err)}
+   if _,err:=inspectFailedFIOnlyRollbackEvidence(root);err==nil{
+    t.Fatal("mixed or foreign partial replacement remnants were accepted for archive")
+   }
+  })
+ }
 }
