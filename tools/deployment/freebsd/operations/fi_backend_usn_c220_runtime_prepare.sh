@@ -12,7 +12,7 @@ say(){ echo "===== $* ====="; }
 case "$1" in
   --audit) MODE=audit ;;
   --prepare)
-    [ "$FI_DEV_RUNTIME_APPROVED" = "AUTHORIZE_FI_V1_0010_RUNTIME_PREPARE" ] ||
+    [ "${FI_DEV_RUNTIME_APPROVED:-}" = "AUTHORIZE_FI_V1_0010_RUNTIME_PREPARE" ] ||
       fail "FI_DEV_RUNTIME_APPROVED=AUTHORIZE_FI_V1_0010_RUNTIME_PREPARE required"
     MODE=prepare ;;
   *) fail "usage: --audit|--prepare" ;;
@@ -36,7 +36,7 @@ OLD_S=4bee4c6a4fc2d89af80df2867d71ce7e0df3f173bf672c64904ec8e31732951a
 NEW_R=cf4462fe45263ec26966637d54877468baafeddeb1bd5986a92d58c41770f5e8
 NEW_S=13f4d49eceeb89e48554c4b66ae7e1f4c8b28052fb26bb4c30b61cf5c1d87a2a
 COMPILED=6dd06c84515b5f0937f195f516c67ec0eb026099
-SOURCE=9bbfca9d942faafc4e78196b158558ec3fa2da62
+COMPILED_SOURCE=6dd06c84515b5f0937f195f516c67ec0eb026099
 pg(){ jexec -U postgres fi-sor psql -X -w -At -v ON_ERROR_STOP=1 -h /var/db/fi/sor/run -p 5432 "$@"; }
 hash_is(){ [ -f "$1" ] && [ ! -L "$1" ] &&
   [ "$(sha256 -q "$1")" = "$2" ] || fail "SHA256 failure: $1"; }
@@ -81,8 +81,11 @@ fi
 say "VERIFY EXACT SOURCE, COMPILED BINARIES AND CURRENT EXECUTABLES"
 [ "$(jexec -U jwood fi-dev git -C "$DEV" branch --show-current)" = backend-usn ] ||
   fail "wrong backend source branch"
-[ "$(jexec -U jwood fi-dev git -C "$DEV" rev-parse HEAD)" = "$SOURCE" ] ||
-  fail "runtime operations source commit drift"
+jexec -U jwood fi-dev git -C "$DEV" merge-base --is-ancestor "$COMPILED_SOURCE" HEAD ||
+  fail "source branch does not contain exact compiled commit"
+drift=$(jexec -U jwood fi-dev git -C "$DEV" diff --name-only "$COMPILED_SOURCE" HEAD -- go database/schema) ||
+  fail "unable to audit source drift"
+[ -z "$drift" ] || fail "backend Go or canonical migrations changed since compiled commit"
 [ -z "$(jexec -U jwood fi-dev git -C "$DEV" status --porcelain)" ] ||
   fail "backend checkout dirty"
 grep -Fx "FI_BACKEND_COMMIT=$COMPILED" "$STAGE/BUILD-MANIFEST.txt" >/dev/null ||
