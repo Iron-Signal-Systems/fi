@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
 	"github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 	"github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/auditpolicy"
@@ -42,6 +43,7 @@ var (
 type authoritySnapshot struct {
 	governedRoots []string
 	volumes       []string
+	serverSources map[string]serverbaseline.Source
 }
 
 // FI v1 raw-journal authority is the verified local NTFS source inventory,
@@ -58,6 +60,7 @@ func newAuthoritySnapshot(governedRoots []string, hostSources []volumecoverage.S
 	value := authoritySnapshot{
 		governedRoots: make([]string, 0, len(governedRoots)),
 		volumes: make([]string, 0, len(hostSources)),
+		serverSources: make(map[string]serverbaseline.Source,len(hostSources)),
 	}
 	seenDrives := make(map[string]struct{},len(hostSources))
 	seenScopes := make(map[string]struct{},len(hostSources))
@@ -93,6 +96,10 @@ func newAuthoritySnapshot(governedRoots []string, hostSources []volumecoverage.S
 		}
 		seenDrives[drive]=struct{}{}
 		value.volumes=append(value.volumes,drive)
+		value.serverSources[strings.ToUpper(drive)]=serverbaseline.Source{
+		 CaptureScopeID:source.CaptureScopeID,VolumeIdentity:source.VolumeIdentity,
+		 Root:source.RepresentativeRoot,
+		}
 	}
 	seenRoots:=make(map[string]bool,len(governedRoots))
 	for _,root:=range governedRoots {
@@ -149,11 +156,12 @@ func (value authoritySnapshot) allowsVolume(governedRoot string) (bool, error) {
 // must carry the FICollector service SID; ordinary processes using the same
 // account do not satisfy that check. Governed-root authority is captured once
 // at FIUSNReader startup and is not reloaded while the service is running.
-func Serve(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source) error {
+func Serve(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
+	if stateRoot==""{return errors.New("FI privileged server-baseline SACL auditing requires durable custody state root")}
 	authority, err := newAuthoritySnapshot(governedRoots,hostSources)
 	if err != nil {
 		return err
@@ -203,7 +211,7 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 			return nil
 		}
 
-		connectionErr := handleConnection(handle, collectorSID, authority)
+		connectionErr := handleConnection(handle, collectorSID, authority, stateRoot)
 		if connectionErr == nil {
 			// Named-pipe writes may still be buffered when writeResponse returns.
 			// Flush before disconnecting so the client can consume the complete
@@ -330,6 +338,7 @@ func handleConnection(
 	handle windows.Handle,
 	collectorSID *windows.SID,
 	authority authoritySnapshot,
+	stateRoot string,
 ) error {
 	stream := handleIO{handle: handle}
 
@@ -417,6 +426,9 @@ func handleConnection(
 			return writeFailure(stream, err)
 		}
 		return writeResponse(stream, response{Data: []byte{byte(result)}})
+
+	case operationServerBaselineSACL:
+		return serveServerBaselineSACL(stream,authority,stateRoot,value)
 
 	case operationSACL:
 		if !authority.allowsGovernedRoot(value.GovernedRoot) {
