@@ -128,8 +128,10 @@ unset FI_C1_CI_CRASH_ROOT FI_C1_CI_CRASH_PHASE
 # Two real PostgreSQL transactions insert the same NTFS identities in
 # opposite order. Require actual 40P01, ACKed rollback, bounded retry and
 # exactly two final identities. No source/typed Accepted manipulation.
-go test -tags 'fi_c1_sor_dev fi_c1_schema_pg_integration' -count=1 \\
-  -run '^TestC1RollbackConfirmedNativeNTFSIdentityDeadlock, not a schema inside the first
+go test -tags 'fi_c1_sor_dev fi_c1_schema_pg_integration' -count=1 -run '^TestC1RollbackConfirmedNativeNTFSIdentityDeadlock$' -v ./internal/recordingest ||
+  fail "real PostgreSQL18 simultaneous NTFS object insertion deadlock recovery"
+
+# Dedicated second PostgreSQL18 cluster, not a schema inside the first
 # test cluster. Its FI database starts with just the genuine canonical
 # migration graph; the one-shot C1 governed offline installer must prove
 # full atomic rollback, then installation and a rejected repeated install.
