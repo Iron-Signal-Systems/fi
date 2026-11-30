@@ -9,11 +9,17 @@ package ntfs
 import (
  "context"
  "errors"
+ "fmt"
  "io"
  "os"
  "path/filepath"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
+
+// ErrDirectoryEnumerationSource identifies a failure to read the original
+// NTFS directory, rather than an FI task-queue visitor or pressure-gate
+// failure. Only source read permission denials may become coverage gaps.
+var ErrDirectoryEnumerationSource=errors.New("original NTFS directory enumeration failed")
 
 // EnumerateObservedDirectory lists children only after re-opening and proving
 // that this directory remains the exact already-observed NTFS object.
@@ -30,7 +36,7 @@ func EnumerateObservedDirectory(ctx context.Context,path string,
  }
  if err:=waitForBackgroundIO(ctx);err!=nil{return err}
  directory,err:=os.Open(path)
- if err!=nil{return err}
+ if err!=nil{return fmt.Errorf("%w: open source directory %q: %w",ErrDirectoryEnumerationSource,path,err)}
  defer directory.Close()
  if err:=verifyWalkDirectoryIdentity(directory,expected);err!=nil{return err}
  for{
@@ -41,6 +47,6 @@ func EnumerateObservedDirectory(ctx context.Context,path string,
    if err:=visit(filepath.Join(path,entry.Name()));err!=nil{return err}
   }
   if readErr==io.EOF{return nil}
-  if readErr!=nil{return readErr}
+  if readErr!=nil{return fmt.Errorf("%w: read source directory %q: %w",ErrDirectoryEnumerationSource,path,readErr)}
  }
 }
