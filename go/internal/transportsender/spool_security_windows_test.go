@@ -19,6 +19,15 @@ func TestReplacementSpoolDACLSDDLIsProtectedAndUsesOwnerRights(
 	t.Parallel()
 
 	sddl := replacementSpoolDACLSDDL()
+	// The v1 sender can no longer use the retired rotating-spool contract
+	// that granted Administrators and SYSTEM FullControl. This directory is
+	// under the captured source's FI-only exclusion subtree.
+	if strings.Contains(sddl, ";FA;;;BA)") ||
+		strings.Contains(sddl, ";FA;;;SY)") ||
+		!strings.Contains(sddl, "0x001200A9;;;BA)") ||
+		!strings.Contains(sddl, "0x001200A9;;;SY)") {
+		t.Fatalf("FI v1 rollover would grant non-FI source mutation: %s", sddl)
+	}
 	if !strings.Contains(
 		sddl,
 		";;;OW)",
