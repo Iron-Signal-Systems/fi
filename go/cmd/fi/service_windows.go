@@ -70,6 +70,7 @@ type serviceRuntimeRecord struct {
 	SecurityContinuityGap      bool   `json:"security_continuity_gap,omitempty"`
 	SecurityMoreAvailable      bool   `json:"security_more_available,omitempty"`
 	Error                      string `json:"error,omitempty"`
+	StartupStage               string `json:"startup_stage,omitempty"`
 }
 
 type serviceStartupRecoveryFunc func() error
@@ -141,7 +142,10 @@ func (service *fiWindowsService) Execute(
 	requests <-chan svc.ChangeRequest,
 	statuses chan<- svc.Status,
 ) (bool, uint32) {
-	statuses <- svc.Status{State: svc.StartPending}
+	// Windows SCM must observe bounded startup progress while immutable USN
+	// custody is being verified. Never claim Running before native readiness.
+	const startupWaitHintMS uint32 = 30000
+	statuses <- svc.Status{State: svc.StartPending, CheckPoint: 1, WaitHint: startupWaitHintMS}
 	// Startup recovery must finish before any independently scheduled writer is
 	// allowed to publish. After this boundary, each worker owns its own source
 	// checkpoint and the shared spool publication boundary arbitrates publishing.
@@ -261,22 +265,34 @@ func (service *fiWindowsService) Execute(
 	}
     volumeMode:=service.operationalSnapshot.USNMode=="volume-source-v1"
     if volumeMode{
-        // Native source readiness is a prerequisite for SCM Running.
-        // No partial source witness, failed ACL, missing journal or
-        // unstarted worker can be mistaken for a healthy service.
-        select{
-        case <-sourceReady:
-        case err:=<-sourceDone:
-            cancel()
-            statuses<-svc.Status{State:svc.StopPending}
-            <-rootDone
-            <-securityDone
-            if err==nil {
-                err=errors.New("native source supervisor exited before service readiness")
+        // Revalidating a large immutable USN history may be expensive. Keep
+        // START_PENDING truthful and give SCM periodic checkpoints/wait hints
+        // until every native source has established verified readiness.
+        progress:=time.NewTicker(10*time.Second)
+        defer progress.Stop()
+        checkpoint:=uint32(1)
+        ready:=false
+        for !ready{
+            select{
+            case <-sourceReady:
+                ready=true
+            case err:=<-sourceDone:
+                cancel()
+                statuses<-svc.Status{State:svc.StopPending}
+                <-rootDone
+                <-securityDone
+                if err==nil {
+                    err=errors.New("native source supervisor exited before service readiness")
+                }
+                recordFICollectorStartupFailure(
+                    service.operationalSnapshot.StateDir,"native-source-startup",err)
+                return false,1
+            case <-progress.C:
+                checkpoint++
+                statuses<-svc.Status{
+                    State:svc.StartPending,CheckPoint:checkpoint,WaitHint:startupWaitHintMS,
+                }
             }
-            recordFICollectorStartupFailure(
-                service.operationalSnapshot.StateDir,"native-source-startup",err)
-            return false,1
         }
     }
 	statuses <- runningStatus
