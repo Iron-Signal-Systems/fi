@@ -34,6 +34,14 @@ type C1DirectCommittedRecoveryAudit struct {
 
 func c1DirectCommittedRecoveryPlan(ctx context.Context,c C1SoRLocalConfig,
     g *PreparedGeneration)(c1NativeBPlan,C1DirectCommittedRecoveryAudit,error){
+    return c1DirectCommittedRecoverySourcePlan(ctx,c,g,true)
+}
+
+// An explicitly approved typed-only repair may audit the ORIGINAL committed
+// source ledger while the typed families are still incomplete. This cannot
+// produce Accepted: only the strict wrapper above permits B/publication.
+func c1DirectCommittedRecoverySourcePlan(ctx context.Context,c C1SoRLocalConfig,
+    g *PreparedGeneration,requireAllTyped bool)(c1NativeBPlan,C1DirectCommittedRecoveryAudit,error){
     var empty c1NativeBPlan
     var audit C1DirectCommittedRecoveryAudit
     if ctx==nil||g==nil||c.Custody.BenchmarkClone||
@@ -137,11 +145,13 @@ func c1DirectCommittedRecoveryPlan(ctx context.Context,c C1SoRLocalConfig,
         return empty,audit,fmt.Errorf("C1 recovery: committed source totals do not match signed receipt records=%d expected=%d bytes=%d expected_bytes=%d",
             committed,start.ExpectedRecords,bytes,expectedBytes)
     }
-    if err=verifyGenerationProjectionCoverage(ctx,tx,id);err!=nil{
-        return empty,audit,fmt.Errorf("C1 recovery: signed typed-root coverage: %w",err)
-    }
-    if err=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
-        return empty,audit,fmt.Errorf("C1 recovery: signed USN dependency coverage: %w",err)
+    if requireAllTyped {
+        if err=verifyGenerationProjectionCoverage(ctx,tx,id);err!=nil{
+            return empty,audit,fmt.Errorf("C1 recovery: signed typed-root coverage: %w",err)
+        }
+        if err=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
+            return empty,audit,fmt.Errorf("C1 recovery: signed USN dependency coverage: %w",err)
+        }
     }
     ds:=make([]BacklogCheckpointDescriptor,1,len(groups)+1)
     ds[0]=BacklogCheckpointDescriptor{
