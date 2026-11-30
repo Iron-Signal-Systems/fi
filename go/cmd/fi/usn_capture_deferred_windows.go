@@ -41,7 +41,7 @@ func captureUSNDeferredOnceWithReaders(
   return false,fmt.Errorf("%w: FI v1 durable source cursor differs from recovered native snapshot",usncapture.ErrConflict)
  }
  journal,err:=query(ctx,scope,representativeRoot)
- if err!=nil{return false,err}
+ if err!=nil{return false,fmt.Errorf("%w: FI v1 NTFS source query: %w",errUSNTransientSourceRead,err)}
  if err:=records.ValidateUSNJournalState(journal);err!=nil{return false,err}
  if journal.ScopeID!=scope||journal.JournalID!=cursor.JournalID||
     !reflect.DeepEqual(journal.VolumeIdentity,cursor.VolumeIdentity){
@@ -67,7 +67,7 @@ func captureUSNDeferredOnceWithReaders(
  }
  if volatile==head{return false,nil}
  batch,err:=read(ctx,scope,representativeRoot,source.VolatileUSN())
- if err!=nil{return false,err}
+ if err!=nil{return false,fmt.Errorf("%w: FI v1 NTFS raw read: %w",errUSNTransientSourceRead,err)}
  if batch.NextUSN==source.VolatileUSN(){return false,nil}
  if err:=verifyUSNReadBeyondSampledHead(
   ctx,scope,representativeRoot,cursor.NextUSN,journal,batch,query,
