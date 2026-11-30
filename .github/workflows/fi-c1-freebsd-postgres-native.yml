@@ -113,6 +113,18 @@ jobs:
           grep -Fq 'fi_c1_sor_live_sources=iss-fs-22b.iss.local' "$script"
           grep -Fq 'READY-33.txt' "$script"
           grep -Fq 'custody_preserved=true' "$script"
+          # Registry is mounted read-only inside fi-receiver. The CLI must edit
+          # the exact host-side mount source and reuse the verified backup.
+          grep -Fq 'HOST_SOURCE=/work/fi-c220-20261114/config/receiver' "$script"
+          grep -Fq 'A=$HOST_SOURCE/sources/iss-fs-22a.iss.local.conf' "$script"
+          grep -Fq 'cmp -s "$A" "$JA"' "$script"
+          grep -Fq 'VERIFY EXISTING BACKUP AFTER PREVIOUS SAFE STOP' "$script"
+          grep -Fq 'READY-33.txt' "$script"
+          grep -Fq 'READY manifest digest mismatch' "$script"
+          if grep -Fq 'mkdir -m 0700 "$BACKUP"' "$script";then
+            echo 'FAIL: resumed development purge must not overwrite or recreate saved backup' >&2
+            exit 1
+          fi
           if grep -Eq 'TAG=fi-v1-22b|rm[[:space:]]+-rf|DROP[[:space:]]+DATABASE|service[[:space:]]+(fi_receiver|fi_c1_sor_live)[[:space:]]+(start|onestart)' "$script";then
             echo 'FAIL: root isolation, unbounded deletion, SQL reset or service start forbidden' >&2
             exit 1
