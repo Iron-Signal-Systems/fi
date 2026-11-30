@@ -124,6 +124,33 @@ func QueryAuditPolicies(ctx context.Context) ([]uint32, error) {
 	return flags, nil
 }
 
+// ReadServerBaselineSACL is a DISTINCT privileged helper operation. FIUSNReader
+// must independently verify the frozen local NTFS source and durable active
+// server-baseline run, then durably audit authorization and the outcome.
+// It cannot use the governed-root SACL authorization as a volume wildcard.
+func ReadServerBaselineSACL(
+ ctx context.Context, volumeRoot, sourceScopeID, runID string,
+ fileReferenceNumber uint64, sequenceNumber uint16,
+)([]byte,error){
+ result,err:=roundTrip(ctx,request{
+  Operation:operationServerBaselineSACL,
+  GovernedRoot:volumeRoot,BaselineScopeID:sourceScopeID,BaselineRunID:runID,
+  FileReferenceNumber:fileReferenceNumber,SequenceNumber:sequenceNumber,
+ })
+ if err!=nil{
+  var remote *remoteError
+  if errors.As(err,&remote)&&
+   (remote.Code==windowsErrorNotAllAssigned||remote.Code==windowsErrorPrivilegeNotHeld){
+   return nil,fmt.Errorf("%w: %v",ErrSACLPrivilegeUnavailable,err)
+  }
+  return nil,err
+ }
+ if result.Journal!=(Journal{})||len(result.Data)==0||len(result.Data)>MaxSACLDescriptorBytes{
+  return nil,errors.New("FI privileged baseline SACL response violated bounded descriptor contract")
+ }
+ return result.Data,nil
+}
+
 // ReadSACL asks FIUSNReader for the bounded raw SACL descriptor of one exact
 // NTFS object identity inside governedRoot. Parsing remains in FICollector.
 func ReadSACL(
