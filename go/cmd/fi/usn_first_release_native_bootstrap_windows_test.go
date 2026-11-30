@@ -7,6 +7,9 @@ package main
 
 import (
     "context"
+    "crypto/sha256"
+    "encoding/hex"
+    "encoding/json"
     "os"
     "path/filepath"
     "strings"
@@ -228,4 +231,64 @@ func TestFIv1BootstrapJournalRetainsOriginalMonitoringBoundary(t *testing.T){
             }
         })
     }
+}
+
+
+func TestFIv1ProtectedCStartIsExactPostNativeSeedJournalHead(t *testing.T) {
+    value,groups,custody,readers:=fixtureFirstReleaseNativeBootstrap(t)
+    native:=readers.Seed
+    readers.Seed=func(ctx context.Context,settings config.Config,group serviceUSNVolumeCapture)(nativeV2Seed,error){
+        seed,err:=native(ctx,settings,group)
+        if err!=nil{return seed,err}
+        // The native protected FILE_ID + DACL inspection completed on a
+        // busy C: journal AFTER the original physical root was inspected.
+        seed.NextUSN="120"
+        seed.WitnessSHA256=""
+        data,err:=json.Marshal(seed)
+        if err!=nil{return seed,err}
+        hash:=sha256.Sum256(data)
+        seed.WitnessSHA256=hex.EncodeToString(hash[:])
+        return seed,nil
+    }
+    initialQuery:=readers.Query
+    readers.Query=func(ctx context.Context,scope,path string)(records.USNJournalState,error){
+        state,err:=initialQuery(ctx,scope,path)
+        if scope==groups[0].CaptureScopeID{state.NextUSN="125"}
+        return state,err
+    }
+    if _,err:=initializeNativeFirstReleaseSourcesWithReaders(context.Background(),value,groups,custody,readers);err!=nil{
+        t.Fatalf("active C: native seed rejected after journal growth: %v",err)
+    }
+    store,err:=usncapture.Open(filepath.Join(value.Storage.USNCaptureDir,groups[0].CaptureScopeID),value.Collector.USNCaptureMaxBytes)
+    if err!=nil{t.Fatal(err)}
+    if got:=store.CaptureCursor().NextUSN;got!="120"{
+        t.Fatalf("native C: custody source skipped signed post-inspection USNs: got=%s want=120",got)
+    }
+    nativeSeed,err:=loadNativeV2SourceSeed(filepath.Join(value.Storage.USNCaptureDir,groups[0].CaptureScopeID),groups[0])
+    if err!=nil{t.Fatal(err)}
+    if nativeSeed.NextUSN!="120"||nativeSeed.WitnessSHA256==""{
+        t.Fatal("FI lost exact protected C: post-inspection source witness")
+    }
+}
+
+func TestFIv1RejectsProtectedCustodySeedOlderThanPhysicalSource(t *testing.T){
+    value,groups,custody,readers:=fixtureFirstReleaseNativeBootstrap(t)
+    original:=readers.Seed
+    readers.Seed=func(ctx context.Context,settings config.Config,group serviceUSNVolumeCapture)(nativeV2Seed,error){
+        seed,err:=original(ctx,settings,group)
+        if err!=nil{return seed,err}
+        seed.NextUSN="90"
+        seed.WitnessSHA256=""
+        encoded,err:=json.Marshal(seed)
+        if err!=nil{return seed,err}
+        digest:=sha256.Sum256(encoded)
+        seed.WitnessSHA256=hex.EncodeToString(digest[:])
+        return seed,nil
+    }
+    if _,err:=initializeNativeFirstReleaseSourcesWithReaders(context.Background(),value,groups,custody,readers);err==nil{
+        t.Fatal("FI incorrectly accepted C: custody state older than observed physical source")
+    }
+    entries,err:=os.ReadDir(value.Storage.USNCaptureDir)
+    if err!=nil{t.Fatal(err)}
+    if len(entries)!=0{t.Fatalf("FI wrote original source state after rejecting stale custody seed: %+v",entries)}
 }
