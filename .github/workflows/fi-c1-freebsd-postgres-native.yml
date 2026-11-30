@@ -69,6 +69,7 @@ jobs:
           sh -n tools/deployment/freebsd/build-fi-backend-usn.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh
+          sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
       - name: Reject FI-only backup archive verification regressions
@@ -98,6 +99,23 @@ jobs:
              grep -Fq 'AUTHORIZE_FI_DEV_0009_DIRECT_ACL' "$acl" ||
              grep -Fq '/usr/local/sbin/fi-c1-sor-live' "$acl"; then
             echo 'FAIL: obsolete executable or 0009 authority is not permitted' >&2
+            exit 1
+          fi
+      - name: Reject unsafe FI v1 C220 historical custody replay
+        run: |
+          script=tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh
+          grep -Fq 'TAG=fi-v1-22b-20261130' "$script"
+          grep -Fq 'AUTHORIZE_FI_V1_0010_RUNTIME_PREPARE' "$script"
+          grep -Fq 'historical_ready_untouched=true' "$script"
+          grep -Fq 'fi_c1_sor_live_sources=iss-fs-22b.iss.local' "$script"
+          grep -Fq 'fi_receiver_generation_custody_root=' "$script"
+          grep -Fq 'fi_receiver_generation_recorded_root=' "$script"
+          grep -Fq 'fi_receiver_generation_ready_root=' "$script"
+          grep -Fq 'fi_receiver_generation_verified_cache_root=' "$script"
+          grep -Fq 'fi_c1_sor_live_cache_root=' "$script"
+          grep -Fq 'FI_C1_LIVE_PREFLIGHT=YES' "$script"
+          if grep -Eq 'service[[:space:]]+(fi_receiver|fi_c1_sor_live)[[:space:]]+(start|onestart)' "$script";then
+            echo 'FAIL: preparation script must never start a live service' >&2
             exit 1
           fi
       - name: Build and test disposable PG18 recovery/DDL on real FreeBSD 15.1
