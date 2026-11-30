@@ -139,6 +139,18 @@ func projectUSNVolumeChange(ctx context.Context,tx pgx.Tx,sourceID string,
  attrs,err:=strictScopedDecimal(p.Change.FileAttributesRaw);if err!=nil||attrs>4294967295{return errors.New("invalid original USN attributes")}
  at,err:=time.Parse(time.RFC3339Nano,p.Change.Timestamp);if err!=nil{return err}
  usn,err:=strconv.ParseUint(p.Change.USN,10,64);if err!=nil{return err}
+ // The C1 P6 transaction may buffer exact, already-validated volume changes
+ // for a bounded PostgreSQL COPY. Other callers retain their original INSERT.
+ // Each COPY row keeps its original committed source-record FK and signed facts.
+ if state,ok:=ctx.Value(usnVolumeChangeCopyContextKey{}).(*usnVolumeChangeCopyState);ok&&state!=nil{
+  return state.add(ctx,tx,usnVolumeChangeCopyCandidate{
+   sourceRecordID:sourceRecordID,sourceID:sourceID,scope:scope,
+   payload:p,digest:digest,fileName:fileName,
+   fileID:fileID,fileSequence:fileSeq,parentID:parentID,parentSequence:parentSeq,
+   minor:minor,reason:reason,sourceInfo:source,securityID:sec,attributes:attrs,usn:usn,
+   observedAt:at,
+  })
+ }
  _,err=tx.Exec(ctx,`
 INSERT INTO fi.usn_volume_change
  (source_record_id,source_id,capture_scope_id,journal_id,start_usn,next_usn,
