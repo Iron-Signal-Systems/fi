@@ -166,6 +166,53 @@ RETURNING source_record_id
   }
  }
  check(2,true)
+ // First-release /1 intervals are complete even without an exclusion receipt,
+ // but absence of a signed receipt must NOT be reported as proof of no omissions.
+ var coverageStatus string
+ var receiptAttested bool
+ readAttestation:=func(expectedStatus string,expectedAttested bool){
+  t.Helper()
+  err=tx.QueryRow(ctx,`SELECT coverage_status,retained_and_exclusion_attested
+ FROM fi.usn_volume_source_coverage WHERE source_record_id=$1`,headRecord).
+    Scan(&coverageStatus,&receiptAttested)
+  if err!=nil||coverageStatus!=expectedStatus||receiptAttested!=expectedAttested{
+   t.Fatalf("FI /1 USN SQL view status=%q attested=%t expected=%q/%t error=%v",
+    coverageStatus,receiptAttested,expectedStatus,expectedAttested,err)
+  }
+ }
+ readAttestation("RetainedCompleteNoExclusionReceipt",false)
+ // Simulate C:'s independently signed, verified-custody omission receipt
+ // on an original FI v1 source interval. Never infer omitted NTFS bytes.
+ receiptBatch:=addBatch("ci-volume-source-exclusion",1)
+ receiptRecord:=sourceRecord(receiptBatch,1,"USNCustodyExclusion")
+ receipt:=records.USNCustodyExclusionReceipt{
+  Version:records.USNCustodyExclusionVersion,ObservedAt:h.ObservedAt,
+  CaptureScopeID:h.CaptureScopeID,JournalID:h.JournalID,
+  VolumeIdentity:h.VolumeIdentity,StartUSN:h.StartUSN,NextUSN:h.NextUSN,
+  OriginalReadSHA256:hex.EncodeToString(fake[:]),
+  RetainedBatchSHA256:h.SourceBatchSHA256,
+  ExcludedRecordsSHA256:hex.EncodeToString(fake[:]),
+  OriginalRecordCount:3,RetainedRecordCount:2,ExcludedRecordCount:1,
+  Policy:records.USNCustodyExclusionVerified,
+  CustodyRootIdentity:&records.NTFSObjectIdentity{
+   MethodVersion:"ntfs-file-id/1",FileReferenceNumber:"5",SequenceNumber:"1",
+  },
+  NativeWitnessSHA256:hex.EncodeToString(fake[:]),
+  BeforeStateSHA256:hex.EncodeToString(fake[:]),
+  AfterStateSHA256:hex.EncodeToString(fake[:]),
+ }
+ if err:=projectUSNCustodyExclusion(ctx,tx,sourceID,receiptRecord,
+    h.CaptureScopeID,receipt);err!=nil{t.Fatalf("disposable v1 receipt: %v",err)}
+ readAttestation("RetainedCompleteReceiptAttested",true)
+ // The SQL view must fail closed if a matching receipt contradicts the
+ // retained source count, even though its own arithmetic remains valid.
+ if _,err:=tx.Exec(ctx,"SAVEPOINT fi_v1_receipt_mismatch");err!=nil{t.Fatal(err)}
+ if _,err:=tx.Exec(ctx,`UPDATE fi.usn_custody_exclusion
+  SET retained_record_count=1,original_record_count=2
+  WHERE source_record_id=$1`,receiptRecord);err!=nil{t.Fatal(err)}
+ readAttestation("ReceiptMismatch",false)
+ if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_v1_receipt_mismatch");err!=nil{t.Fatal(err)}
+ readAttestation("RetainedCompleteReceiptAttested",true)
  // PostgreSQL must also reject a duplicate ordinal in the COPY path;
  // a failed COPY does not create a publishable typed root.
  if _,err:=tx.Exec(ctx,"SAVEPOINT fi_original_duplicate_copy");err!=nil{t.Fatal(err)}
