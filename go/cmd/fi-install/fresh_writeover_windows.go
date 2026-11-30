@@ -308,6 +308,15 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  oldPath:=filepath.Join(dataRoot,"config","fi.conf")
  selectedPath,err:=selectFreshReplacementConfig(configArgument,oldPath)
  if err!=nil{return "",false,err}
+ // A failed v1 Approval 2 rollback may leave protected custody evidence but
+ // no installed config, program tree, or SCM services. That is neither a
+ // fresh FI-free host nor a valid prior deployment to migrate or erase.
+ // Retain the entire failed-install tree under explicit operator approval.
+ if _,statErr:=os.Lstat(oldPath);errors.Is(statErr,os.ErrNotExist){
+   return retireFailedFIOnlyRollbackEvidence(dataRoot,programRoot,selectedPath,reader,writer)
+ }else if statErr!=nil{
+   return "",false,fmt.Errorf("inspect retired FI installed config: %w",statErr)
+ }
  old,err:=readRetiredFIOwnership(oldPath)
  if err!=nil{return "",false,fmt.Errorf("cannot locate prior FI persistent storage; replacement refused: %w",err)}
  raw,selected,err:=readInstalledWriteoverConfig(selectedPath)
