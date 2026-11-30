@@ -168,3 +168,33 @@ func discoverLiveHostUSNSourceGroups(ctx context.Context,governed []string)(
  }
  return groups,gaps,nil
 }
+
+
+// appendHostVolumeCoverageGaps preserves the distinction between verified
+// source coverage and known unsupported or inaccessible host volumes. It
+// never fabricates an NTFS source. A failed durable report is fatal before
+// source activation; a successfully reported gap is NOT a reason to disable
+// capture of unrelated, independently verified host NTFS sources.
+func appendHostVolumeCoverageGaps(gaps []volumecoverage.Gap, appendRecord serviceAppendRecordFunc) error {
+	if appendRecord == nil {
+		return errors.New("FI native host volume coverage requires durable reporting authority")
+	}
+	for _,gap := range gaps {
+		if strings.TrimSpace(gap.NativeVolumeName)=="" ||
+			strings.TrimSpace(gap.Code)=="" ||
+			strings.TrimSpace(gap.Detail)=="" {
+			return errors.New("FI native host inventory has an unreportable coverage gap")
+		}
+		if err:=appendRecord(serviceRuntimeRecord{
+			Version:serviceRuntimeVersion,
+			RecordKind:"HostVolumeCoverageGap",
+			ObservedAt:serviceNow(),
+			ScopeID:gap.NativeVolumeName,
+			Outcome:serviceOutcomePartial,
+			Error:gap.Code+": "+gap.Detail,
+		});err!=nil {
+			return fmt.Errorf("persist FI host volume coverage gap %s: %w",gap.NativeVolumeName,err)
+		}
+	}
+	return nil
+}

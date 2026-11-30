@@ -8,7 +8,10 @@ package main
 
 import (
  "context"
+ "encoding/json"
  "errors"
+ "os"
+ "path/filepath"
  "strings"
  "testing"
 
@@ -112,4 +115,72 @@ func TestV2HostSourceIncludesCustodyVolumeWithNativeSourceOwner(t *testing.T){
         `\\?\Volume{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\`);err==nil{
         t.Fatal("v2 accepted FI custody volume without native NTFS source anchor")
     }
+}
+
+
+func TestHostNTFSSourcesContinueWithPersistedPartialCoverage(t *testing.T) {
+	plan := testHostVolumePlan(t)
+	plan.Gaps = []volumecoverage.Gap{
+		{NativeVolumeName:"FAT32-vol",Code:"NonNTFSVolume",
+			Detail:"filesystem=FAT32; unsupported for NTFS/USN collection"},
+		{NativeVolumeName:"unmounted-NTFS-vol",Code:"UnMountedNTFSVolume",
+			Detail:"local NTFS volume has no proven accessible mount path"},
+		{NativeVolumeName:"optical-drive",Code:"VolumeDiscoveryFailed",
+			Detail:"GetDriveTypeW source drive type 5 cannot be proven local"},
+	}
+	discover:=func(context.Context)(volumecoverage.Plan,error){return plan,nil}
+	query:=func(_ context.Context,scope,root string)(records.USNJournalState,error){
+		for _,source:=range plan.Sources {
+			if source.RepresentativeRoot==root || root==`G:\FI-Test` && source.RepresentativeRoot==`G:\` {
+				state:=testVolumeJournal(scope,source.VolumeIdentity.VolumeSerial)
+				state.VolumeIdentity=source.VolumeIdentity
+				return state,nil
+			}
+		}
+		return records.USNJournalState{},errors.New("uninventoried source")
+	}
+	groups,gaps,err:=resolveServiceHostVolumeCaptures(context.Background(),[]string{`G:\FI-Test`},query,discover)
+	if err!=nil || len(groups)!=2 || len(gaps)!=3 {
+		t.Fatalf("verified NTFS sources or partial gap inventory lost: groups=%+v gaps=%+v err=%v",groups,gaps,err)
+	}
+	stateDir:=t.TempDir()
+	if err:=appendHostVolumeCoverageGaps(gaps,func(r serviceRuntimeRecord)error{
+		return appendServiceRuntimeRecordAt(stateDir,r)
+	});err!=nil {
+		t.Fatal(err)
+	}
+	data,err:=os.ReadFile(filepath.Join(stateDir,serviceRuntimeLogName))
+	if err!=nil{t.Fatal(err)}
+	lines:=strings.Split(strings.TrimSpace(string(data)),"\n")
+	if len(lines)!=len(gaps){t.Fatalf("partial coverage not fully retained: got %d want %d",len(lines),len(gaps))}
+	for i,line:=range lines {
+		var record serviceRuntimeRecord
+		if err:=json.Unmarshal([]byte(line),&record);err!=nil{t.Fatal(err)}
+		if record.RecordKind!="HostVolumeCoverageGap" ||
+			record.Outcome!=serviceOutcomePartial ||
+			record.ScopeID!=gaps[i].NativeVolumeName ||
+			record.Error!=gaps[i].Code+": "+gaps[i].Detail {
+			t.Fatalf("FI concealed/invented partial coverage: %+v",record)
+		}
+	}
+}
+
+func TestHostPartialCoverageCannotActivateWithoutDurableGapRecord(t *testing.T) {
+	gaps:=[]volumecoverage.Gap{
+		{NativeVolumeName:"unmounted-NTFS-vol",Code:"UnMountedNTFSVolume",Detail:"no mount path"},
+	}
+	failed:=false
+	err:=appendHostVolumeCoverageGaps(gaps,func(serviceRuntimeRecord)error{
+		failed=true
+		return errors.New("custody write failed")
+	})
+	if !failed || err==nil || !strings.Contains(err.Error(),"custody write failed"){
+		t.Fatalf("source was permitted to activate without durable gap evidence: %v",err)
+	}
+	if err:=appendHostVolumeCoverageGaps(gaps,nil);err==nil{
+		t.Fatal("missing durable reporting callback accepted")
+	}
+	if err:=appendHostVolumeCoverageGaps([]volumecoverage.Gap{{Code:"VolumeDiscoveryFailed"}},func(serviceRuntimeRecord)error{return nil});err==nil{
+		t.Fatal("unreportable native volume coverage gap accepted")
+	}
 }

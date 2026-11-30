@@ -64,14 +64,11 @@ func runServiceUSNVolumeSourceLoop(
     if err!=nil{return err}
     groups,gaps,err:=discoverLiveHostUSNSourceGroups(ctx,snapshot.GovernedRoots)
     if err!=nil{return fmt.Errorf("discover original NTFS volume source ownership: %w",err)}
-    for _,gap:=range gaps{
-        if err:=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
-            RecordKind:"HostVolumeCoverageGap",ObservedAt:serviceNow(),
-            ScopeID:gap.NativeVolumeName,Outcome:serviceOutcomePartial,
-            Error:gap.Code+": "+gap.Detail});err!=nil{return err}
-    }
-    if len(gaps)!=0{
-        return fmt.Errorf("%w: FI first-release NTFS inventory contains %d unobserved physical source(s)",usncapture.ErrGap,len(gaps))
+    // Gap records are fsynced before service source readiness. Missing
+    // NTFS/optical/FAT32 coverage remains Partial, never Complete, but must
+    // not suppress healthy C:/G: NTFS source capture.
+    if err:=appendHostVolumeCoverageGaps(gaps,appendRecord);err!=nil{
+        return fmt.Errorf("persist partial native host coverage: %w",err)
     }
     physicalPlans,err:=planFirstReleasePhysicalSources(groups,custodyGUID)
     if err!=nil{return err}

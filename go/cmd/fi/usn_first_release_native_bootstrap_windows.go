@@ -53,9 +53,13 @@ func initializeNativeFirstReleaseUSNVolumeSources(
     if err:=applyConfiguredSpoolPolicy(value);err!=nil{return rejected,err}
     groups,gaps,err:=discoverLiveHostUSNSourceGroups(ctx,value.GovernedRoots)
     if err!=nil{return rejected,err}
-    if len(gaps)!=0{
-        return rejected,fmt.Errorf("%w: FI first-release initial source inventory incomplete; native bootstrap refused",usncapture.ErrGap)
-    }
+    // Unsupported/unmounted host volumes are NOT silently upgraded to
+    // active NTFS coverage. Preserve every partial-coverage fact in the
+    // protected, fsynced service-runtime record before creating any source
+    // anchor. The two verified NTFS sources can still capture independently.
+    if err:=appendHostVolumeCoverageGaps(gaps,func(record serviceRuntimeRecord)error{
+        return appendServiceRuntimeRecordAt(value.Storage.StateDir,record)
+    });err!=nil{return rejected,fmt.Errorf("persist native host volume partial coverage before bootstrap: %w",err)}
     readers:=firstReleaseNativeBootstrapReaders{
         Anchor:func(ctx context.Context,scope,path string)(records.USNJournalState,records.NTFSObjectIdentity,error){
             a,err:=captureBaselineAnchor(ctx,scope,path)
