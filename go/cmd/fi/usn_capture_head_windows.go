@@ -7,6 +7,7 @@ package main
 
 import (
     "context"
+    "errors"
     "fmt"
     "reflect"
     "strconv"
@@ -14,6 +15,11 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
+
+// Only failures before any FI source-state mutation are eligible for a
+// supervised, bounded-backoff retry. Never apply this marker to a prepared
+// segment, fsync failure, custody corruption or broken source identity.
+var errUSNTransientSourceRead = errors.New("FI v1 transient native USN query/read failure")
 
 // verifyUSNReadBeyondSampledHead handles legitimate growth of a live NTFS
 // journal between the first FSCTL_QUERY_USN_JOURNAL and a bounded
@@ -44,7 +50,7 @@ func verifyUSNReadBeyondSampledHead(
     }
     fresh, err := query(ctx, scopeID, root)
     if err != nil {
-        return fmt.Errorf("FI v1 cannot confirm newly advanced NTFS journal head: %w", err)
+        return fmt.Errorf("%w: FI v1 cannot confirm newly advanced NTFS journal head: %w", errUSNTransientSourceRead, err)
     }
     if err := records.ValidateUSNJournalState(fresh); err != nil {
         return fmt.Errorf("%w: renewed NTFS journal state invalid: %v", usncapture.ErrConflict, err)
