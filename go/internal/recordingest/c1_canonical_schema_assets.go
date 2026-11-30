@@ -18,6 +18,7 @@ const (
     sorPostgreSQLDatabaseMigration0008SHA256 = "57ffbd5b4878bb444805570d2323ea8067f4fe2890a21c59d874d02ec1a4d2b0"
     sorPostgreSQLDatabaseMigration0009SHA256 = "855e14be3924bea29cfcb6bb1580241673e42e6e84cc263e86d34770427dff76"
     sorPostgreSQLDatabaseMigration0010SHA256 = "cbd5fa15eaf06c6fa4bbb52ed5747417a7174c7ce679553f9f2e9609cd93ef8b"
+    sorPostgreSQLDatabaseMigration0011SHA256 = "bcbaa66e8ed07582846188b18462ddab7aa33d6dfa4c686016f84195aee956d1"
 )
 
 
@@ -71,5 +72,8 @@ func sorPostgreSQLDatabaseMigrationAssets() []sorPostgreSQLDatabaseMigrationAsse
         {Name:"0010_usn_custody_exclusion.sql",
          SHA256:sorPostgreSQLDatabaseMigration0010SHA256,
          SQL:sorPostgreSQLDatabaseMigration0010Asset},
+        {Name:"0011_usn_source_attestation_v1.sql",
+         SHA256:sorPostgreSQLDatabaseMigration0011SHA256,
+         SQL:sorPostgreSQLDatabaseMigration0011Asset},
 	}
 }
