@@ -26,6 +26,11 @@ import (
     ctx context.Context,rows []privateP6Record,
  )error{
     if w==nil||ctx==nil||w.tx.Tx==nil{return errors.New("FI P6 Other: missing bounded identity prefetch transaction")}
+    needsBaselineIdentity:=false
+    for _,r:=range rows {
+        if r.prepared.Record.RecordKind=="ServerBaselineObservation"{needsBaselineIdentity=true;break}
+    }
+    if !needsBaselineIdentity{return nil}
     cache,_:=ctx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache)
     if cache==nil{return errors.New("FI P6 Other: C1 NTFS identity prefetch cache missing")}
     byKey:=make(map[ntfsIdentityPrefetchKey]*ntfsIdentityPrefetchRequest)
