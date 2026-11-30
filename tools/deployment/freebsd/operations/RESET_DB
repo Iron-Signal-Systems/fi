@@ -94,6 +94,27 @@ while read -r name digest;do sha_is "$SCHEMA/$name" "$digest";done <<'MIGRATIONS
 0011_usn_source_attestation_v1.sql bcbaa66e8ed07582846188b18462ddab7aa33d6dfa4c686016f84195aee956d1
 MIGRATIONS
 
+say 'VERIFY RECEIVER + C1 INTAKE CONFIGURATION BEFORE ARCHIVING'
+receiver_setting(){
+ actual=$(jexec fi-receiver sysrc -n -f /etc/rc.conf.d/fi_receiver "$1") ||
+  fail "receiver runtime setting absent: $1"
+ [ "$actual" = "$2" ] || fail "receiver runtime source changed: $1=$actual"
+}
+receiver_setting fi_receiver_generation_custody_root /var/db/fi/custody/generation
+receiver_setting fi_receiver_generation_recorded_root /var/db/fi/custody/recorded
+receiver_setting fi_receiver_generation_ready_root /var/db/fi/custody/ready
+receiver_setting fi_receiver_generation_verified_cache_root /var/db/fi/verified-cache
+[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_ready_root)" = /var/db/fi/custody/ready ] ||
+ fail 'C1 READY source differs from archived receiver READY'
+[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_sources)" = iss-fs-22b.iss.local ] ||
+ fail 'reset expects 22B-only C1 source admission'
+mount -p | awk -v src="$CUSTODY/verified-cache" -v dst="$SOR/var/db/fi/verified-cache" '
+ $1==src && $2==dst && $3=="nullfs" && $4 ~ /(^|,)ro(,|$)/ {n++}
+ END{exit !(n==1)}' || fail 'verified-cache SoR readonly mount does not reference the archived host source'
+mount -p | awk -v src="$CUSTODY/verified-cache" -v dst="/fast/jails/roots/fi-receiver/var/db/fi/verified-cache" '
+ $1==src && $2==dst && $3=="nullfs" && $4 ~ /(^|,)rw(,|$)/ {n++}
+ END{exit !(n==1)}' || fail 'receiver writable cache mount does not reference archived host source'
+
 say 'ALL FOUR RECEIVER SOURCES MUST BE ISOLATABLE'
 [ -d "$CUSTODY" ] && [ ! -L "$CUSTODY" ] || fail 'unexpected FI receiver custody root'
 for leaf in generation recorded ready verified-cache;do
