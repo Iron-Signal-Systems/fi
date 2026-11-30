@@ -208,12 +208,22 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
                 }
             }
         }
+        auditPath:=privilegedAuditDirectoryTarget()
+        if auditPath==""{
+            return nil,errors.New("FI privileged SACL audit directory authority is unavailable")
+        }
         contracts=append(contracts,
             contract{path:report.Config.USNCaptureDir,
                 sddl:nativeCustody,target:report.Config.USNCaptureDir,
                 useRestorePrivilege:true},
             contract{path:report.Config.CustodyRoot,
                 sddl:nativeCustody,target:report.Config.CustodyRoot,
+                useRestorePrivilege:true},
+            // This is NOT part of the collector-only capture custody.
+            // Only the FIUSNReader gMSA has Modify; SYSTEM/Administrators
+            // retain read access but cannot rewrite a helper audit record.
+            contract{path:auditPath,target:auditPath,
+                sddl:desiredFirstReleaseNativeCustodySDDL(usnSID.String()),
                 useRestorePrivilege:true},
         )
     }
