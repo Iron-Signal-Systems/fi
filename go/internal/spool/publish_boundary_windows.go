@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"unsafe"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 )
 
 const publishBoundaryLockFileExclusive = 0x00000002
@@ -35,11 +37,14 @@ type windowsPublishBoundaryGuard struct {
 // Generation rollover obtains the same guard before replacing the active spool
 // directory, so publication lands wholly before or after a rollover boundary.
 func AcquirePublishBoundary() (io.Closer, error) {
-	programData := os.Getenv("ProgramData")
-	if programData == "" {
-		return nil, errors.New("ProgramData is not set")
+	// The FI spool publication guard is FI-owned state, not a free-standing
+	// legacy ProgramData/FI/state writer. It must share the exact sealed
+	// custody state root used by both service runtime owners.
+	ownerPath, err := runtimeowner.DefaultPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolve FI publish-boundary native custody state root: %w", err)
 	}
-	stateDir := filepath.Join(programData, "FI", "state")
+	stateDir := filepath.Dir(ownerPath)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create FI spool publish-boundary state directory: %w", err)
 	}
