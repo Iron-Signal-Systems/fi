@@ -212,6 +212,9 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   sum:=sha256.Sum256(raw)
   completion:="sha256:"+hex.EncodeToString(sum[:])
   if receiptOutcome(raw)=="Partial"{
+   checked,checkErr:=completedGovernedRootEvaluationOutcome(stateDir,root)
+   if checkErr!=nil{return fmt.Errorf("previous partial baseline receipt invalid: %w",checkErr)}
+   if checked!="Partial"{return errors.New("prior baseline partial outcome changed after receipt verification")}
    // An already sealed Partial witness is a completed scan attempt, not
    // a command failure or permission to claim complete root coverage.
    // Never repeat it silently: an operator must request reevaluation.
