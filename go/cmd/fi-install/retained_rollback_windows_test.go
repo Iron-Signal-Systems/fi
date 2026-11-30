@@ -9,6 +9,8 @@ import (
     "path/filepath"
     "strings"
     "testing"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/install"
 )
 
 func testFailedFIv1RollbackTree(t *testing.T) string {
@@ -94,5 +96,22 @@ func TestFIv1InterruptedReplaceRefusesUnknownOrExtraRemnants(t *testing.T){
     t.Fatal("mixed or foreign partial replacement remnants were accepted for archive")
    }
   })
+ }
+}
+
+func TestFIv1CustodyOnlyExceptionDoesNotRelaxOrdinarySACLStartup(t *testing.T){
+ root:=testFailedFIv1RollbackTree(t)
+ for _,name:=range []string{"install","state"}{
+  if err:=os.RemoveAll(filepath.Join(root,name));err!=nil{t.Fatal(err)}
+ }
+ t.Setenv("ProgramData",filepath.Dir(root))
+ if _,err:=inspectFailedFIOnlyRollbackEvidence(root);err!=nil{
+  t.Fatalf("custody-only archival inventory failed: %v",err)
+ }
+ // Ordinary installer startup must still reject an existing FI root when
+ // original FI/state is missing. Only the explicit archived-replacement
+ // recovery function has a narrowly authorized exception.
+ if err:=install.RecoverPendingWindowsSACLTransactions();err==nil{
+  t.Fatal("normal SACL startup gate accepted custody-only missing state")
  }
 }
