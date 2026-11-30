@@ -9,7 +9,6 @@ import (
     "context"
     "errors"
     "fmt"
-    "sort"
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -62,14 +61,7 @@ import (
             SequenceNumber:object.SequenceNumber,
         })
     }
-    sort.Slice(requests,func(i,j int)bool{
-        a,b:=requests[i].key,requests[j].key
-        if a.volumeID!=b.volumeID{return a.volumeID<b.volumeID}
-        if len(a.frn)!=len(b.frn){return len(a.frn)<len(b.frn)}
-        if a.frn!=b.frn{return a.frn<b.frn}
-        if len(a.sequence)!=len(b.sequence){return len(a.sequence)<len(b.sequence)}
-        return a.sequence<b.sequence
-    })
+    sortNTFSIdentityPrefetchRequests(requests)
     for start:=0;start<len(requests);start+=ntfsIdentityPrefetchBatchRows{
         end:=start+ntfsIdentityPrefetchBatchRows
         if end>len(requests){end=len(requests)}
