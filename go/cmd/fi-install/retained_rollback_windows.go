@@ -23,6 +23,27 @@ import (
     "golang.org/x/sys/windows/svc/mgr"
 )
 
+
+// isFailedFIv1CustodyOnlyRoots recognizes only the precise surviving FI
+// directories left when state/install were already retired by replacement.
+// The helper's standalone audit directory may also survive; it is evidence,
+// not a reason to treat the host as clean or skip an explicit REPLACE.
+func isFailedFIv1CustodyOnlyRoots(entries []os.DirEntry) bool {
+    if len(entries)<1 || len(entries)>2 {return false}
+    custody,audit:=false,false
+    for _,entry:=range entries {
+        if !entry.IsDir() {return false}
+        switch strings.ToLower(entry.Name()) {
+        case "custody":
+            if custody {return false}; custody=true
+        case "privileged-access":
+            if audit {return false}; audit=true
+        default: return false
+        }
+    }
+    return custody && (len(entries)==1 || audit)
+}
+
 // inspectFailedFIOnlyRollbackEvidence is an inventory, not cleanup authority.
 // The failed Approval 2 transaction can leave original FI custody and Windows
 // Security evidence behind after deleting its config, binaries and services.
@@ -39,14 +60,17 @@ func inspectFailedFIOnlyRollbackEvidence(dataRoot string) (int, error) {
     if err != nil {
         return 0, err
     }
-    // Two exact states are permitted. Approval-2 failure retains the
-    // original custody/install/state tree; an interrupted authorized v1
-    // REPLACE can delete install and state before hitting a protected gMSA
-    // custody child. That custody-only tree MUST be retained as evidence.
-    // No other subset, arbitrary entry or reparse point is authorized.
-    expected := map[string]bool{"custody":false, "install":false, "state":false}
-    if len(entries)!=1 && len(entries)!=len(expected){
-        return 0,fmt.Errorf("retained FI rollback root has %d top-level entries; only custody or custody/install/state allowed; nothing archived",len(entries))
+    // Exactly two owned layouts are accepted: retained custody alone
+    // (an interrupted REPLACE) or custody/install/state (failed Approval 2).
+    // The dedicated FIUSNReader audit directory is an optional fourth
+    // FI-owned tree introduced by the v1 privileged SACL audit repair.
+    // No other subset, arbitrary entry, or reparse point is authorized.
+    expected := map[string]bool{
+        "custody":false, "install":false, "state":false,
+        "privileged-access":false,
+    }
+    if len(entries)<1 || len(entries)>len(expected){
+        return 0,fmt.Errorf("retained FI rollback root has %d top-level entries; only custody or custody/install/state allowed, optionally with privileged-access; nothing archived",len(entries))
     }
     for _,entry:=range entries{
         key:=strings.ToLower(entry.Name())
@@ -55,9 +79,10 @@ func inspectFailedFIOnlyRollbackEvidence(dataRoot string) (int, error) {
         }
         expected[key]=true
     }
-    if !expected["custody"] || (len(entries)==1 && (expected["install"]||expected["state"])) ||
-        (len(entries)==3 && (!expected["install"]||!expected["state"])){
-        return 0,errors.New("FI retained evidence must contain only custody or exactly custody/install/state")
+    completeFailedInstall:=expected["custody"] && expected["install"] && expected["state"] &&
+        (len(entries)==3 || (len(entries)==4 && expected["privileged-access"]))
+    if !completeFailedInstall && !isFailedFIv1CustodyOnlyRoots(entries){
+        return 0,errors.New("FI retained evidence must contain only custody or exactly custody/install/state, optionally with privileged-access")
     }
     count := 0
     err = filepath.WalkDir(dataRoot, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -155,7 +180,7 @@ func retireFailedFIOnlyRollbackEvidence(
     // custody-only recovery can proceed without the absent FI/state journal.
     entries,err:=os.ReadDir(dataRoot)
     if err!=nil{return "",false,fmt.Errorf("inspect retained FI recovery root: %w",err)}
-    custodyOnly:=len(entries)==1&&strings.EqualFold(entries[0].Name(),"custody")&&entries[0].IsDir()
+    custodyOnly:=isFailedFIv1CustodyOnlyRoots(entries)
     if !custodyOnly{
         if err:=install.RecoverPendingWindowsSACLTransactions();err!=nil{
             return "",false,fmt.Errorf("pending Windows SACL journal prevents archival: %w",err)
