@@ -1410,6 +1410,14 @@ func planACLs(
             check:nativeCustodyRootACLLabel+" desired ACL contract",
             target:valueOrNotKnown(report.Config.CustodyRoot),
         })
+        // The FIUSNReader SACL audit root is deliberately outside the
+        // collector-only custody tree. Planning must include its separate
+        // protected DACL; otherwise Approval 2 silently skips mutation and
+        // post-install discovery (correctly) rejects inherited admin writes.
+        contracts=append(contracts,struct{check,target string}{
+            check:privilegedAuditDirectoryACLLabel+" desired ACL contract",
+            target:privilegedAuditDirectoryTarget(),
+        })
     }
 	for _, contract := range contracts {
 		if contract.check ==
