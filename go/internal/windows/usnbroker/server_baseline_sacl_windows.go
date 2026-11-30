@@ -18,6 +18,7 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnraw"
  "golang.org/x/sys/windows"
 )
@@ -67,19 +68,25 @@ type serverBaselinePrivilegedAccessAudit struct{
  Error string `json:"error,omitempty"`
 }
 
-// A separate LocalSystem-owned custody stream records every attempt before a
-// privileged read and the final result. Failure to durably sync the request
-// means NO PRIVILEGED READ; failure to sync the outcome means NO DATA returned.
-// This stream is kept outside the scanned roots by FI state-path exclusion.
-func appendServerBaselinePrivilegedAccessAudit(stateRoot string,item serverBaselinePrivilegedAccessAudit)error{
- if !filepath.IsAbs(stateRoot){return errors.New("FI privileged audit requires absolute state path")}
- dir:=filepath.Join(stateRoot,"privileged-access")
- if err:=os.MkdirAll(dir,0700);err!=nil{return err}
+// This audit is a separate FIUSNReader-owned stream, outside the
+// collector-only original-source custody tree. The installer must provision
+// an exact protected directory for the helper gMSA; the helper never creates
+// or repairs that directory, and never writes into collector custody.
+// A request is durably logged BEFORE the privileged read. Failure to sync
+// the request denies the read; failure to sync the result withholds evidence.
+func appendServerBaselinePrivilegedAccessAudit(item serverBaselinePrivilegedAccessAudit)error{
+ path,err:=privilegedaudit.File()
+ if err!=nil{return err}
+ dir:=filepath.Dir(path)
+ info,err:=os.Lstat(dir)
+ if err!=nil{return fmt.Errorf("FI privileged helper audit directory was not provisioned: %w",err)}
+ if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{
+  return errors.New("FI privileged helper audit directory is not a normal directory")
+ }
  payload,err:=json.Marshal(item)
  if err!=nil{return err}
  if len(payload)>4096{return errors.New("FI privileged audit record exceeded bound")}
- file,err:=os.OpenFile(filepath.Join(dir,"server-baseline-sacl.jsonl"),
-   os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600)
+ file,err:=os.OpenFile(path,os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600)
  if err!=nil{return err}
  if _,err=file.Write(append(payload,'\n'));err!=nil{_ =file.Close();return err}
  if err=file.Sync();err!=nil{_ =file.Close();return err}
@@ -101,7 +108,7 @@ func serveServerBaselineSACL(stream handleIO,authority authoritySnapshot,stateRo
   audit.ResultSHA256=digest
   audit.Error=""
   if problem!=nil{audit.Error=boundedError(problem)}
-  return appendServerBaselinePrivilegedAccessAudit(stateRoot,audit)
+  return appendServerBaselinePrivilegedAccessAudit(audit)
  }
  if err:=record("Requested",0,"",nil);err!=nil{
   return writeFailure(stream,fmt.Errorf("FI privileged SACL denied: cannot durably audit request: %w",err))
