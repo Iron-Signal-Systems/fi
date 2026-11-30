@@ -83,6 +83,18 @@ func appendServerBaselinePrivilegedAccessAudit(item serverBaselinePrivilegedAcce
  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{
   return errors.New("FI privileged helper audit directory is not a normal directory")
  }
+ wide,err:=windows.UTF16PtrFromString(dir)
+ if err!=nil{return err}
+ attrs,err:=windows.GetFileAttributes(wide)
+ if err!=nil{return err}
+ if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0{
+  return errors.New("FI privileged helper audit directory is a reparse point")
+ }
+ if prior,statErr:=os.Lstat(path);statErr==nil{
+  if !prior.Mode().IsRegular()||prior.Mode()&os.ModeSymlink!=0{
+   return errors.New("FI privileged helper audit file is not a regular file")
+  }
+ }else if !errors.Is(statErr,os.ErrNotExist){return statErr}
  payload,err:=json.Marshal(item)
  if err!=nil{return err}
  if len(payload)>4096{return errors.New("FI privileged audit record exceeded bound")}
