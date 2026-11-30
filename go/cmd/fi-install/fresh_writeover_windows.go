@@ -289,6 +289,45 @@ func retireOwnedFIServices(programRoot string)error{
 
 // fiReplacementConfirmed deliberately requires one exact keyword. It does
 // not accept old writeover prompts, prefixes, or casual yes/no answers.
+type fiRetainedTree struct{ From,To string }
+
+// Preflight every tree before the FIRST mutation. A directory rename within
+// the same parent is an NTFS same-volume move: no recursion, no child delete,
+// no DACL reset, and no traversal of a protected spool or USN queue. If an
+// OS-level sharing violation interrupts the move, already archived trees
+// remain as evidence and the installer returns an error instead of reusing
+// any old state.
+func archiveFIOnlyTrees(dirs []string)([]fiRetainedTree,error){
+ if len(dirs)==0{return nil,errors.New("FI-only archival requires nonempty approved roots")}
+ var nonce [12]byte
+ if _,err:=rand.Read(nonce[:]);err!=nil{return nil,err}
+ suffix:="retained-"+time.Now().UTC().Format("20060102T150405Z")+"-"+hex.EncodeToString(nonce[:])
+ planned:=make([]fiRetainedTree,0,len(dirs))
+ for _,p:=range dirs{
+  p=filepath.Clean(p)
+  if !protectedFIPath(p){return nil,fmt.Errorf("FI archival root outside FI-owned namespace: %q",p)}
+  if err:=noReparseAncestors(p);err!=nil{return nil,err}
+  info,err:=os.Lstat(p)
+  if err!=nil{return nil,fmt.Errorf("FI archival original unavailable %q: %w",p,err)}
+  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{
+   return nil,fmt.Errorf("FI archival original is not a plain directory: %s",p)
+  }
+  archived:=p+"-"+suffix
+  if _,err:=os.Lstat(archived);err==nil{
+   return nil,fmt.Errorf("FI retained archive path already exists: %s",archived)
+  }else if !errors.Is(err,os.ErrNotExist){return nil,err}
+  planned=append(planned,fiRetainedTree{From:p,To:archived})
+ }
+ var archived []fiRetainedTree
+ for _,item:=range planned{
+  if err:=os.Rename(item.From,item.To);err!=nil{
+   return archived,fmt.Errorf("FI-only archival of %q failed (previous archives retained): %w",item.From,err)
+  }
+  archived=append(archived,item)
+ }
+ return archived,nil
+}
+
 func fiReplacementConfirmed(input string)bool{return input=="REPLACE"}
 
 // First-release development replacement is NEVER an upgrade or a reuse of
@@ -376,25 +415,13 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  if err:=staged.Sync();err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
  if err:=staged.Close();err!=nil{return "",false,err}
  if err:=retireOwnedFIServices(programRoot);err!=nil{return "",false,fmt.Errorf("FI service retirement blocked, no fresh install: %w",err)}
- // Native custody intentionally denies SYSTEM/Administrators delete rights.
- // A recursive delete after retiring SCM caused a partial dev replacement.
- // Archive each independently proven FI-owned root by a same-volume rename.
- // No child DACL changes, no directory traversal through reparse points and
- // no unverified loss of source evidence. An interrupted archive remains
- // visible for explicit operator investigation.
- var nonce [12]byte
- if _,err:=rand.Read(nonce[:]);err!=nil{return "",false,err}
- suffix:="retained-"+time.Now().UTC().Format("20060102T150405Z")+"-"+hex.EncodeToString(nonce[:])
- for _,p:=range dirs{
-  if err:=noReparseAncestors(p);err!=nil{return "",false,err}
-  archived:=p+"-"+suffix
-  if _,err:=os.Lstat(archived);err==nil{
-   return "",false,fmt.Errorf("FI retained archive path already exists: %s",archived)
-  }else if !errors.Is(err,os.ErrNotExist){return "",false,err}
-  if err:=os.Rename(p,archived);err!=nil{
-   return "",false,fmt.Errorf("FI-only archival of %q failed (already retained trees preserved): %w",p,err)
-  }
-  fmt.Fprintf(writer,"PRESERVED FI TREE: %s -> %s\n",p,archived)
+ // FI source custody deliberately denies administrator child deletion.
+ // The ONLY safe development replacement is same-volume archive, preserving
+ // original source evidence while starting a new, independent custody epoch.
+ archives,err:=archiveFIOnlyTrees(dirs)
+ if err!=nil{return "",false,err}
+ for _,entry:=range archives{
+  fmt.Fprintf(writer,"PRESERVED FI TREE: %s -> %s\n",entry.From,entry.To)
  }
  fmt.Fprintf(writer,"FI-only source replacement staged; starting clean discovery with SHA-bound config at %s\n",stagedPath)
  return stagedPath,true,nil
