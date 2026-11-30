@@ -19,6 +19,7 @@ import (
  "sort"
  "strings"
  "time"
+ "unsafe"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/install"
@@ -366,6 +367,40 @@ func verifyFreshFIArchiveBoundary(originals []string, archived []fiRetainedTree)
  return nil
 }
 
+// Standalone baseline workers are not SCM services. If one survives
+// FICollector shutdown it may still hold, write, or recreate a former
+// custody tree. Never archive active FI runtime paths in that state.
+func isFIReplacementRuntimeProcess(name string)bool{
+ switch strings.ToLower(strings.TrimSpace(name)){
+ case "fi-collector.exe","fi-sender.exe","fi-usn-reader.exe",
+  "fi-obj-reader.exe","fi-crl-refresher.exe","fi-root-config-updater.exe",
+  "fi-root-evaluation.exe","fi-server-baseline.exe",
+  "fi-volume-inventory.exe":
+  return true
+ default:return false
+ }
+}
+
+func verifyNoFIRuntimeProcesses()error{
+ snapshot,err:=windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS,0)
+ if err!=nil{return fmt.Errorf("cannot enumerate FI processes before replacing custody: %w",err)}
+ defer windows.CloseHandle(snapshot)
+ var entry windows.ProcessEntry32
+ entry.Size=uint32(unsafe.Sizeof(entry))
+ err=windows.Process32First(snapshot,&entry)
+ if errors.Is(err,windows.ERROR_NO_MORE_FILES){return nil}
+ if err!=nil{return fmt.Errorf("cannot start FI process inventory: %w",err)}
+ for{
+  name:=windows.UTF16ToString(entry.ExeFile[:])
+  if isFIReplacementRuntimeProcess(name){
+   return fmt.Errorf("FI runtime process %s PID=%d remains active after SCM shutdown; REPLACE refuses to archive live custody",name,entry.ProcessID)
+  }
+  err=windows.Process32Next(snapshot,&entry)
+  if errors.Is(err,windows.ERROR_NO_MORE_FILES){return nil}
+  if err!=nil{return fmt.Errorf("cannot complete FI process inventory: %w",err)}
+ }
+}
+
 func verifyRetiredFIServices()error{
  manager,err:=mgr.Connect();if err!=nil{return fmt.Errorf("verify FI service retirement: %w",err)}
  defer manager.Disconnect()
@@ -468,6 +503,7 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  if err:=staged.Sync();err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
  if err:=staged.Close();err!=nil{return "",false,err}
  if err:=retireOwnedFIServices(programRoot);err!=nil{return "",false,fmt.Errorf("FI service retirement blocked, no fresh install: %w",err)}
+ if err:=verifyNoFIRuntimeProcesses();err!=nil{return "",false,err}
  // FI source custody deliberately denies administrator child deletion.
  // The ONLY safe development replacement is same-volume archive, preserving
  // original source evidence while starting a new, independent custody epoch.
