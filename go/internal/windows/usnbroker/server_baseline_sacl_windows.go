@@ -7,6 +7,8 @@
 package usnbroker
 
 import (
+ "crypto/sha256"
+ "encoding/hex"
  "encoding/json"
  "errors"
  "fmt"
@@ -52,6 +54,8 @@ type serverBaselinePrivilegedAccessAudit struct{
  Version string `json:"version"`
  ObservedUTC string `json:"observed_utc"`
  Operation string `json:"operation"`
+ AuthorizedClient string `json:"authorized_client"`
+ PrivilegedHelper string `json:"privileged_helper"`
  Outcome string `json:"outcome"`
  SourceScopeID string `json:"source_scope_id"`
  VolumeRoot string `json:"volume_root"`
@@ -59,6 +63,7 @@ type serverBaselinePrivilegedAccessAudit struct{
  FileReferenceNumber uint64 `json:"file_reference_number"`
  SequenceNumber uint16 `json:"sequence_number"`
  ResultBytes int `json:"result_bytes"`
+ ResultSHA256 string `json:"result_sha256,omitempty"`
  Error string `json:"error,omitempty"`
 }
 
@@ -84,24 +89,26 @@ func appendServerBaselinePrivilegedAccessAudit(stateRoot string,item serverBasel
 func serveServerBaselineSACL(stream handleIO,authority authoritySnapshot,stateRoot string,value request)error{
  audit:=serverBaselinePrivilegedAccessAudit{
   Version:serverBaselinePrivilegedAuditVersion,
-  Operation:"ServerBaselineReadSACL",SourceScopeID:value.BaselineScopeID,
+  Operation:"ServerBaselineReadSACL",AuthorizedClient:"NT SERVICE\\FICollector",
+  PrivilegedHelper:"NT SERVICE\\FIUSNReader",SourceScopeID:value.BaselineScopeID,
   VolumeRoot:value.GovernedRoot,RunID:value.BaselineRunID,
   FileReferenceNumber:value.FileReferenceNumber,SequenceNumber:value.SequenceNumber,
  }
- record:=func(outcome string,resultBytes int,problem error)error{
+ record:=func(outcome string,resultBytes int,digest string,problem error)error{
   audit.ObservedUTC=time.Now().UTC().Format(time.RFC3339Nano)
   audit.Outcome=outcome
   audit.ResultBytes=resultBytes
+  audit.ResultSHA256=digest
   audit.Error=""
   if problem!=nil{audit.Error=boundedError(problem)}
   return appendServerBaselinePrivilegedAccessAudit(stateRoot,audit)
  }
- if err:=record("Requested",0,nil);err!=nil{
+ if err:=record("Requested",0,"",nil);err!=nil{
   return writeFailure(stream,fmt.Errorf("FI privileged SACL denied: cannot durably audit request: %w",err))
  }
  _,err:=authority.authorizeServerBaselineSACL(stateRoot,value)
  if err!=nil{
-  if auditErr:=record("Denied",0,err);auditErr!=nil{
+  if auditErr:=record("Denied",0,"",err);auditErr!=nil{
    return writeFailure(stream,fmt.Errorf("FI privileged SACL denied and final audit unavailable: %w",auditErr))
   }
   return writeFailureCode(stream,uint32(windows.ERROR_ACCESS_DENIED),"FI server-baseline read is not authorized: "+boundedError(err))
@@ -111,12 +118,13 @@ func serveServerBaselineSACL(stream handleIO,authority authoritySnapshot,stateRo
   readErr=errors.New("FI privileged server-baseline SACL read exceeded descriptor limit")
  }
  if readErr!=nil{
-  if auditErr:=record("ReadFailed",0,readErr);auditErr!=nil{
+  if auditErr:=record("ReadFailed",0,"",readErr);auditErr!=nil{
    return writeFailure(stream,fmt.Errorf("FI privileged SACL read failed and final audit unavailable: %w",auditErr))
   }
   return writeFailure(stream,readErr)
  }
- if err:=record("ReadSucceeded",len(data),nil);err!=nil{
+ digest:=sha256.Sum256(data)
+ if err:=record("ReadSucceeded",len(data),hex.EncodeToString(digest[:]),nil);err!=nil{
   return writeFailure(stream,fmt.Errorf("FI privileged SACL result withheld: durable outcome audit failed: %w",err))
  }
  return writeResponse(stream,response{Data:data})
