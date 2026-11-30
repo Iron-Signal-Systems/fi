@@ -46,7 +46,9 @@ func main() {
     db:=f.String("postgres-local","","fi-sor local Unix socket DSN, fi_ingest")
     publisher:=f.String("postgres-publisher-local","","fi-sor local canonical publisher Unix socket DSN")
     max:=f.Int("sql-workers-max",32,"tested adaptive shared SQL pool maximum")
-    replay:=f.Bool("reconcile-private-replay",false,"EXPLICIT recovery only, requires intact original custody + read-only PostgreSQL audit")
+    replay:=f.Bool("reconcile-private-replay",false,"EXPLICIT Pending replay only; not direct canonical recovery")
+    recoveryAudit:=f.Bool("reconcile-committed-audit",false,"read-only exact unaccepted canonical generation and typed SQL audit")
+    recoveryAccept:=f.Bool("reconcile-committed-accept",false,"operator-approved reverify via separate B and journal-only Accepted; no SQL replay")
     staging:=f.String("staging-root","","disposable local fast-pool scratch for receiver-verified batch extraction; never receiver custody")
     preflight:=f.Bool("preflight",false,"read-only: verify local mode, custody mounts and DB without staging or ingestion")
     cloneRoot:=f.String("benchmark-clone-root","","explicit isolated C220 benchmark PGDATA root; enforces physical worker/publisher cluster identity")
@@ -62,6 +64,9 @@ func main() {
     if (*gen=="")==(*ready=="")||*staging==""||
        *custody==""||*recorded==""||*db==""||*publisher==""{
         fatal(errors.New("FI C1 local: one generation OR READY queue, signed custody and both local SQL roles required"))
+    }
+    if *recoveryAudit && *recoveryAccept {
+        fatal(errors.New("FI C1 recovery: audit and publication modes are mutually exclusive"))
     }
     if (*source=="")==(*sources==""){
         fatal(errors.New("FI C1 local: choose one source-id OR a multi-source READY roster"))
@@ -137,6 +142,42 @@ func main() {
     // BEFORE any Pending SQL admission or canonical publication.
     if *cloneRoot!=""{
         if e:=recordingest.PreflightC1SoRBenchmarkClone(ctx,config,*cloneRoot,*cloneSystemID);e!=nil{fatal(e)}
+    }
+    if *recoveryAudit||*recoveryAccept{
+        if *source==""||*gen==""||*ready!=""||*continuous||*preflight||
+           *replay||*cloneRoot!=""||*cloneSystemID!=""||*cacheRoot!=""||
+           *receiverCache=="" {
+            fatal(errors.New("FI C1 recovery: explicit original source and generation, receiver cache, and standalone non-READY/non-clone mode required"))
+        }
+        // An active normal C1 worker must never overlap the operator's
+        // independent read-only proof and exact journal publication.
+        if *recoveryAccept{
+            if st,e:=os.Lstat("/var/run/fi-c1-sor-live.pid");e==nil||!errors.Is(e,os.ErrNotExist){
+                _=st
+                fatal(errors.New("FI C1 recovery: live C1 PID file exists or is uninspectable; do not publish"))
+            }
+            if os.Getenv("FI_C1_RECOVERY_APPROVED")!="ACCEPT_REVERIFIED_"+*gen{
+                fatal(errors.New("FI C1 recovery: exact generation-scoped FI_C1_RECOVERY_APPROVED required"))
+            }
+        }
+        signed,e:=recordingest.LoadC1SoRReceiverVerifiedCache(ctx,config,*gen)
+        if e!=nil{fatal(e)}
+        var audit recordingest.C1DirectCommittedRecoveryAudit
+        if *recoveryAudit{
+            audit,e=recordingest.AuditC1DirectCommittedRecovery(ctx,config,signed)
+        }else{
+            audit,e=recordingest.ReverifyC1DirectCommittedRecovery(ctx,config,signed)
+        }
+        closeErr:=signed.Close()
+        if e=errors.Join(e,closeErr);e!=nil{fatal(e)}
+        if *recoveryAudit{
+            fmt.Printf("FI C1 DIRECT COMMITTED RECOVERY AUDIT PASS source=%s generation=%s batches=%d records=%d groups=%d accepted=0 mutation=false\n",
+                audit.SourceID,audit.GenerationID,audit.SignedBatches,audit.SignedRecords,audit.ReportingGroups)
+        }else{
+            fmt.Printf("FI C1 DIRECT COMMITTED RECOVERY ACCEPTED source=%s generation=%s records=%d independent_B=true journal_only=true custody_preserved=true ready_unchanged=true\n",
+                audit.SourceID,audit.GenerationID,audit.SignedRecords)
+        }
+        return
     }
     if *preflight{
         if e:=recordingest.PreflightC1SoRLocal(ctx,config);e!=nil{fatal(e)}
