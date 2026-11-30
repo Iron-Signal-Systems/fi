@@ -93,7 +93,9 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
    return fmt.Errorf("previous server baseline local receipt publication uncertain: %w",err)
   }
   if receipt.Outcome!="TraversalCompleted"{
-   return fmt.Errorf("previous server baseline run %s was Partial; explicit re-evaluation required, receipt=%s",attempt.RunID,digest)
+   fmt.Fprintf(os.Stdout,"FI SERVER BASELINE PREVIOUS PARTIAL RECEIPT volume=%s run=%s receipt=%s; missing coverage retained; explicit re-evaluation required for rescan; SoR acceptance NOT YET PROVEN\n",
+    source.CaptureScopeID,attempt.RunID,digest)
+   return nil
   }
   fmt.Fprintf(os.Stdout,"FI SERVER BASELINE VERIFIED PREVIOUS LOCAL RECEIPT volume=%s run=%s receipt=%s; SoR acceptance NOT YET PROVEN\n",
    source.CaptureScopeID,attempt.RunID,digest)
@@ -153,8 +155,9 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   "observed_utc":receipt.FinishedUTC,
  });err!=nil{return err}
  if receipt.Outcome!="TraversalCompleted"{
-  return fmt.Errorf("server baseline partial: incomplete=%d, errors=%d, hash_errors=%d",
-   receipt.IncompleteObservations,receipt.CollectionErrors,receipt.HashErrors)
+  fmt.Fprintf(os.Stdout,"FI SERVER BASELINE PARTIAL RECEIPT volume=%s run=%s receipt=%s incomplete=%d errors=%d hash_errors=%d; missing coverage retained; SoR acceptance NOT YET PROVEN\n",
+   source.CaptureScopeID,attempt.RunID,digest,receipt.IncompleteObservations,receipt.CollectionErrors,receipt.HashErrors)
+  return nil
  }
  fmt.Fprintf(os.Stdout,"FI SERVER BASELINE LOCAL RECEIPT volume=%s run=%s receipt=%s; SoR acceptance NOT YET PROVEN\n",
   source.CaptureScopeID,attempt.RunID,digest)
