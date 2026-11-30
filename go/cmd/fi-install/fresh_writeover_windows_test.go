@@ -209,3 +209,46 @@ func TestFIv1ReplacementRetiresEntireOwnedSingleCustodyRoot(t *testing.T){
   t.Fatal("FI attempted to delete governed data through a custody-root alias")
  }
 }
+
+func TestFIv1FreshReplacementArchivesProtectedCustodyWithoutChildDeletion(t *testing.T){
+ temp:=t.TempDir()
+ dataRoot:=filepath.Join(temp,"FI")
+ programRoot:=filepath.Join(temp,"programs","FI")
+ for _,p:=range []string{dataRoot,programRoot}{
+  if err:=os.MkdirAll(filepath.Join(p,"custody","locked"),0700);err!=nil{t.Fatal(err)}
+  if err:=os.WriteFile(filepath.Join(p,"custody","locked","batch.open"),[]byte("original custody bytes"),0600);err!=nil{t.Fatal(err)}
+ }
+ archived,err:=archiveFIOnlyTrees([]string{programRoot,dataRoot})
+ if err!=nil{t.Fatalf("same-volume archival failed: %v",err)}
+ if len(archived)!=2{t.Fatalf("lost FI root during archival: %+v",archived)}
+ for _,entry:=range archived{
+  if filepath.Dir(entry.From)!=filepath.Dir(entry.To){
+   t.Fatalf("archive changed volume/parent: %+v",entry)
+  }
+  if _,err:=os.Stat(entry.From);!os.IsNotExist(err){
+   t.Fatalf("old root was not retired: %s: %v",entry.From,err)
+  }
+  contents,err:=os.ReadFile(filepath.Join(entry.To,"custody","locked","batch.open"))
+  if err!=nil||string(contents)!="original custody bytes"{
+   t.Fatalf("retained custody was altered or deleted: %q: %v",contents,err)
+  }
+ }
+}
+
+func TestFIv1FreshReplacementArchivePreflightRejectsForeignRootWithoutMovingAnything(t *testing.T){
+ temp:=t.TempDir()
+ dataRoot:=filepath.Join(temp,"FI")
+ foreign:=filepath.Join(temp,"Unrelated")
+ for _,p:=range []string{dataRoot,foreign}{
+  if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}
+ }
+ if _,err:=archiveFIOnlyTrees([]string{dataRoot,foreign});err==nil{
+  t.Fatal("foreign root was accepted for FI-only archival")
+ }
+ if _,err:=os.Stat(dataRoot);err!=nil{
+  t.Fatalf("FI data root moved before full preflight: %v",err)
+ }
+ if _,err:=os.Stat(foreign);err!=nil{
+  t.Fatalf("unowned directory was affected: %v",err)
+ }
+}
