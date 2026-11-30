@@ -167,6 +167,16 @@ func fiDataRootHasInstalledState(dataRoot string)(bool,error){
  if !errors.Is(err,os.ErrNotExist){
   return false,fmt.Errorf("inspect FI persistent state: %w",err)
  }
+ // The v1 fresh replacement can stop and retire all six services,
+ // delete Program Files and remove install/state, but then fail deleting a
+ // gMSA-protected custody child. The resulting custody-only tree is retained
+ // evidence, NOT a clean machine and NOT a reason to delete protected files.
+ // Route this exact state to the explicit same-volume archival approval.
+ entries,err:=os.ReadDir(dataRoot)
+ if err!=nil{return false,fmt.Errorf("inspect FI residual data root: %w",err)}
+ if len(entries)==1&&strings.EqualFold(entries[0].Name(),"custody")&&entries[0].IsDir(){
+  return true,nil
+ }
  // RecoverPendingWindowsSACLTransactions rejects anything except the
  // allowlisted install log directory when FI/state is absent, including
  // incomplete journal artifacts or unrelated state. It does not mutate.
