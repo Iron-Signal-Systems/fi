@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -23,6 +24,7 @@ const (
 	operationContainment uint16 = 3
 	operationSACL        uint16 = 4
 	operationAuditPolicy uint16 = 5
+	operationServerBaselineSACL uint16 = 6
 
 	requestHeaderSize  = 24
 	responseHeaderSize = 76
@@ -74,6 +76,8 @@ type request struct {
 	StartUSN            int64
 	FileReferenceNumber uint64
 	SequenceNumber      uint16
+	BaselineScopeID     string
+	BaselineRunID       string
 }
 
 type response struct {
@@ -121,7 +125,7 @@ func readRequest(reader io.Reader) (request, error) {
 		if rootLength != 0 || payload != 0 || auxiliary != 0 {
 			return request{}, errors.New("FI audit-policy request must contain no root or parameters")
 		}
-	case operationContainment, operationSACL:
+	case operationContainment, operationSACL, operationServerBaselineSACL:
 		if payload >= 1<<48 {
 			return request{}, errors.New("FI privileged object request file reference exceeds 48 bits")
 		}
@@ -141,12 +145,48 @@ func readRequest(reader io.Reader) (request, error) {
 	if !utf8.Valid(rootBytes) {
 		return request{}, errors.New("FI USN governed root is not valid UTF-8")
 	}
-	value.GovernedRoot = string(rootBytes)
+	if operation==operationServerBaselineSACL{
+		parts:=strings.Split(string(rootBytes),"\x00")
+		if len(parts)!=3||!validBaselineBrokerToken(parts[1])||!validBaselineBrokerToken(parts[2])||
+			parts[0]==""||strings.ContainsRune(parts[0],0){
+			return request{},errors.New("invalid FI server baseline privileged request identity")
+		}
+		value.GovernedRoot=parts[0]
+		value.BaselineScopeID=parts[1]
+		value.BaselineRunID=parts[2]
+	}else{
+		if strings.ContainsRune(string(rootBytes),0){return request{},errors.New("NUL in FI root")}
+		value.GovernedRoot=string(rootBytes)
+	}
 	return value, nil
 }
 
+// Explicit source and run identities are confined to the server-baseline
+// operation, never the governed-root SACL or raw USN operations.
+func validBaselineBrokerToken(s string)bool{
+ if len(s)==0||len(s)>128{return false}
+ for _,r:=range s{
+  if r>='a'&&r<='z'||r>='A'&&r<='Z'||r>='0'&&r<='9'||r=='-'||r=='_'||r=='.'{continue}
+  return false
+ }
+ return s[0]!='.'
+}
+
 func writeRequest(writer io.Writer, value request) error {
+	if value.Operation!=operationServerBaselineSACL &&
+	 (value.BaselineScopeID!=""||value.BaselineRunID!=""){
+		return errors.New("unexpected FI server baseline authority on nonbaseline request")
+	}
+	if strings.ContainsRune(value.GovernedRoot,0){
+		return errors.New("NUL in FI request root")
+	}
 	rootBytes := []byte(value.GovernedRoot)
+	if value.Operation==operationServerBaselineSACL{
+		if !validBaselineBrokerToken(value.BaselineScopeID)||!validBaselineBrokerToken(value.BaselineRunID){
+			return errors.New("invalid FI privileged baseline source/run identity")
+		}
+		rootBytes=[]byte(value.GovernedRoot+"\x00"+value.BaselineScopeID+"\x00"+value.BaselineRunID)
+	}
 	if len(rootBytes) > maxRootBytes || (len(rootBytes) == 0 && value.Operation != operationAuditPolicy) || !utf8.Valid(rootBytes) {
 		return errors.New("invalid FI USN governed root")
 	}
@@ -170,7 +210,7 @@ func writeRequest(writer io.Writer, value request) error {
 		if value.GovernedRoot != "" || value.StartUSN != 0 || value.FileReferenceNumber != 0 || value.SequenceNumber != 0 {
 			return errors.New("FI audit-policy request must contain no root or parameters")
 		}
-	case operationContainment, operationSACL:
+	case operationContainment, operationSACL, operationServerBaselineSACL:
 		if value.StartUSN != 0 {
 			return errors.New("FI privileged object request has unexpected start USN")
 		}
