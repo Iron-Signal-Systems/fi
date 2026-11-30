@@ -122,6 +122,12 @@ SELECT o.position,
             SELECT 1 FROM fi_recovery_projection.directory_principal_snapshot x WHERE x.source_record_id=sr.source_record_id)
          WHEN 'FileObservation' THEN EXISTS (
             SELECT 1 FROM fi_recovery_projection.file_observation x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'ServerBaselineObservation' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.server_baseline_observation x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'ServerBaselineCollectionError' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.server_baseline_collection_error x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'ServerBaselineReceipt' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.server_baseline_receipt x WHERE x.source_record_id=sr.source_record_id)
          WHEN 'LocalPrincipalSnapshot' THEN EXISTS (
             SELECT 1 FROM fi_recovery_projection.local_principal_snapshot x WHERE x.source_record_id=sr.source_record_id)
          WHEN 'NTFSCollectionError' THEN EXISTS (
