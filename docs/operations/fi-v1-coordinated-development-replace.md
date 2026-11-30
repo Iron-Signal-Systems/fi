@@ -4,14 +4,42 @@ Status: **development acceptance contract**, not a production upgrade or a comma
 
 ## Scope and invariant
 
-A full unreleased FI v1 `REPLACE` on Windows is a **new test epoch** across both
-Windows custody and the C220 SoR. A reset of *only* the Windows spool, only
-the Windows cursors, or only PostgreSQL is **prohibited**. Do not mix receipts,
-signed generations, source intervals, or projections from different test epochs.
+Windows `fi-install.exe` **REPLACE acts on the Windows host only**. It does not
+connect to C220, reset PostgreSQL, clear receiver READY, or authorize a backend
+reset. To start a new end-to-end FI v1 development test epoch, the operator
+must issue **separate, explicit commands on C220** for the receiver/SoR and
+**separate Windows REPLACE commands on 22B**. Both operations must pass their
+own independent preflights and approvals. A reset of *only* the Windows spool,
+only Windows cursors, or only PostgreSQL is **not a complete test-epoch reset**.
+Do not mix receipts, signed generations, source intervals, or projections
+from different test epochs.
 
 A collector-only executable patch is **not** a full REPLACE and does not itself
 authorize a SoR reset. Neither this document nor the presence of a signed
 package constitutes operator approval for a destructive operation.
+
+## Explicit operator commands are separate
+
+1. **Windows / 22B:** the operator runs the signed FI v1 installer in
+   `REPLACE` mode with a reviewed **new** `fi.conf`. Only Windows FI-owned
+   installation and local custody are retired; this does **not** change C220.
+2. **FreeBSD / physical C220:** the operator independently issues a **read-only
+   SoR/receiver reset preflight command**, examines the resulting inventory,
+   and then issues a separate **explicit destructive FI development reset
+   command**, with its own approval token. Its job is to isolate previous
+   receiver READY/cache intake and reset/recreate only the approved `fi`
+   database. The Windows installer is **never** the caller of this command.
+3. **Verification / both hosts:** inspect Windows fresh-epoch custody,
+   C220 receiver epoch isolation, PostgreSQL schema and zero accepted/pending
+   counts before any new sender traffic can reach the receiver.
+
+**Current implementation limitation:** The existing
+`tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh`
+uses hard-coded **0009** migration and binary hashes. It is NOT a valid
+reset command for the current **0011** backend and must not be executed.
+An updated 0011+ schema-pinned reset script needs implementation, independent
+acceptance, and operator review. Do not substitute manual SQL dropping while
+FI receiver intake remains enabled.
 
 ## Coordinated sequence — fail closed
 
@@ -29,7 +57,7 @@ package constitutes operator approval for a destructive operation.
    the new active intake paths; preserve signed generations and recorded
    receipts in clearly epoch-scoped archival custody. Never replay these as
    new-epoch evidence. Do not assume that clearing READY alone is sufficient.
-4. **Reset the *development* C220 SoR deliberately.** Take an FI-only verified
+4. **Operator runs separate C220 development SoR reset commands.** Take an FI-only verified
    logical backup and reviewed rollback evidence; reset only the `fi` database
    (canonical tables, pending tables, source lineage, recorded-generation
    state, and all FI ingestion control records), then recreate its schema,
@@ -71,7 +99,10 @@ package constitutes operator approval for a destructive operation.
 
 ## Outcome
 
-A valid `REPLACE` either verifies all new-epoch boundaries and admits the first
-new signed generation, or leaves publication and C1 stopped with prior evidence
-intact. There is no in-place conversion or historical compatibility requirement
-for this unreleased FI test.
+Windows `REPLACE` success alone proves only the Windows reset/install.
+End-to-end **test-epoch reset acceptance** requires separate operator-approved
+C220 commands and the independent clean-receiver/SoR verification, followed
+by a new signed generation. If any step fails, keep publication/C1 stopped;
+never treat Windows `REPLACE` as proof of a C220 database reset. There is no
+in-place conversion or historical compatibility requirement for this unreleased
+FI test.
