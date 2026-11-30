@@ -63,8 +63,9 @@ func TestFIv1BrokerRejectsInventedOrUnmountedJournalAuthority(t *testing.T){
 	sources:=brokerHostTestSources(t)
 	for name,mutate:=range map[string]func([]volumecoverage.Source){
 		"non-drive alias":func(v []volumecoverage.Source){v[0].RepresentativeRoot=`C:\Mount\Other\`},
-		"conflicting native source":func(v []volumecoverage.Source){v[1].RepresentativeRoot=`C:\`},
+		"conflicting native source":func(v []volumecoverage.Source){v[1].RepresentativeRoot=v[0].RepresentativeRoot},
 		"missing volume authority":func(v []volumecoverage.Source){v[0].RepresentativeRoot=""},
+		"forged source identity":func(v []volumecoverage.Source){v[0].CaptureScopeID="volume-forged"},
 	}{
 		t.Run(name,func(t *testing.T){
 			cpy:=append([]volumecoverage.Source(nil),sources...)

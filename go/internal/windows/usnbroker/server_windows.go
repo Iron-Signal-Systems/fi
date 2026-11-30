@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 	"github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/auditpolicy"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usnraw"
@@ -61,6 +62,14 @@ func newAuthoritySnapshot(governedRoots []string, hostSources []volumecoverage.S
 	seenDrives := make(map[string]struct{},len(hostSources))
 	seenScopes := make(map[string]struct{},len(hostSources))
 	for _,source := range hostSources {
+		// Independent scope/identity check: even if a caller mistakenly
+		// supplies a hand-built plan, never admit a fabricated raw source.
+		verifiedScope, scopeErr := usncapture.VolumeCaptureScopeID(source.VolumeIdentity)
+		if scopeErr != nil || verifiedScope != source.CaptureScopeID {
+			return authoritySnapshot{}, fmt.Errorf(
+				"FI NTFS source scope/identity conflict: supplied=%q verified=%q: %v",
+				source.CaptureScopeID, verifiedScope, scopeErr)
+		}
 		if source.CaptureScopeID == "" || source.RepresentativeRoot == "" {
 			return authoritySnapshot{}, errors.New("FI native NTFS source has no scope or mount root")
 		}
