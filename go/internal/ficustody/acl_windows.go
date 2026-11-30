@@ -201,6 +201,35 @@ func InspectRotatingSpoolACL(path,expectedWriterSID string)(CustodyACLWitness,st
  return w,digest,nil
 }
 
+// ValidateOriginalOrRotatingSpoolACL preserves the exact source-seed DACL
+// hash for the initial spool but permits the sender's ONE reviewed rotating
+// spool state after an atomic rollover. This is a policy boundary, not a
+// historical-seed update or an exemption for other custody directories.
+func ValidateOriginalOrRotatingSpoolACL(w CustodyACLWitness,writerSID,originalHash,liveHash string)error{
+ if originalHash==""||liveHash==""{
+  return errors.New("FI rotating spool requires original and current ACL witness hashes")
+ }
+ if originalHash==liveHash {
+  if err:=ValidateExclusiveCustodyACL(w,writerSID);err==nil{return nil}
+ }
+ if err:=ValidateRotatingSpoolACL(w,writerSID);err!=nil{
+  return fmt.Errorf("FI active spool is neither the original ACL nor the exact reviewed rotating ACL: %w",err)
+ }
+ return nil
+}
+
+// InspectOriginalOrRotatingSpoolACL reopens the live kernel ACL and compares
+// it with the unmodified source seed. ONLY the configured spool caller uses
+// this function; other native custody ACL hashes remain immutable.
+func InspectOriginalOrRotatingSpoolACL(path,writerSID,originalHash string)(CustodyACLWitness,string,error){
+ w,digest,err:=inspectCustodyACLWitness(path)
+ if err!=nil{return CustodyACLWitness{},"",err}
+ if err:=ValidateOriginalOrRotatingSpoolACL(w,writerSID,originalHash,digest);err!=nil{
+  return CustodyACLWitness{},"",err
+ }
+ return w,digest,nil
+}
+
 // The validation function is deliberately strict. It never permits a SID
 // merely because it resolves to a friendly display name.
 func isOwnedCustodyACL(w CustodyACLWitness,writerSID string)bool{
