@@ -10,7 +10,7 @@ import (
 func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
     plan,err:=C1PrivateSchemaPlan()
     if err!=nil{t.Fatal(err)}
-    if len(plan)!=11{t.Fatalf("expected ten canonical migrations and recovery ledger, got %d",len(plan))}
+    if len(plan)!=12{t.Fatalf("expected eleven canonical migrations and recovery ledger, got %d",len(plan))}
     if plan[0].Name!="0001_relational.sql"||
         plan[4].Name!="0005_usn_capture_binding.sql"||
         plan[5].Name!="0006_usn_scoped_capture.sql"||
@@ -18,8 +18,9 @@ func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
         plan[7].Name!="0008_serverwide_ntfs_evidence.sql"||
         plan[8].Name!="0009_server_baseline_receipts.sql"||
         plan[9].Name!="0010_usn_custody_exclusion.sql"||
-        plan[10].Name!="fi_recovery_private_ledger"{
-        t.Fatal("native private schemas lost exact ten FI DDL source order")
+        plan[10].Name!="0011_usn_source_attestation_v1.sql"||
+        plan[11].Name!="fi_recovery_private_ledger"{
+        t.Fatal("native private schemas lost exact eleven FI DDL source order")
     }
     for _,item:=range plan{
         // Audit executable SQL, not explanatory "--" migration comments.
@@ -45,9 +46,10 @@ func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
     }
     if !strings.Contains(plan[0].SQL,
         "CREATE SCHEMA fi_recovery_projection AUTHORIZATION fi_owner")||
-        !strings.Contains(plan[10].SQL,"CREATE TABLE fi_recovery.typed_window")||
+        !strings.Contains(plan[11].SQL,"CREATE TABLE fi_recovery.typed_window")||
         !strings.Contains(plan[8].SQL,"fi_recovery_projection.server_baseline_receipt")||
         !strings.Contains(plan[9].SQL,"fi_recovery_projection.usn_custody_exclusion")||
+        !strings.Contains(plan[10].SQL,"fi_recovery_projection.usn_volume_source_coverage")||
         !strings.Contains(plan[7].SQL,"fi_recovery_projection.usn_volume_header")||
         !strings.Contains(plan[6].SQL,"fi_recovery_projection.usn_selective_observation")||
         !strings.Contains(plan[5].SQL,"fi_recovery_projection.usn_scoped_capture")||
