@@ -9,6 +9,7 @@ import (
  "bufio"
  "bytes"
  "crypto/sha256"
+ "crypto/rand"
  "encoding/hex"
  "errors"
  "fmt"
@@ -357,11 +358,12 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  }
  hash:=sha256.Sum256(raw)
  fmt.Fprintf(writer,"FI FRESH REPLACEMENT: prior FI found; config=%s SHA256=%s\n",selectedPath,hex.EncodeToString(hash[:]))
- fmt.Fprintln(writer,"FI-only services will be removed; FI capture, spool, stage, state, and program files will be deleted.")
- for _,p:=range dirs{fmt.Fprintf(writer,"DELETE FI-OWNED: %s\n",p)}
+ fmt.Fprintln(writer,"FI-only services will be retired; FI-owned program and custody trees are preserved by same-volume directory renames, not recursively deleted.")
+ for _,p:=range dirs{fmt.Fprintf(writer,"ARCHIVE FI-OWNED: %s\n",p)}
  fmt.Fprintf(writer,"GOVERNED ROOTS PRESERVED: %s\n",strings.Join(selected.GovernedRoots,", "))
  fmt.Fprintln(writer,"AD, PKI, Windows, and governed file data are not deleted.")
- fmt.Fprintln(writer,"Type REPLACE to authorize permanent deletion of the listed FI-owned state, or anything else to abort:")
+ fmt.Fprintln(writer,"Retained FI state is not imported into the new v1 installation.")
+ fmt.Fprintln(writer,"Type REPLACE to authorize retaining these FI-only trees as archives, or anything else to abort:")
  fmt.Fprint(writer,"> ")
  if reader==nil{return "",false,errors.New("operator input missing")}
  scanner:=bufio.NewScanner(reader)
@@ -374,11 +376,26 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  if err:=staged.Sync();err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
  if err:=staged.Close();err!=nil{return "",false,err}
  if err:=retireOwnedFIServices(programRoot);err!=nil{return "",false,fmt.Errorf("FI service retirement blocked, no fresh install: %w",err)}
+ // Native custody intentionally denies SYSTEM/Administrators delete rights.
+ // A recursive delete after retiring SCM caused a partial dev replacement.
+ // Archive each independently proven FI-owned root by a same-volume rename.
+ // No child DACL changes, no directory traversal through reparse points and
+ // no unverified loss of source evidence. An interrupted archive remains
+ // visible for explicit operator investigation.
+ var nonce [12]byte
+ if _,err:=rand.Read(nonce[:]);err!=nil{return "",false,err}
+ suffix:="retained-"+time.Now().UTC().Format("20060102T150405Z")+"-"+hex.EncodeToString(nonce[:])
  for _,p:=range dirs{
   if err:=noReparseAncestors(p);err!=nil{return "",false,err}
-  if err:=os.RemoveAll(p);err!=nil{return "",false,fmt.Errorf("FI-owned state cleanup at %q failed: %w",p,err)}
-  fmt.Fprintf(writer,"CLEARED FI TREE: %s\n",p)
+  archived:=p+"-"+suffix
+  if _,err:=os.Lstat(archived);err==nil{
+   return "",false,fmt.Errorf("FI retained archive path already exists: %s",archived)
+  }else if !errors.Is(err,os.ErrNotExist){return "",false,err}
+  if err:=os.Rename(p,archived);err!=nil{
+   return "",false,fmt.Errorf("FI-only archival of %q failed (already retained trees preserved): %w",p,err)
+  }
+  fmt.Fprintf(writer,"PRESERVED FI TREE: %s -> %s\n",p,archived)
  }
- fmt.Fprintf(writer,"FI-only replacement complete; starting clean discovery with SHA-bound staged config at %s\n",stagedPath)
+ fmt.Fprintf(writer,"FI-only source replacement staged; starting clean discovery with SHA-bound config at %s\n",stagedPath)
  return stagedPath,true,nil
 }
