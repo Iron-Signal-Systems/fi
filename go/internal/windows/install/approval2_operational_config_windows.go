@@ -777,38 +777,33 @@ func prepareApproval2OwnedDirectory(
 
 	return created, nil
 }
-func rollbackApproval2CreatedDirectories(
-	created []string,
-) error {
+// rollbackApproval2CreatedDirectories may retire only EMPTY directories
+// created by this Approval 2 transaction. After SCM activation, those paths
+// can contain native USN cursors, source anchors, baseline records, or sender
+// custody written by FI service accounts. A recursive delete partially erases
+// original-source evidence and can still fail on protected descendants. Never
+// follow a reparse point or attempt selective child deletion here.
+func rollbackApproval2CreatedDirectories(created []string) error {
 	var found []error
-
-	for index := len(created) - 1; index >= 0; index-- {
-		directory := created[index]
-
-		err := os.RemoveAll(
-			directory,
-		)
-		if err == nil ||
-			errors.Is(
-				err,
-				os.ErrNotExist,
-			) {
+	for index:=len(created)-1;index>=0;index-- {
+		directory:=created[index]
+		if err:=requireApproval2PlainDirectory(directory);err!=nil {
+			if errors.Is(err,os.ErrNotExist){continue}
+			found=append(found,fmt.Errorf(
+				"FI transaction-owned directory retained for evidence (unsafe to remove): %s: %w",
+				directory,err))
 			continue
 		}
-
-		found = append(
-			found,
-			fmt.Errorf(
-				"remove transaction-created FI directory %s: %w",
-				directory,
-				err,
-			),
-		)
+		// Windows' nonrecursive Remove rejects a nonempty directory, so
+		// source files are never enumerated, modified, or deleted.
+		if err:=os.Remove(directory);err!=nil &&
+			!errors.Is(err,os.ErrNotExist) {
+			found=append(found,fmt.Errorf(
+				"FI transaction-owned directory retained with possible native custody evidence: %s: %w",
+				directory,err))
+		}
 	}
-
-	return errors.Join(
-		found...,
-	)
+	return errors.Join(found...)
 }
 
 func renderApproval2OperationalConfig(

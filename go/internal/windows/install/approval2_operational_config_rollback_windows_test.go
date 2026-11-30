@@ -7,6 +7,9 @@
 package install
 
 import (
+	"path/filepath"
+	"os"
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -122,5 +125,38 @@ func TestJoinApproval2RollbackFailureHandlesNilRollback(
 			"nil rollback changed primary failure: %v",
 			got,
 		)
+	}
+}
+
+
+func TestApproval2OperationalRollbackNeverRecursivelyDeletesOriginalSourceEvidence(t *testing.T){
+	parent:=t.TempDir()
+	custody:=filepath.Join(parent,"custody")
+	source:=filepath.Join(custody,"volumes")
+	original:=filepath.Join(source,"volume-verified","capture-owner.lock")
+	if err:=os.MkdirAll(filepath.Dir(original),0700);err!=nil{t.Fatal(err)}
+	payload:=[]byte("FI ORIGINAL SOURCE CURSOR, DO NOT DELETE")
+	if err:=os.WriteFile(original,payload,0600);err!=nil{t.Fatal(err)}
+	err:=rollbackApproval2CreatedDirectories([]string{custody,source})
+	if err==nil{t.Fatal("rollback incorrectly reported recursive source evidence deletion as safe")}
+	if !strings.Contains(err.Error(),"retained"){
+		t.Fatalf("rollback failed to identify deliberately retained FI custody: %v",err)
+	}
+	got,readErr:=os.ReadFile(original)
+	if readErr!=nil || !bytes.Equal(got,payload){
+		t.Fatalf("FI rollback erased or altered original source custody: %v",readErr)
+	}
+}
+
+func TestApproval2OperationalRollbackRemovesOnlyEmptyCreatedDirectories(t *testing.T){
+	parent:=t.TempDir()
+	custody:=filepath.Join(parent,"custody")
+	source:=filepath.Join(custody,"volumes")
+	if err:=os.MkdirAll(source,0700);err!=nil{t.Fatal(err)}
+	if err:=rollbackApproval2CreatedDirectories([]string{custody,source});err!=nil {
+		t.Fatalf("empty transaction directories must roll back: %v",err)
+	}
+	if _,err:=os.Lstat(custody);!errors.Is(err,os.ErrNotExist){
+		t.Fatalf("empty FI transaction-owned directory remained: %v",err)
 	}
 }
