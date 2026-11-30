@@ -93,7 +93,7 @@ func ValidateExclusiveCustodyACL(w CustodyACLWitness,writerSID string)error{
 // never modify DACL/SACL, impersonate an operator, take ownership, or repair
 // an ambiguous security descriptor. Mutations belong to the installer
 // transaction with rollback and independent ACL readback.
-func InspectExclusiveCustodyACL(path,expectedWriterSID string)(CustodyACLWitness,string,error){
+func inspectCustodyACLWitness(path string)(CustodyACLWitness,string,error){
  if path==""{return CustodyACLWitness{},"",errors.New("FI custody path missing")}
  info,err:=os.Lstat(path)
  if err!=nil{return CustodyACLWitness{},"",err}
@@ -132,13 +132,73 @@ func InspectExclusiveCustodyACL(path,expectedWriterSID string)(CustodyACLWitness
    Mask:uint32(raw.Mask),SID:sid.String(),
   })
  }
- if err:=ValidateExclusiveCustodyACL(result,expectedWriterSID);err!=nil{
-  return CustodyACLWitness{},"",err
- }
  bytes,err:=json.Marshal(result)
  if err!=nil{return CustodyACLWitness{},"",err}
  sha:=sha256.Sum256(bytes)
  return result,hex.EncodeToString(sha[:]),nil
+}
+
+
+// InspectExclusiveCustodyACL retains the immutable initial-custody contract.
+// Administrators and SYSTEM may only read; the exact gMSA must have its
+// explicit writer grant. It is deliberately NOT a rotating-spool validator.
+func InspectExclusiveCustodyACL(path,expectedWriterSID string)(CustodyACLWitness,string,error){
+ w,digest,err:=inspectCustodyACLWitness(path)
+ if err!=nil{return CustodyACLWitness{},"",err}
+ if err:=ValidateExclusiveCustodyACL(w,expectedWriterSID);err!=nil{
+  return CustodyACLWitness{},"",err
+ }
+ return w,digest,nil
+}
+
+const(
+ rotatingOwnerRightsSID="S-1-3-4"
+ rotatingSpoolReadExecuteMask uint32=0x001200A9
+ rotatingSpoolModifyMask uint32=0x001301BF
+)
+
+// ValidateRotatingSpoolACL accepts only the exact FI sender-owned replacement
+// spool DACL, not arbitrary ownership rights. The real directory owner must be
+// the FI gMSA; OWNER RIGHTS suppresses its implicit WRITE_DAC authority.
+// No other custody path may use this contract.
+func ValidateRotatingSpoolACL(w CustodyACLWitness,writerSID string)error{
+ writer,err:=windows.StringToSid(writerSID)
+ if err!=nil||writer==nil{return errors.New("FI rotating spool writer must have verifiable SID")}
+ if !w.Protected||w.OwnerSID!=writer.String(){
+  return errors.New("FI rotating spool requires protected DACL and exact FI writer ownership")
+ }
+ if len(w.Entries)!=3{return errors.New("FI rotating spool requires exactly three reviewed allow ACEs")}
+ requiredFlags:=uint8(windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE)
+ required:=map[string]uint32{
+  localSystemSID:rotatingSpoolReadExecuteMask,
+  localAdminSID:rotatingSpoolReadExecuteMask,
+  rotatingOwnerRightsSID:rotatingSpoolModifyMask,
+ }
+ seen:=make(map[string]bool,3)
+ for _,ace:=range w.Entries{
+  want,found:=required[ace.SID]
+  if !found||seen[ace.SID]||ace.Type!=windows.ACCESS_ALLOWED_ACE_TYPE||
+    ace.Flags!=requiredFlags||ace.Mask!=want{
+   return fmt.Errorf("FI rotating spool has foreign, duplicate or modified ACE for %q",ace.SID)
+  }
+  seen[ace.SID]=true
+ }
+ for sid:=range required{
+  if !seen[sid]{return fmt.Errorf("FI rotating spool lacks required SID %q",sid)}
+ }
+ return nil
+}
+
+// InspectRotatingSpoolACL checks the live, kernel-observed DACL against the
+// exact sender rollover policy. Caller MUST scope this to the configured
+// spool directory; it does not grant native source exclusion elsewhere.
+func InspectRotatingSpoolACL(path,expectedWriterSID string)(CustodyACLWitness,string,error){
+ w,digest,err:=inspectCustodyACLWitness(path)
+ if err!=nil{return CustodyACLWitness{},"",err}
+ if err:=ValidateRotatingSpoolACL(w,expectedWriterSID);err!=nil{
+  return CustodyACLWitness{},"",err
+ }
+ return w,digest,nil
 }
 
 // The validation function is deliberately strict. It never permits a SID
