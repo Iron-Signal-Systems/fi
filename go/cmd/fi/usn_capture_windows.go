@@ -92,11 +92,12 @@ func captureUSNOnceWithReaders(
 	if batch.NextUSN == cursor.NextUSN {
 		return false, nil
 	}
-    // Never trust the broker to advance our durable cursor beyond the head
-    // actually observed from NTFS, even when source identity is consistent.
-    returnedHead, err := strconv.ParseUint(batch.NextUSN, 10, 64)
-    if err != nil || returnedHead > head {
-        return false,fmt.Errorf("%w: broker returned USN beyond sampled journal head",usncapture.ErrConflict)
+    // A live NTFS volume can advance after the earlier journal query.
+    // Only a matching, freshly verified journal head can authorize the read.
+    if err := verifyUSNReadBeyondSampledHead(
+        ctx, scopeID, governedRoot, cursor.NextUSN, state, batch, query,
+    ); err != nil {
+        return false, err
     }
 	if err := store.Append(batch); err != nil {
 		return false, err
