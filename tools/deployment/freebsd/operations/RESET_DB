@@ -35,19 +35,21 @@ scalar(){ pg -d postgres -At -c "$1"; }
 empty_dir(){ [ -z "$(ls -A "$1")" ] || fail "nonempty new-epoch receiver intake $1"; }
 sha_is(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sha256 -q "$1")" = "$2" ] || fail "canonical schema hash changed: $1"; }
 
-say 'DEV HOST, PG CLUSTER AND OFFLINE SERVICE GATES'
+say 'DEV HOST, PG CLUSTER AND SERVICE INVENTORY (NO MUTATION)'
 for jail in fi-dev fi-receiver fi-sor;do jls -j "$jail" >/dev/null 2>&1 || fail "$jail unavailable";done
 for spec in 'fi-receiver fi_receiver' 'fi-sor fi_c1_sor_live' 'fi-sor fi_c1_sor_local';do
  set -- $spec
- if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then fail "$2 must first be stopped";fi
+ if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then
+  echo "SERVICE_WILL_STOP=$1/$2"
+ else
+  echo "SERVICE_ALREADY_STOPPED=$1/$2"
+ fi
 done
-if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then fail 'receiver PID exists';fi
-if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail 'C1 PID exists';fi
 [ "$(scalar 'SELECT system_identifier::text FROM pg_control_system()')" = "$CLUSTER_ID" ] ||
  fail 'unrecognized or production PostgreSQL cluster'
 [ "$(scalar 'SHOW data_directory')" = /var/db/fi/sor/postgres ] || fail 'PGDATA changed'
 [ "$(scalar 'SHOW server_version_num' | cut -c 1-2)" = 18 ] || fail 'not PostgreSQL 18'
-[ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] || fail 'FI SQL sessions active'
+echo "FI_ACTIVE_SESSIONS_BEFORE_STOP=$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")"
 [ "$(scalar 'SELECT NOT pg_is_in_recovery()')" = t ] || fail 'cannot reset standby PostgreSQL'
 [ "$(scalar "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='fi'")" = fi_owner ] || fail 'FI DB ownership'
 [ "$(scalar "SELECT count(*) FROM pg_database WHERE datname='fi_telemetry' AND pg_get_userbyid(datdba)='postgres'")" = 1 ] || fail 'fi_telemetry identity changed'
@@ -69,7 +71,7 @@ say 'CURRENT CLEAN BACKEND-USN AND 11 EXACT SQL SHA256 HASHES'
 [ "$(jexec -U jwood fi-dev git -C "$DEV" branch --show-current)" = backend-usn ] || fail 'wrong backend branch'
 [ -z "$(jexec -U jwood fi-dev git -C "$DEV" status --porcelain)" ] || fail 'backend checkout dirty'
 head=$(jexec -U jwood fi-dev git -C "$DEV" rev-parse HEAD)
-[ "$(find "$SCHEMA" -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l | tr -d ' ')" = 11 ] || fail 'not eleven schema migrations'
+[ "$(find "$SCHEMA" -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l | tr -d ' ')" = 11 ] || fail 'not eleven schema migrations'
 while read -r name digest;do sha_is "$SCHEMA/$name" "$digest";done <<'MIGRATIONS'
 0001_relational.sql f83ffb7754e22eef6230300b38ff6d1cf039791fd08f356c77efa2e30b462ebf
 0002_source_families.sql 82050818f1424b7870a1b992b182abeb5497fe52c5a6f84d08fdefc76c496439
@@ -102,7 +104,7 @@ fi
 echo "DEV_PG_ID=$CLUSTER_ID backend=$head canonical=$canon pending=$pend"
 echo 'WINDOWS FICollector + FISender MUST BE STOPPED before execution.'
 if [ "$mode" = --preflight ];then
- echo 'RESET_DB PREFLIGHT PASS read_only=true dev_only=true c220_services_stopped=true'
+ echo 'RESET_DB PREFLIGHT PASS read_only=true dev_only=true service_shutdown_in_execute=true'
  exit 0
 fi
 
@@ -111,6 +113,19 @@ fi
 printf 'DESTRUCTIVE FI-DEV RESET: type RESET_DEV_FI_DB to authorize: '
 IFS= read -r approval || fail 'no operator approval'
 [ "$approval" = RESET_DEV_FI_DB ] || fail 'reset not authorized'
+
+say 'STOP C220 RECEIVER AND C1, THEN VERIFY NO WRITERS'
+for spec in 'fi-receiver fi_receiver' 'fi-sor fi_c1_sor_live' 'fi-sor fi_c1_sor_local';do
+ set -- $spec
+ if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then
+  jexec "$1" service "$2" onestop || fail "could not stop $1/$2; no reset"
+ fi
+ jexec "$1" service "$2" onestatus >/dev/null 2>&1 && fail "$1/$2 still running" || :
+done
+if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then fail 'receiver process still running; no reset';fi
+if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail 'C1 process still running; no reset';fi
+[ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
+ fail 'FI SQL sessions remain after shutdown; no reset'
 
 say 'BUILD SHA-PINNED DEV ADMIN BEFORE MUTATION'
 builddir=$(jexec -U jwood fi-dev mktemp -d /home/jwood/fi-reset-admin.XXXXXXXX) ||
