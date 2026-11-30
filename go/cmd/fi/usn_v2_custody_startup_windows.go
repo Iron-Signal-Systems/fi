@@ -103,6 +103,18 @@ func recoverNativeV2SourceAtStartup(
  }
  for i,path:=range paths{
   if err:=ctx.Err();err!=nil{return nil,err}
+  if i==2 {
+   // Only storage.spool_dir may rotate its FILE_ID and DACL under the
+   // exact FI sender/gMSA OWNER RIGHTS contract. The initial signed seed
+   // remains immutable. Every other writer directory still requires its
+   // original exact DACL hash and explicit writer ACE.
+   if _,_,err:=ficustody.InspectOriginalOrRotatingSpoolACL(
+    path,writerSID,seed.ProtectedDACLHashes[i],
+   );err!=nil{
+    return nil,fmt.Errorf("FI native protected spool ACL unauthorized at %q: %w",path,err)
+   }
+   continue
+  }
   _,actual,err:=ficustody.InspectExclusiveCustodyACL(path,writerSID)
   if err!=nil||actual!=seed.ProtectedDACLHashes[i]{
    return nil,fmt.Errorf("FI native protected custody ACL changed at %q: %v",path,err)
