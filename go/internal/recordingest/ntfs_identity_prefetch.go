@@ -45,6 +45,19 @@ func canonicalNTFSIdentityNumber(value string) (string, error) {
 	return n.String(), nil
 }
 
+// Shared, numeric NTFS identity order for File and server-wide baseline
+// typed-family transactions. All concurrent family writers MUST use it.
+func sortNTFSIdentityPrefetchRequests(requests []*ntfsIdentityPrefetchRequest){
+    sort.Slice(requests,func(i,j int)bool{
+        a,b:=requests[i].key,requests[j].key
+        if a.volumeID!=b.volumeID{return a.volumeID<b.volumeID}
+        if len(a.frn)!=len(b.frn){return len(a.frn)<len(b.frn)}
+        if a.frn!=b.frn{return a.frn<b.frn}
+        if len(a.sequence)!=len(b.sequence){return len(a.sequence)<len(b.sequence)}
+        return a.sequence<b.sequence
+    })
+}
+
 // prefetchNTFSObjectIdentities primes the *generation-scoped* cache before
 // prepareFileObservationBulk does its existing FK-safe parent/metadata COPY.
 // No state survives a failed or rolled-back generation transaction.
@@ -101,22 +114,7 @@ func prefetchNTFSObjectIdentities(ctx context.Context, tx pgx.Tx, pending []file
 	}
 	// A deterministic order prevents two otherwise independent transactions
 	// from locking the same set of new identities in opposite orders.
-	sort.Slice(requests, func(i, j int) bool {
-		a, b := requests[i].key, requests[j].key
-		if a.volumeID != b.volumeID {
-			return a.volumeID < b.volumeID
-		}
-		if len(a.frn) != len(b.frn) {
-			return len(a.frn) < len(b.frn)
-		}
-		if a.frn != b.frn {
-			return a.frn < b.frn
-		}
-		if len(a.sequence) != len(b.sequence) {
-			return len(a.sequence) < len(b.sequence)
-		}
-		return a.sequence < b.sequence
-	})
+	sortNTFSIdentityPrefetchRequests(requests)
 	for start := 0; start < len(requests); start += ntfsIdentityPrefetchBatchRows {
 		end := start + ntfsIdentityPrefetchBatchRows
 		if end > len(requests) {
