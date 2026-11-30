@@ -211,11 +211,15 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  if raw,err:=os.ReadFile(receiptPath);err==nil{
   sum:=sha256.Sum256(raw)
   completion:="sha256:"+hex.EncodeToString(sum[:])
+  if receiptOutcome(raw)=="Partial"{
+   // An already sealed Partial witness is a completed scan attempt, not
+   // a command failure or permission to claim complete root coverage.
+   // Never repeat it silently: an operator must request reevaluation.
+   fmt.Fprintf(os.Stdout,"FI ROOT EVALUATION PREVIOUS PARTIAL RECEIPT root=%s receipt=%s; missing coverage retained; explicit re-evaluation required for rescan\n",root,completion)
+   return nil
+  }
   if err:=verifyRootEvaluationCompletionReference(stateDir,root,
       receiptFinishedUTC(raw),completion);err!=nil{return err}
-  if receiptOutcome(raw)!="TraversalCompleted"{
-   return errors.New("existing root evaluation ended partially; explicit reevaluation required, never silently repeat")
-  }
   // The independent SYSTEM-only config status publisher reconciles this
   // exact receipt. The gMSA evaluator NEVER gets write rights to fi.conf.
   return nil
@@ -291,8 +295,9 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "receipt_sha256":completion,
  });err!=nil{return err}
  if outcome!="TraversalCompleted"{
-  return fmt.Errorf("root baseline partial: %d collection errors, %d hash errors and %d incomplete NTFS observations; no completeness claim",
-   progress.CollectionErrors,progress.HashErrors,progress.IncompleteObservations)
+  fmt.Fprintf(os.Stdout,"FI ROOT EVALUATION PARTIAL RECEIPT root=%s receipt=%s errors=%d hash_errors=%d incomplete=%d; inaccessible coverage retained; no complete baseline claim\n",
+   root,completion,progress.CollectionErrors,progress.HashErrors,progress.IncompleteObservations)
+  return nil
  }
  // Service identity has no authority to rewrite operator-controlled fi.conf.
  // A separate LocalSystem, proof-constrained updater will publish metadata.
