@@ -227,33 +227,7 @@ chown "$uid:$gid" "$tmp"
 chmod "$perms" "$tmp"
 mv -f "$tmp" "$A" || fail "cannot install 22A disabled enrollment"
 cmp -s "$A" "$JA" || fail "RO jail view did not reflect disabled 22A"
-[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*
-meta=$(stat -f '%u:%g:%Lp' "$C")
-jexec fi-sor sysrc -f /etc/rc.conf.d/fi_c1_sor_live \
- fi_c1_sor_live_sources=iss-fs-22b.iss.local ||
- fail "unable to update C1 roster"
-chown "$(printf '%s' "$meta" | cut -d: -f1):$(printf '%s' "$meta" | cut -d: -f2)" "$C"
-chmod "$(printf '%s' "$meta" | cut -d: -f3)" "$C"
-[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_sources)" = iss-fs-22b.iss.local ] ||
- fail "new 22B-only roster incorrect"
-jexec -U fi-sor fi-sor test -r /etc/rc.conf.d/fi_c1_sor_live ||
- fail "C1 service user cannot read configuration"
 [ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*$' "$A")" = 1 ] ||
- fail "22A enrollment not disabled"
-[ "$(grep -Ec '^enabled:[[:space:]]*true[[:space:]]*$' "$B")" = 1 ] ||
- fail "22B enrollment incorrectly changed"
-
-say "PURGE 33 NONAUTHORITATIVE READY FILES ONLY"
-while IFS= read -r p;do
- [ -f "$p" ] && [ ! -L "$p" ] && [ ! -s "$p" ] &&
- [ "$(stat -f '%Lp' "$p")" = 600 ] ||
-  fail "READY marker changed; stop and inspect partial purge"
- rm -- "$p" || fail "could not remove $p"
-done < "$BACKUP/READY-33.txt"
-[ "$(find "$READY" -type f | wc -l | tr -d ' ')" = 0 ] ||
- fail "READY still contains files"
-echo "FI V1 22B-ONLY READY RESET PASS deleted=33 receiver_22a_enabled=false c1_22b_only=true custody_preserved=true recorded_preserved=true services_stopped=true"
- "$A")" = 1 ] ||
  fail "receiver 22A enrollment was not disabled"
 cmp -s "$B" "$BACKUP/22B.conf" ||
  fail "receiver 22B enrollment changed during maintenance"
