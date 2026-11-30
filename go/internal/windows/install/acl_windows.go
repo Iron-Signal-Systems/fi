@@ -50,6 +50,7 @@ func aclTargetAbsenceRepairable(
 		spoolParentDirectoryACLLabel,
 		"FI USN capture directory",
         nativeCustodyRootACLLabel,
+        privilegedAuditDirectoryACLLabel,
 		"FI CRL activation directory",
 		"FI CRL active file",
 		"FI CRL refresher executable file",
@@ -320,6 +321,7 @@ func plannedACLTargets(
 			Path:  report.Config.USNCaptureDir,
 		})
         targets=append(targets,aclTarget{Label:nativeCustodyRootACLLabel,Path:report.Config.CustodyRoot})
+        targets=append(targets,aclTarget{Label:privilegedAuditDirectoryACLLabel,Path:privilegedAuditDirectoryTarget()})
 	}
 
 	if report.ReleaseTrust.Installed.Present {
@@ -788,6 +790,7 @@ func discoverACLStates(
 			Path:  report.Config.USNCaptureDir,
 		})
         targets=append(targets,aclTarget{Label:nativeCustodyRootACLLabel,Path:report.Config.CustodyRoot})
+        targets=append(targets,aclTarget{Label:privilegedAuditDirectoryACLLabel,Path:privilegedAuditDirectoryTarget()})
 	}
 
 	if info, err := os.Stat(installedReleaseTrustRoot); err == nil && info.IsDir() {
@@ -1766,6 +1769,9 @@ func evaluateDesiredACLContractsForAccounts(
 	)
 
     if report.Config.USNMode=="volume-source-v1"{
+        // FIUSNReader writes only its separate, installer-protected audit
+        // directory, never the original collector custody subtree.
+        evaluateFirstReleaseNativeCustodyACL(report,privilegedAuditDirectoryACLLabel,usnReader)
         // FI original captured source custody needs exclusive writer
         // permission, not installer administrative FullControl.
         for _,label:=range []string{
