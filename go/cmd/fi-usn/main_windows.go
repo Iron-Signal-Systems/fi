@@ -11,6 +11,8 @@ import (
 	"os"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+	"github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
 	"golang.org/x/sys/windows/svc"
 )
@@ -39,9 +41,21 @@ func (service *fiUSNReaderService) Execute(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// Authority for the privileged raw journal broker must be the native
+	// host-wide NTFS source inventory, including the system/custody volume,
+	// even where no governed root exists. Configured roots remain the separate
+	// strict authority for object operations.
+	inventory, err := volumeinventory.Discover(ctx)
+	if err != nil {return false,1}
+	plan, err := volumecoverage.Build(inventory)
+	if err != nil {return false,1}
+	if err := usnbroker.ValidateNativeSourceAuthority(governedRoots,plan.Sources);err != nil {
+		return false,1
+	}
+
 	done := make(chan error, 1)
 	go func() {
-		done <- usnbroker.Serve(ctx, governedRoots)
+		done <- usnbroker.Serve(ctx, governedRoots,plan.Sources)
 	}()
 
 	running := svc.Status{

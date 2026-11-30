@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/auditpolicy"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usnraw"
 	"golang.org/x/sys/windows"
@@ -42,43 +43,73 @@ type authoritySnapshot struct {
 	volumes       []string
 }
 
-func newAuthoritySnapshot(governedRoots []string) (authoritySnapshot, error) {
+// FI v1 raw-journal authority is the verified local NTFS source inventory,
+// NOT the governed-root list. The latter is exclusively for object/root work.
+// The privileged broker still authenticates the FICollector service SID and
+// rejects volumes absent from the captured host source inventory.
+func newAuthoritySnapshot(governedRoots []string, hostSources []volumecoverage.Source) (authoritySnapshot, error) {
 	if len(governedRoots) == 0 {
 		return authoritySnapshot{}, errors.New("at least one FI governed root is required")
 	}
-
+	if len(hostSources) == 0 {
+		return authoritySnapshot{}, errors.New("FI native NTFS source inventory is empty")
+	}
 	value := authoritySnapshot{
 		governedRoots: make([]string, 0, len(governedRoots)),
-		volumes:       make([]string, 0, len(governedRoots)),
+		volumes: make([]string, 0, len(hostSources)),
 	}
-	seenVolumes := make(map[string]struct{})
-
-	for _, governedRoot := range governedRoots {
-		normalized := normalizedGovernedRoot(governedRoot)
-		if strings.TrimSpace(normalized) == "" {
-			return authoritySnapshot{}, errors.New("FI governed root is empty")
+	seenDrives := make(map[string]struct{},len(hostSources))
+	seenScopes := make(map[string]struct{},len(hostSources))
+	for _,source := range hostSources {
+		if source.CaptureScopeID == "" || source.RepresentativeRoot == "" {
+			return authoritySnapshot{}, errors.New("FI native NTFS source has no scope or mount root")
 		}
-
-		drive, err := usnraw.DriveForRoot(governedRoot)
+		if _,duplicate := seenScopes[source.CaptureScopeID]; duplicate {
+			return authoritySnapshot{}, fmt.Errorf("FI native NTFS source scope %q appears more than once",source.CaptureScopeID)
+		}
+		seenScopes[source.CaptureScopeID] = struct{}{}
+		drive,err := usnraw.DriveForRoot(source.RepresentativeRoot)
 		if err != nil {
-			return authoritySnapshot{}, fmt.Errorf(
-				"resolve FI governed-root volume %q: %w",
-				governedRoot,
-				err,
-			)
+			return authoritySnapshot{}, fmt.Errorf("FI NTFS host source %s is not readable using the privileged volume broker: %w",
+				source.CaptureScopeID,err)
 		}
-
-		value.governedRoots = append(value.governedRoots, normalized)
-
-		key := strings.ToLower(drive)
-		if _, exists := seenVolumes[key]; exists {
-			continue
+		// The raw NTFS broker opens a drive-letter DEVICE, not a mounted-folder
+		// alias. Never authorize the containing drive using a mounted folder.
+		if !strings.EqualFold(source.RepresentativeRoot,drive+":\\") {
+			return authoritySnapshot{}, fmt.Errorf("FI NTFS source %s is mounted at %q, not an independently addressable raw drive root",
+				source.CaptureScopeID,source.RepresentativeRoot)
 		}
-		seenVolumes[key] = struct{}{}
-		value.volumes = append(value.volumes, drive)
+		if _,duplicate:=seenDrives[drive];duplicate{
+			return authoritySnapshot{},fmt.Errorf("multiple native NTFS source identities claim drive %s",drive)
+		}
+		seenDrives[drive]=struct{}{}
+		value.volumes=append(value.volumes,drive)
 	}
+	seenRoots:=make(map[string]bool,len(governedRoots))
+	for _,root:=range governedRoots {
+		normalized:=normalizedGovernedRoot(root)
+		if strings.TrimSpace(normalized)=="" {
+			return authoritySnapshot{},errors.New("FI governed root is empty")
+		}
+		if seenRoots[strings.ToLower(normalized)] {
+			return authoritySnapshot{},fmt.Errorf("duplicate FI governed root %q",root)
+		}
+		seenRoots[strings.ToLower(normalized)]=true
+		drive,err:=usnraw.DriveForRoot(root)
+		if err!=nil{return authoritySnapshot{},fmt.Errorf("FI governed-root volume %q: %w",root,err)}
+		if _,ok:=seenDrives[drive];!ok{
+			return authoritySnapshot{},fmt.Errorf("FI governed root %q is outside the verified local NTFS host source inventory",root)
+		}
+		value.governedRoots=append(value.governedRoots,normalized)
+	}
+	return value,nil
+}
 
-	return value, nil
+// ValidateNativeSourceAuthority is a read-only pre-SCM-Running gate.
+// It never creates a journal, updates custody or authorizes new paths.
+func ValidateNativeSourceAuthority(governedRoots []string,hostSources []volumecoverage.Source) error {
+	_,err:=newAuthoritySnapshot(governedRoots,hostSources)
+	return err
 }
 
 func (value authoritySnapshot) allowsGovernedRoot(governedRoot string) bool {
@@ -109,12 +140,12 @@ func (value authoritySnapshot) allowsVolume(governedRoot string) (bool, error) {
 // must carry the FICollector service SID; ordinary processes using the same
 // account do not satisfy that check. Governed-root authority is captured once
 // at FIUSNReader startup and is not reloaded while the service is running.
-func Serve(ctx context.Context, governedRoots []string) error {
+func Serve(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	authority, err := newAuthoritySnapshot(governedRoots)
+	authority, err := newAuthoritySnapshot(governedRoots,hostSources)
 	if err != nil {
 		return err
 	}
