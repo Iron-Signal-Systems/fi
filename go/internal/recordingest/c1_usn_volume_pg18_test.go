@@ -116,19 +116,41 @@ RETURNING source_record_id
    RecordOrdinal:ordinal,Change:change,
   }
  }
- // Deliberately project an event from the later source generation BEFORE
- // its earlier header exists in the private snapshot.
- if err:=projectUSNVolumeChange(ctx,tx,sourceID,eventRecord1,h.CaptureScopeID,
-  makeEvent(1,second));err!=nil{
-  t.Fatalf("original source event required unavailable prior header: %v",err)
+ // Prove two original signed USN volume events survive a SINGLE bounded
+ // native PostgreSQL 18 COPY transaction, before their earlier header.
+ // Neither byte source, ordinal nor database identity may be synthesized.
+ copyState:=&usnVolumeChangeCopyState{}
+ copyCtx:=context.WithValue(ctx,usnVolumeChangeCopyContextKey{},copyState)
+ if err:=projectUSNVolumeChange(copyCtx,tx,sourceID,eventRecord1,h.CaptureScopeID,
+  makeEvent(1,second));err!=nil{t.Fatal(err)}
+ if err:=projectUSNVolumeChange(copyCtx,tx,sourceID,eventRecord0,h.CaptureScopeID,
+  makeEvent(0,fixture.Included[0].Source));err!=nil{t.Fatal(err)}
+ if len(copyState.rows)!=2||copyState.committed!=0||copyState.calls!=0{
+  t.Fatalf("volume changes were prematurely written, or not both buffered")
  }
+ // A buffered uncommitted COPY record is NOT authoritative database evidence.
  var unmatched int64
  err=tx.QueryRow(ctx,`SELECT coalesce(sum(observed_changes),0)
    FROM fi.usn_volume_unmatched_changes
    WHERE source_id=$1 AND capture_scope_id=$2`,sourceID,h.CaptureScopeID).Scan(&unmatched)
- if err!=nil||unmatched!=1{t.Fatalf("orphan source event invisibly lost: %d %v",unmatched,err)}
+ if err!=nil||unmatched!=0{
+  t.Fatalf("FI USN volume COPY made unflushed facts SQL visible: %d %v",unmatched,err)
+ }
+ if err:=copyState.flush(ctx,tx);err!=nil{
+  t.Fatalf("native PostgreSQL18 2-row original USN COPY rejected: %v",err)
+ }
+ if copyState.committed!=2||copyState.calls!=1||len(copyState.rows)!=0{
+  t.Fatalf("USN volume exact two-row COPY acknowledgment incomplete: rows=%d calls=%d",
+   copyState.committed,copyState.calls)
+ }
+ err=tx.QueryRow(ctx,`SELECT coalesce(sum(observed_changes),0)
+   FROM fi.usn_volume_unmatched_changes
+   WHERE source_id=$1 AND capture_scope_id=$2`,sourceID,h.CaptureScopeID).Scan(&unmatched)
+ if err!=nil||unmatched!=2{
+  t.Fatalf("original signed USN COPY changes lost without prior header: %d %v",unmatched,err)
+ }
  if err:=projectUSNVolumeHeader(ctx,tx,sourceID,headRecord,h.CaptureScopeID,h);err!=nil{
-  t.Fatalf("native PostgreSQL18 cannot project signed original USN header: %v",err)
+  t.Fatalf("native PostgreSQL18 cannot project signed original USN header after change COPY: %v",err)
  }
  var count int64
  var complete bool
@@ -143,9 +165,6 @@ RETURNING source_record_id
     count,want,complete,expected,err)
   }
  }
- check(1,false)
- if err:=projectUSNVolumeChange(ctx,tx,sourceID,eventRecord0,h.CaptureScopeID,
-  makeEvent(0,fixture.Included[0].Source));err!=nil{t.Fatal(err)}
  check(2,true)
  if _,err:=tx.Exec(ctx,"SAVEPOINT fi_original_duplicate");err!=nil{t.Fatal(err)}
  if err:=projectUSNVolumeChange(ctx,tx,sourceID,duplicate,h.CaptureScopeID,
