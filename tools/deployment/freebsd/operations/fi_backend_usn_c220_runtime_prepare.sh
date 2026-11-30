@@ -1,267 +1,147 @@
 #!/bin/sh
 # Copyright (c) 2026 John Joseph Wood. All rights reserved.
-# FI v1 development C220 runtime preparation for fresh ISS-FS-22B acceptance.
-# No service starts, database writes, custody deletes, READY replay or snapshots.
-# --audit is read-only. --prepare is explicitly authorized and one-shot.
+# FI v1 C220: disconnect 22A and purge exactly 33 obsolete READY hints.
+# No signed custody, recorded receipt, receiver cache, SQL or telemetry deletion.
+# --audit read-only; --execute needs exact operator authorization.
 set -eu
 umask 077
-fail(){ echo "FI V1 RUNTIME STOP: $*" >&2; exit 1; }
+fail(){ echo "FI V1 READY RESET STOP: $*" >&2; exit 1; }
 say(){ echo "===== $* ====="; }
-
-[ "$#" -eq 1 ] || fail "usage: --audit|--prepare"
+[ "$#" -eq 1 ] || fail "usage: --audit|--execute"
 case "$1" in
-  --audit) MODE=audit ;;
-  --prepare)
-    [ "${FI_DEV_RUNTIME_APPROVED:-}" = "AUTHORIZE_FI_V1_0010_RUNTIME_PREPARE" ] ||
-      fail "FI_DEV_RUNTIME_APPROVED=AUTHORIZE_FI_V1_0010_RUNTIME_PREPARE required"
-    MODE=prepare ;;
-  *) fail "usage: --audit|--prepare" ;;
+ --audit) mode=audit ;;
+ --execute)
+  [ "${FI_DEV_READY_PURGE_APPROVED:-}" = "DISCONNECT_22A_PURGE_EXACT_33" ] ||
+   fail "FI_DEV_READY_PURGE_APPROVED=DISCONNECT_22A_PURGE_EXACT_33 required"
+  mode=execute ;;
+ *) fail "usage: --audit|--execute" ;;
 esac
-[ "$(id -u)" = 0 ] && [ "$(hostname -s)" = c220 ] &&
-[ "$(uname -s)" = FreeBSD ] || fail "physical root@c220 FreeBSD required"
+[ "$(id -u)" = 0 ] && [ "$(uname -s)" = FreeBSD ] &&
+[ "$(hostname -s)" = c220 ] || fail "physical root@c220 only"
 
-TAG=fi-v1-22b-20261130
-DEV=/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
-STAGE=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-stage-6dd06c8
+READY=/work/fi-c220-20261114/custody/ready
 RECEIVER=/fast/jails/roots/fi-receiver
 SOR=/fast/jails/roots/fi-sor
-R_BIN=$RECEIVER/usr/local/sbin/fi-receiver
-S_BIN=$SOR/usr/local/sbin/fi-c1-sor-live
-R_CONF=$RECEIVER/etc/rc.conf.d/fi_receiver
-S_CONF=$SOR/etc/rc.conf.d/fi_c1_sor
-SL_CONF=$SOR/etc/rc.conf.d/fi_c1_sor_live
-BACKUP=/home/jwood/fi-v1-runtime-pre-0010-20261130
-OLD_R=14c6d6414b3899d70ddc3bb69272a1bc27f19e6bbdeef6c276901321ea2c17de
-OLD_S=4bee4c6a4fc2d89af80df2867d71ce7e0df3f173bf672c64904ec8e31732951a
-NEW_R=cf4462fe45263ec26966637d54877468baafeddeb1bd5986a92d58c41770f5e8
-NEW_S=13f4d49eceeb89e48554c4b66ae7e1f4c8b28052fb26bb4c30b61cf5c1d87a2a
-COMPILED=6dd06c84515b5f0937f195f516c67ec0eb026099
-COMPILED_SOURCE=6dd06c84515b5f0937f195f516c67ec0eb026099
+A=$RECEIVER/usr/local/etc/fi/sources/iss-fs-22a.iss.local.conf
+B=$RECEIVER/usr/local/etc/fi/sources/iss-fs-22b.iss.local.conf
+C=$SOR/etc/rc.conf.d/fi_c1_sor_live
+BACKUP=/home/jwood/fi-v1-ready-purge-20261130
 pg(){ jexec -U postgres fi-sor psql -X -w -At -v ON_ERROR_STOP=1 -h /var/db/fi/sor/run -p 5432 "$@"; }
-hash_is(){ [ -f "$1" ] && [ ! -L "$1" ] &&
-  [ "$(sha256 -q "$1")" = "$2" ] || fail "SHA256 failure: $1"; }
-var_is(){
-  actual=$(jexec "$1" sysrc -n -f "/etc/rc.conf.d/$2" "$3") ||
-    fail "could not read $1 $3"
-  [ "$actual" = "$4" ] || fail "unexpected $1 $3=$actual"
-}
-metadata(){ stat -f '%u:%g:%Lp' "$1"; }
-restore_metadata(){
-  file=$1
-  expected=$2
-  owner=$(printf '%s\n' "$expected" | cut -d: -f1)
-  group=$(printf '%s\n' "$expected" | cut -d: -f2)
-  mode=$(printf '%s\n' "$expected" | cut -d: -f3)
-  chown "$owner:$group" "$file" || fail "cannot restore config ownership"
-  chmod "$mode" "$file" || fail "cannot restore config mode"
-  [ "$(metadata "$file")" = "$expected" ] ||
-    fail "config metadata drift: $file"
-}
 
-say "VERIFY TWO-JAIL OFFLINE BOUNDARY"
-for jail in fi-dev fi-receiver fi-sor; do
-  jls -j "$jail" >/dev/null || fail "jail missing: $jail"
+say "SERVICES AND PROCESS MUST BE OFFLINE"
+for jail in fi-receiver fi-sor;do jls -j "$jail" >/dev/null || fail "missing $jail";done
+for spec in "fi-receiver fi_receiver" "fi-sor fi_c1_sor_live" "fi-sor fi_c1_sor_local";do
+ set -- $spec
+ if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then fail "$2 running";fi
 done
-if jexec fi-receiver service fi_receiver onestatus >/dev/null 2>&1;then
-  fail "receiver service running"
-fi
-if jexec fi-sor service fi_c1_sor_live onestatus >/dev/null 2>&1;then
-  fail "C1 live service running"
-fi
-if jexec fi-sor service fi_c1_sor_local onestatus >/dev/null 2>&1;then
-  fail "C1 legacy local service running"
-fi
-if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then
-  fail "receiver listener process running"
-fi
-if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then
-  fail "C1 process running"
-fi
+if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then fail "receiver process running";fi
+if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail "C1 worker process running";fi
 
-say "VERIFY EXACT SOURCE, COMPILED BINARIES AND CURRENT EXECUTABLES"
-[ "$(jexec -U jwood fi-dev git -C "$DEV" branch --show-current)" = backend-usn ] ||
-  fail "wrong backend source branch"
-jexec -U jwood fi-dev git -C "$DEV" merge-base --is-ancestor "$COMPILED_SOURCE" HEAD ||
-  fail "source branch does not contain exact compiled commit"
-drift=$(jexec -U jwood fi-dev git -C "$DEV" diff --name-only "$COMPILED_SOURCE" HEAD -- go database/schema) ||
-  fail "unable to audit source drift"
-[ -z "$drift" ] || fail "backend Go or canonical migrations changed since compiled commit"
-[ -z "$(jexec -U jwood fi-dev git -C "$DEV" status --porcelain)" ] ||
-  fail "backend checkout dirty"
-grep -Fx "FI_BACKEND_COMMIT=$COMPILED" "$STAGE/BUILD-MANIFEST.txt" >/dev/null ||
-  fail "compiled stage not source-pinned"
-grep -Fx "SHA256_fi-receiver=$NEW_R" "$STAGE/BUILD-MANIFEST.txt" >/dev/null ||
-  fail "receiver manifest mismatch"
-grep -Fx "SHA256_fi-c1-sor-local=$NEW_S" "$STAGE/BUILD-MANIFEST.txt" >/dev/null ||
-  fail "C1 manifest mismatch"
-hash_is "$STAGE/fi-receiver" "$NEW_R"
-hash_is "$STAGE/fi-c1-sor-local" "$NEW_S"
-hash_is "$R_BIN" "$OLD_R"
-hash_is "$S_BIN" "$OLD_S"
-grep -Fq '/usr/local/sbin/fi-receiver' \
-  "$RECEIVER/usr/local/libexec/fi-receiver-supervisor" ||
-  fail "unexpected receiver supervisor"
-grep -Fq '/usr/local/sbin/fi-c1-sor-live' \
-  "$SOR/usr/local/libexec/fi-c1-sor-live-run" ||
-  fail "unexpected C1 runtime wrapper"
+say "VERIFY FRESH FI DEVELOPMENT DATABASE"
+[ "$(pg -d postgres -c 'SHOW data_directory')" = /var/db/fi/sor/postgres ] || fail "wrong PGDATA"
+[ "$(pg -d fi -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 59 ] ||
+ fail "canonical tables changed"
+[ "$(pg -d fi -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 60 ] ||
+ fail "Pending tables changed"
+[ "$(pg -d fi -c "SELECT (SELECT count(*) FROM fi.recorded_generation)+(SELECT count(*) FROM fi.source_record)+(SELECT count(*) FROM fi.ingest_journal)+(SELECT count(*) FROM fi_c1_pending.generation_control)")" = 0 ] ||
+ fail "FI evidence present"
 
-say "VERIFY EXACT FI SCHEMA AND ZERO WORK"
-[ "$(pg -d postgres -c 'SHOW data_directory')" = /var/db/fi/sor/postgres ] ||
-  fail "wrong PostgreSQL cluster"
-[ "$(pg -d fi -c "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE')")" = 59 ] ||
-  fail "wrong canonical tables"
-[ "$(pg -d fi -c "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE')")" = 60 ] ||
-  fail "wrong Pending tables"
-[ "$(pg -d fi -c "SELECT (SELECT count(*) FROM fi.recorded_generation)+(SELECT count(*) FROM fi.source_batch)+(SELECT count(*) FROM fi.source_record)+(SELECT count(*) FROM fi.ingest_journal)+(SELECT count(*) FROM fi_c1_pending.generation_control)")" = 0 ] ||
-  fail "FI is no longer empty"
-
-say "VERIFY ORIGINAL CONFIGURATION"
-for cfg in "$R_CONF" "$S_CONF" "$SL_CONF"; do
-  [ -f "$cfg" ] && [ ! -L "$cfg" ] || fail "missing or symlinked $cfg"
+say "VERIFY 22A AND 22B RECEIVER ENROLLMENTS"
+for file in "$A" "$B" "$C";do
+ [ -f "$file" ] && [ ! -L "$file" ] || fail "unsafe or missing $file"
 done
-var_is fi-receiver fi_receiver fi_receiver_generation_custody_root /var/db/fi/custody/generation
-var_is fi-receiver fi_receiver fi_receiver_generation_recorded_root /var/db/fi/custody/recorded
-var_is fi-receiver fi_receiver fi_receiver_generation_ready_root /var/db/fi/custody/ready
-var_is fi-receiver fi_receiver fi_receiver_generation_verified_cache_root /var/db/fi/verified-cache
-var_is fi-sor fi_c1_sor fi_c1_sor_custody_root /var/db/fi/custody/generation
-var_is fi-sor fi_c1_sor fi_c1_sor_recorded_root /var/db/fi/custody/recorded
-var_is fi-sor fi_c1_sor fi_c1_sor_source_namespaces NO
-var_is fi-sor fi_c1_sor_live fi_c1_sor_live_ready_root /var/db/fi/custody/ready
-var_is fi-sor fi_c1_sor_live fi_c1_sor_live_cache_root /var/db/fi/verified-cache
-var_is fi-sor fi_c1_sor_live fi_c1_sor_live_sources iss-fs-22a.iss.local,iss-fs-22b.iss.local
+grep -Eq '^source_id:[[:space:]]*iss-fs-22a[.]iss[.]local[[:space:]]*$' "$A" ||
+ fail "22A registry source ID mismatch"
+grep -Eq '^source_id:[[:space:]]*iss-fs-22b[.]iss[.]local[[:space:]]*$' "$B" ||
+ fail "22B registry source ID mismatch"
+[ "$(grep -Ec '^enabled:[[:space:]]*true[[:space:]]*$' "$A")" = 1 ] || fail "22A not uniquely enabled"
+[ "$(grep -Ec '^enabled:[[:space:]]*true[[:space:]]*$' "$B")" = 1 ] || fail "22B not uniquely enabled"
+roster=$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_sources)
+[ "$roster" = 'iss-fs-22a.iss.local,iss-fs-22b.iss.local' ] ||
+ fail "unexpected C1 roster $roster"
+[ "$(jexec fi-receiver sysrc -n -f /etc/rc.conf.d/fi_receiver fi_receiver_generation_ready_root)" = /var/db/fi/custody/ready ] ||
+ fail "receiver READY root already changed"
+[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_ready_root)" = /var/db/fi/custody/ready ] ||
+ fail "C1 READY root already changed"
 
-say "VERIFY ROOT ACCESS AND FRESH ISOLATION NAMES"
-R_UID=$(jexec -U fi-receiver fi-receiver id -u)
-R_GID=$(jexec -U fi-receiver fi-receiver id -g)
-S_UID=$(jexec -U fi-sor fi-sor id -u)
-[ "$R_UID" = "$S_UID" ] || fail "receiver and fi-sor UIDs differ; 0700 custody root cannot be shared"
-echo "RECEIVER_UID=$R_UID SOR_UID=$S_UID"
-for spec in \
-  custody/generation \
-  custody/recorded \
-  custody/ready \
-  verified-cache
-do
-  parent=$RECEIVER/var/db/fi/$spec
-  dest=$parent/$TAG
-  [ -d "$parent" ] && [ ! -L "$parent" ] || fail "receiver root missing: $parent"
-  [ ! -e "$dest" ] && [ ! -L "$dest" ] ||
-    fail "isolated root already exists; do not retry"
-  echo "NEW_RECEIVER_ROOT=$dest"
-  case "$spec" in
-    verified-cache) : ;;
-    *) [ -d "$SOR/var/db/fi/$spec" ] ||
-       fail "fi-sor original root missing: $spec" ;;
-  esac
+say "VERIFY EXACT 33 ZERO-BYTE READY HINTS"
+[ -d "$READY" ] && [ ! -L "$READY" ] || fail "READY directory missing/symlink"
+[ "$(find "$READY" -type l | wc -l | tr -d ' ')" = 0 ] || fail "READY contains symlinks"
+[ "$(find "$READY" ! -type d ! -type f | wc -l | tr -d ' ')" = 0 ] || fail "READY contains special files"
+count=$(find "$READY" -type f | wc -l | tr -d ' ')
+echo "READY_FILES=$count"
+[ "$count" = 33 ] || fail "expected exactly 33 READY markers"
+find "$READY" -type d | while IFS= read -r d;do
+ case "$d" in
+  "$READY"|"$READY/iss-fs-22a.iss.local"|"$READY/iss-fs-22b.iss.local") ;;
+  *) fail "unexpected READY directory $d" ;;
+ esac
+done
+find "$READY" -type f | while IFS= read -r p;do
+ case "$p" in
+  "$READY"/generation-*.record.json|"$READY"/iss-fs-22a.iss.local/generation-*.record.json|"$READY"/iss-fs-22b.iss.local/generation-*.record.json) ;;
+  *) fail "unexpected READY file $p" ;;
+ esac
+ printf '%s\n' "$(basename "$p")" | grep -Eq '^generation-[0-9a-f]{64}\.record\.json$' ||
+  fail "unexpected marker name $p"
+ [ -f "$p" ] && [ ! -L "$p" ] && [ ! -s "$p" ] &&
+ [ "$(stat -f '%Lp' "$p")" = 600 ] ||
+  fail "not an original 0600 zero-byte marker $p"
 done
 [ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ] ||
-  fail "existing runtime backup requires review"
-echo "HISTORICAL_READY_FILES=$(find "$RECEIVER/var/db/fi/custody/ready" -type f | wc -l | tr -d ' ')"
-if [ "$MODE" = audit ];then
-  echo "FI V1 RUNTIME PREPARE AUDIT PASS read_only=true historical_ready_preserved=true"
-  exit 0
+ fail "backup directory already exists"
+if [ "$mode" = audit ];then
+ echo "FI V1 READY DISCONNECT AUDIT PASS read_only=true markers=33"
+ exit 0
 fi
 
-say "CREATE PRIVATE ROLLBACK MATERIAL FIRST"
-mkdir -m 0700 "$BACKUP"
-for item in "$R_BIN" "$S_BIN" "$R_CONF" "$S_CONF" "$SL_CONF"; do
-  case "$item" in
-    "$R_BIN") label=fi-receiver.bin ;;
-    "$S_BIN") label=fi-c1-sor-live.bin ;;
-    "$R_CONF") label=fi_receiver.rcconf ;;
-    "$S_CONF") label=fi_c1_sor.rcconf ;;
-    "$SL_CONF") label=fi_c1_sor_live.rcconf ;;
-  esac
-  cp -p "$item" "$BACKUP/$label" || fail "could not copy rollback artifact $label"
-done
-hash_is "$BACKUP/fi-receiver.bin" "$OLD_R"
-hash_is "$BACKUP/fi-c1-sor-live.bin" "$OLD_S"
-echo "ROLLBACK_BACKUP=$BACKUP"
-echo "All future failures: leave services stopped and inspect; do not blindly rerun."
+say "BACK UP SOURCE CONFIGURATION AND READY INVENTORY"
+mkdir -m 0700 "$BACKUP" || fail "cannot create backup directory"
+cp -p "$A" "$BACKUP/22A.conf"
+cp -p "$B" "$BACKUP/22B.conf"
+cp -p "$C" "$BACKUP/C1.rcconf"
+find "$READY" -type f | sort > "$BACKUP/READY-33.txt"
+[ "$(wc -l < "$BACKUP/READY-33.txt" | tr -d ' ')" = 33 ] ||
+ fail "READY inventory drift"
+sha256 "$BACKUP"/22A.conf "$BACKUP"/22B.conf "$BACKUP"/C1.rcconf "$BACKUP"/READY-33.txt
 
-say "CREATE FOUR ISOLATED FI-V1 SOURCE ROOTS"
-for spec in custody/generation custody/recorded custody/ready verified-cache;do
-  target=$RECEIVER/var/db/fi/$spec/$TAG
-  mkdir -m 0700 "$target" || fail "cannot create isolated root $target"
-  chown "$R_UID:$R_GID" "$target" || fail "cannot assign receiver ownership"
-  [ "$(stat -f '%u:%Lp' "$target")" = "$R_UID:700" ] ||
-    fail "isolated root metadata mismatch: $target"
-done
-for path in \
-    "/var/db/fi/custody/generation/$TAG" \
-    "/var/db/fi/custody/recorded/$TAG" \
-    "/var/db/fi/custody/ready/$TAG" \
-    "/var/db/fi/verified-cache/$TAG";do
-  jexec -U fi-sor fi-sor test -r "$path" &&
-  jexec -U fi-sor fi-sor test -x "$path" ||
-    fail "fi-sor cannot traverse isolated root $path"
-done
+say "DISABLE RECEIVER SOURCE 22A"
+meta=$(stat -f '%u:%g:%Lp' "$A")
+uid=$(printf '%s' "$meta" | cut -d: -f1)
+gid=$(printf '%s' "$meta" | cut -d: -f2)
+perms=$(printf '%s' "$meta" | cut -d: -f3)
+tmp=$(mktemp "$A.XXXXXXXX") || fail "cannot stage 22A config"
+sed -E 's/^enabled:[[:space:]]*true[[:space:]]*$/enabled: false/' "$A" > "$tmp" ||
+ fail "failed 22A enrollment edit"
+[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*$' "$tmp")" = 1 ] ||
+ fail "22A disable not proven"
+chown "$uid:$gid" "$tmp"
+chmod "$perms" "$tmp"
+mv -f "$tmp" "$A" || fail "cannot install 22A disabled enrollment"
 
-say "ATOMIC INSTALL OF MATCHED SERVICE EXECUTABLES"
-for pair in receiver sor;do
-  if [ "$pair" = receiver ];then
-    src=$STAGE/fi-receiver
-    dst=$R_BIN
-    want=$NEW_R
-  else
-    src=$STAGE/fi-c1-sor-local
-    dst=$S_BIN
-    want=$NEW_S
-  fi
-  tmp=$(mktemp "$dst.fi-v1.XXXXXXXX") || fail "temp executable create failed"
-  install -o root -g wheel -m 0555 "$src" "$tmp" ||
-    fail "cannot stage new executable"
-  hash_is "$tmp" "$want"
-  mv -f "$tmp" "$dst" || fail "cannot install executable"
-  hash_is "$dst" "$want"
-done
-
-say "SWITCH TO ISOLATED ROOTS AND 22B-ONLY C1 ROSTER"
-rmeta=$(metadata "$R_CONF")
-smeta=$(metadata "$S_CONF")
-slmeta=$(metadata "$SL_CONF")
-jexec fi-receiver sysrc -f /etc/rc.conf.d/fi_receiver \
-  fi_receiver_generation_custody_root="/var/db/fi/custody/generation/$TAG" \
-  fi_receiver_generation_recorded_root="/var/db/fi/custody/recorded/$TAG" \
-  fi_receiver_generation_ready_root="/var/db/fi/custody/ready/$TAG" \
-  fi_receiver_generation_verified_cache_root="/var/db/fi/verified-cache/$TAG" ||
-    fail "cannot set receiver source roots"
-jexec fi-sor sysrc -f /etc/rc.conf.d/fi_c1_sor \
-  fi_c1_sor_custody_root="/var/db/fi/custody/generation/$TAG" \
-  fi_c1_sor_recorded_root="/var/db/fi/custody/recorded/$TAG" ||
-    fail "cannot set C1 custody roots"
+say "RESTRICT C1 TO 22B"
+meta=$(stat -f '%u:%g:%Lp' "$C")
 jexec fi-sor sysrc -f /etc/rc.conf.d/fi_c1_sor_live \
-  fi_c1_sor_live_ready_root="/var/db/fi/custody/ready/$TAG" \
-  fi_c1_sor_live_cache_root="/var/db/fi/verified-cache/$TAG" \
-  fi_c1_sor_live_sources=iss-fs-22b.iss.local ||
-    fail "cannot set C1 READY roster"
-restore_metadata "$R_CONF" "$rmeta"
-restore_metadata "$S_CONF" "$smeta"
-restore_metadata "$SL_CONF" "$slmeta"
-for spec in \
-  "fi-receiver fi_receiver fi_receiver_generation_ready_root /var/db/fi/custody/ready/$TAG" \
-  "fi-sor fi_c1_sor_live fi_c1_sor_live_sources iss-fs-22b.iss.local" \
-  "fi-sor fi_c1_sor_live fi_c1_sor_live_cache_root /var/db/fi/verified-cache/$TAG";do
-  set -- $spec
-  var_is "$1" "$2" "$3" "$4"
-done
-jexec -U fi-sor fi-sor test -r /etc/rc.conf.d/fi_c1_sor ||
-  fail "C1 runtime account lost private config access"
+ fi_c1_sor_live_sources=iss-fs-22b.iss.local ||
+ fail "unable to update C1 roster"
+chown "$(printf '%s' "$meta" | cut -d: -f1):$(printf '%s' "$meta" | cut -d: -f2)" "$C"
+chmod "$(printf '%s' "$meta" | cut -d: -f3)" "$C"
+[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_sources)" = iss-fs-22b.iss.local ] ||
+ fail "new 22B-only roster incorrect"
 jexec -U fi-sor fi-sor test -r /etc/rc.conf.d/fi_c1_sor_live ||
-  fail "C1 runtime account lost private config access"
+ fail "C1 service user cannot read configuration"
+[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*$' "$A")" = 1 ] ||
+ fail "22A enrollment not disabled"
+[ "$(grep -Ec '^enabled:[[:space:]]*true[[:space:]]*$' "$B")" = 1 ] ||
+ fail "22B enrollment incorrectly changed"
 
-say "READ-ONLY C1 CONFIGURED SERVICE PREFLIGHT"
-jexec -U fi-sor fi-sor env FI_C1_LIVE_PREFLIGHT=YES \
-  /usr/local/libexec/fi-c1-sor-live-run ||
-  fail "new configured C1 runtime preflight failed"
-
-say "VERIFY SERVICES REMAIN OFFLINE AND FI EMPTY"
-if jexec fi-receiver service fi_receiver onestatus >/dev/null 2>&1;then
-  fail "receiver service unexpectedly running"
-fi
-if jexec fi-sor service fi_c1_sor_live onestatus >/dev/null 2>&1;then
-  fail "C1 service unexpectedly running"
-fi
-[ "$(pg -d fi -c "SELECT (SELECT count(*) FROM fi.recorded_generation)+(SELECT count(*) FROM fi.source_record)+(SELECT count(*) FROM fi.ingest_journal)+(SELECT count(*) FROM fi_c1_pending.generation_control)")" = 0 ] ||
-  fail "unexpected canonical work"
-echo "FI V1 RUNTIME PREPARE PASS new_roots_isolated=true historical_ready_untouched=true services_started=false"
+say "PURGE 33 NONAUTHORITATIVE READY FILES ONLY"
+while IFS= read -r p;do
+ [ -f "$p" ] && [ ! -L "$p" ] && [ ! -s "$p" ] &&
+ [ "$(stat -f '%Lp' "$p")" = 600 ] ||
+  fail "READY marker changed; stop and inspect partial purge"
+ rm -- "$p" || fail "could not remove $p"
+done < "$BACKUP/READY-33.txt"
+[ "$(find "$READY" -type f | wc -l | tr -d ' ')" = 0 ] ||
+ fail "READY still contains files"
+echo "FI V1 22B-ONLY READY RESET PASS deleted=33 receiver_22a_enabled=false c1_22b_only=true custody_preserved=true recorded_preserved=true services_stopped=true"
