@@ -4,6 +4,7 @@ These scripts are current C220-specific operational or read-only verification he
 
 | Script | Purpose |
 |---|---|
+| `RESET_DB` | **DEV ONLY**, physical C220/PG18-cluster-pinned, operator-confirmed reset. `RESET_DB --preflight` is read-only; `RESET_DB` independently stops C220 receiver/C1, archives old receiver epoch, verifies an FI-only backup, resets the `fi` database to 0011, and leaves services stopped. NEVER install in production. |
 | `fi_c1_c220_operational_install.sh` | Explicit host-pinned stage/start helper (operator-controlled; **not** a fresh-install recipe) |
 | `fi_c1_freebsd_postgres18_native.sh` | Disposable GitHub FreeBSD VM / PG18 acceptance test; hard refuses physical C220 |
 | `fi_c1_c220_telemetry_peer_auth.sh` | Telemetry PostgreSQL peer-auth inspection |
@@ -18,3 +19,27 @@ These scripts are current C220-specific operational or read-only verification he
 The `operational_install` helper defaults to the original C220 working-clone path for compatibility. To use a different working clone, set `FI_C220_REPO=/absolute/path` explicitly. **Never run any live deployment mode based only on these docs**; the installed versions/hashes and non-secret service configuration must be checked first.
 
 [Current backend and diagrams](../../../../docs/architecture/FI-C220-CURRENT-BACKEND.md) · [As-built inventory](../../../../docs/deployment/C220-FREEBSD-AS-BUILT-20261127.md).
+
+## FI development-only C220 database reset
+
+This is intentionally **not** part of Windows `REPLACE`, not an upgrade, and
+must **never** be distributed in a production package. On the known development
+C220 only, use `RESET_DB --preflight` for the read-only inspection, then
+`RESET_DB` for a single interactive command (type `RESET_DEV_FI_DB`). The
+operator separately replaces Windows FI and establishes a new source epoch.
+The utility has hardcoded physical-host, PostgreSQL system-identifier, role,
+SQL migration SHA-256 and receiver-custody boundaries; it does not accept an
+arbitrary server, database, configuration or location argument. It preserves
+`fi_telemetry`, the PostgreSQL cluster, old receiver evidence in an epoch
+archive, and a verified FI-only logical backup. Receiver/C1 are left stopped.
+
+**Operator installation is separate**: after syncing and reviewing the
+`backend-usn` branch on fi-dev, copy the script into `/usr/local/sbin/RESET_DB`
+on physical C220 with root-only permissions. The C220 program remains
+absent from all production deployment packaging. A test of just the Windows
+collector executable or an unrelated backend binary does not automatically
+authorize resetting PostgreSQL.
+
+The older `fi_backend_usn_reset_dev_sor.sh` is pinned to the obsolete 0009
+schema. Do not use it for the current 0011+ backend. See
+`docs/operations/fi-v1-coordinated-development-replace.md`.
