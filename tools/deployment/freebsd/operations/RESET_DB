@@ -91,7 +91,7 @@ for leaf in generation recorded ready verified-cache;do
  [ -d "$path" ] && [ ! -L "$path" ] || fail "missing or linked receiver path $path"
  [ "$(stat -f '%d' "$path")" = "$(stat -f '%d' "$CUSTODY")" ] ||
  fail "receiver path $leaf uses separate filesystem; no safe atomic isolation"
- if mount -p | awk -v p="$path" '$2==p{found=1} END{exit !found}';then
+ if mount -p | awk -v p="$path" '$2==p || index($2,p"/")==1{found=1} END{exit !found}';then
   fail "receiver path $path is a mountpoint; atomic per-entry archive unproven"
  fi
 done
@@ -157,7 +157,9 @@ sqljail=/var/tmp/$(basename "$sqldir")"
 say 'ISOLATE ORIGINAL SIGNED CUSTODY, RECEIPTS, READY, VERIFIED CACHE'
 epoch=dev-reset-$(date -u +%Y%m%dT%H%M%SZ)-$$
 archive=$CUSTODY/reset-db-archives/$epoch
-mkdir -p -m 0700 "$archive" || fail 'epoch archive cannot be created'
+mkdir -p -m 0700 "$CUSTODY/reset-db-archives" || fail 'epoch archive parent unavailable'
+[ ! -e "$archive" ] && [ ! -L "$archive" ] || fail 'epoch archive already exists'
+mkdir -m 0700 "$archive" || fail 'epoch archive cannot be created'
 for leaf in generation recorded ready verified-cache;do
  src=$CUSTODY/$leaf
  dest=$archive/$leaf
