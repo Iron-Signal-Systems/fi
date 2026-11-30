@@ -12,7 +12,7 @@ say(){ echo "===== $* ====="; }
 case "$1" in
  --audit) MODE=audit ;;
  --execute)
-  [ "\${FI_DEV_C1_DEPLOY_APPROVED:-}" = INSTALL_C1_0DBDD953 ] ||
+  [ "${FI_DEV_C1_DEPLOY_APPROVED:-}" = INSTALL_C1_0DBDD953 ] ||
    fail "FI_DEV_C1_DEPLOY_APPROVED=INSTALL_C1_0DBDD953 required"
   MODE=execute ;;
  *) fail "usage: --audit|--execute" ;;
@@ -74,7 +74,7 @@ say "VERIFY EXISTING SIGNED EVIDENCE BOUNDARIES"
 echo "PRE_CUTOVER_EVIDENCE_COUNTS:"
 pg "BEGIN READ ONLY;
 SELECT 'source_records='||count(*) FROM fi.source_record;
-SELECT 'accepted_journal_events='||count(*) FROM fi.ingest_journal WHERE event_kind='Accepted';
+SELECT 'accepted_journal_events='||count(*) FROM fi.ingest_journal WHERE outcome='Accepted';
 SELECT 'pending_generations='||count(*) FROM fi_c1_pending.generation_control;
 COMMIT;" || fail "read-only evidence query failed"
 # Do not edit/require zero rows, delete READY markers or alter receiver trust.
