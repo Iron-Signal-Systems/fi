@@ -140,3 +140,60 @@ func TestFIv1CustodySharedPhysicalDirectoryRetainsIndependentRootContract(t *tes
 		t.Fatalf("missing FI v1 stage native ACL needs exactly one reconciliation, got %d", stageReconcile)
 	}
 }
+
+
+func TestFIv1RotatingSpoolAcceptsOnlyOwnerRightsAndReadOnlyAdministrators(t *testing.T) {
+    const writer = `ISS\gFI-FS22B$`
+    const label = "FI spool directory"
+    inherit := uint8(0x03) // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+    base := ACLState{
+        Label:label, Owner:writer, Protected:true,
+        Entries:[]ACLEntry{
+            {Account:`BUILTIN\Administrators`,Type:"ALLOW",Mask:fileReadExecuteMask,Flags:inherit},
+            {Account:`NT AUTHORITY\SYSTEM`,Type:"ALLOW",Mask:fileReadExecuteMask,Flags:inherit},
+            {SID:ownerRightsSID,Account:"OWNER RIGHTS",Type:"ALLOW",Mask:fileModifyMask,Flags:inherit},
+        },
+    }
+    passes:=func(value ACLState)bool{
+        report:=Report{ACLs:[]ACLState{value}}
+        evaluateFirstReleaseRotatingSpoolACL(&report,writer)
+        check,ok:=findCheck(report,label+" desired ACL contract")
+        return ok&&check.Status==checkPass
+    }
+    if !passes(base){t.Fatal("safe FI writer-owned rotating spool rejected")}
+    negative:=[]struct{name string; mutate func(*ACLState)}{
+        {"system full control",func(v *ACLState){v.Entries[1].Mask=fileFullControlMask}},
+        {"admin write",func(v *ACLState){v.Entries[0].Mask=fileModifyMask}},
+        {"owner ACL administration",func(v *ACLState){v.Entries[2].Mask|=0x00040000}},
+        {"owner write owner",func(v *ACLState){v.Entries[2].Mask|=0x00080000}},
+        {"owner rights missing",func(v *ACLState){v.Entries=v.Entries[:2]}},
+        {"foreign owner",func(v *ACLState){v.Owner=`ISS\SomeOtherService$`}},
+        {"inherited ACE",func(v *ACLState){v.Entries[2].Inherited=true}},
+        {"no OICI",func(v *ACLState){v.Entries[2].Flags=0}},
+        {"unprotected",func(v *ACLState){v.Protected=false}},
+        {"foreign principal",func(v *ACLState){
+            v.Entries=append(v.Entries,ACLEntry{Account:"Everyone",Type:"ALLOW",Mask:fileReadExecuteMask,Flags:inherit})
+        }},
+        {"explicit writer grant",func(v *ACLState){
+            v.Entries=append(v.Entries,ACLEntry{Account:writer,Type:"ALLOW",Mask:fileModifyMask,Flags:inherit})
+        }},
+    }
+    for _,test:=range negative{
+        t.Run(test.name,func(t *testing.T){
+            value:=base
+            value.Entries=append([]ACLEntry(nil),base.Entries...)
+            test.mutate(&value)
+            if passes(value){t.Fatal("unsafe rotating-spool ACL passed v1 verification")}
+        })
+    }
+    // The original administrative-owner form must remain valid before
+    // the first sender rollover; v1 does not force a needless ACL migration.
+    original:=base
+    original.Owner=`BUILTIN\Administrators`
+    original.Entries=[]ACLEntry{
+        {Account:`BUILTIN\Administrators`,Type:"ALLOW",Mask:fileReadExecuteMask},
+        {Account:`NT AUTHORITY\SYSTEM`,Type:"ALLOW",Mask:fileReadExecuteMask},
+        {Account:writer,Type:"ALLOW",Mask:fileModifyMask},
+    }
+    if !passes(original){t.Fatal("installer-created native v1 spool rejected")}
+}
