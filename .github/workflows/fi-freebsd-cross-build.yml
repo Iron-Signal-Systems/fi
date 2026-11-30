@@ -21,6 +21,7 @@ on:
       - 'go/go.sum'
       - 'tools/deployment/freebsd/runtime.d/**'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh'
+      - 'tools/deployment/freebsd/operations/RESET_DB'
       - '.github/workflows/fi-freebsd-cross-build.yml'
   pull_request:
   workflow_dispatch:
@@ -69,5 +70,24 @@ jobs:
             tools/deployment/freebsd/runtime.d/fi-telemetry-sample.rc.d \
             tools/deployment/freebsd/runtime.d/fi-telemetry-upload.rc.d \
             tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh \
-            tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
+            tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh \
+            tools/deployment/freebsd/operations/RESET_DB
           do sh -n "$s"; done
+      - name: Dev-only RESET_DB offline fail-closed checks
+        working-directory: .
+        run: |
+          set -eu
+          r=tools/deployment/freebsd/operations/RESET_DB
+          sh -n "$r"
+          sh "$r" --selftest
+          if sh "$r" --preflight > /tmp/reset-db-host-refusal.txt 2>&1; then
+            echo 'FAIL: production/foreign host could run RESET_DB preflight' >&2
+            exit 1
+          fi
+          grep -Fq 'root@c220 FreeBSD development host required' /tmp/reset-db-host-refusal.txt
+          grep -Fq 'DROP DATABASE fi' "$r"
+          grep -Fq 'fi_telemetry' "$r"
+          grep -Fq 'fi_c1_pending' "$r"
+          grep -Fq 'RESET_DEV_FI_DB' "$r"
+          grep -Fq 'RESET_DB PASS DEV_ONLY=true' "$r"
+          echo 'RESET_DB OFFLINE CI PASS'
