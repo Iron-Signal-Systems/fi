@@ -55,7 +55,7 @@ func (service *fiUSNReaderService) Execute(
 
 	done := make(chan error, 1)
 	go func() {
-		done <- usnbroker.Serve(ctx, governedRoots,plan.Sources)
+		done <- usnbroker.Serve(ctx, governedRoots,plan.Sources,value.Storage.StateDir)
 	}()
 
 	running := svc.Status{
