@@ -51,7 +51,7 @@ func runServiceUSNRawCaptureDeferredWithReaders(
  }
  cursor:=store.CaptureCursor()
  if cursor.ScopeID!=scopeID||cursor.NextUSN!=deferred.DurableUSN(){
-  return fmt.Errorf("%w: native v2 worker original durable cursor mismatch",usncapture.ErrConflict)
+  return fmt.Errorf("%w: FI v1 native worker original durable cursor mismatch",usncapture.ErrConflict)
  }
  const burst=512
  const reportEvery=10*time.Second
@@ -114,7 +114,7 @@ func runServiceUSNRawCaptureDeferredWithReaders(
   if readErr!=nil{
    // Never adopt today's journal head after source corruption, capacity
    // exhaustion, protected-directory drift, or interrupted sender custody.
-   return fmt.Errorf("native v2 original USN source failed closed: %w",readErr)
+   return fmt.Errorf("FI v1 original USN source failed closed: %w",readErr)
   }
   if saturated{continue}
   select{
