@@ -147,8 +147,19 @@ func retireFailedFIOnlyRollbackEvidence(
     if err != nil {
         return "", false, err
     }
-    if err := install.RecoverPendingWindowsSACLTransactions(); err != nil {
-        return "", false, fmt.Errorf("pending Windows SACL journal prevents archival: %w", err)
+    // The original SACL transaction journal lives under FI/state. An
+    // interrupted authorized REPLACE may already have removed that directory
+    // before failing on a protected custody child. Preserve the complete
+    // surviving custody tree, but do not claim SACL rollback or silently make
+    // ordinary installer startup permissive. Only this explicitly inventoried
+    // custody-only recovery can proceed without the absent FI/state journal.
+    entries,err:=os.ReadDir(dataRoot)
+    if err!=nil{return "",false,fmt.Errorf("inspect retained FI recovery root: %w",err)}
+    custodyOnly:=len(entries)==1&&strings.EqualFold(entries[0].Name(),"custody")&&entries[0].IsDir()
+    if !custodyOnly{
+        if err:=install.RecoverPendingWindowsSACLTransactions();err!=nil{
+            return "",false,fmt.Errorf("pending Windows SACL journal prevents archival: %w",err)
+        }
     }
     release := install.Discover().Package
     if !release.ManifestValid || !release.PayloadHashesMatch ||
@@ -169,6 +180,9 @@ func retireFailedFIOnlyRollbackEvidence(
         return "", false, fmt.Errorf("FI evidence archive already exists: %s", target)
     } else if !errors.Is(err, os.ErrNotExist) {
         return "", false, err
+    }
+    if custodyOnly {
+        fmt.Fprintln(writer,"FI INTERRUPTED REPLACE: original FI/state and SACL rollback journal directory already absent; no original rollback journal is inferred or restored.")
     }
     fmt.Fprintf(writer, "FI FAILED-INSTALL EVIDENCE: %d original entries preserved\n", count)
     fmt.Fprintf(writer, "ARCHIVE ORIGINAL (SAME VOLUME): %s -> %s\n", dataRoot, target)
