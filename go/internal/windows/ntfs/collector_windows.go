@@ -8,6 +8,7 @@ package ntfs
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"syscall"
 
@@ -62,6 +63,24 @@ func CollectPath(ctx context.Context, scopeID string, governedRoot string, targe
 // then delegates the structural NTFS observation and integrated content hashing
 // while those original handles remain open.
 func CollectUTF16(ctx context.Context, scopeID string, governedRoot []uint16, targetPath []uint16) (Observation, error) {
+ return CollectUTF16WithSACLReader(ctx,scopeID,governedRoot,targetPath,defaultSACLDescriptorReader)
+}
+
+// An independent server-baseline worker can provide its separate authorized
+// broker read, without weakening the governed root's normal SACL boundary.
+func CollectPathWithSACLReader(ctx context.Context,scopeID,root,path string,
+ readSACL SACLDescriptorReader)(Observation,error){
+ rootUnits,err:=syscall.UTF16FromString(root)
+ if err!=nil{return Observation{},err}
+ targetUnits,err:=syscall.UTF16FromString(path)
+ if err!=nil{return Observation{},err}
+ return CollectUTF16WithSACLReader(ctx,scopeID,rootUnits[:len(rootUnits)-1],
+  targetUnits[:len(targetUnits)-1],readSACL)
+}
+
+func CollectUTF16WithSACLReader(ctx context.Context,scopeID string,governedRoot,targetPath []uint16,
+ readSACL SACLDescriptorReader)(Observation,error){
+ if readSACL==nil{return Observation{},errors.New("FI scoped NTFS collection requires SACL reader")}
 	if scopeID == "" {
 		return Observation{}, &Error{Stage: StageGovernedRoot, Op: "ValidateScope", Err: ErrScopeRequired}
 	}
@@ -87,13 +106,8 @@ func CollectUTF16(ctx context.Context, scopeID string, governedRoot []uint16, ta
 	}
 	defer syscall.CloseHandle(targetHandle)
 
-	return collectOpenedTargetWithContentHashes(
-		ctx,
-		root,
-		CollectionEntryPath,
-		targetPath,
-		targetHandle,
-		nil,
+	return collectOpenedTargetWithContentHashesAndSACLReader(
+		ctx,root,CollectionEntryPath,targetPath,targetHandle,nil,readSACL,
 	)
 }
 
