@@ -101,21 +101,20 @@ jobs:
             echo 'FAIL: obsolete executable or 0009 authority is not permitted' >&2
             exit 1
           fi
-      - name: Reject unsafe FI v1 C220 historical custody replay
+      - name: Reject unsafe FI v1 22A disconnect and 33 READY purge
         run: |
           script=tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh
-          grep -Fq 'TAG=fi-v1-22b-20261130' "$script"
-          grep -Fq 'AUTHORIZE_FI_V1_0010_RUNTIME_PREPARE' "$script"
-          grep -Fq 'historical_ready_untouched=true' "$script"
+          grep -Fq 'DISCONNECT_22A_PURGE_EXACT_33' "$script"
+          grep -Fq 'README-NOT-USED' "$script" && { echo 'FAIL: placeholder present'; exit 1; } || :
+          grep -Fq 'expected exactly 33 READY markers' "$script"
+          grep -Fq 'iss-fs-22a.iss.local.conf' "$script"
+          grep -Fq 'iss-fs-22b.iss.local.conf' "$script"
+          grep -Fq 'enabled: false' "$script"
           grep -Fq 'fi_c1_sor_live_sources=iss-fs-22b.iss.local' "$script"
-          grep -Fq 'fi_receiver_generation_custody_root=' "$script"
-          grep -Fq 'fi_receiver_generation_recorded_root=' "$script"
-          grep -Fq 'fi_receiver_generation_ready_root=' "$script"
-          grep -Fq 'fi_receiver_generation_verified_cache_root=' "$script"
-          grep -Fq 'fi_c1_sor_live_cache_root=' "$script"
-          grep -Fq 'FI_C1_LIVE_PREFLIGHT=YES' "$script"
-          if grep -Eq 'service[[:space:]]+(fi_receiver|fi_c1_sor_live)[[:space:]]+(start|onestart)' "$script";then
-            echo 'FAIL: preparation script must never start a live service' >&2
+          grep -Fq 'READY-33.txt' "$script"
+          grep -Fq 'custody_preserved=true' "$script"
+          if grep -Eq 'TAG=fi-v1-22b|rm[[:space:]]+-rf|DROP[[:space:]]+DATABASE|service[[:space:]]+(fi_receiver|fi_c1_sor_live)[[:space:]]+(start|onestart)' "$script";then
+            echo 'FAIL: root isolation, unbounded deletion, SQL reset or service start forbidden' >&2
             exit 1
           fi
       - name: Build and test disposable PG18 recovery/DDL on real FreeBSD 15.1
