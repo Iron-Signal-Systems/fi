@@ -167,7 +167,7 @@ chmod 0755 "$sqldir"
 for src in "$SCHEMA"/[0-9][0-9][0-9][0-9]_*.sql;do
  install -o root -g wheel -m 0444 "$src" "$sqldir/$(basename "$src")" || fail 'staging canonical SQL failed'
 done
-sqljail=/var/tmp/$(basename "$sqldir")"
+sqljail=/var/tmp/$(basename "$sqldir")
 
 say 'ISOLATE ORIGINAL SIGNED CUSTODY, RECEIPTS, READY, VERIFIED CACHE'
 epoch=dev-reset-$(date -u +%Y%m%dT%H%M%SZ)-$$
