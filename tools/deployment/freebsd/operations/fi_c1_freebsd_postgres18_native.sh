@@ -131,6 +131,13 @@ unset FI_C1_CI_CRASH_ROOT FI_C1_CI_CRASH_PHASE
 go test -tags 'fi_c1_sor_dev fi_c1_schema_pg_integration' -count=1 -run '^TestC1RollbackConfirmedNativeNTFSIdentityDeadlock$' -v ./internal/recordingest ||
   fail "real PostgreSQL18 simultaneous NTFS object insertion deadlock recovery"
 
+# Run the shared File/Other deterministic prefetch against independent,
+# concurrently active PostgreSQL18 connections and reverse source traversal.
+# This must execute, not merely compile, before any C220 candidate cutover.
+go test -tags 'fi_c1_sor_dev fi_c1_schema_pg_integration' -count=1 \
+  -run '^TestC1SortedNTFSIdentityBatchNativeContention$' -v ./internal/recordingest ||
+  fail "real PostgreSQL18 sorted shared File/Other identity contention regression"
+
 # Independently signed receiver generation: source rows fully committed,
 # only one of three baseline typed rows committed. Require exact typed-only
 # repair, signed complete coverage and zero Accepted. No production SQL.
