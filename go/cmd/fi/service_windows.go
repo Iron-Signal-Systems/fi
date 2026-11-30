@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
 	"golang.org/x/sys/windows/svc"
 )
@@ -144,6 +145,9 @@ func (service *fiWindowsService) Execute(
 	// allowed to publish. After this boundary, each worker owns its own source
 	// checkpoint and the shared spool publication boundary arbitrates publishing.
 	if err := recoverServiceSpoolPublications(); err != nil {
+		recordFICollectorStartupFailure(
+			service.operationalSnapshot.StateDir, "spool-recovery", err,
+		)
 		return false, 1
 	}
 
@@ -266,9 +270,11 @@ func (service *fiWindowsService) Execute(
             statuses<-svc.Status{State:svc.StopPending}
             <-rootDone
             <-securityDone
-            if err!=nil{
-                fmt.Fprintf(os.Stderr,"FI first-release native startup failed: %v\n",err)
+            if err==nil {
+                err=errors.New("native source supervisor exited before service readiness")
             }
+            recordFICollectorStartupFailure(
+                service.operationalSnapshot.StateDir,"native-source-startup",err)
             return false,1
         }
     }
@@ -307,7 +313,11 @@ func (service *fiWindowsService) Execute(
             if ctx.Err()==nil&&err==nil{
                 err=errors.New("FI USN source supervisor exited without service shutdown")
             }
-            if drain(err)!=nil{return false,1}
+            if failure:=drain(err);failure!=nil{
+                recordFICollectorStartupFailure(
+                    service.operationalSnapshot.StateDir,"runtime-component-failure",failure)
+                return false,1
+            }
             return false,0
         case err:=<-rootDone:
             rootActive=false
@@ -316,7 +326,11 @@ func (service *fiWindowsService) Execute(
                 continue
             }
             statuses<-svc.Status{State:svc.StopPending}
-            if drain(err)!=nil{return false,1}
+            if failure:=drain(err);failure!=nil{
+                recordFICollectorStartupFailure(
+                    service.operationalSnapshot.StateDir,"runtime-component-failure",failure)
+                return false,1
+            }
             return false,0
         case err:=<-securityDone:
             securityActive=false
@@ -325,7 +339,11 @@ func (service *fiWindowsService) Execute(
                 continue
             }
             statuses<-svc.Status{State:svc.StopPending}
-            if drain(err)!=nil{return false,1}
+            if failure:=drain(err);failure!=nil{
+                recordFICollectorStartupFailure(
+                    service.operationalSnapshot.StateDir,"runtime-component-failure",failure)
+                return false,1
+            }
             return false,0
         case request,ok:=<-requests:
             if !ok {
@@ -574,4 +592,44 @@ func serviceRuntimeLogPath() (string, error) {
 
 func serviceNow() string {
 	return time.Now().UTC().Format(serviceTimestampLayout)
+}
+
+
+// recordFICollectorStartupFailure fsyncs the exact failing stage into the
+// protected collector-writable custody state journal. The installer reads it
+// BEFORE it rolls back FI-owned directories, and includes it in its retained
+// console transcript and transaction record. It is diagnostic evidence only:
+// no failure record can authorize capture or source cursor advancement.
+func recordFICollectorStartupFailure(stateDir, phase string, cause error) {
+	if cause == nil {
+		cause = errors.New("FICollector returned failed status without an error")
+	}
+	if phase == "" {
+		phase = "unknown-startup-phase"
+	}
+	record := serviceRuntimeRecord{
+		Version: serviceRuntimeVersion,
+		RecordKind: "ServiceStartupFailed",
+		ObservedAt: serviceNow(),
+		Outcome: serviceOutcomeFailed,
+		Error: phase + ": " + cause.Error(),
+	}
+	if err := appendServiceRuntimeRecordAt(stateDir, record); err != nil {
+		fmt.Fprintf(os.Stderr,
+			"FICollector startup failed: %s; durable startup diagnostic write failed: %v\n",
+			record.Error, err)
+	}
+}
+
+// Even failures before svc.Run must have an opportunity to write into the
+// approved installed state's journal. If configuration itself cannot load,
+// the existing stderr error is retained and FI still refuses to start.
+func recordFICollectorStartupFailureFromInstalledConfig(phase string, cause error) {
+	value, _, err := config.LoadDefault()
+	if err != nil {
+		fmt.Fprintf(os.Stderr,
+			"FICollector startup diagnostic unavailable: load installed configuration: %v\n", err)
+		return
+	}
+	recordFICollectorStartupFailure(value.Storage.StateDir, phase, cause)
 }

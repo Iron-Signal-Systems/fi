@@ -194,6 +194,8 @@ func main() {
 				*serviceSupportingRefreshEvery,
 			)
 		if err != nil {
+            recordFICollectorStartupFailureFromInstalledConfig(
+                "service-configuration", err)
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			os.Exit(2)
 		}
@@ -202,6 +204,8 @@ func main() {
 			collectionInterval,
 			supportingRefreshInterval,
 		); err != nil {
+            recordFICollectorStartupFailure(
+                snapshot.StateDir, "service-dispatch", err)
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			os.Exit(1)
 		}

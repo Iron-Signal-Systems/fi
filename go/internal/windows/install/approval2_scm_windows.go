@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -487,20 +488,25 @@ func startApproval2CreatedServices(
 			)
 		}
 
-		if err :=
-			service.Start(); err != nil {
-			return fmt.Errorf(
-				"start newly created service %s: %w",
-				name,
-				err,
-			)
+		startedAt := time.Now().UTC()
+		if err := service.Start(); err != nil {
+			return fmt.Errorf("start newly created service %s: %w", name, err)
 		}
-
-		return waitServiceState(
-			service,
-			svc.Running,
-			serviceTransitionTimeout,
-		)
+		if err := waitServiceState(
+			service, svc.Running, serviceTransitionTimeout,
+		); err != nil {
+			if name == "FICollector" {
+				detail, diagnosticErr := readFICollectorStartupFailureFromInstalledConfig(startedAt)
+				if diagnosticErr != nil {
+					return fmt.Errorf("service FICollector start failed: %w; startup diagnostic unavailable: %v",
+						err, diagnosticErr)
+				}
+				return fmt.Errorf("service FICollector start failed: %w; durable startup cause: %s",
+					err, detail)
+			}
+			return fmt.Errorf("service %s start failed: %w", name, err)
+		}
+		return nil
 	}
 
 	if err :=
