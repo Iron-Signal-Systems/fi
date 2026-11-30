@@ -33,19 +33,19 @@ func captureUSNDeferredOnceWithReaders(
 )(bool,error){
  if ctx==nil||scope==""||representativeRoot==""||
     store==nil||source==nil||query==nil||read==nil{
-  return false,errors.New("FI v2 deferred raw capture dependencies missing")
+  return false,errors.New("FI v1 deferred raw capture dependencies missing")
  }
  if err:=ctx.Err();err!=nil{return false,err}
  cursor:=store.CaptureCursor()
  if cursor.ScopeID!=scope||cursor.NextUSN!=source.DurableUSN(){
-  return false,fmt.Errorf("%w: FI v2 durable source cursor differs from recovered native snapshot",usncapture.ErrConflict)
+  return false,fmt.Errorf("%w: FI v1 durable source cursor differs from recovered native snapshot",usncapture.ErrConflict)
  }
  journal,err:=query(ctx,scope,representativeRoot)
  if err!=nil{return false,err}
  if err:=records.ValidateUSNJournalState(journal);err!=nil{return false,err}
  if journal.ScopeID!=scope||journal.JournalID!=cursor.JournalID||
     !reflect.DeepEqual(journal.VolumeIdentity,cursor.VolumeIdentity){
-  return false,fmt.Errorf("%w: FI v2 NTFS volume or journal changed",usncapture.ErrConflict)
+  return false,fmt.Errorf("%w: FI v1 NTFS volume or journal changed",usncapture.ErrConflict)
  }
  durable,err:=strconv.ParseUint(cursor.NextUSN,10,64)
  if err!=nil{return false,err}
@@ -63,7 +63,7 @@ func captureUSNDeferredOnceWithReaders(
   return false,fmt.Errorf("%w: FI source recovery cursor aged out (durable=%d first=%d lowest=%d)",usncapture.ErrGap,durable,first,low)
  }
  if volatile<durable||volatile>head{
-  return false,fmt.Errorf("%w: FI v2 volatile source checkpoint outside exact NTFS journal",usncapture.ErrConflict)
+  return false,fmt.Errorf("%w: FI v1 volatile source checkpoint outside exact NTFS journal",usncapture.ErrConflict)
  }
  if volatile==head{return false,nil}
  batch,err:=read(ctx,scope,representativeRoot,source.VolatileUSN())
