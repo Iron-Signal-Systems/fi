@@ -46,6 +46,28 @@ type c1BaselineRepairRow struct {
     sourceRecordID int64
 }
 
+// Reading authenticated input must remain bounded even if a cache inode
+// unexpectedly loses its LF delimiters. ReadBytes would allocate the entire
+// corrupt batch before noticing a limit; ReadSlice enforces it incrementally.
+func c1ReadBoundedSignedRecord(reader *bufio.Reader)([]byte,error){
+    if reader==nil{return nil,errors.New("FI C1 baseline repair: missing bounded signed reader")}
+    raw:=make([]byte,0,4096)
+    for{
+        piece,err:=reader.ReadSlice('\n')
+        if len(piece)>c1BaselineRepairMaxRecordBytes-len(raw){
+            return nil,errors.New("FI C1 baseline repair: signed record exceeds 256 MiB")
+        }
+        raw=append(raw,piece...)
+        if err==nil{return raw,nil}
+        if errors.Is(err,bufio.ErrBufferFull){continue}
+        if errors.Is(err,io.EOF){
+            if len(raw)==0{return nil,io.EOF}
+            return nil,errors.New("FI C1 baseline repair: signed record missing LF framing")
+        }
+        return nil,err
+    }
+}
+
 func c1RepairableBaselineKind(kind string)bool {
     return kind=="ServerBaselineObservation"||kind=="ServerBaselineCollectionError"
 }
@@ -130,7 +152,7 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
         for{
             var raw []byte
             var readErr error
-            raw,readErr=reader.ReadBytes('\n')
+            raw,readErr=c1ReadBoundedSignedRecord(reader)
             if errors.Is(readErr,io.EOF)&&len(raw)==0{break}
             if readErr!=nil{
                 err=fmt.Errorf("FI C1 baseline repair: unterminated or unreadable signed record batch=%d: %w",i,readErr)
