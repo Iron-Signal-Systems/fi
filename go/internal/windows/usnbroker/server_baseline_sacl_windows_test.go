@@ -14,6 +14,7 @@ import (
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
 )
 
 func TestFIv1ServerBaselineBrokerRequiresLiveFrozenVolumeAndRun(t *testing.T){
@@ -65,7 +66,11 @@ func TestFIv1ServerBaselineBrokerRejectsMissingAttempt(t *testing.T){
  }
 }
 func TestFIv1ServerBaselinePrivilegedAuditIsDurableAndSourceBound(t *testing.T){
- root:=t.TempDir()
+ programData:=t.TempDir()
+ t.Setenv("ProgramData",programData)
+ root,err:=privilegedaudit.Directory()
+ if err!=nil{t.Fatal(err)}
+ if err:=os.MkdirAll(root,0700);err!=nil{t.Fatal(err)}
  event:=serverBaselinePrivilegedAccessAudit{
   Version:serverBaselinePrivilegedAuditVersion,
   ObservedUTC:"2026-11-30T15:30:00Z",Operation:"ServerBaselineReadSACL",
@@ -73,10 +78,10 @@ func TestFIv1ServerBaselinePrivilegedAuditIsDurableAndSourceBound(t *testing.T){
   RunID:"original-run",FileReferenceNumber:777,SequenceNumber:4,
   Error:"explicit denial",
  }
- if err:=appendServerBaselinePrivilegedAccessAudit(root,event);err!=nil{t.Fatal(err)}
+ if err:=appendServerBaselinePrivilegedAccessAudit(event);err!=nil{t.Fatal(err)}
  event.Outcome="ReadFailed"
- if err:=appendServerBaselinePrivilegedAccessAudit(root,event);err!=nil{t.Fatal(err)}
- file,err:=os.Open(filepath.Join(root,"privileged-access","server-baseline-sacl.jsonl"))
+ if err:=appendServerBaselinePrivilegedAccessAudit(event);err!=nil{t.Fatal(err)}
+ file,err:=os.Open(filepath.Join(root,privilegedaudit.AuditName))
  if err!=nil{t.Fatal(err)}
  defer file.Close()
  rows:=0
@@ -92,10 +97,15 @@ func TestFIv1ServerBaselinePrivilegedAuditIsDurableAndSourceBound(t *testing.T){
  }
  if err:=scan.Err();err!=nil{t.Fatal(err)}
  if rows!=2{t.Fatalf("audit lost attempted/read outcome: %d",rows)}
- fileRoot:=filepath.Join(t.TempDir(),"not-a-directory")
- if err:=os.WriteFile(fileRoot,[]byte("existing"),0600);err!=nil{t.Fatal(err)}
- if err:=appendServerBaselinePrivilegedAccessAudit(fileRoot,event);err==nil{
-  t.Fatal("unwritable audit path accepted; request must fail closed")
+ // Losing the installer-owned directory must NEVER trigger a new
+ // helper-created directory under the collector's state or an untrusted path.
+ if err:=os.Remove(filepath.Join(root,privilegedaudit.AuditName));err!=nil{t.Fatal(err)}
+ if err:=os.Remove(root);err!=nil{t.Fatal(err)}
+ if err:=appendServerBaselinePrivilegedAccessAudit(event);err==nil{
+  t.Fatal("absent protected helper audit directory was implicitly created")
+ }
+ if _,err:=os.Stat(root);!os.IsNotExist(err){
+  t.Fatalf("helper unexpectedly created its unprovisioned root: %v",err)
  }
 }
 func TestFIv1ServerBaselineSACLNeverOverwritesGovernedScope(t *testing.T){
