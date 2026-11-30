@@ -183,17 +183,20 @@ func runServiceUSNVolumeSourceLoop(
         go func(){
             exits<-serviceUSNSourceWorkerExit{
                 Name:"USNRawCapture",ScopeID:item.group.CaptureScopeID,
-                Err:func()error{
-                    if item.nativeDeferred!=nil{
-                        return runServiceUSNRawCaptureDeferredStore(
-                            workers,snapshot.USNCaptureEvery,
+                Err:runUSNSourceWithRetry(workers,item.group.CaptureScopeID,
+                    func(c context.Context)error{
+                        if item.nativeDeferred!=nil{
+                            return runServiceUSNRawCaptureDeferredStore(
+                                c,snapshot.USNCaptureEvery,
+                                item.group.CaptureScopeID,item.group.RepresentativeRoot,
+                                item.store,item.nativeDeferred,appendRecord)
+                        }
+                        return runServiceUSNRawCaptureStore(c,snapshot.USNCaptureEvery,
                             item.group.CaptureScopeID,item.group.RepresentativeRoot,
-                            item.store,item.nativeDeferred,appendRecord)
-                    }
-                    return runServiceUSNRawCaptureStore(workers,snapshot.USNCaptureEvery,
-                        item.group.CaptureScopeID,item.group.RepresentativeRoot,
-                        item.store,appendRecord)
-                }()}
+                            item.store,appendRecord)
+                    },appendRecord,func()(string,string){
+                        return item.store.CaptureCursor().NextUSN,item.store.ProcessingCursor().NextUSN
+                    })}
         }()
         go func(){
             exits<-serviceUSNSourceWorkerExit{
