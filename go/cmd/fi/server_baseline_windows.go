@@ -22,6 +22,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
 )
 
 func serverBaselineWorkerImage(collectorImage string)string{
@@ -127,7 +128,12 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  // We never recursively enumerate them or silently call the scan exhaustive.
  spoolDir,err:=spool.DefaultDir()
  if err!=nil{return err}
- excluded:=[]string{current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir}
+ auditDir,err:=privilegedaudit.Directory()
+ if err!=nil{return fmt.Errorf("cannot locate FI privileged SACL audit boundary: %w",err)}
+ // The helper writes outside collector custody. Exclude its changing audit
+ // stream from the server baseline with explicit Partial coverage. Original
+ // USN source capture remains unfiltered and records these native writes.
+ excluded:=[]string{current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
  progress,scanErr:=runServerEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
   journal,gate.BeforeIO,current.Collector.USNCaptureMinFreeBytes,excluded)
  if scanErr!=nil{
