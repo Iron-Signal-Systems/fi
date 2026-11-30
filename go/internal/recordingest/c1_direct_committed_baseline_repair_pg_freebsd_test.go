@@ -153,7 +153,7 @@ func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
     // at C220, scaled down without fabricating SQL/source identities.
     tx,err:=worker.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
     if err!=nil{t.Fatal(err)}
-    lines:=bytes.SplitAfter(bytes.TrimSuffix(frozen,[]byte{'\n'}),[]byte{'\n'})
+    lines:=bytes.Split(bytes.TrimSuffix(frozen,[]byte{'\n'}),[]byte{'\n'})
     if len(lines)!=3{t.Fatalf("signed source line count %d",len(lines))}
     for i,line:=range lines{
         line=append(append([]byte(nil),line...),byte('\n'))
