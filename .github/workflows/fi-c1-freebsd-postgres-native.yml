@@ -15,6 +15,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh'
+      - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_binary_cutover.sh'
       - 'go/internal/generationrecorder/**'
       - 'go/internal/transportreceiver/**'
       - 'go/cmd/fi-receiver/**'
@@ -71,6 +72,7 @@ jobs:
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh
+          sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_binary_cutover.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
       - name: Reject FI-only backup archive verification regressions
@@ -133,6 +135,22 @@ jobs:
           fi
           if grep -Eq 'TAG=fi-v1-22b|rm[[:space:]]+-rf|DROP[[:space:]]+DATABASE|service[[:space:]]+(fi_receiver|fi_c1_sor_live)[[:space:]]+(start|onestart)' "$script";then
             echo 'FAIL: root isolation, unbounded deletion, SQL reset or service start forbidden' >&2
+            exit 1
+          fi
+      - name: Reject FI v1 mismatched binaries or unauthorized runtime starts
+        run: |
+          gate=tools/deployment/freebsd/operations/fi_backend_usn_c220_binary_cutover.sh
+          grep -Fq 'INSTALL_PINNED_6DD06C8_OFFLINE' "$gate"
+          grep -Fq 'fi-backend-usn-stage-6dd06c8' "$gate"
+          grep -Fq 'cf4462fe45263ec26966637d54877468baafeddeb1bd5986a92d58c41770f5e8' "$gate"
+          grep -Fq '13f4d49eceeb89e48554c4b66ae7e1f4c8b28052fb26bb4c30b61cf5c1d87a2a' "$gate"
+          grep -Fq 'fi-v1-binary-cutover-20261130' "$gate"
+          grep -Fq '22B ONLY AND EMPTY READY' "$gate"
+          grep -Fq 'RECEIVER TRUST VERIFICATION' "$gate"
+          grep -Fq 'CONFIGURED C1 PREFLIGHT' "$gate"
+          grep -Fq 'services_started=false' "$gate"
+          if grep -Eq 'service[[:space:]]+(fi_receiver|fi_c1_sor_live)[[:space:]]+(start|onestart)|rm[[:space:]]+-rf|zfs[[:space:]]+set[[:space:]]+readonly=off' "$gate";then
+            echo 'FAIL: binary staging must not activate services or change protected datasets' >&2
             exit 1
           fi
       - name: Build and test disposable PG18 recovery/DDL on real FreeBSD 15.1
