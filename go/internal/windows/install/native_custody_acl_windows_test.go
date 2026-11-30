@@ -95,6 +95,7 @@ func TestFIv1CustodySharedPhysicalDirectoryRetainsIndependentRootContract(t *tes
 	}
 
 	evaluateFirstReleaseNativeCustodyACL(&report, nativeCustodyRootACLLabel, writer)
+	evaluateFirstReleaseNativeCustodyACL(&report, spoolParentDirectoryACLLabel, writer)
 	evaluateFirstReleaseNativeCustodyACL(&report, "FI stage directory", writer)
 	plan := &InstallPlan{}
 	planACLs(plan, report)
