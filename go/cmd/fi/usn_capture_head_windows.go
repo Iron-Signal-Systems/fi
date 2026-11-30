@@ -9,8 +9,12 @@ import (
     "context"
     "errors"
     "fmt"
+    "io"
     "reflect"
     "strconv"
+    "syscall"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -20,6 +24,38 @@ import (
 // supervised, bounded-backoff retry. Never apply this marker to a prepared
 // segment, fsync failure, custody corruption or broken source identity.
 var errUSNTransientSourceRead = errors.New("FI v1 transient native USN query/read failure")
+
+// Only explicit transport/pipe interruption or a timed-out read may be
+// retried. An invalid NTFS record, corrupt helper response, missing custody,
+// or permission error is NOT a transient read failure.
+func retryableUSNTransportError(err error)bool{
+    if err==nil{return false}
+    if errors.Is(err,usn.ErrMalformedUSNBuffer)||
+       errors.Is(err,usn.ErrUnsupportedUSNRecord){
+        return false
+    }
+    var invalid *records.ValidationError
+    if errors.As(err,&invalid){return false}
+    if errors.Is(err,io.EOF)||errors.Is(err,io.ErrUnexpectedEOF)||
+       errors.Is(err,context.DeadlineExceeded){
+        return true
+    }
+    var number syscall.Errno
+    if errors.As(err,&number){
+        switch number {
+        case 2,109,121,231,232,233: // missing/busy/broken/timeout pipe
+            return true
+        }
+    }
+    return false
+}
+
+func nativeUSNReadError(phase string,err error)error{
+    if retryableUSNTransportError(err){
+        return fmt.Errorf("%w: FI v1 %s: %w",errUSNTransientSourceRead,phase,err)
+    }
+    return fmt.Errorf("FI v1 %s: %w",phase,err)
+}
 
 // verifyUSNReadBeyondSampledHead handles legitimate growth of a live NTFS
 // journal between the first FSCTL_QUERY_USN_JOURNAL and a bounded
@@ -50,7 +86,7 @@ func verifyUSNReadBeyondSampledHead(
     }
     fresh, err := query(ctx, scopeID, root)
     if err != nil {
-        return fmt.Errorf("%w: FI v1 cannot confirm newly advanced NTFS journal head: %w", errUSNTransientSourceRead, err)
+        return nativeUSNReadError("cannot confirm newly advanced NTFS journal head",err)
     }
     if err := records.ValidateUSNJournalState(fresh); err != nil {
         return fmt.Errorf("%w: renewed NTFS journal state invalid: %v", usncapture.ErrConflict, err)
