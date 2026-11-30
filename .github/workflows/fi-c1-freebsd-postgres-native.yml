@@ -16,6 +16,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_binary_cutover.sh'
+      - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_v1_evidence_safe_c1_cutover.sh'
       - 'go/internal/generationrecorder/**'
       - 'go/internal/transportreceiver/**'
       - 'go/cmd/fi-receiver/**'
@@ -76,6 +77,7 @@ jobs:
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_binary_cutover.sh
+          sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_v1_evidence_safe_c1_cutover.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
       - name: Reject FI-only backup archive verification regressions
