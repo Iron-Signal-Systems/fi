@@ -22,6 +22,7 @@ import (
     "time"
 
     "github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgconn"
 )
 
 // Source-parent handoffs remain bounded to four. Family SQL admission is
@@ -497,7 +498,54 @@ func privateC1MergeCopyCallLatency(dst *copyCallLatency, src copyCallLatency){
     dst.AtLeastFiveSeconds+=src.AtLeastFiveSeconds
 }
 
+// A PostgreSQL deadlock aborts one SQL transaction; it is not a source-record
+// rejection. Retry ONLY after the entire attempt has received an acknowledged
+// ROLLBACK. Never retry an uncertain COMMIT, committed family, source ledger,
+// Accepted publisher, or verifier result. The original signed rows are unchanged.
+const privateC1DeadlockMaxAttempts = 4
+
+type privateC1RolledBackDeadlock struct{cause error}
+func (e *privateC1RolledBackDeadlock) Error()string{return e.cause.Error()}
+func (e *privateC1RolledBackDeadlock) Unwrap()error{return e.cause}
+
+func privateC1RetryDeadlockedFamily(ctx context.Context,f privateP6Family,run func()error)error{
+    if ctx==nil||run==nil||f>=privateP6FamilyCount{
+        return errors.New("FI C1: invalid deadlock transaction retry request")
+    }
+    for attempt:=1;attempt<=privateC1DeadlockMaxAttempts;attempt++{
+        if err:=ctx.Err();err!=nil{return err}
+        err:=run()
+        if err==nil{return nil}
+        var rolled *privateC1RolledBackDeadlock
+        if !errors.As(err,&rolled){return err}
+        if attempt==privateC1DeadlockMaxAttempts{
+            return fmt.Errorf("FI C1: %s SQL deadlock after %d rollback-confirmed attempts; acceptance withheld: %w",
+                privateP6FamilyNames[f],attempt,err)
+        }
+        // Bounded, context-aware backoff; a rejected transaction is recreated
+        // on the same authenticated PostgreSQL connection, not replayed from
+        // sender custody or from a second ingestion path.
+        delay:=time.Duration(25<<uint(attempt-1))*time.Millisecond
+        fmt.Printf("FI C1 SQL DEADLOCK ROLLBACK CONFIRMED family=%s attempt=%d/%d retry_delay=%s signed_rows_unchanged=true accepted=false\\n",
+            privateP6FamilyNames[f],attempt,privateC1DeadlockMaxAttempts,delay)
+        timer:=time.NewTimer(delay)
+        select{
+        case <-ctx.Done():
+            if !timer.Stop(){select{case <-timer.C:default:}}
+            return ctx.Err()
+        case <-timer.C:
+        }
+    }
+    return errors.New("FI C1: exhausted deadlock attempts without result")
+}
+
 func(w *privateC1FiveSQL) writeFamily(ctx context.Context,lane *privateC1SQLLane,conn *pgx.Conn,rows []privateP6Record)error{
+    return privateC1RetryDeadlockedFamily(ctx,lane.family,func()error{
+        return w.writeFamilyAttempt(ctx,lane,conn,rows)
+    })
+}
+
+func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1SQLLane,conn *pgx.Conn,rows []privateP6Record)(returnErr error){
     lane.mu.Lock()
     previous:=lane.err
     lane.mu.Unlock()
@@ -505,7 +553,23 @@ func(w *privateC1FiveSQL) writeFamily(ctx context.Context,lane *privateC1SQLLane
     if err:=ctx.Err();err!=nil{return err}
     tx,err:=conn.Begin(ctx)
     if err!=nil{return err}
-    defer tx.Rollback(context.Background())
+    // PostgreSQL may have aborted this transaction with SQLSTATE 40P01.
+    // No automatic retry is legal until ROLLBACK is independently ACKed.
+    // Any COMMIT attempt is uncertain on error and is deliberately nonretryable.
+    commitAttempted:=false
+    defer func(){
+        if commitAttempted{return}
+        rollbackCtx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+        defer cancel()
+        if err:=tx.Rollback(rollbackCtx);err!=nil{
+            returnErr=errors.Join(returnErr,fmt.Errorf("FI C1: SQL rollback not confirmed; no retry: %w",err))
+            return
+        }
+        var pgErr *pgconn.PgError
+        if returnErr!=nil&&errors.As(returnErr,&pgErr)&&pgErr.Code=="40P01"{
+            returnErr=&privateC1RolledBackDeadlock{cause:returnErr}
+        }
+    }()
     profile:=&ingestStageProfile{}
     coordinator,err:=newPrivateP6SQLCoordinator(privateProjectionTx{Tx:tx,schema:w.projectionSchema,canonicalDirect:w.projectionSchema=="fi"},
         w.sourceID,profile)
@@ -573,6 +637,7 @@ func(w *privateC1FiveSQL) writeFamily(ctx context.Context,lane *privateC1SQLLane
         return fmt.Errorf("FI C1: DACL/SACL child COPY: %w",err)
     }
     startedCommit:=time.Now()
+    commitAttempted=true
     err=tx.Commit(ctx)
     lane.mu.Lock()
     lane.commitWall+=time.Since(startedCommit)
