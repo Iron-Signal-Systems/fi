@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
 )
 
 const (
@@ -61,6 +62,16 @@ func approval2OperationalDirectoryPaths(
         // The installer DACL transaction seals each before service startup.
         directories=append([]string{proposal.CustodyRoot},directories...)
         directories=append(directories,proposal.USNCaptureDir)
+        auditDir,err:=privilegedaudit.Directory()
+        if err!=nil{return nil,fmt.Errorf("derive isolated FIUSNReader audit custody: %w",err)}
+        // A separate top-level FI tree, never within the protected
+        // original-source custody owned exclusively by FICollector.
+        if strings.EqualFold(filepath.Clean(auditDir),filepath.Clean(proposal.CustodyRoot))||
+           strings.HasPrefix(strings.ToLower(filepath.Clean(auditDir))+string(filepath.Separator),strings.ToLower(filepath.Clean(proposal.CustodyRoot))+string(filepath.Separator))||
+           strings.HasPrefix(strings.ToLower(filepath.Clean(proposal.CustodyRoot))+string(filepath.Separator),strings.ToLower(filepath.Clean(auditDir))+string(filepath.Separator)){
+            return nil,errors.New("FI privileged helper audit directory overlaps collector custody")
+        }
+        directories=append(directories,auditDir)
     }
 	if handoff.complete() {
 		directories = append(
