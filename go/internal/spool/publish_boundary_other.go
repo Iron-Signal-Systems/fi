@@ -20,7 +20,7 @@ type processPublishBoundaryGuard struct {
 // AcquirePublishBoundary provides process-local publication serialization on
 // non-Windows builds. FI collection/rollover is currently a Windows source
 // function; this implementation preserves portable tests and buildability.
-func AcquirePublishBoundary() (io.Closer, error) {
+func AcquirePublishBoundary(_ string) (io.Closer, error) {
 	publishBoundaryProcessMutex.Lock()
 	return &processPublishBoundaryGuard{}, nil
 }

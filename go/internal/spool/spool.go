@@ -515,7 +515,7 @@ func (w *Writer) publishPreparedBatch(
 	returnErr error,
 ) {
 	boundary, err :=
-		AcquirePublishBoundary()
+		AcquirePublishBoundary(w.dir)
 	if err != nil {
 		return "", "", fmt.Errorf(
 			"acquire FI spool publish boundary: %w",

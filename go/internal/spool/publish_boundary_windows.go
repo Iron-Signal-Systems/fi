@@ -12,10 +12,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
-	"github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 )
 
 const publishBoundaryLockFileExclusive = 0x00000002
@@ -36,15 +36,33 @@ type windowsPublishBoundaryGuard struct {
 // Collector writers hold it only while publishing one already-completed batch.
 // Generation rollover obtains the same guard before replacing the active spool
 // directory, so publication lands wholly before or after a rollover boundary.
-func AcquirePublishBoundary() (io.Closer, error) {
-	// The FI spool publication guard is FI-owned state, not a free-standing
-	// legacy ProgramData/FI/state writer. It must share the exact sealed
-	// custody state root used by both service runtime owners.
-	ownerPath, err := runtimeowner.DefaultPath()
-	if err != nil {
-		return nil, fmt.Errorf("resolve FI publish-boundary native custody state root: %w", err)
+// publishBoundaryStateDirFromSpool derives the lock location from the exact
+// caller-owned spool root. FI first-release storage validation independently
+// requires the spool and state directories to be siblings under custody.
+// This package cannot import runtimeowner/config: custody itself depends on
+// spool, and importing back creates a cycle. No ProgramData/FI/state fallback.
+func publishBoundaryStateDirFromSpool(spoolDir string) (string, error) {
+	if spoolDir == "" || !filepath.IsAbs(spoolDir) {
+		return "", errors.New("FI publication boundary requires absolute approved spool directory")
 	}
-	stateDir := filepath.Dir(ownerPath)
+	spoolDir = filepath.Clean(spoolDir)
+	if policy, ok := currentPolicy(); ok &&
+		!strings.EqualFold(filepath.Clean(policy.Directory), spoolDir) {
+		return "", fmt.Errorf("FI publication spool %q conflicts with configured spool policy %q",
+			spoolDir, policy.Directory)
+	}
+	parent := filepath.Dir(spoolDir)
+	if parent == spoolDir {
+		return "", errors.New("FI spool directory has no custody parent")
+	}
+	return filepath.Join(parent, "state"), nil
+}
+
+func AcquirePublishBoundary(spoolDir string) (io.Closer, error) {
+	stateDir, err := publishBoundaryStateDirFromSpool(spoolDir)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create FI spool publish-boundary state directory: %w", err)
 	}

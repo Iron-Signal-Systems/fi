@@ -33,7 +33,7 @@ func RecoverAbandonedPublications(
 	returnErr error,
 ) {
 	guard, err :=
-		AcquirePublishBoundary()
+		AcquirePublishBoundary(spoolDir)
 	if err != nil {
 		return 0, fmt.Errorf(
 			"acquire FI spool publication boundary for startup recovery: %w",
