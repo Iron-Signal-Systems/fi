@@ -119,7 +119,13 @@ func initializeNativeFirstReleaseSourcesWithReaders(
                 return result,fmt.Errorf("%w: original physical source/root NTFS journal identity changed",usncapture.ErrConflict)
             }
             if j==0{first=state}
-            if err:=verifyBootstrapJournalRetainsUSN(group,first.NextUSN,state);err!=nil{
+            // The governed root carries its own query scope while its
+            // journal and volume identity belong to the same physical NTFS
+            // source. The exact root scope has already been validated above.
+            // Normalize only the copy passed to physical-source continuity.
+            physicalJournal:=state
+            physicalJournal.ScopeID=group.CaptureScopeID
+            if err:=verifyBootstrapJournalRetainsUSN(group,first.NextUSN,physicalJournal);err!=nil{
                 return result,fmt.Errorf("FI root %q original journal continuity: %w",path,err)
             }
             if _,exists:=identities[path];exists{
