@@ -28,7 +28,17 @@ func verifyBacklogWindowProjectionCoverage(ctx context.Context, tx pgx.Tx,
 		ids[i] = b.BatchID
 	}
 	var missing int64
-	err := tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, backlogWindowTypedRootCoverageSQL, generationID, ids).Scan(&missing)
+	if err != nil {
+		return fmt.Errorf("FI backlog window coverage: %w", err)
+	}
+	if missing != 0 {
+		return fmt.Errorf("%w: private window missing %d typed roots", ErrSourceRecordRejected, missing)
+	}
+	return nil
+}
+
+const backlogWindowTypedRootCoverageSQL = `
 SELECT count(*)
 FROM fi.source_record sr
 JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
@@ -40,23 +50,21 @@ WHERE sb.recorded_generation_id=$1 AND sb.batch_id=ANY($2::text[])
     WHEN 'LocalPrincipalSnapshot' THEN NOT EXISTS (SELECT 1 FROM fi.local_principal_snapshot x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'NTFSCollectionError' THEN NOT EXISTS (SELECT 1 FROM fi.ntfs_collection_error x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'SMBShareSnapshot' THEN NOT EXISTS (SELECT 1 FROM fi.smb_share_snapshot x WHERE x.source_record_id=sr.source_record_id)
+    WHEN 'ServerBaselineObservation' THEN NOT EXISTS (SELECT 1 FROM fi.server_baseline_observation x WHERE x.source_record_id=sr.source_record_id)
+    WHEN 'ServerBaselineCollectionError' THEN NOT EXISTS (SELECT 1 FROM fi.server_baseline_collection_error x WHERE x.source_record_id=sr.source_record_id)
+    WHEN 'ServerBaselineReceipt' THEN NOT EXISTS (SELECT 1 FROM fi.server_baseline_receipt x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'SupportingSourceCollectionError' THEN NOT EXISTS (SELECT 1 FROM fi.supporting_source_collection_error x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNContinuityGap' THEN NOT EXISTS (SELECT 1 FROM fi.usn_continuity_gap x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNSelectiveObservation' THEN NOT EXISTS (SELECT 1 FROM fi.usn_selective_observation x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNScopedCapture' THEN NOT EXISTS (SELECT 1 FROM fi.usn_scoped_capture x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNObjectObservation' THEN NOT EXISTS (SELECT 1 FROM fi.usn_object_observation x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'USNReadBoundary' THEN NOT EXISTS (SELECT 1 FROM fi.usn_read_boundary x WHERE x.source_record_id=sr.source_record_id)
+    WHEN 'USNVolumeHeader' THEN NOT EXISTS (SELECT 1 FROM fi.usn_volume_header x WHERE x.source_record_id=sr.source_record_id)
+    WHEN 'USNVolumeChange' THEN NOT EXISTS (SELECT 1 FROM fi.usn_volume_change x WHERE x.source_record_id=sr.source_record_id)
+    WHEN 'USNCustodyExclusion' THEN NOT EXISTS (SELECT 1 FROM fi.usn_custody_exclusion x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'WindowsSecurityContinuityGap' THEN NOT EXISTS (SELECT 1 FROM fi.windows_security_continuity_gap x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'WindowsSecurityCoverage' THEN NOT EXISTS (SELECT 1 FROM fi.windows_security_coverage x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'WindowsSecurityEvent' THEN NOT EXISTS (SELECT 1 FROM fi.windows_security_event x WHERE x.source_record_id=sr.source_record_id)
     ELSE true
  END
-`, generationID, ids).Scan(&missing)
-	if err != nil {
-		return fmt.Errorf("FI backlog window coverage: %w", err)
-	}
-	if missing != 0 {
-		return fmt.Errorf("%w: private window missing %d typed roots", ErrSourceRecordRejected, missing)
-	}
-	return nil
-}
+`
