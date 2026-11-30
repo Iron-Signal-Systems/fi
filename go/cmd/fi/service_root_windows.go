@@ -36,7 +36,7 @@ func writeServiceRootCollector(
 		return summary, err
 	}
 
-	boundary, boundaryErr := spool.AcquirePublishBoundary()
+	boundary, boundaryErr := spool.AcquirePublishBoundary(spoolDir)
 	if boundaryErr != nil {
 		summary.Complete = false
 		return summary, fmt.Errorf(

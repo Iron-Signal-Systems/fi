@@ -163,7 +163,7 @@ func RolloverPublishedSpool(
 	}
 
 	guard, err :=
-		spool.AcquirePublishBoundary()
+		spool.AcquirePublishBoundary(spoolDir)
 	if err != nil {
 		return RawGeneration{}, false, fmt.Errorf(
 			"acquire FI spool rollover boundary: %w",
