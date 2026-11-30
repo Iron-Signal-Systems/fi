@@ -328,6 +328,57 @@ func archiveFIOnlyTrees(dirs []string)([]fiRetainedTree,error){
  return archived,nil
 }
 
+// verifyFreshFIArchiveBoundary proves that the old FI-owned roots (including
+// publication intents, capture cursors and quarantined spool children) are
+// no longer active after same-directory archival. An archive is evidence,
+// never part of the new FI custody epoch. A missing or reintroduced root
+// fails closed; it is never silently treated as an empty source state.
+func verifyFreshFIArchiveBoundary(originals []string, archived []fiRetainedTree) error {
+ if len(originals)==0||len(originals)!=len(archived){
+  return fmt.Errorf("FI replacement archival count mismatch: expected %d, got %d",len(originals),len(archived))
+ }
+ expected:=make(map[string]bool,len(originals))
+ for _,root:=range originals{
+  if !filepath.IsAbs(root)||!protectedFIPath(root){return fmt.Errorf("unsafe FI original root %q",root)}
+  name:=strings.ToLower(filepath.Clean(root))
+  if expected[name]{return fmt.Errorf("duplicate FI original root %q",root)}
+  expected[name]=true
+ }
+ for _,entry:=range archived{
+  from:=strings.ToLower(filepath.Clean(entry.From))
+  if !expected[from]{return fmt.Errorf("unapproved FI archive source %q",entry.From)}
+  delete(expected,from)
+  if !strings.EqualFold(filepath.Dir(entry.From),filepath.Dir(entry.To))||
+   !strings.HasPrefix(strings.ToLower(filepath.Base(entry.To)),strings.ToLower(filepath.Base(entry.From))+"-retained-"){
+   return fmt.Errorf("FI archive path is not a same-parent retained root: %q",entry.To)
+  }
+  if err:=noReparseAncestors(entry.To);err!=nil{return fmt.Errorf("FI archive target not trustworthy %q: %w",entry.To,err)}
+  info,err:=os.Lstat(entry.To)
+  if err!=nil{return fmt.Errorf("FI replacement evidence archive missing %q: %w",entry.To,err)}
+  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("FI replacement archive is not a directory: %q",entry.To)}
+  if _,err:=os.Lstat(entry.From);err==nil{
+   return fmt.Errorf("FI replacement original root still active: %q",entry.From)
+  }else if !errors.Is(err,os.ErrNotExist){
+   return fmt.Errorf("FI replacement cannot verify original root is absent %q: %w",entry.From,err)
+  }
+ }
+ if len(expected)!=0{return fmt.Errorf("unaccounted FI replacement roots: %d",len(expected))}
+ return nil
+}
+
+func verifyRetiredFIServices()error{
+ manager,err:=mgr.Connect();if err!=nil{return fmt.Errorf("verify FI service retirement: %w",err)}
+ defer manager.Disconnect()
+ for _,name:=range overwriteServices{
+  service,openErr:=manager.OpenService(name)
+  if openErr==nil{service.Close();return fmt.Errorf("FI service %s remains registered after replacement",name)}
+  if !errors.Is(openErr,windows.ERROR_SERVICE_DOES_NOT_EXIST){
+   return fmt.Errorf("FI service %s retirement cannot be proven: %w",name,openErr)
+  }
+ }
+ return nil
+}
+
 func fiReplacementConfirmed(input string)bool{return input=="REPLACE"}
 
 // First-release development replacement is NEVER an upgrade or a reuse of
@@ -410,6 +461,8 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  if !fiReplacementConfirmed(scanner.Text()){return "",false,errors.New("FI replacement not approved; nothing deleted")}
  staged,err:=os.CreateTemp("","fi-writeover-config-*.conf");if err!=nil{return "",false,err}
  stagedPath:=staged.Name()
+ retainStaged:=false
+ defer func(){if !retainStaged{_ = os.Remove(stagedPath)}}()
  if err:=staged.Chmod(0600);err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
  if _,err:=staged.Write(raw);err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
  if err:=staged.Sync();err!=nil{staged.Close();os.Remove(stagedPath);return "",false,err}
@@ -420,9 +473,17 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  // original source evidence while starting a new, independent custody epoch.
  archives,err:=archiveFIOnlyTrees(dirs)
  if err!=nil{return "",false,err}
+ // No new FI epoch may start while old active source/custody roots or SCM
+ // registrations remain. Verify this AFTER the archival operations and
+ // BEFORE returning control to the fresh-install planner.
+ if err:=verifyFreshFIArchiveBoundary(dirs,archives);err!=nil{
+  return "",false,fmt.Errorf("FI clean replacement boundary could not be proven: %w",err)
+ }
+ if err:=verifyRetiredFIServices();err!=nil{return "",false,err}
  for _,entry:=range archives{
   fmt.Fprintf(writer,"PRESERVED FI TREE: %s -> %s\n",entry.From,entry.To)
  }
- fmt.Fprintf(writer,"FI-only source replacement staged; starting clean discovery with SHA-bound config at %s\n",stagedPath)
+ fmt.Fprintf(writer,"FI-only source replacement staged; clean FI-owned roots and retired SCM services VERIFIED; starting independent source custody with SHA-bound config at %s\n",stagedPath)
+ retainStaged=true
  return stagedPath,true,nil
 }
