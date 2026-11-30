@@ -166,6 +166,18 @@ RETURNING source_record_id
   }
  }
  check(2,true)
+ // PostgreSQL must also reject a duplicate ordinal in the COPY path;
+ // a failed COPY does not create a publishable typed root.
+ if _,err:=tx.Exec(ctx,"SAVEPOINT fi_original_duplicate_copy");err!=nil{t.Fatal(err)}
+ invalidCopy:=&usnVolumeChangeCopyState{}
+ invalidCtx:=context.WithValue(ctx,usnVolumeChangeCopyContextKey{},invalidCopy)
+ if err:=projectUSNVolumeChange(invalidCtx,tx,sourceID,duplicate,h.CaptureScopeID,
+  makeEvent(1,second));err!=nil{t.Fatal(err)}
+ if err:=invalidCopy.flush(ctx,tx);err==nil{
+  t.Fatal("native COPY accepted duplicate signed original USN ordinal")
+ }
+ if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_original_duplicate_copy");err!=nil{t.Fatal(err)}
+ check(2,true)
  if _,err:=tx.Exec(ctx,"SAVEPOINT fi_original_duplicate");err!=nil{t.Fatal(err)}
  if err:=projectUSNVolumeChange(ctx,tx,sourceID,duplicate,h.CaptureScopeID,
   makeEvent(1,second));err==nil{
