@@ -152,3 +152,129 @@ func TestV2WindowsDeferredJournalRolloverFailsWithoutFakingRecovery(t *testing.T
   t.Fatalf("source claimed complete despite nonreplayable FI-only interval: %v",err)
  }
 }
+
+
+func TestFIv1LiveJournalHeadGrowthDoesNotStopNativeCVolumeSource(t *testing.T) {
+    store, source, journal := nativeDeferredWindowsSource(t)
+    journal.NextUSN = "120"
+    queries := 0
+    query := func(context.Context,string,string)(records.USNJournalState,error) {
+        queries++
+        state := journal
+        if queries == 2 { state.NextUSN = "200" }
+        return state,nil
+    }
+    reads := 0
+    read := func(_ context.Context,scope,root,start string)(records.USNReadBatch,error) {
+        reads++
+        if start != "100" { t.Fatalf("unexpected source cursor %q",start) }
+        return records.USNReadBatch{
+            ObservedAt:journal.ObservedAt,CollectionMethod:journal.CollectionMethod,
+            ScopeID:scope,VolumeIdentity:journal.VolumeIdentity,JournalID:journal.JournalID,
+            StartUSN:start,NextUSN:"180",
+            Records:[]records.USNChangeObservation{deferredWindowsChange("40","1","150")},
+        },nil
+    }
+    advanced,err := captureUSNDeferredOnceWithReaders(context.Background(),
+        journal.ScopeID,`C:\`,store,source,query,read)
+    if err!=nil || !advanced || queries!=2 || reads!=1 {
+        t.Fatalf("live NTFS growth falsely rejected: advanced=%t err=%v queries=%d reads=%d",
+            advanced,err,queries,reads)
+    }
+    if store.CaptureCursor().NextUSN!="180" ||
+        store.ProcessingCursor().NextUSN!="100" ||
+        source.VolatileUSN()!="180" || source.DurableUSN()!="180" {
+        t.Fatalf("growing journal did not retain original durable segment")
+    }
+    segment,ok,err:=store.Next()
+    if err!=nil || !ok || segment.Exclusion==nil ||
+        segment.Exclusion.OriginalRecordCount!=1 {
+        t.Fatalf("growing source journal lost original conservation evidence: %v",err)
+    }
+}
+
+func TestFIv1LiveJournalGrowthFIOnlyReadRemainsVolatile(t *testing.T) {
+    store,source,journal:=nativeDeferredWindowsSource(t)
+    journal.NextUSN="120"
+    queries:=0
+    query:=func(context.Context,string,string)(records.USNJournalState,error) {
+        queries++
+        after:=journal
+        if queries==2 { after.NextUSN="190" }
+        return after,nil
+    }
+    read:=func(_ context.Context,scope,root,start string)(records.USNReadBatch,error){
+        return records.USNReadBatch{
+            ObservedAt:journal.ObservedAt,CollectionMethod:journal.CollectionMethod,
+            ScopeID:scope,VolumeIdentity:journal.VolumeIdentity,JournalID:journal.JournalID,
+            StartUSN:start,NextUSN:"180",
+            Records:[]records.USNChangeObservation{deferredWindowsChange("20","10","110")},
+        },nil
+    }
+    worked,err:=captureUSNDeferredOnceWithReaders(context.Background(),
+        journal.ScopeID,`C:\`,store,source,query,read)
+    if err!=nil||!worked||queries!=2{
+        t.Fatalf("normal concurrent FI-only window rejected: %v queries=%d",err,queries)
+    }
+    if source.VolatileUSN()!="180"||source.DurableUSN()!="100"||
+        store.CaptureCursor().NextUSN!="100"{
+        t.Fatal("FI-only window was silently reported as durable original source")
+    }
+    if _,found,err:=store.Next();err!=nil||found{
+        t.Fatalf("FI-only source should not create an unverified retained spool: %v",err)
+    }
+}
+
+func TestFIv1UnprovenLiveJournalHeadFailsWithoutAnyCursorAdvancement(t *testing.T) {
+    for _,tc:=range []struct{
+        name string
+        postHead,postFirst,postJournal string
+        queryError error
+        want error
+    }{
+        {name:"still behind",postHead:"170",want:usncapture.ErrConflict},
+        {name:"identity changed",postHead:"200",postJournal:"21",want:usncapture.ErrConflict},
+        {name:"retention overtook durable",postHead:"200",postFirst:"105",want:usncapture.ErrGap},
+        {name:"fresh query unavailable",queryError:errors.New("journal read unavailable")},
+    } {
+        t.Run(tc.name,func(t *testing.T){
+            store,source,journal:=nativeDeferredWindowsSource(t)
+            journal.NextUSN="120"
+            queries:=0
+            query:=func(context.Context,string,string)(records.USNJournalState,error){
+                queries++
+                if queries==1{return journal,nil}
+                if tc.queryError!=nil{return records.USNJournalState{},tc.queryError}
+                post:=journal
+                if tc.postHead!=""{post.NextUSN=tc.postHead}
+                if tc.postFirst!=""{post.FirstUSN=tc.postFirst}
+                if tc.postJournal!=""{post.JournalID=tc.postJournal}
+                return post,nil
+            }
+            read:=func(_ context.Context,scope,root,start string)(records.USNReadBatch,error){
+                return records.USNReadBatch{
+                    ObservedAt:journal.ObservedAt,CollectionMethod:journal.CollectionMethod,
+                    ScopeID:scope,VolumeIdentity:journal.VolumeIdentity,JournalID:journal.JournalID,
+                    StartUSN:start,NextUSN:"180",
+                    Records:[]records.USNChangeObservation{deferredWindowsChange("40","1","150")},
+                },nil
+            }
+            advanced,err:=captureUSNDeferredOnceWithReaders(context.Background(),
+                journal.ScopeID,`C:\`,store,source,query,read)
+            if advanced||err==nil||queries!=2{
+                t.Fatalf("unproven raw journal advanced or skipped confirmation: advanced=%t err=%v queries=%d",advanced,err,queries)
+            }
+            if tc.want!=nil&&!errors.Is(err,tc.want){
+                t.Fatalf("expected %v, got %v",tc.want,err)
+            }
+            if store.CaptureCursor().NextUSN!="100"||
+                store.ProcessingCursor().NextUSN!="100"||
+                source.VolatileUSN()!="100"||source.DurableUSN()!="100"{
+                t.Fatal("unverified NTFS source mutated FI's original cursors")
+            }
+            if _,found,e:=store.Next();e!=nil||found{
+                t.Fatalf("failed source still persisted unverified original interval: %v",e)
+            }
+        })
+    }
+}
