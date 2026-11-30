@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"os"
 )
 
 func TestAppendExecutableStartWritesRuntimeIdentity(t *testing.T) {
@@ -138,5 +139,36 @@ func TestDeltaSaturatesAtZero(t *testing.T) {
 	}
 	if got := delta(9, 5); got != 4 {
 		t.Fatalf("delta(9, 5) = %d, want 4", got)
+	}
+}
+
+
+func TestExecutableJournalUsesInstalledCustodyStateAuthority(t *testing.T) {
+	// Isolated fixture: the approved runtimeowner test override substitutes
+	// only where an installed config is absent. No actual FI paths are used.
+	programData := t.TempDir()
+	stateDir := t.TempDir()
+	t.Setenv("ProgramData", programData)
+	t.Setenv("FI_STATE_DIR", stateDir)
+	got, err := DefaultPath("manual-test")
+	if err != nil { t.Fatalf("resolve FI resource journal: %v", err) }
+	expected := filepath.Join(stateDir,"manual-test-resources.jsonl")
+	if got != expected { t.Fatalf("journal path %q want %q",got,expected) }
+	if err := AppendExecutableStart(got,"manual-test");err!=nil {t.Fatal(err)}
+	if _,err := os.Stat(expected);err!=nil {t.Fatalf("journal not in configured custody test state: %v",err)}
+	if _,err := os.Stat(filepath.Join(programData,"FI","state"));!os.IsNotExist(err) {
+		t.Fatalf("FI executable startup created an unapproved legacy FI/state path: %v",err)
+	}
+}
+
+func TestExecutableJournalRefusesUnconfiguredLegacyDefault(t *testing.T) {
+	programData := t.TempDir()
+	t.Setenv("ProgramData", programData)
+	t.Setenv("FI_STATE_DIR","")
+	if got,err := DefaultPath("manual-test");err==nil {
+		t.Fatalf("FI executable journal accepted no installed config and no custody authority: %s",got)
+	}
+	if _,err := os.Stat(filepath.Join(programData,"FI","state"));!os.IsNotExist(err) {
+		t.Fatalf("FI journal discovery created old state without configuration: %v",err)
 	}
 }

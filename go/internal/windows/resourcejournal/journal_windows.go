@@ -22,6 +22,7 @@ import (
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
 	"github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 )
 
 const (
@@ -100,15 +101,14 @@ func DefaultPath(scopeID string) (string, error) {
 	if !safeScopeID(scopeID) {
 		return "", fmt.Errorf("invalid scope id for resource journal filename")
 	}
-	base := os.Getenv("FI_STATE_DIR")
-	if base == "" {
-		programData := os.Getenv("ProgramData")
-		if programData == "" {
-			return "", errors.New("ProgramData is not set")
-		}
-		base = filepath.Join(programData, "FI", "state")
+	// FI v1 must not create a second, unprotected FI/state outside the
+	// installed native custody root. The runtime owner already resolves
+	// the sealed storage.state_dir and rejects conflicting overrides.
+	ownerPath, err := runtimeowner.DefaultPath()
+	if err != nil {
+		return "", fmt.Errorf("resolve installed FI native custody journal root: %w", err)
 	}
-	return filepath.Join(base, scopeID+"-resources.jsonl"), nil
+	return filepath.Join(filepath.Dir(ownerPath), scopeID+"-resources.jsonl"), nil
 }
 
 // AppendExecutableStart appends one process-start identity record to the resource

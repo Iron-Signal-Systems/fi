@@ -19,6 +19,7 @@ import (
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -579,15 +580,13 @@ func appendServiceRuntimeRecordAt(stateDir string, record serviceRuntimeRecord) 
 }
 
 func serviceRuntimeLogPath() (string, error) {
-	base := os.Getenv("FI_STATE_DIR")
-	if base == "" {
-		programData := os.Getenv("ProgramData")
-		if programData == "" {
-			return "", errors.New("ProgramData is not set")
-		}
-		base = filepath.Join(programData, "FI", "state")
+	// Runtime diagnostic output must use the same configuration-bound custody
+	// state root as the collector/sender locks and executable start journal.
+	ownerPath, err := runtimeowner.DefaultPath()
+	if err != nil {
+		return "", fmt.Errorf("resolve FI service runtime journal custody: %w", err)
 	}
-	return filepath.Join(base, serviceRuntimeLogName), nil
+	return filepath.Join(filepath.Dir(ownerPath), serviceRuntimeLogName), nil
 }
 
 func serviceNow() string {
