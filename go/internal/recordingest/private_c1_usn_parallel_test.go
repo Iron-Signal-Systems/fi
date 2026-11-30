@@ -1,0 +1,193 @@
+//go:build fi_c1_sor_dev
+
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+package recordingest
+
+import (
+    "context"
+    "errors"
+    "sync"
+    "sync/atomic"
+    "testing"
+    "time"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+type c1USNVolumeLaneProbe struct {
+    sourceCount int
+    groups [][]privateP6Record
+    waitCalls int
+    rejectVolume bool
+}
+func(p *c1USNVolumeLaneProbe) Source(_ context.Context,rows []privateP6Record)error{
+    p.sourceCount+=len(rows)
+    return nil
+}
+func(p *c1USNVolumeLaneProbe) Family(_ context.Context,f privateP6Family,rows []privateP6Record)error{
+    if f!=privateP6USN{return errors.New("wrong family")}
+    if len(rows)==0||len(rows)>512{return errors.New("unbounded USN handoff")}
+    if p.rejectVolume&&rows[0].prepared.Record.RecordKind=="USNVolumeChange"{
+        return errors.New("injected USN volume SQL failure")
+    }
+    cp:=append([]privateP6Record(nil),rows...)
+    p.groups=append(p.groups,cp)
+    return nil
+}
+func(p *c1USNVolumeLaneProbe) WaitAll(context.Context)error{
+    p.waitCalls++
+    return nil
+}
+func testC1P6USNRow(ordinal int64,kind string)privateP6Record{
+    return privateP6Record{
+        signedBatchIndex:0,sourceBatchID:456,ordinal:ordinal,
+        prepared:SourceRecord{
+            Record:spool.Record{RecordKind:kind,Version:SpoolRecordVersion,ScopeID:"volume-test"},
+            RecordBytes:128,RawRecordBytes:make([]byte,128),
+        },
+    }
+}
+
+func TestC1P6VolumeUSNSplitPreservesFiveFamiliesAndExactSignedSource(t *testing.T){
+    ctx:=context.Background()
+    sink:=&c1USNVolumeLaneProbe{}
+    b,err:=newPrivateP6Buffers(1,sink)
+    if err!=nil{t.Fatal(err)}
+    // 1,100 independently sourced volume changes interleave stateful
+    // observations. Capacity flushes must contain only volume changes.
+    total:=0
+    for i:=int64(1);i<=1103;i++{
+        kind:="USNVolumeChange"
+        if i==201{kind="USNVolumeHeader"}
+        if i==506{kind="USNCustodyExclusion"}
+        if i==1002{kind="USNScopedCapture"}
+        if err:=b.Add(ctx,testC1P6USNRow(i,kind));err!=nil{t.Fatal(err)}
+        total++
+    }
+    if err:=b.Finish(ctx);err!=nil{t.Fatal(err)}
+    if sink.sourceCount!=total||sink.waitCalls!=1||b.total!=int64(total)||
+        b.usnVolume.records!=1100||b.lanes[privateP6USN].records!=3 {
+        t.Fatalf("source/typed accounting: source=%d waits=%d total=%d volume=%d stateful=%d",
+            sink.sourceCount,sink.waitCalls,b.total,b.usnVolume.records,b.lanes[privateP6USN].records)
+    }
+    seen:=make(map[int64]bool,total)
+    volumeHandoffs:=0
+    for _,group:=range sink.groups{
+        pure:=privateC1IndependentVolumeChangeJob(privateC1SQLJob{
+            family:privateP6USN,rows:group,
+        })
+        if pure{volumeHandoffs++}
+        for _,row:=range group{
+            if seen[row.ordinal]{t.Fatalf("duplicate original signed source ordinal %d",row.ordinal)}
+            seen[row.ordinal]=true
+            if pure && row.prepared.Record.RecordKind!="USNVolumeChange"{
+                t.Fatal("stateful USN record escaped into parallel volume handoff")
+            }
+        }
+    }
+    if len(seen)!=total||volumeHandoffs<3 {
+        t.Fatalf("missing signed events or no full parallel volume handoffs: seen=%d volume_handoffs=%d",len(seen),volumeHandoffs)
+    }
+}
+
+func TestC1P6VolumeUSNFailureRetainsPendingSourceAndForbidsFinish(t *testing.T){
+    ctx:=context.Background()
+    sink:=&c1USNVolumeLaneProbe{rejectVolume:true}
+    b,err:=newPrivateP6Buffers(1,sink)
+    if err!=nil{t.Fatal(err)}
+    for i:=int64(1);i<512;i++{
+        if err:=b.Add(ctx,testC1P6USNRow(i,"USNVolumeChange"));err!=nil{t.Fatal(err)}
+    }
+    if err:=b.Add(ctx,testC1P6USNRow(512,"USNVolumeChange"));err==nil{
+        t.Fatal("failed capacity SQL admitted as a committed typed handoff")
+    }
+    if len(b.usnVolume.pending)!=512||b.usnVolume.records!=0||sink.waitCalls!=0{
+        t.Fatalf("failed volume handoff discarded evidence or advanced completion: pending=%d committed=%d waits=%d",
+            len(b.usnVolume.pending),b.usnVolume.records,sink.waitCalls)
+    }
+    if err:=b.Finish(ctx);err==nil{t.Fatal("incomplete volume SQL allowed final acceptance gate")}
+}
+
+func TestC1IndependentUSNVolumeJobsOverlapButStatefulJobsAreFenced(t *testing.T){
+    ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+    defer cancel()
+    w:=&privateC1FiveSQL{
+        ctx:ctx,maxWorkers:4,
+        jobs:make(chan privateC1SQLJob,8),
+        usnPending:make(chan privateC1SQLJob,8),
+    }
+    pureStarted:=make(chan struct{},3)
+    releasePure:=make(chan struct{})
+    var pureComplete atomic.Int32
+    var statefulOutOfOrder atomic.Bool
+    var wg sync.WaitGroup
+    for i:=0;i<4;i++{
+        wg.Add(1)
+        go func(){
+            defer wg.Done()
+            for job:=range w.jobs{
+                if privateC1IndependentVolumeChangeJob(job){
+                    pureStarted<-struct{}{}
+                    select{
+                    case <-ctx.Done():
+                        job.committed.err=ctx.Err()
+                    case <-releasePure:
+                        pureComplete.Add(1)
+                    }
+                }else if pureComplete.Load()!=3{
+                    statefulOutOfOrder.Store(true)
+                }
+                close(job.committed.done)
+                job.done<-job.committed.err
+                close(job.done)
+            }
+        }()
+    }
+    newJob:=func(kind string)privateC1SQLJob{
+        return privateC1SQLJob{
+            family:privateP6USN,
+            rows:[]privateP6Record{testC1P6USNRow(1,kind)},
+            committed:&privateC1SourceAck{done:make(chan struct{})},
+            done:make(chan error,1),
+        }
+    }
+    jobs:=[]privateC1SQLJob{
+        newJob("USNVolumeChange"),
+        newJob("USNVolumeChange"),
+        newJob("USNVolumeChange"),
+        newJob("USNVolumeHeader"),
+    }
+    w.usnWG.Add(1)
+    go w.runUSNDispatcher()
+    for _,job:=range jobs{w.usnPending<-job}
+    close(w.usnPending)
+    for i:=0;i<3;i++{
+        select{
+        case <-pureStarted:
+        case <-ctx.Done():
+            close(releasePure)
+            w.usnWG.Wait()
+            close(w.jobs)
+            wg.Wait()
+            t.Fatal("volume jobs did not overlap across SQL workers")
+        }
+    }
+    close(releasePure)
+    w.usnWG.Wait()
+    close(w.jobs)
+    wg.Wait()
+    if pureComplete.Load()!=3||statefulOutOfOrder.Load()||w.usnVolumeParallelPeak<3{
+        t.Fatalf("volume concurrency or stateful fence broken: volume=%d out_of_order=%t peak=%d",
+            pureComplete.Load(),statefulOutOfOrder.Load(),w.usnVolumeParallelPeak)
+    }
+    for i,job:=range jobs{
+        if err:=<-job.done;err!=nil{t.Fatalf("job %d: %v",i,err)}
+    }
+    if privateC1IndependentVolumeChangeJob(newJob("USNReadBoundary")) ||
+        privateC1IndependentVolumeChangeJob(newJob("USNCustodyExclusion")) ||
+        privateC1IndependentVolumeChangeJob(newJob("USNObjectObservation")){
+        t.Fatal("dependent USN source illegally classified as parallelizable")
+    }
+}
