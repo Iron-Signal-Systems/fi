@@ -55,3 +55,50 @@ func TestEverySourceLaneStoppedFailsClosed(t *testing.T){
   func(serviceRuntimeRecord)error{n++;return nil})
  if err==nil||n!=2{t.Fatalf("source failure was hidden: %v events=%d",err,n)}
 }
+
+func TestFIv1StoppedRawVolumeRemainsReportedWhileOtherSourceRuns(t *testing.T) {
+    ctx,cancel:=context.WithCancel(context.Background())
+    defer cancel()
+    exits:=make(chan serviceUSNSourceWorkerExit,2)
+    records:=make(chan serviceRuntimeRecord,16)
+    done:=make(chan error,1)
+    go func(){
+        done<-superviseUSNSourceLanesWithHeartbeat(
+            ctx,2,exits,func(r serviceRuntimeRecord)error{
+                records<-r
+                return nil
+            },5*time.Millisecond)
+    }()
+    exits<-serviceUSNSourceWorkerExit{
+        Name:"USNRawCapture",ScopeID:"volume-C",Err:errors.New("irrecoverable native journal gap"),
+    }
+    sawStop,sawHeartbeat:=false,false
+    deadline:=time.After(time.Second)
+    for !sawStop||!sawHeartbeat {
+        select {
+        case rec:=<-records:
+            if rec.ScopeID!="volume-C"||rec.Outcome!=serviceOutcomeFailed{
+                t.Fatalf("permanently failed C: source reported healthy: %+v",rec)
+            }
+            if rec.RecordKind=="USNSourceLaneStopped"{sawStop=true}
+            if rec.RecordKind=="USNSourceLaneUnhealthy"{
+                sawHeartbeat=true
+                if !strings.Contains(rec.Error,"no source cursor reset"){
+                    t.Fatalf("unhealthy heartbeat implied invented recovery: %+v",rec)
+                }
+            }
+        case err:=<-done:
+            t.Fatalf("G: work stopped because C: failed: %v",err)
+        case <-deadline:
+            t.Fatal("fatal C: source was not periodically reported while G: stayed active")
+        }
+    }
+    cancel()
+    exits<-serviceUSNSourceWorkerExit{Name:"USNScopedProcessing",ScopeID:"volume-G"}
+    select {
+    case err:=<-done:
+        if err!=nil{t.Fatal(err)}
+    case <-time.After(time.Second):
+        t.Fatal("volume supervisor did not drain on shutdown")
+    }
+}
