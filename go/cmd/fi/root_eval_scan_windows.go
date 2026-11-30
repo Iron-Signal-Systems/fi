@@ -21,6 +21,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
 )
 
 const rootEvaluationCheckpointEvery=512
@@ -163,8 +164,25 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
     if cursor==progress.Tail{break}
     continue
    }
-   observation,collectErr:=ntfs.CollectPath(
+   var observation ntfs.Observation
+   var collectErr error
+   if observationKind=="ServerBaselineObservation"{
+    // This is a distinct, audited request tied to the current immutable
+    // server baseline run. Normal governed-root reads never use this route.
+    reader:=func(readCtx context.Context,brokerRoot string,
+     fileReference uint64,sequence uint16)([]byte,error){
+     if !strings.EqualFold(brokerRoot,root){
+      return nil,errors.New("server baseline SACL broker attempted to change volume root")
+     }
+     return usnbroker.ReadServerBaselineSACL(readCtx,root,scope,j.Status().RunID,
+       fileReference,sequence)
+    }
+    observation,collectErr=ntfs.CollectPathWithSACLReader(
+       ntfs.WithBackgroundIOGate(ctx,gate),scope,root,path,reader)
+   }else{
+    observation,collectErr=ntfs.CollectPath(
        ntfs.WithBackgroundIOGate(ctx,gate),scope,root,path)
+   }
    if collectErr!=nil{
     exact,encErr:=pathUTF16LEBase64URL(path)
     if encErr!=nil{return j.Status(),encErr}
