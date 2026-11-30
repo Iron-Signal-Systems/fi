@@ -83,7 +83,6 @@ func TestFIv1ServerBaselinePrivilegedAuditIsDurableAndSourceBound(t *testing.T){
  if err:=appendServerBaselinePrivilegedAccessAudit(event);err!=nil{t.Fatal(err)}
  file,err:=os.Open(filepath.Join(root,privilegedaudit.AuditName))
  if err!=nil{t.Fatal(err)}
- defer file.Close()
  rows:=0
  scan:=bufio.NewScanner(file)
  for scan.Scan(){
@@ -97,6 +96,7 @@ func TestFIv1ServerBaselinePrivilegedAuditIsDurableAndSourceBound(t *testing.T){
  }
  if err:=scan.Err();err!=nil{t.Fatal(err)}
  if rows!=2{t.Fatalf("audit lost attempted/read outcome: %d",rows)}
+ if err:=file.Close();err!=nil{t.Fatal(err)}
  // Losing the installer-owned directory must NEVER trigger a new
  // helper-created directory under the collector's state or an untrusted path.
  if err:=os.Remove(filepath.Join(root,privilegedaudit.AuditName));err!=nil{t.Fatal(err)}
