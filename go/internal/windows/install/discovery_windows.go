@@ -320,6 +320,7 @@ func discoverConfig(report *Report) {
 		SpoolDir:        value.Storage.SpoolDir,
 		StageDir:        value.Storage.StageDir,
 		StateDir:        value.Storage.StateDir,
+        CustodyRoot: value.Storage.CustodyRoot,
         USNMode: value.Collector.USNMode,
         USNCaptureDir: value.Storage.USNCaptureDir,
         USNCaptureEvery: value.Collector.USNCaptureEvery,
