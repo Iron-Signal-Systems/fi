@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 )
 
 const (
@@ -145,28 +147,42 @@ func SenderPath() (string, error) {
 	return defaultRuntimePath(SenderLockFileName)
 }
 
-func defaultRuntimePath(
-	lockFileName string,
-) (string, error) {
-	base := os.Getenv("FI_STATE_DIR")
-
-	if base == "" {
-		programData := os.Getenv("ProgramData")
-		if programData == "" {
-			return "", errors.New(
-				"ProgramData is not set",
-			)
+func defaultRuntimePath(lockFileName string) (string, error) {
+	// FI v1 stores all exclusive runtime ownership inside the configured,
+	// protected native custody state root. The old %ProgramData%/FI/state
+	// default is NOT an authorized first-release writer location.
+	override := strings.TrimSpace(os.Getenv("FI_STATE_DIR"))
+	installed, _, err := config.LoadDefault()
+	if err != nil {
+		// Unit/isolated fixture code still exercises AcquirePath and the
+		// explicit FI_STATE_DIR path when no installed FI config exists.
+		// An invalid *present* config must never be bypassed.
+		if errors.Is(err, os.ErrNotExist) && override != "" {
+			if !filepath.IsAbs(override) {
+				return "", errors.New("FI runtime fixture state path must be absolute")
+			}
+			return filepath.Join(filepath.Clean(override), lockFileName), nil
 		}
-
-		base = filepath.Join(
-			programData,
-			"FI",
-			"state",
-		)
+		return "", fmt.Errorf("load installed FI custody state authority for runtime ownership: %w", err)
 	}
+	base, err := configuredRuntimeStateRoot(installed, override)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, lockFileName), nil
+}
 
-	return filepath.Join(
-		base,
-		lockFileName,
-	), nil
+// Only the installed and validated FI configuration may designate a writer
+// lock location. A conflicting environment variable is an error, not a
+// silent alternate source of ownership or an escape from native custody.
+func configuredRuntimeStateRoot(installed config.Config, override string) (string, error) {
+	base := strings.TrimSpace(installed.Storage.StateDir)
+	if base == "" || !filepath.IsAbs(base) {
+		return "", errors.New("installed FI state root is absent or not absolute")
+	}
+	base = filepath.Clean(base)
+	if override != "" && !strings.EqualFold(filepath.Clean(override), base) {
+		return "", fmt.Errorf("FI_STATE_DIR=%q conflicts with sealed storage.state_dir=%q", override, base)
+	}
+	return base, nil
 }

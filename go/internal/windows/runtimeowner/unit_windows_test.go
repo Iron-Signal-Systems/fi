@@ -10,6 +10,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 )
 
 func TestDefaultPathUsesFIStateDir(t *testing.T) {
@@ -149,5 +151,31 @@ func TestSenderPathUsesFIStateDir(t *testing.T) {
 			got,
 			want,
 		)
+	}
+}
+
+
+func TestFIv1RuntimeOwnershipUsesSealedNativeCustodyStateNotOldDefault(t *testing.T) {
+	value := config.Config{
+		Storage: config.StorageSettings{
+			StateDir: `C:\ProgramData\FI\custody\state`,
+		},
+	}
+	got, err := configuredRuntimeStateRoot(value, "")
+	if err != nil { t.Fatalf("valid protected v1 state root rejected: %v",err) }
+	want := `C:\ProgramData\FI\custody\state`
+	if got != want { t.Fatalf("runtime lock root=%q want=%q",got,want) }
+	for _, name := range []string{DefaultLockFileName, SenderLockFileName} {
+		target:=filepath.Join(got,name)
+		if filepath.Dir(target)!=want {
+			t.Fatalf("FI runtime lock escaped native custody: %q",target)
+		}
+	}
+	if _,err:=configuredRuntimeStateRoot(value,`C:\ProgramData\FI\state`);err==nil {
+		t.Fatal("legacy FI_STATE_DIR override silently redirected protected native custody lock")
+	}
+	value.Storage.StateDir = ""
+	if _,err:=configuredRuntimeStateRoot(value,"");err==nil {
+		t.Fatal("missing configured state root silently fell back to FI legacy path")
 	}
 }

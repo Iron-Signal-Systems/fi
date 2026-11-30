@@ -153,6 +153,10 @@ func main() {
 		*spoolRootMode:
 		ownership, err := runtimeowner.Acquire()
 		if err != nil {
+            if *serviceMode {
+                recordFICollectorStartupFailureFromInstalledConfig(
+                    "runtime-ownership", err)
+            }
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			os.Exit(1)
 		}
