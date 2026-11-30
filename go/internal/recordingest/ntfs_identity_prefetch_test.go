@@ -55,3 +55,41 @@ func TestNTFSIdentityPrefetchBounds(t *testing.T) {
 		t.Fatalf("unbounded batch accepted: %v", err)
 	}
 }
+
+func TestNTFSIdentitySharedFileAndServerBaselineLockOrdering(t *testing.T) {
+    // Two parallel SQL transactions may receive these NTFS keys in exactly
+    // opposite Windows traversal orders. Their prefetch must converge on
+    // the identical numeric (volume, FRN, sequence) order.
+    input := []ntfsIdentityPrefetchKey{
+        {volumeID:2,frn:"100",sequence:"9"},
+        {volumeID:1,frn:"1000",sequence:"3"},
+        {volumeID:1,frn:"20",sequence:"10"},
+        {volumeID:1,frn:"20",sequence:"2"},
+        {volumeID:2,frn:"2",sequence:"1"},
+    }
+    makeOrder:=func(reverse bool)[]ntfsIdentityPrefetchKey {
+        req:=make([]*ntfsIdentityPrefetchRequest,len(input))
+        for i:=range input{
+            src:=i
+            if reverse{src=len(input)-1-i}
+            req[i]=&ntfsIdentityPrefetchRequest{key:input[src],method:"windows-file-id-info-ntfs/0.1"}
+        }
+        sortNTFSIdentityPrefetchRequests(req)
+        got:=make([]ntfsIdentityPrefetchKey,len(req))
+        for i,x:=range req{got[i]=x.key}
+        return got
+    }
+    a,b:=makeOrder(false),makeOrder(true)
+    want:=[]ntfsIdentityPrefetchKey{
+        {volumeID:1,frn:"20",sequence:"2"},
+        {volumeID:1,frn:"20",sequence:"10"},
+        {volumeID:1,frn:"1000",sequence:"3"},
+        {volumeID:2,frn:"2",sequence:"1"},
+        {volumeID:2,frn:"100",sequence:"9"},
+    }
+    for i:=range want{
+        if a[i]!=want[i]||b[i]!=want[i]{
+            t.Fatalf("different lock order from opposite source traversal at %d: left=%+v right=%+v want=%+v",i,a[i],b[i],want[i])
+        }
+    }
+}
