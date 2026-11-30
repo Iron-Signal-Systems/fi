@@ -12,6 +12,7 @@ import (
     "fmt"
     "path/filepath"
     "reflect"
+    "strconv"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -98,7 +99,9 @@ func initializeNativeFirstReleaseSourcesWithReaders(
     prepared:=make([]firstReleaseNativeOriginal,0,len(groups))
     identities:=make(map[string]records.NTFSObjectIdentity)
     // Do not create ANY queue until all roots and native custody have been
-    // observed against their exact source journal, without a moving head.
+    // observed against their exact source journal. An active NTFS journal
+    // advances normally during inspection. Journal identity, retained start
+    // and non-regression are the safety conditions, not an idle journal.
     for i,group:=range groups{
         if err:=ctx.Err();err!=nil{return result,err}
         paths:=append([]string{group.RepresentativeRoot},group.GovernedRoots...)
@@ -115,9 +118,9 @@ func initializeNativeFirstReleaseSourcesWithReaders(
                 state.VolumeIdentity!=group.VolumeIdentity{
                 return result,fmt.Errorf("%w: original physical source/root NTFS journal identity changed",usncapture.ErrConflict)
             }
-            if j==0{first=state
-            }else if state.NextUSN!=first.NextUSN{
-                return result,fmt.Errorf("%w: source journal moved during first-release root identity proof; no historical root claim",usncapture.ErrGap)
+            if j==0{first=state}
+            if err:=verifyBootstrapJournalRetainsUSN(group,first.NextUSN,state);err!=nil{
+                return result,fmt.Errorf("FI root %q original journal continuity: %w",path,err)
             }
             if _,exists:=identities[path];exists{
                 return result,fmt.Errorf("%w: first-release root observed more than once",usncapture.ErrConflict)
@@ -125,29 +128,37 @@ func initializeNativeFirstReleaseSourcesWithReaders(
             identities[path]=object
             anchors=append(anchors,volumeBootstrapRoot{Path:path,ScopeID:scope,Identity:object})
         }
-        p:=firstReleaseNativeOriginal{group:group,roots:anchors,
-            cursor:usncapture.Cursor{
-                Version:usncapture.SchemaVersion,
-                ScopeID:group.CaptureScopeID,JournalID:first.JournalID,
-                VolumeIdentity:first.VolumeIdentity,NextUSN:first.NextUSN,
-            },
-        }
+        p:=firstReleaseNativeOriginal{group:group,roots:anchors}
+        // The source has no pre-monitoring history claim. Its original
+        // capture cursor starts AFTER native root proof, never at a stale
+        // head observed before that proof. Protected FI custody is seeded
+        // at the journal head AFTER its bounded ACL/FILE_ID inspection.
+        sourceStart:=""
         if plan[i].SourceKind==firstReleaseCustodyNeedsProof{
             seed,e:=readers.Seed(ctx,value,group)
             if e!=nil{return result,fmt.Errorf("FI native protected directory seed: %w",e)}
             if e:=verifyNativeV2SeedEnvelope(seed,group);e!=nil{return result,e}
-            if seed.NextUSN!=first.NextUSN{
-                return result,fmt.Errorf("%w: FI custody DACL/FILE_ID seed is not at the original source journal head",usncapture.ErrGap)
+            firstNumber,_:=strconv.ParseUint(first.NextUSN,10,64)
+            seedNumber,_:=strconv.ParseUint(seed.NextUSN,10,64)
+            if seedNumber<firstNumber{
+                return result,fmt.Errorf("%w: protected custody seed predates its inspected physical NTFS source",usncapture.ErrConflict)
             }
+            sourceStart=seed.NextUSN
             p.nativeSeed=&seed
         }
         latest,e:=readers.Query(ctx,group.CaptureScopeID,group.RepresentativeRoot)
         if e!=nil{return result,e}
-        if e:=validateV2NativeSourceJournal(group,latest);e!=nil{return result,e}
-        if latest.NextUSN!=first.NextUSN||
-            latest.FirstUSN!=first.FirstUSN||
-            latest.LowestValidUSN!=first.LowestValidUSN{
-            return result,fmt.Errorf("%w: NTFS source moved during first-start native identity inspection",usncapture.ErrGap)
+        if err:=verifyBootstrapJournalRetainsUSN(group,first.NextUSN,latest);err!=nil{
+            return result,fmt.Errorf("FI original pre-monitoring interval lost during source proof: %w",err)
+        }
+        if sourceStart==""{sourceStart=latest.NextUSN}
+        if err:=verifyBootstrapJournalRetainsUSN(group,sourceStart,latest);err!=nil{
+            return result,fmt.Errorf("FI native capture start invalid after source proof: %w",err)
+        }
+        p.cursor=usncapture.Cursor{
+            Version:usncapture.SchemaVersion,
+            ScopeID:group.CaptureScopeID,JournalID:group.JournalID,
+            VolumeIdentity:group.VolumeIdentity,NextUSN:sourceStart,
         }
         prepared=append(prepared,p)
         result.Volumes=append(result.Volumes,freshVolumeBootstrap{
@@ -165,8 +176,8 @@ func initializeNativeFirstReleaseSourcesWithReaders(
         latest,e:=readers.Query(ctx,p.group.CaptureScopeID,p.group.RepresentativeRoot)
         if e!=nil{return result,e}
         if e:=validateV2NativeSourceJournal(p.group,latest);e!=nil{return result,e}
-        if latest.NextUSN!=p.cursor.NextUSN{
-            return result,fmt.Errorf("%w: source journal moved while preparing another physical NTFS volume",usncapture.ErrGap)
+        if err:=verifyBootstrapJournalRetainsUSN(p.group,p.cursor.NextUSN,latest);err!=nil{
+            return result,fmt.Errorf("FI original monitoring start lost during cross-volume preparation: %w",err)
         }
     }
     witness:=volumeBootstrapWitness{Version:volumeBootstrapWitnessVersion,
@@ -224,4 +235,30 @@ func initializeNativeFirstReleaseSourcesWithReaders(
     // signed sender/backend acceptance.
     result.Status="SourceAnchorsInitialized"
     return result,nil
+}
+
+
+// verifyBootstrapJournalRetainsUSN allows NTFS to keep changing while FI
+// inspects source identities. A chosen monitoring start is immutable: neither
+// this function nor a restart may advance it to today's journal head.
+func verifyBootstrapJournalRetainsUSN(
+    group serviceUSNVolumeCapture,start string,current records.USNJournalState,
+)error{
+    if err:=validateV2NativeSourceJournal(group,current);err!=nil{return err}
+    at,err:=strconv.ParseUint(start,10,64)
+    if err!=nil || strconv.FormatUint(at,10)!=start{
+        return fmt.Errorf("%w: FI original monitoring USN noncanonical",usncapture.ErrCorrupt)
+    }
+    next,_:=strconv.ParseUint(current.NextUSN,10,64)
+    first,_:=strconv.ParseUint(current.FirstUSN,10,64)
+    lowest,_:=strconv.ParseUint(current.LowestValidUSN,10,64)
+    if at>next{
+        return fmt.Errorf("%w: FI monitoring start %d is ahead of current NTFS journal %d",
+            usncapture.ErrConflict,at,next)
+    }
+    if at<first || (lowest!=0 && at<lowest){
+        return fmt.Errorf("%w: FI monitoring start %d aged out (first=%d lowest=%d)",
+            usncapture.ErrGap,at,first,lowest)
+    }
+    return nil
 }

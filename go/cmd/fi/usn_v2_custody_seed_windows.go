@@ -36,9 +36,10 @@ type nativeV2Seed struct{
  WitnessSHA256 string `json:"witness_sha256"`
 }
 
-// inspectNativeV2CustodySourceSeed enforces a quiet-journal window across
-// native Windows ACL reads and the bounded NTFS ancestry walk. The caller
-// MUST obtain exclusive per-volume ownership and persist the exact seed;
+// inspectNativeV2CustodySourceSeed proves protected FILE_ID and DACL
+// identity on an active NTFS host. It chooses the USN boundary AFTER the
+// bounded native inspection; it never claims earlier USNs were monitored.
+// The caller must persist that exact seed and cannot rebase it at recovery.
 // no present-day reseed can recover a lost original USN interval.
 func inspectNativeV2CustodySourceSeed(
  ctx context.Context,value config.Config,
@@ -88,15 +89,13 @@ func inspectNativeV2CustodySourceSeed(
  if err!=nil{return nativeV2Seed{},err}
  if err:=records.ValidateUSNJournalState(after);err!=nil{return nativeV2Seed{},err}
  if err:=validateV2NativeSourceJournal(group,after);err!=nil{return nativeV2Seed{},err}
- if after.FirstUSN!=before.FirstUSN||
-  after.LowestValidUSN!=before.LowestValidUSN||
-  after.NextUSN!=before.NextUSN{
-  return nativeV2Seed{},errors.New("FI custody journal moved during native ACL/FILE_ID seed: no inferred baseline")
+ if err:=verifyBootstrapJournalRetainsUSN(group,before.NextUSN,after);err!=nil{
+  return nativeV2Seed{},fmt.Errorf("FI native custody inspection lost its journal continuity: %w",err)
  }
  seed:=nativeV2Seed{
   Version:"fi-native-source-seed/1",
   CaptureScopeID:before.ScopeID,JournalID:before.JournalID,
-  NextUSN:before.NextUSN,VolumeIdentity:before.VolumeIdentity,
+  NextUSN:after.NextUSN,VolumeIdentity:after.VolumeIdentity,
   NativeDirectorySnapshot:scan.Snapshot,
   ProtectedDACLHashes:hashes,
  }

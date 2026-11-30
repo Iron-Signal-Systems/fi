@@ -129,7 +129,7 @@ func TestFirstReleaseNativeBootstrapCommitsProtectedOriginalCAndUnfilteredG(t *t
         t.Fatal("original native C/G journal custody was silently reinitialized")
     }
 }
-func TestFirstReleaseNativeBootstrapAbortsBeforeFirstWriteOnSourceDrift(t *testing.T){
+func TestFirstReleaseNativeBootstrapAllowsJournalHeadGrowthWithoutRebasingCursor(t *testing.T){
     value,groups,custody,readers:=fixtureFirstReleaseNativeBootstrap(t)
     originalQuery:=readers.Query
     counts:=map[string]int{}
@@ -142,13 +142,13 @@ func TestFirstReleaseNativeBootstrapAbortsBeforeFirstWriteOnSourceDrift(t *testi
         return state,err
     }
     if _,err:=initializeNativeFirstReleaseSourcesWithReaders(
-        context.Background(),value,groups,custody,readers);err==nil{
-        t.Fatal("FI first-release published a manufactured original G: source")
+        context.Background(),value,groups,custody,readers);err!=nil{
+        t.Fatalf("NTFS journal head advancement blocked source initialization: %v",err)
     }
-    entries,err:=os.ReadDir(value.Storage.USNCaptureDir)
+    store,err:=usncapture.Open(filepath.Join(value.Storage.USNCaptureDir,groups[1].CaptureScopeID),value.Collector.USNCaptureMaxBytes)
     if err!=nil{t.Fatal(err)}
-    if len(entries)!=0{
-        t.Fatalf("FI source drift created partial origin cursors before preflight: %+v",entries)
+    if got:=store.CaptureCursor().NextUSN;got!="100"{
+        t.Fatalf("FI skipped live journal interval instead of retaining initial monitoring cursor: %s",got)
     }
 }
 func TestFirstReleaseNativeBootstrapRejectsMissingProtectedNativeWitness(t *testing.T){
@@ -166,4 +166,66 @@ func TestFirstReleaseNativeBootstrapRejectsMissingProtectedNativeWitness(t *test
     entries,err:=os.ReadDir(value.Storage.USNCaptureDir)
     if err!=nil{t.Fatal(err)}
     if len(entries)!=0{t.Fatal("rejected native seed still mutated original source custody")}
+}
+
+
+func TestFirstReleaseNativeBootstrapFailsBeforeWriteWhenSourceStartAgesOut(t *testing.T){
+    value,groups,custody,readers:=fixtureFirstReleaseNativeBootstrap(t)
+    original:=readers.Query
+    count:=0
+    readers.Query=func(ctx context.Context,scope,path string)(records.USNJournalState,error){
+        current,err:=original(ctx,scope,path)
+        if scope==groups[1].CaptureScopeID{
+            count++
+            if count==2{current.FirstUSN="101";current.NextUSN="120"}
+        }
+        return current,err
+    }
+    if _,err:=initializeNativeFirstReleaseSourcesWithReaders(context.Background(),value,groups,custody,readers);err==nil{
+        t.Fatal("FI accepted a source monitoring USN already outside the retained journal")
+    }
+    entries,err:=os.ReadDir(value.Storage.USNCaptureDir)
+    if err!=nil{t.Fatal(err)}
+    if len(entries)!=0{t.Fatalf("failed identity proof wrote partial USN custody: %+v",entries)}
+}
+
+func TestFirstReleaseNativeBootstrapAnchorsAfterRootIdentityInspection(t *testing.T){
+    value,groups,custody,readers:=fixtureFirstReleaseNativeBootstrap(t)
+    original:=readers.Query
+    count:=0
+    readers.Query=func(ctx context.Context,scope,path string)(records.USNJournalState,error){
+        current,err:=original(ctx,scope,path)
+        if scope==groups[1].CaptureScopeID {
+            count++
+            if count==1 {current.NextUSN="125"}else{current.NextUSN="130"}
+        }
+        return current,err
+    }
+    if _,err:=initializeNativeFirstReleaseSourcesWithReaders(context.Background(),value,groups,custody,readers);err!=nil{
+        t.Fatal(err)
+    }
+    store,err:=usncapture.Open(filepath.Join(value.Storage.USNCaptureDir,groups[1].CaptureScopeID),value.Collector.USNCaptureMaxBytes)
+    if err!=nil{t.Fatal(err)}
+    if got:=store.CaptureCursor().NextUSN;got!="125" {
+        t.Fatalf("FI native start was not the post-identity head: %s",got)
+    }
+}
+
+func TestFIv1BootstrapJournalRetainsOriginalMonitoringBoundary(t *testing.T){
+    _,groups,_,readers:=fixtureFirstReleaseNativeBootstrap(t)
+    group:=groups[0]
+    for name,change:=range map[string]func(*records.USNJournalState){
+        "journal ID replaced":func(s *records.USNJournalState){s.JournalID="991"},
+        "regressed head":func(s *records.USNJournalState){s.NextUSN="99"},
+        "journal wrapped":func(s *records.USNJournalState){s.FirstUSN="101";s.NextUSN="120"},
+    } {
+        t.Run(name,func(t *testing.T){
+            value,err:=readers.Query(context.Background(),group.CaptureScopeID,group.RepresentativeRoot)
+            if err!=nil{t.Fatal(err)}
+            change(&value)
+            if err:=verifyBootstrapJournalRetainsUSN(group,"100",value);err==nil{
+                t.Fatal("FI admitted incompatible journal identity or lost monitoring interval")
+            }
+        })
+    }
 }
