@@ -230,7 +230,13 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
     if err!=nil{t.Fatalf("C1 direct committed recovery read-only audit: %v",err)}
     if audit.SignedRecords!=1||audit.CommittedRecords!=1||
        audit.SignedBatches!=1||audit.ReportingGroups!=1||audit.AcceptedEvents!=0||
-       recovered.Start!=plan.Start || len(recovered.SQLIDs)!=1 ||
+       recovered.Start.SourceID!=plan.Start.SourceID ||
+       recovered.Start.GenerationID!=plan.Start.GenerationID ||
+       recovered.Start.ReceiptSHA256!=plan.Start.ReceiptSHA256 ||
+       recovered.Start.ExpectedRecords!=plan.Start.ExpectedRecords ||
+       len(recovered.Start.BatchIDs)!=1 ||
+       recovered.Start.BatchIDs[0]!=plan.Start.BatchIDs[0] ||
+       len(recovered.SQLIDs)!=1 ||
        recovered.SQLIDs[0]!=plan.SQLIDs[0] ||
        recovered.Transfer!=plan.Transfer||
        len(recovered.Descriptors)!=len(plan.Descriptors){
