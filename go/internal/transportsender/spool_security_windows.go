@@ -22,8 +22,12 @@ func replacementSpoolDACLSDDL() string {
 	// suppresses those implicit owner permissions. The sender/collector account
 	// remains the rotating directory owner, but receives only the operational
 	// Modify mask here; WRITE_DAC and WRITE_OWNER are not in that mask.
+	// FI v1 is a protected source-custody subtree. The replacement spool
+	// is created by the FI writer (its owner), so OWNER RIGHTS is the only
+	// writer grant. Administrators and SYSTEM must remain READ-ONLY to avoid
+	// concealing externally generated activity as FI-owned source events.
 	return fmt.Sprintf(
-		"D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x%08X;;;OW)",
+		"D:P(A;OICI;0x001200A9;;;BA)(A;OICI;0x001200A9;;;SY)(A;OICI;0x%08X;;;OW)",
 		activeSpoolModifyMask,
 	)
 }
