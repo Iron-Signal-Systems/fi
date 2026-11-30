@@ -145,6 +145,11 @@ type privateP6Buffers struct{
     lastOrdinal int64
     source privateP6Lane
     lanes [privateP6FamilyCount]privateP6Lane
+    // Volume changes have only their immutable source_record FK. The original
+    // USN family still owns stateful boundaries, captures and observations.
+    // The separate bounded lane allows volume-only handoffs without changing
+    // the signed source order or creating a sixth relational family.
+    usnVolume privateP6Lane
     total int64
     inserted int64
     idleTimeout time.Duration
@@ -169,6 +174,7 @@ func newPrivateP6Buffers(window int,sink privateP6SQLHandoff)(*privateP6Buffers,
     b.lanes[privateP6File].limit=privateP6Limits{rows:8192,bytes:32<<20}
     b.lanes[privateP6Coverage].limit=privateP6Limits{rows:512,bytes:8<<20}
     b.lanes[privateP6USN].limit=privateP6Limits{rows:512,bytes:8<<20}
+    b.usnVolume.limit=privateP6Limits{rows:512,bytes:8<<20}
     b.lanes[privateP6Other].limit=privateP6Limits{rows:512,bytes:8<<20}
     return b,nil
 }
@@ -216,14 +222,23 @@ func (b *privateP6Buffers) Add(ctx context.Context,row privateP6Record)error{
         if err=b.flushSource(ctx);err!=nil{return err}
     }
     lane:=&b.lanes[family]
+    if family==privateP6USN && row.prepared.Record.RecordKind=="USNVolumeChange" {
+        // Validated signed volume changes do not depend on USN capture state
+        // or a committed volume header. Retain original identities untouched.
+        lane=&b.usnVolume
+    }
+    flush:=func()error{
+        if lane==&b.usnVolume{return b.flushUSNVolume(ctx,"capacity")}
+        return b.flushFamily(ctx,family,"capacity")
+    }
     if privateP6ShouldFlush(lane,int64(row.prepared.RecordBytes)){
-        if err=b.flushFamily(ctx,family,"capacity");err!=nil{return err}
+        if err=flush();err!=nil{return err}
     }
     privateP6Enqueue(lane,row)
     b.total++
     b.lastBatch,b.lastOrdinal=row.signedBatchIndex,row.ordinal
     if privateP6Full(lane){
-        if err=b.flushFamily(ctx,family,"capacity");err!=nil{return err}
+        if err=flush();err!=nil{return err}
     }
     return nil
 }
@@ -250,6 +265,12 @@ func(b *privateP6Buffers) flushIdleFamilies(ctx context.Context,now time.Time)er
             now.UTC().Format(time.RFC3339Nano),privateP6FamilyNames[f],idle,
             b.idleTimeout,rows,bytes)
     }
+    // Volume-source changes use their own inactivity clock. They do not
+    // force flushes of independent signed USN stateful observations.
+    if len(b.usnVolume.pending)>0 &&
+        now.Sub(b.usnVolume.lastReceivedAt)>=b.idleTimeout {
+        if err:=b.flushUSNVolume(ctx,"idle");err!=nil{return err}
+    }
     return nil
 }
 
@@ -270,7 +291,14 @@ func(b *privateP6Buffers) flushSource(ctx context.Context)error{
 
 func(b *privateP6Buffers) flushFamily(ctx context.Context,f privateP6Family,reason string)error{
     if f>=privateP6FamilyCount{return errors.New("FI P6: unknown flush family")}
-    lane:=&b.lanes[f]
+    return b.flushFamilyLane(ctx,f,&b.lanes[f],reason)
+}
+func(b *privateP6Buffers) flushUSNVolume(ctx context.Context,reason string)error{
+    return b.flushFamilyLane(ctx,privateP6USN,&b.usnVolume,reason)
+}
+func(b *privateP6Buffers) flushFamilyLane(ctx context.Context,f privateP6Family,
+    lane *privateP6Lane,reason string)error{
+    if lane==nil||f>=privateP6FamilyCount{return errors.New("FI P6: unknown flush lane")}
     if len(lane.pending)==0{return nil}
     // A relational parent is a prerequisite of every typed child. This is
     // NOT a family flush: insert the single shared SOURCE identity ledger.
@@ -330,6 +358,7 @@ func(b *privateP6Buffers) Finish(ctx context.Context)error{
     }{
         if err:=b.flushFamily(ctx,f,"end-of-input");err!=nil{return err}
     }
+    if err:=b.flushUSNVolume(ctx,"end-of-input");err!=nil{return err}
     // P6's original SQL coordinator was synchronous. C1 waits for all five
     // shared worker commits across all five families before signed input completes.
     if wait,ok:=b.sink.(interface{WaitAll(context.Context)error});ok{
@@ -346,6 +375,10 @@ func(b *privateP6Buffers) Finish(ctx context.Context)error{
         }
         complete+=l.records
     }
+    if len(b.usnVolume.pending)!=0 || b.usnVolume.bytes!=0 {
+        return errors.New("FI P6: volume-USN lane has unfinished typed work")
+    }
+    complete+=b.usnVolume.records
     if complete!=b.total || b.source.records!=b.inserted ||
         b.inserted!=b.total || len(b.source.pending)!=0{
         return fmt.Errorf("FI P6: incomplete source/relational accounting source=%d typed=%d admitted=%d",
@@ -356,10 +389,21 @@ func(b *privateP6Buffers) Finish(ctx context.Context)error{
         b.window,b.source.records,b.source.handoffs,b.source.limit.bytes)
     for family:=privateP6Family(0);family<privateP6FamilyCount;family++{
         lane:=&b.lanes[family]
+        rows,handoffs:=lane.records,lane.handoffs
+        capacity,age,idle,dependency,final:=lane.capacityHandoffs,lane.ageHandoffs,
+            lane.idleHandoffs,lane.dependencyHandoffs,lane.finalHandoffs
+        if family==privateP6USN {
+            rows+=b.usnVolume.records
+            handoffs+=b.usnVolume.handoffs
+            capacity+=b.usnVolume.capacityHandoffs
+            age+=b.usnVolume.ageHandoffs
+            idle+=b.usnVolume.idleHandoffs
+            dependency+=b.usnVolume.dependencyHandoffs
+            final+=b.usnVolume.finalHandoffs
+        }
         fmt.Printf("FI P6 FAMILY window=%d family=%s rows=%d handoffs=%d capacity=%d age=%d idle=%d dependency=%d final=%d peak_rows=%d peak_bytes=%d complete=true\n",
-            b.window,privateP6FamilyNames[family],lane.records,lane.handoffs,
-            lane.capacityHandoffs,lane.ageHandoffs,lane.idleHandoffs,lane.dependencyHandoffs,lane.finalHandoffs,
-            lane.peakRows,lane.peakBytes)
+            b.window,privateP6FamilyNames[family],rows,handoffs,
+            capacity,age,idle,dependency,final,lane.peakRows,lane.peakBytes)
     }
     fmt.Printf("FI C1 FINAL SOURCE AND FAMILY DRAIN window=%d source=%d typed=%d families=5 sql_writers=adaptive_shared clone_only=true completion=all_families\n",
         b.window,b.source.records,complete)
