@@ -23,32 +23,37 @@ package constitutes operator approval for a destructive operation.
 1. **Windows / 22B:** the operator runs the signed FI v1 installer in
    `REPLACE` mode with a reviewed **new** `fi.conf`. Only Windows FI-owned
    installation and local custody are retired; this does **not** change C220.
-2. **FreeBSD / physical C220:** the operator independently issues a **read-only
-   SoR/receiver reset preflight command**, examines the resulting inventory,
-   and then issues a separate **explicit destructive FI development reset
-   command**, with its own approval token. Its job is to isolate previous
-   receiver READY/cache intake and reset/recreate only the approved `fi`
-   database. The Windows installer is **never** the caller of this command.
+2. **FreeBSD / physical C220 (DEV ONLY):** after stopping Windows FICollector
+   and FISender, issue `RESET_DB --preflight` (read-only) followed by `RESET_DB`
+   (interactive confirmation `RESET_DEV_FI_DB`). The latter automatically
+   stops the C220 receiver and C1 services, builds its pinned 0011 schema
+   admin, verifies an FI-only backup, isolates the **entire original receiver
+   generation/recorded/READY/cache epoch**, and recreates only the approved
+   development `fi` database. The Windows installer **never** calls it.
+   Receiver and C1 services remain stopped afterward.
 3. **Verification / both hosts:** inspect Windows fresh-epoch custody,
    C220 receiver epoch isolation, PostgreSQL schema and zero accepted/pending
    counts before any new sender traffic can reach the receiver.
 
-**Current implementation limitation:** The existing
-`tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh`
-uses hard-coded **0009** migration and binary hashes. It is NOT a valid
-reset command for the current **0011** backend and must not be executed.
-An updated 0011+ schema-pinned reset script needs implementation, independent
-acceptance, and operator review. Do not substitute manual SQL dropping while
-FI receiver intake remains enabled.
+**DEV-only implementation:**
+`tools/deployment/freebsd/operations/RESET_DB` is bound to physical `c220`,
+PostgreSQL system identifier `7690295447535908318`, and the 11 original
+migration SHA-256 hashes through `0011`; it rejects backend Go/schema drift.
+It must NEVER be installed in a production release. Offline shell/fail-closed
+CI checks do **not** prove live C220 acceptance. Run the read-only preflight
+and review its output before issuing the destructive interactive command.
+The older `fi_backend_usn_reset_dev_sor.sh` is obsolete, pinned to `0009`,
+and must not be run for this backend. No generic manual SQL dropping.
 
 ## Coordinated sequence — fail closed
 
 1. **Identify both approved sources.** Pin a tested Windows `windows-usn` commit,
    a tested FreeBSD `backend-usn` commit and schema migration set; record the
    operator-approved new test epoch and the exact governed roots.
-2. **Quiesce sources and sinks.** Stop Windows FI collection and sender publication;
-   stop the C220 FI receiver and every C1 consumer. Verify PIDs absent and
-   no active FI database sessions. Do not disable or modify Windows file serving.
+2. **Quiesce sources and sinks.** Stop Windows FI collection and sender publication
+   separately; the C220 `RESET_DB` command stops its own receiver/C1 services
+   after operator approval and verifies PIDs and FI database sessions have gone.
+   Do not disable or modify Windows file serving.
 3. **Preserve prior test evidence outside active intake.** Archive the **entire**
    FI-owned Windows installation/custody state as one epoch, including raw
    USN segments, source seed, capture/processing/observation cursors,
