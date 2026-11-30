@@ -231,6 +231,22 @@ func discoverACL(path string, label string) (ACLState, error) {
 	return state, nil
 }
 
+
+ // legacyPKITrustACLTarget is the ONE shared authority for pre-Approval-2
+ // planning and post-Approval-2 rediscovery. The canonical active CRL
+ // activation directory is deliberately writable by the CRL refresher gMSA;
+ // it must NEVER be misclassified as an old collector-only read-only trust
+ // directory. Retained noncanonical trust roots keep the strict old contract.
+func legacyPKITrustACLTarget(report Report) (aclTarget, bool) {
+	if !legacyTransportTrustDirectoryRequired(report) {
+		return aclTarget{},false
+	}
+	return aclTarget{
+		Label:"FI PKI trust directory",
+		Path:filepath.Dir(report.Trust.TransportCRLPath),
+	},true
+}
+
 func plannedACLTargets(
 	report Report,
 ) []aclTarget {
@@ -316,18 +332,8 @@ func plannedACLTargets(
 		)
 	}
 
-	if legacyTransportTrustDirectoryRequired(
-		report,
-	) {
-		targets = append(
-			targets,
-			aclTarget{
-				Label: "FI PKI trust directory",
-				Path: filepath.Dir(
-					report.Trust.TransportCRLPath,
-				),
-			},
-		)
+	if target, ok := legacyPKITrustACLTarget(report); ok {
+		targets = append(targets, target)
 	}
 
 	return targets
@@ -794,14 +800,8 @@ func discoverACLStates(
 		)
 	}
 
-	if strings.TrimSpace(report.Trust.TransportCRLPath) != "" {
-		targets = append(
-			targets,
-			aclTarget{
-				Label: "FI PKI trust directory",
-				Path:  filepath.Dir(report.Trust.TransportCRLPath),
-			},
-		)
+	if target, ok := legacyPKITrustACLTarget(*report); ok {
+		targets = append(targets, target)
 	}
 
 	seen := make(map[string]struct{})

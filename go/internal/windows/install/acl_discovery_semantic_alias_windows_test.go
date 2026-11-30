@@ -172,3 +172,43 @@ func TestRetainedCRLTrustConfigDiscoveryDoesNotAddSemanticAlias(
 		)
 	}
 }
+
+func TestActiveCRLDirectoryNeverGetsLegacyPKIReadOnlyACLContract(t *testing.T){
+	report:=trustConfigSemanticAliasTestReport(approval1TransportCRLDestination)
+	if target,ok:=legacyPKITrustACLTarget(report);ok{
+		t.Fatalf("canonical CRL activation incorrectly classified as legacy PKI trust: %+v",target)
+	}
+	for _,target:=range plannedACLTargets(report){
+		if target.Label=="FI PKI trust directory"{
+			t.Fatal("planning would overwrite CRL refresher writable directory with read-only ACL")
+		}
+	}
+	// The real active CRL directory must still be independently checked
+	// by the exact CRL-refresher least-privilege discovery contract.
+	found:=false
+	for _,target:=range plannedACLTargets(report){
+		if target.Label=="FI CRL activation directory"{
+			if target.Path!=crlRefresherActivationDirectory{t.Fatal("active CRL target changed")}
+			found=true
+		}
+	}
+	if !found{t.Fatal("canonical CRL activation ACL contract omitted")}
+}
+
+func TestRetainedNoncanonicalPKIDirectoryKeepsStrictLegacyACLContract(t *testing.T){
+	report:=trustConfigSemanticAliasTestReport(
+		`C:\ProgramData\FI\pki\retained\fi-transport-ca.crl.pem`)
+	target,ok:=legacyPKITrustACLTarget(report)
+	if !ok||target.Label!="FI PKI trust directory"||
+		target.Path!=`C:\ProgramData\FI\pki\retained` {
+		t.Fatalf("retained noncanonical PKI trust root skipped: %+v enabled=%t",target,ok)
+	}
+	matches:=0
+	for _,candidate:=range plannedACLTargets(report){
+		if candidate.Label=="FI PKI trust directory"{
+			matches++
+			if candidate.Path!=target.Path{t.Fatal("retained PKI path mismatch")}
+		}
+	}
+	if matches!=1{t.Fatalf("legacy trust root planned %d times",matches)}
+}
