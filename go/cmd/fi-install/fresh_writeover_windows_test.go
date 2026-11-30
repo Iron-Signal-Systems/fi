@@ -319,3 +319,22 @@ func TestFIv1FreshReplaceBoundaryRejectsIncorrectArchiveManifest(t *testing.T){
   t.Fatal("non-retained/foreign archive target accepted")
  }
 }
+
+func TestFIReplacementRejectsDetachedRuntimeWorkers(t *testing.T){
+ active:=[]string{
+  "fi-collector.exe","fi-usn-reader.exe","fi-obj-reader.exe",
+  "fi-sender.exe","fi-crl-refresher.exe","fi-root-config-updater.exe",
+  "fi-root-evaluation.exe","fi-server-baseline.exe","fi-volume-inventory.exe",
+  "FI-SERVER-BASELINE.EXE",
+ }
+ for _,name:=range active{
+  if !isFIReplacementRuntimeProcess(name){
+   t.Errorf("active FI process %q escaped REPLACE inventory",name)
+  }
+ }
+ for _,name:=range []string{"","svchost.exe","powershell.exe","fi-install.exe","explorer.exe","fi-collector.exe.old"}{
+  if isFIReplacementRuntimeProcess(name){
+   t.Errorf("unrelated/installer process %q blocked REPLACE",name)
+  }
+ }
+}
