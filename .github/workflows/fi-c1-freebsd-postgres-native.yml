@@ -45,6 +45,8 @@ on:
       # Signed C1 uses the shared P6 SourceParent/Security/Coverage/
       # File/USN SQL routines. Their changes MUST re-run native PG18.
       - 'go/internal/recordingest/private_p6_*.go'
+      # Shared File/Other NTFS SQL order changes must run REAL PostgreSQL 18.
+      - 'go/internal/recordingest/ntfs_identity_prefetch*.go'
       - 'go/internal/recordingest/security_bulk*.go'
       - 'go/internal/recordingest/backlog_private_projection_tx.go'
       - 'go/internal/recordingest/private_c1_async_verify.go'
