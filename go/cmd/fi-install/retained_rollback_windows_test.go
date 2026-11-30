@@ -115,3 +115,42 @@ func TestFIv1CustodyOnlyExceptionDoesNotRelaxOrdinarySACLStartup(t *testing.T){
   t.Fatal("normal SACL startup gate accepted custody-only missing state")
  }
 }
+
+func TestFIv1FailedApproval2PreservesPrivilegedSACLAuditEvidenceOnRecovery(t *testing.T) {
+    for _,custodyOnly := range []bool{false, true} {
+        name := "complete rollback"
+        if custodyOnly {name="interrupted replacement"}
+        t.Run(name,func(t *testing.T) {
+            root := testFailedFIv1RollbackTree(t)
+            audit := filepath.Join(root,"privileged-access")
+            if err := os.Mkdir(audit,0700);err!=nil{t.Fatal(err)}
+            path := filepath.Join(audit,"server-baseline-sacl.jsonl")
+            payload := []byte("original privileged SACL audit evidence")
+            if err := os.WriteFile(path,payload,0600);err!=nil{t.Fatal(err)}
+            if custodyOnly {
+                for _,sub := range []string{"install","state"} {
+                    if err:=os.RemoveAll(filepath.Join(root,sub));err!=nil{t.Fatal(err)}
+                }
+                present,err:=fiDataRootHasInstalledState(root)
+                if err!=nil || !present {
+                    t.Fatalf("retained custody + audit incorrectly classified fresh: %v, %v",present,err)
+                }
+            }
+            count,err:=inspectFailedFIOnlyRollbackEvidence(root)
+            if err!=nil || count<4 {
+                t.Fatalf("FI-owned SACL audit evidence recovery blocked: %d, %v",count,err)
+            }
+            actual,err:=os.ReadFile(path)
+            if err!=nil || string(actual)!=string(payload) {
+                t.Fatalf("inventory modified original SACL audit evidence: %q, %v",actual,err)
+            }
+            // Even in custody-only mode, an additional unexpected tree
+            // remains forbidden and must not be archived automatically.
+            extra:=filepath.Join(root,"unrecognized")
+            if err:=os.Mkdir(extra,0700);err!=nil{t.Fatal(err)}
+            if _,err:=inspectFailedFIOnlyRollbackEvidence(root);err==nil {
+                t.Fatal("unexpected recovery directory accepted")
+            }
+        })
+    }
+}
