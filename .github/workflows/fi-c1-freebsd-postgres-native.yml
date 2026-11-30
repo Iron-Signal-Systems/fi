@@ -202,6 +202,13 @@ jobs:
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^(TestC1RealUSNCanonicalRecordPrepare|TestC1SoRReadOnlyRecordKindPreflight)$' -v ./internal/recordingest)
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1FullVolumeUSNAndServerBaselineP5P6KindParity$' -v ./internal/recordingest)
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1BWindowTypedRootProofCoversAllP6Kinds$' -v ./internal/recordingest)
-            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1BGroupAndFinalProofShareTypedRootMap$' -v ./internal/recordingest)
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1BGroupAndFinalProofShareTypedRootMap
+            sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
+            GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
+ -v ./internal/recordingest)
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1(P6VolumeUSNSplitPreservesFiveFamiliesAndExactSignedSource|P6VolumeUSNFailureRetainsPendingSourceAndForbidsFinish|IndependentUSNVolumeJobsOverlapButStatefulJobsAreFenced)
+            sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
+            GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
+ -v ./internal/recordingest)
             sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
             GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
