@@ -29,7 +29,7 @@ func TestFIv1PrivilegedReadRequiresOriginalLiveServerBaselineRun(t *testing.T){
  if err:=VerifyActiveReadAuthority(state,altered,initial.RunID);err==nil{
   t.Fatal("changed root permitted a privileged read")
  }
- for _,bad:=range []string{"","../escape","\\escape","..hidden","bad\x00run"}{
+ for _,bad:=range []string{"","../escape","\\escape","..hidden","bad\x00run","ads:stream","run|pipe"}{
   if err:=VerifyActiveReadAuthority(state,source,bad);err==nil{
    t.Fatalf("malformed run ID %q accepted",bad)
   }
