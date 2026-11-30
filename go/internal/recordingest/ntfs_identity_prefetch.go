@@ -157,6 +157,9 @@ INSERT INTO fi.ntfs_object (
 SELECT requested.volume_id, requested.method, requested.frn::numeric, requested.sequence::numeric
 FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])
     AS requested(volume_id, frn, sequence, method)
+-- Enforce the same key order at the SQL INSERT boundary as in the shared
+-- File/Other Go prefetch sorter; array ordering alone is not an SQL guarantee.
+ORDER BY requested.volume_id, requested.frn::numeric, requested.sequence::numeric
 ON CONFLICT (ntfs_volume_id, file_reference_number, sequence_number) DO NOTHING
 `, volumes, frns, sequences, methods)
 		if err != nil {
