@@ -419,11 +419,14 @@ func planConfiguration(
         USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
 	}
 
-	if proposal.StageDir == "" {
-		proposal.StageDir = `C:\ProgramData\FI\transport-v2-drain\stage`
-	}
-	if proposal.StateDir == "" {
-		proposal.StateDir = `C:\ProgramData\FI\state`
+	if err := applyFIStorageDefaults(&proposal); err != nil {
+		plan.Actions = append(plan.Actions, PlanAction{
+			Action: planActionBlocked,
+			Authority: "CONFIG",
+			Detail: err.Error(),
+			Target: "FI native custody storage",
+		})
+		return
 	}
 
 	proposal.ReceiverAddress = strings.TrimSpace(
@@ -2405,4 +2408,29 @@ func exactRights(
 		}
 	}
 	return true
+}
+
+
+// applyFIStorageDefaults must never choose a pre-native ProgramData/FI/state
+// or transport-v2 drain directory for the first-release captured-volume
+// topology. All FI v1 custody paths are operator-reviewed and explicit.
+func applyFIStorageDefaults(proposal *ConfigState) error {
+	if proposal == nil { return fmt.Errorf("FI storage proposal missing") }
+	if proposal.USNMode == "volume-source-v1" {
+		if strings.TrimSpace(proposal.CustodyRoot)=="" ||
+			strings.TrimSpace(proposal.StateDir)=="" ||
+			strings.TrimSpace(proposal.StageDir)=="" ||
+			strings.TrimSpace(proposal.SpoolDir)=="" ||
+			strings.TrimSpace(proposal.USNCaptureDir)=="" {
+			return fmt.Errorf("FI v1 requires explicit storage.custody_root, storage.state_dir, storage.stage_dir, storage.spool_dir and storage.usn_capture_dir; no legacy fallback paths")
+		}
+		return nil
+	}
+	if proposal.StageDir == "" {
+		proposal.StageDir = `C:\ProgramData\FI\transport-v2-drain\stage`
+	}
+	if proposal.StateDir == "" {
+		proposal.StateDir = `C:\ProgramData\FI\state`
+	}
+	return nil
 }
