@@ -85,3 +85,59 @@ func TestFIv1PrivilegedAuditAllowsOnlyUSNReaderWriter(t *testing.T){
   })
  }
 }
+
+func TestFIv1PrivilegedAuditACLIsActuallyReconciledByApproval2Plan(t *testing.T) {
+    t.Setenv("ProgramData", t.TempDir())
+    target := privilegedAuditDirectoryTarget()
+    config := ConfigState{USNMode: "volume-source-v1",
+        CustodyRoot: `C:\ProgramData\FI\custody`,
+        StateDir: `C:\ProgramData\FI\custody\state`,
+        SpoolDir: `C:\ProgramData\FI\custody\spool`,
+        StageDir: `C:\ProgramData\FI\custody\stage`,
+        USNCaptureDir: `C:\ProgramData\FI\custody\volumes`,
+    }
+    actionFor := func(report Report) []PlanAction {
+        plan := &InstallPlan{}
+        planACLs(plan, report)
+        var found []PlanAction
+        for _, action := range plan.Actions {
+            if action.Authority == "ACL" && strings.EqualFold(action.Target, target) {
+                found = append(found, action)
+            }
+        }
+        return found
+    }
+    missing := actionFor(Report{Config: config})
+    if len(missing) != 1 || missing[0].Action != planActionReconcile {
+        t.Fatalf("unprovisioned privileged audit ACL was skipped by mutation plan: %+v", missing)
+    }
+
+    const helper = `ISS\gFI-USN-FS22B$`
+    approved := Report{Config: config, ACLs: []ACLState{{
+        Label: privilegedAuditDirectoryACLLabel,
+        Path: target, Owner: `BUILTIN\Administrators`, Protected: true,
+        Entries: []ACLEntry{
+            {Account: `BUILTIN\Administrators`, Type: "ALLOW", Mask: fileReadExecuteMask},
+            {Account: `NT AUTHORITY\SYSTEM`, Type: "ALLOW", Mask: fileReadExecuteMask},
+            {Account: helper, Type: "ALLOW", Mask: fileModifyMask},
+        },
+    }}}
+    evaluateFirstReleaseNativeCustodyACL(&approved, privilegedAuditDirectoryACLLabel, helper)
+    unchanged := actionFor(approved)
+    if len(unchanged) != 1 || unchanged[0].Action != planActionNoChange {
+        t.Fatalf("correct dedicated helper ACL does not converge: %+v", unchanged)
+    }
+
+    // An administrative writer must still be fixed, not accepted as
+    // equivalent to the protected helper-only audit custody contract.
+    unsafe := approved
+    unsafe.ACLs = append([]ACLState(nil), approved.ACLs...)
+    unsafe.ACLs[0].Entries = append([]ACLEntry(nil), unsafe.ACLs[0].Entries...)
+    unsafe.ACLs[0].Entries[0].Mask = fileFullControlMask
+    unsafe.Checks = nil
+    evaluateFirstReleaseNativeCustodyACL(&unsafe, privilegedAuditDirectoryACLLabel, helper)
+    rejected := actionFor(unsafe)
+    if len(rejected) != 1 || rejected[0].Action != planActionReconcile {
+        t.Fatalf("administrative write authority was not scheduled for repair: %+v", rejected)
+    }
+}
