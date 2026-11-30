@@ -310,6 +310,55 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   root,completion,finished)
  return nil
 }
+// Report what the child actually sealed, rather than treating exit 0 as
+// permission to claim a complete governed-root baseline. A Partial receipt
+// is deliberately distinct from missing or tampered evidence and from the
+// fully verified completion required to set baseline=true in fi.conf.
+func completedGovernedRootEvaluationOutcome(stateDir,root string)(string,error){
+ markerRaw,err:=os.ReadFile(filepath.Join(stateDir,"initial.started.json"))
+ if err!=nil{return "",fmt.Errorf("read governed baseline start marker: %w",err)}
+ var attempt initialEvaluationAttempt
+ if err:=json.Unmarshal(markerRaw,&attempt);err!=nil{return "",err}
+ if attempt.Version!=rootEvaluationRunVersion||attempt.Root!=root||
+    attempt.RunID==""||attempt.StartedUTC==""||
+    attempt.Status!="StartedNotYetVerified"{
+  return "",errors.New("governed baseline attempt does not match original root")
+ }
+ receiptPath:=filepath.Join(stateDir,"run-"+attempt.RunID+".json")
+ raw,err:=os.ReadFile(receiptPath)
+ if err!=nil{return "",fmt.Errorf("read governed baseline final receipt: %w",err)}
+ var receipt struct{
+  Version string `json:"version"`
+  Root string `json:"root"`
+  RunID string `json:"run_id"`
+  StartedUTC string `json:"started_utc"`
+  FinishedUTC string `json:"finished_utc"`
+  Outcome string `json:"outcome"`
+  Head int64 `json:"journal_task_head"`
+  Tail int64 `json:"journal_task_tail"`
+  NotPointInTime bool `json:"not_point_in_time_snapshot"`
+ }
+ if err:=json.Unmarshal(raw,&receipt);err!=nil{return "",err}
+ if receipt.Version!=rootEvaluationRunVersion||receipt.RunID!=attempt.RunID||
+    receipt.Root!=root||receipt.StartedUTC!=attempt.StartedUTC||
+    receipt.FinishedUTC==""||receipt.Head<0||receipt.Head!=receipt.Tail||
+    !receipt.NotPointInTime{
+  return "",errors.New("governed baseline receipt identity, provenance or queue completion invalid")
+ }
+ sum:=sha256.Sum256(raw)
+ completion:="sha256:"+hex.EncodeToString(sum[:])
+ switch receipt.Outcome{
+ case "Partial":
+  return "Partial",nil
+ case "TraversalCompleted":
+  if err:=verifyRootEvaluationCompletionReference(stateDir,root,
+      receipt.FinishedUTC,completion);err!=nil{return "",err}
+  return "VerifiedReceiptAwaitingConfigPublication",nil
+ default:
+  return "",fmt.Errorf("governed baseline has invalid receipt outcome %q",receipt.Outcome)
+ }
+}
+
 // Receipt fields are extracted without guessing a completion time. A
 // malformed/tampered record cannot become config=true evidence.
 func receiptFinishedUTC(raw []byte)string{
@@ -377,11 +426,20 @@ func launchGovernedRootEvaluations(ctx context.Context,snapshot serviceOperation
                 Outcome:serviceOutcomePartial,Error:msg,
             })
         }else if runErr==nil{
-            _ =appendRecord(serviceRuntimeRecord{
-                Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
-                ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
-                Outcome:"VerifiedReceiptAwaitingConfigPublication",
-            })
+            outcome,receiptErr:=completedGovernedRootEvaluationOutcome(stateDir,root)
+            if receiptErr!=nil{
+                _ =appendRecord(serviceRuntimeRecord{
+                    Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
+                    ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
+                    Outcome:serviceOutcomePartial,Error:"child exited without verified baseline receipt: "+receiptErr.Error(),
+                })
+            }else{
+                _ =appendRecord(serviceRuntimeRecord{
+                    Version:serviceRuntimeVersion,RecordKind:"GovernedRootEvaluation",
+                    ObservedAt:serviceNow(),ScopeID:configuredScopeID(root),
+                    Outcome:outcome,
+                })
+            }
         }
     }
 }
