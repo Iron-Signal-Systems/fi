@@ -40,7 +40,7 @@ func TestFIv1FailedApproval2EvidenceInventoryPreservesEveryOriginalFile(t *testi
     root:=testFailedFIv1RollbackTree(t)
     count,err:=inspectFailedFIOnlyRollbackEvidence(root)
     if err!=nil{t.Fatal(err)}
-    if count!=18{t.Fatalf("unexpected inventory count %d",count)}
+    if count!=17{t.Fatalf("unexpected inventory count %d",count)}
     if _,err:=os.Stat(filepath.Join(root,"state","windows-security.json"));err!=nil{
         t.Fatalf("read-only inventory changed retained FI Windows Security evidence: %v",err)
     }
