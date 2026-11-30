@@ -62,19 +62,80 @@ SELECT CASE WHEN current_database()='fi' AND current_user='postgres'
  AND to_regclass('fi.usn_volume_interval_coverage') IS NOT NULL
  AND to_regclass('fi.usn_volume_v2_attested_coverage') IS NOT NULL
  AND to_regclass('fi.usn_volume_source_coverage') IS NULL
- AND EXISTS (
-  SELECT 1 FROM fi.usn_volume_header
-  WHERE source_id='iss-fs-22b.iss.local'
-   AND source_contract_version='fi-usn-volume-source/1')
  THEN 'READY' ELSE 'BLOCKED' END") || fail 'PostgreSQL preflight failed'
 
 echo "FI V1 0011 PRECHECK source_sha256=$actual sql_state=$state"
 [ "$state" = READY ] ||
- fail '0011 already installed, unexpected FI schema, missing /1 evidence, or unauthorized local PostgreSQL role'
+ fail '0011 already installed, unexpected FI schema or unauthorized local PostgreSQL role'
+# An intentionally fresh v1 development database has zero source rows.
+# Never require old test evidence as permission to install a view.
+# Check a zero-record preflight as schema-ready, NOT source-attested.
+baseline=$(psql -A -t -c "SELECT
+ (SELECT count(*) FROM fi.recorded_generation)||':'||
+ (SELECT count(*) FROM fi.source_batch)||':'||
+ (SELECT count(*) FROM fi.source_record)||':'||
+ (SELECT count(*) FROM fi.ingest_journal)||':'||
+ (SELECT count(*) FROM fi.usn_volume_header)||':'||
+ (SELECT count(*) FROM fi.usn_volume_change)||':'||
+ (SELECT count(*) FROM fi.usn_custody_exclusion)||':'||
+ (SELECT count(*) FROM fi_c1_pending.generation_control)") ||
+ fail 'cannot read original canonical source counts'
+printf '%s\n' "$baseline" | grep -Eq '^[0-9]+(:[0-9]+){7}
+
+echo "FI V1 0011 OPERATOR-APPROVED VIEW-ONLY INSTALL sha256=$actual"
+# The canonical SQL has one BEGIN/COMMIT envelope; add bounded transaction
+# locks/time while streaming its EXACT hash-pinned DDL. PostgreSQL executes
+# CREATE/REPLACE VIEW and GRANT only; no source-data mutation or journal reset.
+awk '
+{print}
+$0=="BEGIN;" {
+ print "SET LOCAL lock_timeout = '\''5s'\'';"
+ print "SET LOCAL statement_timeout = '\''60s'\'';"
+}' "$migration" | psql ||
+ fail 'view migration outcome uncertain; inspect schema before any retry'
+
+# View-only success requires a separate read-only schema check plus unchanged
+# canonical row counts. SOURCE acceptance remains a distinct gate.
+installed=$(psql -A -t -c "SELECT CASE
+ WHEN to_regclass('fi.usn_volume_v2_attested_coverage') IS NOT NULL
+  AND to_regclass('fi.usn_volume_source_coverage') IS NOT NULL
+  AND (SELECT count(*) FROM pg_attribute
+       WHERE attrelid='fi.usn_volume_source_coverage'::regclass
+        AND attnum>0 AND NOT attisdropped)>=13
+ THEN 'INSTALLED' ELSE 'BLOCKED' END") ||
+ fail 'view post-install readback query failed'
+[ "$installed" = INSTALLED ] || fail 'view-only SQL completed but expected schema is absent'
+after=$(psql -A -t -c "SELECT
+ (SELECT count(*) FROM fi.recorded_generation)||':'||
+ (SELECT count(*) FROM fi.source_batch)||':'||
+ (SELECT count(*) FROM fi.source_record)||':'||
+ (SELECT count(*) FROM fi.ingest_journal)||':'||
+ (SELECT count(*) FROM fi.usn_volume_header)||':'||
+ (SELECT count(*) FROM fi.usn_volume_change)||':'||
+ (SELECT count(*) FROM fi.usn_custody_exclusion)||':'||
+ (SELECT count(*) FROM fi_c1_pending.generation_control)") ||
+ fail 'cannot read post-install source counts'
+[ "$after" = "$baseline" ] ||
+ fail "source counts changed; inspect concurrent ingestion or unintended mutation before acceptance: before=$baseline after=$after"
+echo 'FI V1 0011 VIEW SCHEMA PASS source_rows_unchanged=true services_unchanged=true'
+if [ "$headers" -eq 0 ];then
+ echo 'FI V1 0011 SOURCE ATTESTATION PENDING fresh_database=true do_not_claim_end_to_end_pass=true'
+else
+ sh "$operations/fi_c1_c220_22b_usn_attestation_audit.sh" --audit ||
+  fail 'view installed; populated C:/G: source attestation remains unverified'
+fi
+echo 'FI V1 0011 VIEW INSTALL COMPLETE original_0010_retained=true'
+ ||
+ fail 'unexpected canonical record count output'
+headers=$(printf '%s\n' "$baseline" | cut -d: -f5)
+echo "FI V1 0011 CANONICAL PRECOUNT=$baseline source_headers=$headers"
 sh "$operations/fi_c1_c220_22b_usn_attestation_audit.sh" --preflight ||
- fail 'source preflight evidence unavailable'
+ fail 'source preflight diagnostic unavailable'
 if [ "$mode" = preflight ];then
  echo 'FI V1 USN VIEW 0011 PREFLIGHT PASS sql_mutation=false services_unchanged=true'
+ if [ "$headers" -eq 0 ];then
+  echo 'FI V1 0011 DATA EVIDENCE PENDING intentionally_empty=true'
+ fi
  exit 0
 fi
 
