@@ -52,7 +52,7 @@ func captureUSNOnceWithReaders(
 	}
 	state, err := query(ctx, scopeID, governedRoot)
 	if err != nil {
-		return false, err
+        return false, fmt.Errorf("%w: FI v1 NTFS source query: %w",errUSNTransientSourceRead,err)
 	}
 	if err := records.ValidateUSNJournalState(state); err != nil {
 		return false, err
@@ -87,7 +87,7 @@ func captureUSNOnceWithReaders(
 	}
 	batch, err := read(ctx, scopeID, governedRoot, cursor.NextUSN)
 	if err != nil {
-		return false, err
+        return false, fmt.Errorf("%w: FI v1 NTFS raw read: %w",errUSNTransientSourceRead,err)
 	}
 	if batch.NextUSN == cursor.NextUSN {
 		return false, nil
