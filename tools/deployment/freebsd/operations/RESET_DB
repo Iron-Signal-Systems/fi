@@ -1,0 +1,206 @@
+#!/bin/sh
+# FI v1 development ONLY. This utility MUST NOT ship in production.
+# C220 operator: RESET_DB --preflight (read-only), then RESET_DB (TTY approval).
+set -eu
+umask 077
+fail(){ echo "RESET_DB BLOCKED: $*" >&2; exit 1; }
+say(){ echo "===== $* ====="; }
+[ "$#" -le 1 ] || fail 'usage: RESET_DB [--preflight|--selftest]'
+mode=reset
+if [ "$#" -eq 1 ];then mode=$1;fi
+case "$mode" in reset|--preflight|--selftest) ;; *) fail 'invalid mode';; esac
+if [ "$mode" = --selftest ];then
+ for pattern in '7690295447535908318' '0011_usn_source_attestation_v1.sql' 'verified-cache' 'fi_c1_pending' 'RESET_DEV_FI_DB';do
+  grep -Fq "$pattern" "$0" || fail "missing development guard $pattern"
+ done
+ echo 'RESET_DB SELFTEST PASS offline=true dev_only=true'
+ exit 0
+fi
+
+# Hard-pinned to ONE physical C220 development host and PG18 cluster.
+[ "$(id -u)" = 0 ] && [ "$(uname -s)" = FreeBSD ] &&
+[ "$(hostname -s)" = c220 ] || fail 'root@c220 FreeBSD development host required'
+[ "$(printenv FI_ENVIRONMENT 2>/dev/null || :)" != production ] ||
+ fail 'production reset expressly prohibited'
+CLUSTER_ID=7690295447535908318
+DEV=/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
+HOST_DEV=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
+SOR=/fast/jails/roots/fi-sor
+CUSTODY=/work/fi-c220-20261114/custody
+SCHEMA=$HOST_DEV/database/schema
+SOCKET=/var/db/fi/sor/run
+BACKUPS=/home/jwood/fi-dev-sor-backups
+pg(){ jexec -U postgres fi-sor /usr/local/bin/psql -X -w -v ON_ERROR_STOP=1 -P pager=off -h "$SOCKET" -p 5432 "$@"; }
+scalar(){ pg -d postgres -At -c "$1"; }
+empty_dir(){ [ -z "$(ls -A "$1")" ] || fail "nonempty new-epoch receiver intake $1"; }
+sha_is(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sha256 -q "$1")" = "$2" ] || fail "canonical schema hash changed: $1"; }
+
+say 'DEV HOST, PG CLUSTER AND OFFLINE SERVICE GATES'
+for jail in fi-dev fi-receiver fi-sor;do jls -j "$jail" >/dev/null 2>&1 || fail "$jail unavailable";done
+for spec in 'fi-receiver fi_receiver' 'fi-sor fi_c1_sor_live' 'fi-sor fi_c1_sor_local';do
+ set -- $spec
+ if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then fail "$2 must first be stopped";fi
+done
+if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then fail 'receiver PID exists';fi
+if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail 'C1 PID exists';fi
+[ "$(scalar 'SELECT system_identifier::text FROM pg_control_system()')" = "$CLUSTER_ID" ] ||
+ fail 'unrecognized or production PostgreSQL cluster'
+[ "$(scalar 'SHOW data_directory')" = /var/db/fi/sor/postgres ] || fail 'PGDATA changed'
+[ "$(scalar 'SHOW server_version_num' | cut -c 1-2)" = 18 ] || fail 'not PostgreSQL 18'
+[ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] || fail 'FI SQL sessions active'
+[ "$(scalar "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='fi'")" = fi_owner ] || fail 'FI DB ownership'
+[ "$(scalar "SELECT count(*) FROM pg_database WHERE datname='fi_telemetry' AND pg_get_userbyid(datdba)='postgres'")" = 1 ] || fail 'fi_telemetry identity changed'
+[ "$(scalar "SELECT pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype FROM pg_database WHERE datname='fi'")" = 'UTF8|C.UTF-8|C.UTF-8' ] || fail 'FI DB locale drift'
+for role in fi_owner fi_ingest fi_c1_publisher;do
+ [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='$role' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] || fail "unsafe/missing $role role"
+done
+[ "$(scalar "SELECT count(*) FROM pg_shdepend s WHERE s.refobjid=(SELECT oid FROM pg_roles WHERE rolname='fi_c1_publisher') AND NOT (s.dbid=(SELECT oid FROM pg_database WHERE datname='fi') OR (s.dbid=0 AND s.classid='pg_database'::regclass AND s.objid=(SELECT oid FROM pg_database WHERE datname='fi')))")" = 0 ] || fail 'publisher dependency outside FI'
+canon=$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")
+pend=$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")
+[ "$canon" = 59 ] && [ "$pend" = 60 ] || fail "schema 0011 mismatch canonical=$canon pending=$pend"
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi'")" = 5 ] ||
+ fail 'canonical view contract changed'
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi_c1_pending'")" = 3 ] ||
+ fail 'pending view contract changed'
+
+say 'CURRENT CLEAN BACKEND-USN AND 11 EXACT SQL SHA256 HASHES'
+[ -d "$HOST_DEV" ] && [ ! -L "$HOST_DEV" ] || fail 'fi-dev source checkout unavailable'
+[ "$(jexec -U jwood fi-dev git -C "$DEV" branch --show-current)" = backend-usn ] || fail 'wrong backend branch'
+[ -z "$(jexec -U jwood fi-dev git -C "$DEV" status --porcelain)" ] || fail 'backend checkout dirty'
+head=$(jexec -U jwood fi-dev git -C "$DEV" rev-parse HEAD)
+[ "$(find "$SCHEMA" -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l | tr -d ' ')" = 11 ] || fail 'not eleven schema migrations'
+while read -r name digest;do sha_is "$SCHEMA/$name" "$digest";done <<'MIGRATIONS'
+0001_relational.sql f83ffb7754e22eef6230300b38ff6d1cf039791fd08f356c77efa2e30b462ebf
+0002_source_families.sql 82050818f1424b7870a1b992b182abeb5497fe52c5a6f84d08fdefc76c496439
+0003_usn_relational_identity.sql 906dccf64eaf13a0a008bc870801beefb2d372f71574d10fe40ae5f1ba5a174c
+0004_security_field_name_index.sql 9a2a54875828e82eed9dbbb36ddaa0b6886bdc43789f1a220f41bf40cd1460dc
+0005_usn_capture_binding.sql 687f45c9229e7c3cfd9edca51b565e17b8c3f3b9ca3d674a44787b632d438fab
+0006_usn_scoped_capture.sql 0afc7fb2229062bbf91c8d749f1956cdc3f40f2257a314c8605d52f12f3d953e
+0007_usn_selective_observation.sql 1285c6e9f4aacfcf2c1d68f89182ca096c7a75d1e23f355857b5c148baf5a3d3
+0008_serverwide_ntfs_evidence.sql 57ffbd5b4878bb444805570d2323ea8067f4fe2890a21c59d874d02ec1a4d2b0
+0009_server_baseline_receipts.sql 855e14be3924bea29cfcb6bb1580241673e42e6e84cc263e86d34770427dff76
+0010_usn_custody_exclusion.sql cbd5fa15eaf06c6fa4bbb52ed5747417a7174c7ce679553f9f2e9609cd93ef8b
+0011_usn_source_attestation_v1.sql bcbaa66e8ed07582846188b18462ddab7aa33d6dfa4c686016f84195aee956d1
+MIGRATIONS
+
+say 'ALL FOUR RECEIVER SOURCES MUST BE ISOLATABLE'
+[ -d "$CUSTODY" ] && [ ! -L "$CUSTODY" ] || fail 'unexpected FI receiver custody root'
+for leaf in generation recorded ready verified-cache;do
+ path=$CUSTODY/$leaf
+ [ -d "$path" ] && [ ! -L "$path" ] || fail "missing or linked receiver path $path"
+ [ "$(stat -f '%d' "$path")" = "$(stat -f '%d' "$CUSTODY")" ] ||
+ fail "receiver path $leaf uses separate filesystem; no safe atomic isolation"
+done
+if [ -e "$CUSTODY/reset-db-archives" ];then
+ [ -d "$CUSTODY/reset-db-archives" ] && [ ! -L "$CUSTODY/reset-db-archives" ] ||
+ fail 'unsafe reset epoch archive directory'
+fi
+echo "DEV_PG_ID=$CLUSTER_ID backend=$head canonical=$canon pending=$pend"
+echo 'WINDOWS FICollector + FISender MUST BE STOPPED before execution.'
+if [ "$mode" = --preflight ];then
+ echo 'RESET_DB PREFLIGHT PASS read_only=true dev_only=true c220_services_stopped=true'
+ exit 0
+fi
+
+# Never admit noninteractive execution, production automation, or a hidden prompt.
+[ -t 0 ] && [ -t 1 ] || fail 'interactive C220 terminal required'
+printf 'DESTRUCTIVE FI-DEV RESET: type RESET_DEV_FI_DB to authorize: '
+IFS= read -r approval || fail 'no operator approval'
+[ "$approval" = RESET_DEV_FI_DB ] || fail 'reset not authorized'
+
+say 'BUILD SHA-PINNED DEV ADMIN BEFORE MUTATION'
+builddir=$(jexec -U jwood fi-dev mktemp -d /home/jwood/fi-reset-admin.XXXXXXXX) ||
+ fail 'cannot create fi-dev staging directory'
+jexec -U jwood fi-dev /bin/sh -c '
+ set -eu
+ cd "$1/go"
+ CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -tags fi_c1_sor_dev -o "$2/fi-c1-private-schema" ./cmd/fi-c1-private-schema
+' sh "$DEV" "$builddir" || fail 'dev schema admin build failed before SQL mutation'
+sourcebin=/fast/jails/roots/fi-dev$builddir/fi-c1-private-schema
+[ -s "$sourcebin" ] && [ ! -L "$sourcebin" ] || fail 'private admin binary unavailable'
+admindir=$(mktemp -d "$SOR/var/tmp/fi-reset-admin.XXXXXXXX") || fail 'fi-sor stage failed'
+install -o root -g wheel -m 0555 "$sourcebin" "$admindir/fi-c1-private-schema" ||
+ fail 'could not stage private schema binary'
+[ "$(sha256 -q "$sourcebin")" = "$(sha256 -q "$admindir/fi-c1-private-schema")" ] || fail 'admin binary copy changed'
+adminjail=/var/tmp/$(basename "$admindir")/fi-c1-private-schema
+
+say 'BACKUP ONLY FI DATABASE AND FULLY VERIFY ARCHIVE'
+[ ! -L "$BACKUPS" ] || fail 'FI backup parent is symlink'
+mkdir -p -m 0700 "$BACKUPS"
+chmod 0700 "$BACKUPS"
+backup=$(mktemp -d "$BACKUPS/fi-before-reset-0011.XXXXXXXX") || fail 'backup directory unavailable'
+jexec -U postgres fi-sor /usr/local/bin/pg_dump -Fc -h "$SOCKET" -p 5432 -d fi > "$backup/fi.dump" ||
+ fail 'FI pg_dump failed; SQL unchanged'
+[ -s "$backup/fi.dump" ] || fail 'empty FI backup'
+jexec -U postgres fi-sor /usr/local/bin/pg_restore -l < "$backup/fi.dump" > "$backup/catalogue.txt" ||
+ fail 'backup catalogue validation failed'
+[ -s "$backup/catalogue.txt" ] || fail 'empty FI archive catalogue'
+jexec -U postgres fi-sor /usr/local/bin/pg_restore -f /dev/null < "$backup/fi.dump" ||
+ fail 'FI backup full decompress failed'
+echo "FI_DEV_BACKUP=$backup/fi.dump SHA256=$(sha256 -q "$backup/fi.dump")"
+[ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
+ fail 'FI SQL writer reconnected; reset blocked'
+
+say 'STAGE ALL 0011 SQL FILES BEFORE THE DROP'
+sqldir=$(mktemp -d "$SOR/var/tmp/fi-reset-schema.XXXXXXXX") || fail 'schema stage failed'
+chmod 0755 "$sqldir"
+for src in "$SCHEMA"/[0-9][0-9][0-9][0-9]_*.sql;do
+ install -o root -g wheel -m 0444 "$src" "$sqldir/$(basename "$src")" || fail 'staging canonical SQL failed'
+done
+sqljail=/var/tmp/$(basename "$sqldir")"
+
+say 'ISOLATE ORIGINAL SIGNED CUSTODY, RECEIPTS, READY, VERIFIED CACHE'
+epoch=dev-reset-$(date -u +%Y%m%dT%H%M%SZ)-$$
+archive=$CUSTODY/reset-db-archives/$epoch
+mkdir -p -m 0700 "$archive" || fail 'epoch archive cannot be created'
+for leaf in generation recorded ready verified-cache;do
+ src=$CUSTODY/$leaf
+ dest=$archive/$leaf
+ mkdir -m 0700 "$dest" || fail "cannot stage $leaf archive"
+ for item in "$src"/* "$src"/.[!.]* "$src"/..?*;do
+  [ -e "$item" ] || [ -L "$item" ] || continue
+  [ ! -L "$item" ] || fail "symlink in $src; stop and investigate"
+  [ "$(stat -f '%d' "$item")" = "$(stat -f '%d' "$dest")" ] ||
+   fail "cross-filesystem receiver entry $item; stop"
+  mv "$item" "$dest/" || fail "retention move failed for $item; do not restart services"
+ done
+ empty_dir "$src"
+done
+echo "OLD_RECEIVER_ARCHIVE=$archive"
+[ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
+ fail 'FI SQL session reconnected; no database drop performed'
+
+say 'RESET DEVELOPMENT FI DATABASE (NOT THE PG CLUSTER)'
+pg -d postgres -c 'DROP DATABASE fi' || fail 'DROP outcome uncertain; inspect before retrying'
+[ "$(scalar "SELECT count(*) FROM pg_shdepend WHERE refobjid=(SELECT oid FROM pg_roles WHERE rolname='fi_c1_publisher')")" = 0 ] ||
+ fail 'publisher role still has dependencies; review manually'
+pg -d postgres -c 'DROP ROLE fi_c1_publisher' || fail 'publisher role drop failed; review manually'
+pg -d postgres -c "CREATE DATABASE fi WITH OWNER=fi_owner TEMPLATE=template0 ENCODING='UTF8' LC_COLLATE='C.UTF-8' LC_CTYPE='C.UTF-8'" ||
+ fail 'FI database recreate failed; inspect manually'
+pg -d fi -c 'REVOKE ALL ON DATABASE fi FROM PUBLIC'
+pg -d fi -c 'GRANT CONNECT ON DATABASE fi TO fi_ingest'
+
+say 'REBUILD PINNED 0011 CANONICAL AND GOVERNED PENDING'
+# Migration 0004 executes DROP INDEX CONCURRENTLY, so apply each migration
+# individually, with fi_owner as the schema owner in that session.
+for src in "$sqldir"/[0-9][0-9][0-9][0-9]_*.sql;do
+ name=$(basename "$src")
+ pg -d fi -c 'SET ROLE fi_owner' -f "$sqljail/$name" ||
+ fail "canonical migration $name failed; receiver and C1 remain stopped"
+done
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 59 ] ||
+ fail 'canonical table count not 59; no receiver or C1 startup'
+jexec -U postgres fi-sor env FI_C1_GOVERNED_PENDING_INSTALL_APPROVED=OFFLINE_EXISTING_FI_PENDING_AND_SQL_ROLES \
+ "$adminjail" -governed-pending -postgres-admin-local \
+ "host=$SOCKET port=5432 dbname=fi user=postgres" ||
+ fail 'pending schema installation failed; receiver and C1 remain stopped'
+
+say 'VERIFY FI EMPTY, SCHEMA 0011, RECEIVER EMPTY'
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 60 ] || fail 'pending table count not 60'
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi'")" = 5 ] || fail 'five canonical views missing'
+[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi_c1_pending'")" = 3 ] || fail 'three pending views missing'
+[ "$(pg -d fi -At -c "SELECT (SELECT count(*) FROM fi.recorded_generation)+(SELECT count(*) FROM fi.source_batch)+(SELECT count(*) FROM fi.source_record)+(SELECT count(*) FROM fi.ingest_journal)+(SELECT count(*) FROM fi_c1_pending.generation_control)+(SELECT count(*) FROM fi_c1_pending.source_record)")" = 0 ] ||
+ fail 'new FI SoR not empty'
+for leaf in generation recorded ready verified-cache;do empty_dir "$CUSTODY/$leaf";done
+echo "RESET_DB PASS DEV_ONLY=true FI_EMPTY=true 0011=PASS old_receiver_epoch=$archive"
+echo 'Receiver and C1 remain STOPPED; Windows REPLACE is independent and required for a fresh epoch.'
