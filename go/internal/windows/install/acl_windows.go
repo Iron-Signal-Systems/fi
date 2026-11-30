@@ -445,6 +445,7 @@ func supplementACLDiscoveryForPlan(
 		)
 
 		if _, ok := seen[key]; ok {
+			retainDiscoveredACLLabelForSamePath(report, target)
 			continue
 		}
 
@@ -528,6 +529,34 @@ func supplementACLDiscoveryForPlan(
 		"read-only DACL discovery used the proposed operational paths and retained FI trust roots independently of SCM service presence",
 	)
 }
+// retainDiscoveredACLLabelForSamePath preserves every independently audited
+// semantic contract when two FI paths resolve to the same NTFS directory.
+// In FI v1, the spool parent IS the native custody root. Physical discovery
+// may be de-duplicated by path, but the root's protected-writer contract must
+// not disappear from the later Approval 2 convergence check.
+func retainDiscoveredACLLabelForSamePath(report *Report, target aclTarget) {
+	if report == nil || strings.TrimSpace(target.Path) == "" {
+		return
+	}
+	for _, state := range report.ACLs {
+		if state.Path == "" || !strings.EqualFold(
+			filepath.Clean(state.Path), filepath.Clean(target.Path),
+		) {
+			continue
+		}
+		if state.Label == target.Label {
+			return
+		}
+		alias := state
+		alias.Label = target.Label
+		report.ACLs = append(report.ACLs, alias)
+		report.addCheck(checkPass, target.Label+" DACL",
+			fmt.Sprintf("path=%s owner=%s protected=%t entries=%d (same native directory as %s)",
+				state.Path, state.Owner, state.Protected, len(state.Entries), state.Label))
+		return
+	}
+}
+
 func aliasACLStateForSemanticContract(
 	report *Report,
 	sourceLabel string,
@@ -790,6 +819,7 @@ func discoverACLStates(
 
 		key := strings.ToLower(filepath.Clean(path))
 		if _, ok := seen[key]; ok {
+			retainDiscoveredACLLabelForSamePath(report, target)
 			continue
 		}
 		seen[key] = struct{}{}

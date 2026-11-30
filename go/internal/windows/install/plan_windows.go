@@ -1393,6 +1393,13 @@ func planACLs(
 	}
 
     if report.Config.USNMode=="volume-source-v1"{
+        // Stage must be explicitly planned from its native writer-only ACL
+        // check, otherwise removing the obsolete legacy shape leaves stage
+        // unprotected and unverified.
+        contracts=append(contracts,struct{check,target string}{
+            check:"FI stage directory desired ACL contract",
+            target:valueOrNotKnown(report.Config.StageDir),
+        })
         contracts=append(contracts,struct{check,target string}{
             check:"FI USN capture directory desired ACL contract",
             target:valueOrNotKnown(report.Config.USNCaptureDir),
@@ -1458,40 +1465,46 @@ func planACLs(
 		)
 	}
 
-	stageShape, stageShapeFound := findCheck(
-		report,
-		"FI stage directory desired ACL shape",
-	)
-	stageInheritance, stageInheritanceFound := findCheck(
-		report,
-		"FI stage directory inheritance",
-	)
+	// The first-release captured-volume stage root is governed by its native
+	// custody-writer contract, not the retired administrative-FullControl stage
+	// shape. Demanding both would make every secure v1 ACL fail convergence.
+	if report.Config.USNMode != "volume-source-v1" {
+		stageShape, stageShapeFound := findCheck(
+			report,
+			"FI stage directory desired ACL shape",
+		)
+		stageInheritance, stageInheritanceFound := findCheck(
+			report,
+			"FI stage directory inheritance",
+		)
 
-	if stageShapeFound &&
-		stageShape.Status == checkPass &&
-		(!stageInheritanceFound ||
-			stageInheritance.Status != checkWarn) {
-		plan.Actions = append(
-			plan.Actions,
-			PlanAction{
-				Action:    planActionNoChange,
-				Authority: "ACL",
-				Detail:    stageShape.Detail,
-				Target:    valueOrNotKnown(report.Config.StageDir),
-			},
-		)
-	} else {
-		detail := "protect FI-owned stage root and preserve Administrators/SYSTEM FullControl plus collector/sender Modify"
-		plan.Actions = append(
-			plan.Actions,
-			PlanAction{
-				Action:    planActionReconcile,
-				Authority: "ACL",
-				Detail:    detail,
-				Target:    valueOrNotKnown(report.Config.StageDir),
-			},
-		)
+		if stageShapeFound &&
+			stageShape.Status == checkPass &&
+			(!stageInheritanceFound ||
+				stageInheritance.Status != checkWarn) {
+			plan.Actions = append(
+				plan.Actions,
+				PlanAction{
+					Action:    planActionNoChange,
+					Authority: "ACL",
+					Detail:    stageShape.Detail,
+					Target:    valueOrNotKnown(report.Config.StageDir),
+				},
+			)
+		} else {
+			detail := "protect FI-owned stage root and preserve Administrators/SYSTEM FullControl plus collector/sender Modify"
+			plan.Actions = append(
+				plan.Actions,
+				PlanAction{
+					Action:    planActionReconcile,
+					Authority: "ACL",
+					Detail:    detail,
+					Target:    valueOrNotKnown(report.Config.StageDir),
+				},
+			)
+		}
 	}
+
 }
 
 func planServices(
