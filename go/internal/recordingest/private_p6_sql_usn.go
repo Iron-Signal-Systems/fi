@@ -51,7 +51,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     }
     if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
     if copyState.committed>0 {
-        fmt.Printf("FI C1 USN VOLUME CHANGE COPY rows=%d calls=%d wall=%s source_parent_preserved=true same_sql_transaction=true\\n",
+        fmt.Printf("FI C1 USN VOLUME CHANGE COPY rows=%d calls=%d wall=%s source_parent_preserved=true same_sql_transaction=true\n",
             copyState.committed,copyState.calls,copyState.wall)
     }
     return nil
