@@ -25,6 +25,7 @@ SOR=/fast/jails/roots/fi-sor
 # Receiver /usr/local/etc/fi is deliberately mounted nullfs RO.
 # Edit the exact HOST SOURCE of that mount, never the jail's RO view.
 HOST_SOURCE=/work/fi-c220-20261114/config/receiver
+CONFIG_DATASET=work/fi-c220-20261114/receiver-config
 A=$HOST_SOURCE/sources/iss-fs-22a.iss.local.conf
 B=$HOST_SOURCE/sources/iss-fs-22b.iss.local.conf
 JA=$RECEIVER/usr/local/etc/fi/sources/iss-fs-22a.iss.local.conf
@@ -50,6 +51,22 @@ say "VERIFY FRESH FI DEVELOPMENT DATABASE"
  fail "Pending tables changed"
 [ "$(pg -d fi -c "SELECT (SELECT count(*) FROM fi.recorded_generation)+(SELECT count(*) FROM fi.source_record)+(SELECT count(*) FROM fi.ingest_journal)+(SELECT count(*) FROM fi_c1_pending.generation_control)")" = 0 ] ||
  fail "FI evidence present"
+
+say "VERIFY EXACT HOST RECEIVER CONFIGURATION DATASET"
+[ "$(zfs get -H -o value mountpoint "$CONFIG_DATASET")" = "$HOST_SOURCE" ] ||
+ fail "wrong receiver config ZFS mountpoint"
+[ "$(zfs get -H -o value mounted "$CONFIG_DATASET")" = yes ] ||
+ fail "receiver config ZFS dataset is not mounted"
+[ "$(zfs get -H -o value readonly "$CONFIG_DATASET")" = on ] ||
+ fail "receiver trust configuration is not read-only at entry"
+[ "$(zfs get -H -o source readonly "$CONFIG_DATASET")" = local ] ||
+ fail "receiver config readonly not locally controlled"
+[ "$(df -P "$HOST_SOURCE/sources" | awk 'NR==2 {print $1}')" = "$CONFIG_DATASET" ] ||
+ fail "receiver configuration has unexpected backing dataset"
+mount -p | awk -v src="$CONFIG_DATASET" -v dst="$HOST_SOURCE" \
+ '$1==src && $2==dst && $3=="zfs" && $4 ~ /^ro,/ {n++}
+  END {exit (n!=1)}' ||
+ fail "receiver host configuration ZFS mount must be read-only"
 
 say "VERIFY 22A AND 22B RECEIVER ENROLLMENTS"
 # The receiver must continue consuming the host registry through an RO mount.
@@ -158,6 +175,44 @@ fi
 say "USE EXISTING VERIFIED BACKUP (NO OVERWRITE)"
 echo "BACKUP=$BACKUP"
 echo "ORIGINAL_READY_MANIFEST_SHA256=$(sha256 -q "$BACKUP/READY-33.txt")"
+say "BEGIN NARROW ZFS RECEIVER-CONFIG MAINTENANCE WINDOW"
+# Keep the source registry RO in the receiver jail. Only this one host ZFS
+# dataset becomes temporarily writable, for exactly one source enrollment.
+# On ANY shell exit, signal, or failure restore readonly=on before stopping.
+needs_readonly_restore=YES
+restore_config_on_exit(){
+ exit_status=$?
+ trap - 0 1 2 3 15
+ if [ "$needs_readonly_restore" = YES ];then
+  echo "FI V1 RECEIVER CONFIG RESTORE: forcing readonly=on" >&2
+  if ! zfs set readonly=on "$CONFIG_DATASET";then
+   echo "CRITICAL: unable to restore receiver config readonly=on; services MUST stay stopped" >&2
+   exit 90
+  fi
+  if [ "$(zfs get -H -o value readonly "$CONFIG_DATASET")" != on ];then
+   echo "CRITICAL: receiver config readonly is not on; services MUST stay stopped" >&2
+   exit 91
+  fi
+ fi
+ exit "$exit_status"
+}
+trap 'restore_config_on_exit' 0
+trap 'exit 129' 1
+trap 'exit 130' 2
+trap 'exit 131' 3
+trap 'exit 143' 15
+# Arm the trap BEFORE changing the property.
+zfs set readonly=off "$CONFIG_DATASET" ||
+ fail "could not temporarily unlock receiver-config dataset"
+[ "$(zfs get -H -o value readonly "$CONFIG_DATASET")" = off ] ||
+ fail "receiver-config did not become writable"
+# The immutable receiver-jail nullfs trust mount must remain RO.
+mount -p | awk -v src="$HOST_SOURCE" \
+ -v dst="$RECEIVER/usr/local/etc/fi" \
+ '$1==src && $2==dst && $3=="nullfs" && $4=="ro" {n++}
+  END {exit (n!=1)}' ||
+ fail "receiver trust jail mount is not RO during host maintenance"
+
 say "DISABLE RECEIVER SOURCE 22A AT HOST-SIDE CONFIG SOURCE"
 meta=$(stat -f '%u:%g:%Lp' "$A")
 uid=$(printf '%s' "$meta" | cut -d: -f1)
@@ -172,6 +227,49 @@ chown "$uid:$gid" "$tmp"
 chmod "$perms" "$tmp"
 mv -f "$tmp" "$A" || fail "cannot install 22A disabled enrollment"
 cmp -s "$A" "$JA" || fail "RO jail view did not reflect disabled 22A"
+[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*
+meta=$(stat -f '%u:%g:%Lp' "$C")
+jexec fi-sor sysrc -f /etc/rc.conf.d/fi_c1_sor_live \
+ fi_c1_sor_live_sources=iss-fs-22b.iss.local ||
+ fail "unable to update C1 roster"
+chown "$(printf '%s' "$meta" | cut -d: -f1):$(printf '%s' "$meta" | cut -d: -f2)" "$C"
+chmod "$(printf '%s' "$meta" | cut -d: -f3)" "$C"
+[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_sources)" = iss-fs-22b.iss.local ] ||
+ fail "new 22B-only roster incorrect"
+jexec -U fi-sor fi-sor test -r /etc/rc.conf.d/fi_c1_sor_live ||
+ fail "C1 service user cannot read configuration"
+[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*$' "$A")" = 1 ] ||
+ fail "22A enrollment not disabled"
+[ "$(grep -Ec '^enabled:[[:space:]]*true[[:space:]]*$' "$B")" = 1 ] ||
+ fail "22B enrollment incorrectly changed"
+
+say "PURGE 33 NONAUTHORITATIVE READY FILES ONLY"
+while IFS= read -r p;do
+ [ -f "$p" ] && [ ! -L "$p" ] && [ ! -s "$p" ] &&
+ [ "$(stat -f '%Lp' "$p")" = 600 ] ||
+  fail "READY marker changed; stop and inspect partial purge"
+ rm -- "$p" || fail "could not remove $p"
+done < "$BACKUP/READY-33.txt"
+[ "$(find "$READY" -type f | wc -l | tr -d ' ')" = 0 ] ||
+ fail "READY still contains files"
+echo "FI V1 22B-ONLY READY RESET PASS deleted=33 receiver_22a_enabled=false c1_22b_only=true custody_preserved=true recorded_preserved=true services_stopped=true"
+ "$A")" = 1 ] ||
+ fail "receiver 22A enrollment was not disabled"
+cmp -s "$B" "$BACKUP/22B.conf" ||
+ fail "receiver 22B enrollment changed during maintenance"
+
+say "RESTORE RECEIVER CONFIG READONLY=ON BEFORE ANY OTHER CHANGES"
+zfs set readonly=on "$CONFIG_DATASET" ||
+ fail "cannot restore receiver config readonly"
+[ "$(zfs get -H -o value readonly "$CONFIG_DATASET")" = on ] ||
+ fail "receiver config readonly restore not verified"
+mount -p | awk -v src="$CONFIG_DATASET" -v dst="$HOST_SOURCE" \
+ '$1==src && $2==dst && $3=="zfs" && $4 ~ /^ro,/ {n++}
+  END {exit (n!=1)}' ||
+ fail "receiver host ZFS config not remounted RO"
+needs_readonly_restore=NO
+echo "RECEIVER_CONFIG_READONLY_RESTORED=PASS"
+
 say "RESTRICT C1 TO 22B"
 meta=$(stat -f '%u:%g:%Lp' "$C")
 jexec fi-sor sysrc -f /etc/rc.conf.d/fi_c1_sor_live \
