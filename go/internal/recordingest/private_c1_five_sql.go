@@ -539,6 +539,22 @@ func privateC1RetryDeadlockedFamily(ctx context.Context,f privateP6Family,run fu
     return errors.New("FI C1: exhausted deadlock attempts without result")
 }
 
+// This is the single shared rollback-qualification gate used by production
+// and the real PostgreSQL deadlock fixture. A failed or unconfirmed rollback
+// remains fatal even when the original SQLSTATE was 40P01.
+func privateC1ClassifyRolledBackFamilySQL(tx pgx.Tx,failed error)error{
+    rollbackCtx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+    defer cancel()
+    if err:=tx.Rollback(rollbackCtx);err!=nil{
+        return errors.Join(failed,fmt.Errorf("FI C1: SQL rollback not confirmed; no retry: %w",err))
+    }
+    var pgErr *pgconn.PgError
+    if failed!=nil&&errors.As(failed,&pgErr)&&pgErr.Code=="40P01"{
+        return &privateC1RolledBackDeadlock{cause:failed}
+    }
+    return failed
+}
+
 func(w *privateC1FiveSQL) writeFamily(ctx context.Context,lane *privateC1SQLLane,conn *pgx.Conn,rows []privateP6Record)error{
     return privateC1RetryDeadlockedFamily(ctx,lane.family,func()error{
         return w.writeFamilyAttempt(ctx,lane,conn,rows)
@@ -558,16 +574,8 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
     // Any COMMIT attempt is uncertain on error and is deliberately nonretryable.
     commitAttempted:=false
     defer func(){
-        if commitAttempted{return}
-        rollbackCtx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
-        defer cancel()
-        if err:=tx.Rollback(rollbackCtx);err!=nil{
-            returnErr=errors.Join(returnErr,fmt.Errorf("FI C1: SQL rollback not confirmed; no retry: %w",err))
-            return
-        }
-        var pgErr *pgconn.PgError
-        if returnErr!=nil&&errors.As(returnErr,&pgErr)&&pgErr.Code=="40P01"{
-            returnErr=&privateC1RolledBackDeadlock{cause:returnErr}
+        if !commitAttempted{
+            returnErr=privateC1ClassifyRolledBackFamilySQL(tx,returnErr)
         }
     }()
     profile:=&ingestStageProfile{}
