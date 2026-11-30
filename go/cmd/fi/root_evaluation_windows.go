@@ -339,6 +339,12 @@ func completedGovernedRootEvaluationOutcome(stateDir,root string)(string,error){
   Outcome string `json:"outcome"`
   Head int64 `json:"journal_task_head"`
   Tail int64 `json:"journal_task_tail"`
+  Entries int64 `json:"tasks_processed"`
+  FileObservations int64 `json:"file_observations"`
+  CollectionErrors int64 `json:"collection_errors"`
+  IncompleteObservations int64 `json:"incomplete_observations"`
+  HashErrors int64 `json:"hash_errors"`
+  VerifiedBatches int64 `json:"verified_batches"`
   NotPointInTime bool `json:"not_point_in_time_snapshot"`
  }
  if err:=json.Unmarshal(raw,&receipt);err!=nil{return "",err}
@@ -347,6 +353,17 @@ func completedGovernedRootEvaluationOutcome(stateDir,root string)(string,error){
     receipt.FinishedUTC==""||receipt.Head<0||receipt.Head!=receipt.Tail||
     !receipt.NotPointInTime{
   return "",errors.New("governed baseline receipt identity, provenance or queue completion invalid")
+ }
+ // A receipt cannot override the on-disk counters and call an incomplete
+ // walk complete. This mirrors the exact rule used by the baseline worker.
+ computed:=rooteval.TraversalOutcome(rooteval.Progress{
+  Head:receipt.Head,Tail:receipt.Tail,Entries:receipt.Entries,
+  FileObservations:receipt.FileObservations,CollectionErrors:receipt.CollectionErrors,
+  IncompleteObservations:receipt.IncompleteObservations,HashErrors:receipt.HashErrors,
+  BatchCount:receipt.VerifiedBatches,
+ })
+ if computed!=receipt.Outcome{
+  return "",fmt.Errorf("governed baseline claimed %q but recorded counters prove %q",receipt.Outcome,computed)
  }
  sum:=sha256.Sum256(raw)
  completion:="sha256:"+hex.EncodeToString(sum[:])
