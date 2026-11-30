@@ -22,8 +22,13 @@ esac
 READY=/work/fi-c220-20261114/custody/ready
 RECEIVER=/fast/jails/roots/fi-receiver
 SOR=/fast/jails/roots/fi-sor
-A=$RECEIVER/usr/local/etc/fi/sources/iss-fs-22a.iss.local.conf
-B=$RECEIVER/usr/local/etc/fi/sources/iss-fs-22b.iss.local.conf
+# Receiver /usr/local/etc/fi is deliberately mounted nullfs RO.
+# Edit the exact HOST SOURCE of that mount, never the jail's RO view.
+HOST_SOURCE=/work/fi-c220-20261114/config/receiver
+A=$HOST_SOURCE/sources/iss-fs-22a.iss.local.conf
+B=$HOST_SOURCE/sources/iss-fs-22b.iss.local.conf
+JA=$RECEIVER/usr/local/etc/fi/sources/iss-fs-22a.iss.local.conf
+JB=$RECEIVER/usr/local/etc/fi/sources/iss-fs-22b.iss.local.conf
 C=$SOR/etc/rc.conf.d/fi_c1_sor_live
 BACKUP=/home/jwood/fi-v1-ready-purge-20261130
 pg(){ jexec -U postgres fi-sor psql -X -w -At -v ON_ERROR_STOP=1 -h /var/db/fi/sor/run -p 5432 "$@"; }
@@ -47,9 +52,20 @@ say "VERIFY FRESH FI DEVELOPMENT DATABASE"
  fail "FI evidence present"
 
 say "VERIFY 22A AND 22B RECEIVER ENROLLMENTS"
-for file in "$A" "$B" "$C";do
+# The receiver must continue consuming the host registry through an RO mount.
+mount -p | awk -v src="$HOST_SOURCE" \
+  -v dst="$RECEIVER/usr/local/etc/fi" \
+  '$1==src && $2==dst && $3=="nullfs" && $4=="ro" {n++}
+   END {exit (n!=1)}' ||
+  fail "receiver trust root is not the exact RO host source mount"
+for file in "$A" "$B" "$C" "$JA" "$JB";do
  [ -f "$file" ] && [ ! -L "$file" ] || fail "unsafe or missing $file"
 done
+[ -d "$HOST_SOURCE/sources" ] && [ ! -L "$HOST_SOURCE/sources" ] ||
+ fail "unsafe host source registry"
+cmp -s "$A" "$JA" && cmp -s "$B" "$JB" ||
+ fail "receiver mount does not match canonical host source files"
+
 grep -Eq '^source_id:[[:space:]]*iss-fs-22a[.]iss[.]local[[:space:]]*$' "$A" ||
  fail "22A registry source ID mismatch"
 grep -Eq '^source_id:[[:space:]]*iss-fs-22b[.]iss[.]local[[:space:]]*$' "$B" ||
@@ -110,24 +126,39 @@ find "$READY" -type f | while IFS= read -r p;do
   [ "$(stat -f '%Lp' "$p")" = 600 ] ||
     fail "READY marker not original zero-byte 0600 regular file $p"
 done
-[ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ] ||
- fail "backup directory already exists"
+# The first authorized attempt created the backup BEFORE its RO-file failure.
+# Require and reuse those exact immutable copies; do not overwrite them.
+say "VERIFY EXISTING BACKUP AFTER PREVIOUS SAFE STOP"
+[ -d "$BACKUP" ] && [ ! -L "$BACKUP" ] &&
+[ "$(stat -f '%Lp' "$BACKUP")" = 700 ] ||
+ fail "existing backup is missing or unsafe"
+for n in 22A.conf 22B.conf C1.rcconf READY-33.txt;do
+ [ -f "$BACKUP/$n" ] && [ ! -L "$BACKUP/$n" ] ||
+  fail "missing or unsafe saved artifact $n"
+done
+[ "$(sha256 -q "$BACKUP/22A.conf")" = 9a6e89a86a8941bfe52b653624dfc903bed34bb32ede48475512c12abdc3dc82 ] ||
+ fail "original 22A backup digest mismatch"
+[ "$(sha256 -q "$BACKUP/22B.conf")" = e0dbae09a49fe386f3f15c45ab675282dd292fc40906238c215b3a04d57fdfc5 ] ||
+ fail "original 22B backup digest mismatch"
+[ "$(sha256 -q "$BACKUP/C1.rcconf")" = ad9590aeaeeb32f6f143f2cf4587315f116a14885d60cdfc9f78b56cdbc40fea ] ||
+ fail "original C1 backup digest mismatch"
+[ "$(sha256 -q "$BACKUP/READY-33.txt")" = ec0975c3c42122dbe73bc4c4f31459a82cd31b33262a1da312397a846e064901 ] ||
+ fail "original READY manifest digest mismatch"
+cmp -s "$A" "$BACKUP/22A.conf" &&
+cmp -s "$B" "$BACKUP/22B.conf" &&
+cmp -s "$C" "$BACKUP/C1.rcconf" ||
+ fail "source or C1 configuration changed since backup"
+find "$READY" -type f | sort | cmp -s - "$BACKUP/READY-33.txt" ||
+ fail "current READY inventory differs from original 33-file backup"
 if [ "$mode" = audit ];then
  echo "FI V1 READY DISCONNECT AUDIT PASS read_only=true markers=33"
  exit 0
 fi
 
-say "BACK UP SOURCE CONFIGURATION AND READY INVENTORY"
-mkdir -m 0700 "$BACKUP" || fail "cannot create backup directory"
-cp -p "$A" "$BACKUP/22A.conf"
-cp -p "$B" "$BACKUP/22B.conf"
-cp -p "$C" "$BACKUP/C1.rcconf"
-find "$READY" -type f | sort > "$BACKUP/READY-33.txt"
-[ "$(wc -l < "$BACKUP/READY-33.txt" | tr -d ' ')" = 33 ] ||
- fail "READY inventory drift"
-sha256 "$BACKUP"/22A.conf "$BACKUP"/22B.conf "$BACKUP"/C1.rcconf "$BACKUP"/READY-33.txt
-
-say "DISABLE RECEIVER SOURCE 22A"
+say "USE EXISTING VERIFIED BACKUP (NO OVERWRITE)"
+echo "BACKUP=$BACKUP"
+echo "ORIGINAL_READY_MANIFEST_SHA256=$(sha256 -q "$BACKUP/READY-33.txt")"
+say "DISABLE RECEIVER SOURCE 22A AT HOST-SIDE CONFIG SOURCE"
 meta=$(stat -f '%u:%g:%Lp' "$A")
 uid=$(printf '%s' "$meta" | cut -d: -f1)
 gid=$(printf '%s' "$meta" | cut -d: -f2)
@@ -140,7 +171,7 @@ sed -E 's/^enabled:[[:space:]]*true[[:space:]]*$/enabled: false/' "$A" > "$tmp" 
 chown "$uid:$gid" "$tmp"
 chmod "$perms" "$tmp"
 mv -f "$tmp" "$A" || fail "cannot install 22A disabled enrollment"
-
+cmp -s "$A" "$JA" || fail "RO jail view did not reflect disabled 22A"
 say "RESTRICT C1 TO 22B"
 meta=$(stat -f '%u:%g:%Lp' "$C")
 jexec fi-sor sysrc -f /etc/rc.conf.d/fi_c1_sor_live \
