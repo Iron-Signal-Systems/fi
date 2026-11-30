@@ -1778,7 +1778,11 @@ func evaluateDesiredACLContractsForAccounts(
             generationRawDirectoryACLLabel,
             collectorWorkDirectoryACLLabel,
         }{
-            evaluateFirstReleaseNativeCustodyACL(report,label,collector)
+            if label == "FI spool directory" {
+                evaluateFirstReleaseRotatingSpoolACL(report,collector)
+            } else {
+                evaluateFirstReleaseNativeCustodyACL(report,label,collector)
+            }
         }
     }else{
 	evaluateWritableRoot(
