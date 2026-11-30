@@ -155,6 +155,12 @@ func retireFailedFIOnlyRollbackEvidence(
     if err := manager.Disconnect(); err != nil {
         return "", false, err
     }
+    // An interrupted v1 replacement can leave detached baseline workers
+    // alive even when all SCM registrations have been retired. Do not
+    // archive or reuse their source directory while those processes exist.
+    if err := verifyNoFIRuntimeProcesses(); err != nil {
+        return "", false, err
+    }
     if nestedFIPath(dataRoot, newConfig) {
         return "", false, errors.New("new FI configuration cannot be within the retained rollback tree")
     }
@@ -225,6 +231,11 @@ func retireFailedFIOnlyRollbackEvidence(
     }
     if err := os.Rename(dataRoot, target); err != nil {
         return "", false, fmt.Errorf("retain FI rollback evidence atomically: %w", err)
+    }
+    if err := verifyFreshFIArchiveBoundary(
+        []string{dataRoot}, []fiRetainedTree{{From:dataRoot,To:target}},
+    ); err != nil {
+        return "", false, fmt.Errorf("interrupted FI replacement clean boundary not proven: %w", err)
     }
     fmt.Fprintf(writer, "PRESERVED FI ROLLBACK EVIDENCE: %s\n", target)
     return newConfig, false, nil
