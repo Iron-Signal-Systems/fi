@@ -82,3 +82,68 @@ func evaluateFirstReleaseNativeCustodyACL(report *Report,label,writer string){
     report.addCheck(checkPass,label+" desired ACL contract",
         "original NTFS source owner protected: FI service writer only may mutate, SYSTEM/Administrators read-only")
 }
+
+
+// evaluateFirstReleaseRotatingSpoolACL permits exactly two safe v1 phases:
+// (1) the installer's protected, Administrators-owned initial spool with the
+// FI writer's explicit Modify ACE; (2) a sender-owned replacement created
+// during an atomic rollover, with OWNER RIGHTS Modify (and no WRITE_DAC or
+// WRITE_OWNER) and Administrators/SYSTEM read-only. The custody parent and
+// every other v1 directory still require an administrative owner.
+func evaluateFirstReleaseRotatingSpoolACL(report *Report, writer string) {
+    const label = "FI spool directory"
+    state, ok := aclByLabel(report, label)
+    if !ok {
+        evaluateFirstReleaseNativeCustodyACL(report, label, writer)
+        return
+    }
+    if !strings.EqualFold(strings.TrimSpace(state.Owner), strings.TrimSpace(writer)) {
+        evaluateFirstReleaseNativeCustodyACL(report, label, writer)
+        return
+    }
+    fail := func(reason string) {
+        report.addCheck(checkFail, label+" desired ACL contract", reason)
+    }
+    if strings.TrimSpace(writer)=="" || !state.Protected {
+        fail("FI rotating spool requires the exact writer owner and a protected DACL")
+        return
+    }
+    var ownerModify, adminRead, systemRead bool
+    for _, entry := range state.Entries {
+        if entry.Inherited || entry.Type!="ALLOW" ||
+            entry.Flags&(windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE) !=
+                (windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE) {
+            fail("FI rotating spool contains an inherited, non-allow, or non-inheritable ACE")
+            return
+        }
+        switch {
+        case strings.EqualFold(entry.SID, ownerRightsSID):
+            if entry.Mask != fileModifyMask || ownerModify {
+                fail("FI rotating spool OWNER RIGHTS must grant only Modify once")
+                return
+            }
+            ownerModify=true
+        case accountMatches(entry,`BUILTIN\Administrators`):
+            if entry.Mask != fileReadExecuteMask || adminRead {
+                fail("FI rotating spool Administrators must have read/execute only once")
+                return
+            }
+            adminRead=true
+        case accountMatches(entry,`NT AUTHORITY\SYSTEM`):
+            if entry.Mask != fileReadExecuteMask || systemRead {
+                fail("FI rotating spool SYSTEM must have read/execute only once")
+                return
+            }
+            systemRead=true
+        default:
+            fail(fmt.Sprintf("unreviewed principal %q has rights in FI rotating spool",entry.Account))
+            return
+        }
+    }
+    if !ownerModify || !adminRead || !systemRead {
+        fail("FI rotating spool requires OWNER RIGHTS Modify and Administrators/SYSTEM read-only")
+        return
+    }
+    report.addCheck(checkPass,label+" desired ACL contract",
+        "FI sender-owned rollover is protected: OWNER RIGHTS Modify without ACL administration; Administrators/SYSTEM read-only")
+}
