@@ -252,3 +252,70 @@ func TestFIv1FreshReplacementArchivePreflightRejectsForeignRootWithoutMovingAnyt
   t.Fatalf("unowned directory was affected: %v",err)
  }
 }
+
+ 
+// Regression: 22B previously quarantined the original spool while leaving
+// outstanding publication intents and USN processing cursors. A full v1
+// REPLACE must retire ALL of these together, preserving bytes as evidence
+// outside the new active FI custody epoch, not reconcile them into it.
+func TestFIv1FreshReplaceQuarantinedSpoolAndSourceIntentBoundary(t *testing.T) {
+ tmp:=t.TempDir()
+ dataRoot:=filepath.Join(tmp,"FI")
+ programRoot:=filepath.Join(tmp,"Programs","FI")
+ evidence:=map[string]string{
+  filepath.Join("custody","spool.pre-reset-20261130T205813Z","signed-batch"): "old signed spool",
+  filepath.Join("custody","spool","new-test-batch"): "active spool",
+  filepath.Join("custody","state","publishing-batch-old"): "ambiguous publication",
+  filepath.Join("custody","state","source-cursor"): "old processed USN",
+  filepath.Join("custody","volumes","source-segment"): "old raw USN",
+  filepath.Join("custody","stage","generations.pre-reset-20261130T205813Z","generation"): "old stage",
+  filepath.Join("config","fi.conf"): "old config",
+ }
+ for rel,payload:=range evidence{
+  path:=filepath.Join(dataRoot,rel)
+  if err:=os.MkdirAll(filepath.Dir(path),0700);err!=nil{t.Fatal(err)}
+  if err:=os.WriteFile(path,[]byte(payload),0600);err!=nil{t.Fatal(err)}
+ }
+ if err:=os.MkdirAll(programRoot,0700);err!=nil{t.Fatal(err)}
+ originals:=[]string{dataRoot,programRoot}
+ archived,err:=archiveFIOnlyTrees(originals)
+ if err!=nil{t.Fatal(err)}
+ if err:=verifyFreshFIArchiveBoundary(originals,archived);err!=nil{t.Fatalf("clean FI replacement epoch not verified: %v",err)}
+ for _,entry:=range archived{
+  if strings.EqualFold(entry.From,dataRoot){
+   for rel,oldPayload:=range evidence{
+    preserved,err:=os.ReadFile(filepath.Join(entry.To,rel))
+    if err!=nil||string(preserved)!=oldPayload{
+     t.Errorf("old FI evidence %q not preserved: %q, %v",rel,preserved,err)
+    }
+   }
+  }
+ }
+ // A surviving/reintroduced source directory is never an empty epoch.
+ if err:=os.MkdirAll(dataRoot,0700);err!=nil{t.Fatal(err)}
+ if err:=verifyFreshFIArchiveBoundary(originals,archived);err==nil{
+  t.Fatal("fresh epoch accepted with old/reintroduced active FI custody root")
+ }
+ if err:=os.Remove(dataRoot);err!=nil{t.Fatal(err)}
+ if err:=os.Rename(archived[0].To,archived[0].To+"-moved");err!=nil{t.Fatal(err)}
+ if err:=verifyFreshFIArchiveBoundary(originals,archived);err==nil{
+  t.Fatal("fresh epoch accepted with missing original archive")
+ }
+}
+
+func TestFIv1FreshReplaceBoundaryRejectsIncorrectArchiveManifest(t *testing.T){
+ root:=filepath.Join(t.TempDir(),"FI")
+ if err:=os.MkdirAll(root,0700);err!=nil{t.Fatal(err)}
+ archived,err:=archiveFIOnlyTrees([]string{root})
+ if err!=nil{t.Fatal(err)}
+ if err:=verifyFreshFIArchiveBoundary([]string{root},nil);err==nil{
+  t.Fatal("missing archival manifest accepted")
+ }
+ if err:=verifyFreshFIArchiveBoundary([]string{root},append(archived,archived[0]));err==nil{
+  t.Fatal("duplicate archival manifest accepted")
+ }
+ mismatched:=[]fiRetainedTree{{From:root,To:root+"-outside"}}
+ if err:=verifyFreshFIArchiveBoundary([]string{root},mismatched);err==nil{
+  t.Fatal("non-retained/foreign archive target accepted")
+ }
+}
