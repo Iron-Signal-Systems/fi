@@ -25,6 +25,37 @@ import (
 
 const rootEvaluationCheckpointEvery=512
 
+// A denied ORIGINAL directory read leaves an explicitly incomplete subtree
+// witness, but does not prevent the evaluator from processing sibling tasks.
+// Never confuse denial from FI's queue writer, pressure gate, or integrity
+// checks with a source-read denial: those must stop without checkpointing.
+func recordBaselineDirectoryAccessGap(ctx context.Context,enumerationErr error,
+ scope,root,path,runID,errorKind string,stagedChildren int,
+ counts *rooteval.Counters,appendRecord func(string,string,any)error)(bool,error){
+ if ctx==nil||ctx.Err()!=nil||enumerationErr==nil||
+    !errors.Is(enumerationErr,ntfs.ErrDirectoryEnumerationSource)||
+    !errors.Is(enumerationErr,os.ErrPermission){return false,nil}
+ if counts==nil||appendRecord==nil{return false,errors.New("FI baseline access gap lacks durable record writer")}
+ if errorKind!="ServerBaselineCollectionError"&&errorKind!="NTFSCollectionError"{
+  return false,fmt.Errorf("unknown FI baseline source gap record kind %q",errorKind)
+ }
+ exact,err:=pathUTF16LEBase64URL(path)
+ if err!=nil{return false,err}
+ detail:=fmt.Sprintf("DirectoryEnumerationIncomplete: AccessDenied; children_staged_before_error=%d; unobserved_descendants=unknown; original_error=%v",stagedChildren,enumerationErr)
+ observed:=spooledCollectionError{PathDisplay:path,PathUTF16LEBase64URL:exact,Error:detail}
+ if errorKind=="ServerBaselineCollectionError"{
+  err=appendRecord(errorKind,scope,serverBaselineErrorEnvelope{
+   Version:"fi-server-baseline-error/1",RunID:runID,SourceVolumeScopeID:scope,
+   Root:root,ObservedAt:serviceNow(),Error:observed,
+  })
+ }else{err=appendRecord(errorKind,scope,observed)}
+ if err!=nil{return false,err}
+ counts.CollectionErrors++
+ return true,nil
+}
+
+
+
 // Distinct signed-file provenance: a server-wide observation is NOT a
 // governed-root policy observation, even when the observed file is inside
 // a governed directory. Run identity is immutable across durable resume.
@@ -192,7 +223,16 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
         return j.AppendChild(child)
        })
       if enumerateErr!=nil{
-       return j.Status(),fmt.Errorf("directory %q could not be fully enumerated; no checkpoint advanced: %w",path,enumerateErr)
+       recorded,recordErr:=recordBaselineDirectoryAccessGap(ctx,enumerateErr,
+        scope,root,path,j.Status().RunID,errorKind,childCount,
+        &counts,writer.Append)
+       if recordErr!=nil{return j.Status(),fmt.Errorf("persist incomplete directory source coverage at %q: %w",path,recordErr)}
+       if !recorded{
+        return j.Status(),fmt.Errorf("directory %q could not be fully enumerated; no checkpoint advanced: %w",path,enumerateErr)
+       }
+       // Children already staged before a partial read are synced by Commit;
+       // unknown children are NEVER counted as observed. The durable gap
+       // forces TraversalOutcome=Partial even when all known tasks finish.
       }
     }
    }
