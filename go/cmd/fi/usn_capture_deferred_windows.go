@@ -69,10 +69,9 @@ func captureUSNDeferredOnceWithReaders(
  batch,err:=read(ctx,scope,representativeRoot,source.VolatileUSN())
  if err!=nil{return false,err}
  if batch.NextUSN==source.VolatileUSN(){return false,nil}
- next,err:=strconv.ParseUint(batch.NextUSN,10,64)
- if err!=nil||next>head{
-  return false,fmt.Errorf("%w: FI v2 source broker claimed USN beyond sampled journal head",usncapture.ErrConflict)
- }
+ if err:=verifyUSNReadBeyondSampledHead(
+  ctx,scope,representativeRoot,cursor.NextUSN,journal,batch,query,
+ );err!=nil{return false,err}
  prepared,err:=source.Step(batch)
  if err!=nil{return false,err}
  if prepared==nil{
