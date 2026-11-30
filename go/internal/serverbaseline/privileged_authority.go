@@ -17,9 +17,11 @@ import (
 // reopen a completed run or grant a new NTFS source anchor. The privileged
 // FIUSNReader broker calls this for every server-wide SACL request.
 func VerifyActiveReadAuthority(stateRoot string,source Source,runID string)error{
- if len(runID)==0||len(runID)>128||strings.ContainsAny(runID,"/\\\x00")||
-  strings.HasPrefix(runID,".")||strings.TrimSpace(runID)!=runID{
-  return errors.New("invalid server baseline privileged run identifier")
+ if len(runID)==0||len(runID)>128||strings.HasPrefix(runID,".")||
+  strings.TrimSpace(runID)!=runID{return errors.New("invalid server baseline privileged run identifier")}
+ for _,r:=range runID{
+  if r>='a'&&r<='z'||r>='A'&&r<='Z'||r>='0'&&r<='9'||r=='-'||r=='_'||r=='.'{continue}
+  return errors.New("server baseline privileged run identifier contains unsafe character")
  }
  dir,err:=SourceStateDir(stateRoot,source)
  if err!=nil{return err}
