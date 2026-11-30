@@ -58,3 +58,26 @@ func TestC1BWindowTypedRootProofCoversAllP6Kinds(t *testing.T) {
         }
     }
 }
+
+
+// An earlier C220 failure showed B's group proof accepting a selective USN
+// child while its separately maintained final-generation CASE rejected it.
+// Final and bounded group scans must share one fail-closed kind->table map.
+func TestC1BGroupAndFinalProofShareTypedRootMap(t *testing.T) {
+    if strings.Count(fiTypedRootMissingPredicateSQL, "WHEN '") != 21 {
+        t.Fatal("unexpected number of signed typed-root kinds in shared verifier map")
+    }
+    if strings.Count(backlogWindowTypedRootCoverageSQL, fiTypedRootMissingPredicateSQL) != 1 {
+        t.Fatal("bounded B group verification is not using the shared typed-root map")
+    }
+    if strings.Count(generationTypedRootCoverageSQL, fiTypedRootMissingPredicateSQL) != 1 {
+        t.Fatal("B final generation verification is not using the shared typed-root map")
+    }
+    required := "WHEN 'USNSelectiveObservation' THEN NOT EXISTS (SELECT 1 FROM fi.usn_selective_observation x WHERE x.source_record_id=sr.source_record_id)"
+    if !strings.Contains(generationTypedRootCoverageSQL, required) {
+        t.Fatal("B final proof lost projected selective USN source record")
+    }
+    if !strings.Contains(fiTypedRootMissingPredicateSQL, "ELSE true") {
+        t.Fatal("unrecognized signed record kinds must fail closed")
+    }
+}
