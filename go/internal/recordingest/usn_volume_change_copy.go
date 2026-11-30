@@ -62,7 +62,7 @@ var usnVolumeChangeCopyColumns = []string{
 
 func(s *usnVolumeChangeCopyState) add(ctx context.Context,tx pgx.Tx,c usnVolumeChangeCopyCandidate)error{
     if s==nil||ctx==nil||tx==nil||c.sourceRecordID<=0||c.sourceID==""||
-       c.scope==""||len(c.digest)!=32||len(c.fileName)==0{
+       c.scope==""||len(c.digest)!=32{
         return errors.New("FI USN volume COPY: incomplete signed source projection")
     }
     if c.fileSequence>math.MaxInt32||c.parentSequence>math.MaxInt32{
