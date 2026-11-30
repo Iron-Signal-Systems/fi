@@ -23,6 +23,9 @@ fi
 [ "$(printenv FI_ENVIRONMENT 2>/dev/null || :)" != production ] ||
  fail 'production reset expressly prohibited'
 CLUSTER_ID=7690295447535908318
+# Last accepted backend implementation: later docs/reset-script commits are
+# permitted, but any unreviewed Go or schema drift blocks the reset.
+APPROVED_BACKEND=757d20422bdbd90ea7ce3ffa3c121f7b94248bb6
 DEV=/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
 HOST_DEV=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
 SOR=/fast/jails/roots/fi-sor
@@ -71,6 +74,11 @@ say 'CURRENT CLEAN BACKEND-USN AND 11 EXACT SQL SHA256 HASHES'
 [ "$(jexec -U jwood fi-dev git -C "$DEV" branch --show-current)" = backend-usn ] || fail 'wrong backend branch'
 [ -z "$(jexec -U jwood fi-dev git -C "$DEV" status --porcelain)" ] || fail 'backend checkout dirty'
 head=$(jexec -U jwood fi-dev git -C "$DEV" rev-parse HEAD)
+jexec -U jwood fi-dev git -C "$DEV" merge-base --is-ancestor "$APPROVED_BACKEND" HEAD ||
+ fail 'approved backend implementation is not an ancestor'
+drift=$(jexec -U jwood fi-dev git -C "$DEV" diff --name-only "$APPROVED_BACKEND" HEAD -- go database/schema) ||
+ fail 'cannot compare approved backend implementation'
+[ -z "$drift" ] || fail "Go/schema changed after approved backend commit: $drift"
 [ "$(find "$SCHEMA" -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l | tr -d ' ')" = 11 ] || fail 'not eleven schema migrations'
 while read -r name digest;do sha_is "$SCHEMA/$name" "$digest";done <<'MIGRATIONS'
 0001_relational.sql f83ffb7754e22eef6230300b38ff6d1cf039791fd08f356c77efa2e30b462ebf
