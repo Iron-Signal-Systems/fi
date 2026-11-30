@@ -11,6 +11,7 @@ These scripts are current C220-specific operational or read-only verification he
 | `fi_c1_c220_telemetry_storage_audit.sh` | Telemetry spool / mounts audit |
 | `fi_c1_c220_receiver_sor_readiness_audit.sh` | Receiver → SoR read-only readiness audit |
 | `fi_c1_c220_22b_usn_attestation_audit.sh` | Read-only 22B C:/G: original USN header, exclusion-receipt, orphan and interval coverage audit (`--preflight` before migration 0011; `--audit` requires corrected view) |
+| `fi_c1_c220_apply_usn_attestation_view_0011.sh` | C220-only, checksum-pinned FI v1 view-only migration: `--preflight` does not write; `--apply` requires exact operator authorization and follows with independent read-only attestation |
 | `fi_c1_c220_receiver_live_runtime_audit.sh` | Receiver runtime inventory audit |
 | `verify_c220_live_sources.sh` | FreeBSD-only rebuild and SHA-256 comparison of the three recorded C220 binary candidates; requires exact source revisions and Go 1.27.4; **no passing execution transcript has been accepted in this repo** |
 
