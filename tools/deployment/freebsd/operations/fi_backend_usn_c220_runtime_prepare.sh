@@ -71,161 +71,44 @@ say "VERIFY EXACT 33 ZERO-BYTE READY HINTS"
 count=$(find "$READY" -type f | wc -l | tr -d ' ')
 echo "READY_FILES=$count"
 [ "$count" = 33 ] || fail "expected exactly 33 READY markers"
-# READY may contain old enrolled source IDs (for example iss-fs-2019).
-# Limit all directory traversal to the root and ONE validated source-ID level.
-# No source-directory allowlist: this purge is of exactly 33 obsolete hints.
+# Historical enrolled sources can also have their own READY directories.
+# Reject nesting and unsafe source IDs, but do not require an exact 22A/22B list.
 ready_source_valid(){
- printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*
-[ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ] ||
- fail "backup directory already exists"
-if [ "$mode" = audit ];then
- echo "FI V1 READY DISCONNECT AUDIT PASS read_only=true markers=33"
- exit 0
-fi
-
-say "BACK UP SOURCE CONFIGURATION AND READY INVENTORY"
-mkdir -m 0700 "$BACKUP" || fail "cannot create backup directory"
-cp -p "$A" "$BACKUP/22A.conf"
-cp -p "$B" "$BACKUP/22B.conf"
-cp -p "$C" "$BACKUP/C1.rcconf"
-find "$READY" -type f | sort > "$BACKUP/READY-33.txt"
-[ "$(wc -l < "$BACKUP/READY-33.txt" | tr -d ' ')" = 33 ] ||
- fail "READY inventory drift"
-sha256 "$BACKUP"/22A.conf "$BACKUP"/22B.conf "$BACKUP"/C1.rcconf "$BACKUP"/READY-33.txt
-
-say "DISABLE RECEIVER SOURCE 22A"
-meta=$(stat -f '%u:%g:%Lp' "$A")
-uid=$(printf '%s' "$meta" | cut -d: -f1)
-gid=$(printf '%s' "$meta" | cut -d: -f2)
-perms=$(printf '%s' "$meta" | cut -d: -f3)
-tmp=$(mktemp "$A.XXXXXXXX") || fail "cannot stage 22A config"
-sed -E 's/^enabled:[[:space:]]*true[[:space:]]*$/enabled: false/' "$A" > "$tmp" ||
- fail "failed 22A enrollment edit"
-[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*$' "$tmp")" = 1 ] ||
- fail "22A disable not proven"
-chown "$uid:$gid" "$tmp"
-chmod "$perms" "$tmp"
-mv -f "$tmp" "$A" || fail "cannot install 22A disabled enrollment"
-
-say "RESTRICT C1 TO 22B"
-meta=$(stat -f '%u:%g:%Lp' "$C")
-jexec fi-sor sysrc -f /etc/rc.conf.d/fi_c1_sor_live \
- fi_c1_sor_live_sources=iss-fs-22b.iss.local ||
- fail "unable to update C1 roster"
-chown "$(printf '%s' "$meta" | cut -d: -f1):$(printf '%s' "$meta" | cut -d: -f2)" "$C"
-chmod "$(printf '%s' "$meta" | cut -d: -f3)" "$C"
-[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_sources)" = iss-fs-22b.iss.local ] ||
- fail "new 22B-only roster incorrect"
-jexec -U fi-sor fi-sor test -r /etc/rc.conf.d/fi_c1_sor_live ||
- fail "C1 service user cannot read configuration"
-[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*$' "$A")" = 1 ] ||
- fail "22A enrollment not disabled"
-[ "$(grep -Ec '^enabled:[[:space:]]*true[[:space:]]*$' "$B")" = 1 ] ||
- fail "22B enrollment incorrectly changed"
-
-say "PURGE 33 NONAUTHORITATIVE READY FILES ONLY"
-while IFS= read -r p;do
- [ -f "$p" ] && [ ! -L "$p" ] && [ ! -s "$p" ] &&
- [ "$(stat -f '%Lp' "$p")" = 600 ] ||
-  fail "READY marker changed; stop and inspect partial purge"
- rm -- "$p" || fail "could not remove $p"
-done < "$BACKUP/READY-33.txt"
-[ "$(find "$READY" -type f | wc -l | tr -d ' ')" = 0 ] ||
- fail "READY still contains files"
-echo "FI V1 22B-ONLY READY RESET PASS deleted=33 receiver_22a_enabled=false c1_22b_only=true custody_preserved=true recorded_preserved=true services_stopped=true"
- ||
-  fail "unsafe READY source directory name $1"
- case "$1" in *..*) fail "dot-dot in READY source directory name $1" ;; esac
+  printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$' ||
+    fail "unsafe READY source directory $1"
+  case "$1" in *..*) fail "dot-dot in READY source directory $1" ;; esac
 }
 find "$READY" -type d | while IFS= read -r d;do
- case "$d" in
-  "$READY") ;;
-  "$READY"/*)
-   source_id=${d#"$READY"/}
-   case "$source_id" in ""|*/*) fail "nested or empty READY source directory $d" ;; esac
-   ready_source_valid "$source_id"
-   echo "READY_SOURCE_DIR=$source_id"
-   ;;
-  *) fail "unexpected READY directory $d" ;;
- esac
+  case "$d" in
+    "$READY") ;;
+    "$READY"/*)
+      source_id=${d#"$READY"/}
+      case "$source_id" in ""|*/*) fail "nested READY source directory $d" ;; esac
+      ready_source_valid "$source_id"
+      echo "READY_SOURCE_DIR=$source_id"
+      ;;
+    *) fail "unexpected READY directory $d" ;;
+  esac
 done
 find "$READY" -type f | while IFS= read -r p;do
- case "$p" in
-  "$READY"/*) relative=${p#"$READY"/} ;;
-  *) fail "file escaped READY root: $p" ;;
- esac
- case "$relative" in
-  */*)
-   source_id=${relative%%/*}
-   marker=${relative#*/}
-   case "$marker" in ""|*/*) fail "nested READY marker $p" ;; esac
-   ready_source_valid "$source_id"
-   ;;
-  *) marker=$relative ;;
- esac
- printf '%s\n' "$marker" | grep -Eq '^generation-[0-9a-f]{64}\.record\.json
-[ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ] ||
- fail "backup directory already exists"
-if [ "$mode" = audit ];then
- echo "FI V1 READY DISCONNECT AUDIT PASS read_only=true markers=33"
- exit 0
-fi
-
-say "BACK UP SOURCE CONFIGURATION AND READY INVENTORY"
-mkdir -m 0700 "$BACKUP" || fail "cannot create backup directory"
-cp -p "$A" "$BACKUP/22A.conf"
-cp -p "$B" "$BACKUP/22B.conf"
-cp -p "$C" "$BACKUP/C1.rcconf"
-find "$READY" -type f | sort > "$BACKUP/READY-33.txt"
-[ "$(wc -l < "$BACKUP/READY-33.txt" | tr -d ' ')" = 33 ] ||
- fail "READY inventory drift"
-sha256 "$BACKUP"/22A.conf "$BACKUP"/22B.conf "$BACKUP"/C1.rcconf "$BACKUP"/READY-33.txt
-
-say "DISABLE RECEIVER SOURCE 22A"
-meta=$(stat -f '%u:%g:%Lp' "$A")
-uid=$(printf '%s' "$meta" | cut -d: -f1)
-gid=$(printf '%s' "$meta" | cut -d: -f2)
-perms=$(printf '%s' "$meta" | cut -d: -f3)
-tmp=$(mktemp "$A.XXXXXXXX") || fail "cannot stage 22A config"
-sed -E 's/^enabled:[[:space:]]*true[[:space:]]*$/enabled: false/' "$A" > "$tmp" ||
- fail "failed 22A enrollment edit"
-[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*$' "$tmp")" = 1 ] ||
- fail "22A disable not proven"
-chown "$uid:$gid" "$tmp"
-chmod "$perms" "$tmp"
-mv -f "$tmp" "$A" || fail "cannot install 22A disabled enrollment"
-
-say "RESTRICT C1 TO 22B"
-meta=$(stat -f '%u:%g:%Lp' "$C")
-jexec fi-sor sysrc -f /etc/rc.conf.d/fi_c1_sor_live \
- fi_c1_sor_live_sources=iss-fs-22b.iss.local ||
- fail "unable to update C1 roster"
-chown "$(printf '%s' "$meta" | cut -d: -f1):$(printf '%s' "$meta" | cut -d: -f2)" "$C"
-chmod "$(printf '%s' "$meta" | cut -d: -f3)" "$C"
-[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_sources)" = iss-fs-22b.iss.local ] ||
- fail "new 22B-only roster incorrect"
-jexec -U fi-sor fi-sor test -r /etc/rc.conf.d/fi_c1_sor_live ||
- fail "C1 service user cannot read configuration"
-[ "$(grep -Ec '^enabled:[[:space:]]*false[[:space:]]*$' "$A")" = 1 ] ||
- fail "22A enrollment not disabled"
-[ "$(grep -Ec '^enabled:[[:space:]]*true[[:space:]]*$' "$B")" = 1 ] ||
- fail "22B enrollment incorrectly changed"
-
-say "PURGE 33 NONAUTHORITATIVE READY FILES ONLY"
-while IFS= read -r p;do
- [ -f "$p" ] && [ ! -L "$p" ] && [ ! -s "$p" ] &&
- [ "$(stat -f '%Lp' "$p")" = 600 ] ||
-  fail "READY marker changed; stop and inspect partial purge"
- rm -- "$p" || fail "could not remove $p"
-done < "$BACKUP/READY-33.txt"
-[ "$(find "$READY" -type f | wc -l | tr -d ' ')" = 0 ] ||
- fail "READY still contains files"
-echo "FI V1 22B-ONLY READY RESET PASS deleted=33 receiver_22a_enabled=false c1_22b_only=true custody_preserved=true recorded_preserved=true services_stopped=true"
- ||
-  fail "unexpected marker name $p"
- [ -f "$p" ] && [ ! -L "$p" ] && [ ! -s "$p" ] &&
- [ "$(stat -f '%Lp' "$p")" = 600 ] ||
-  fail "not an original 0600 zero-byte marker $p"
+  case "$p" in
+    "$READY"/*) relative=${p#"$READY"/} ;;
+    *) fail "READY file outside root $p" ;;
+  esac
+  case "$relative" in
+    */*)
+      source_id=${relative%%/*}
+      marker=${relative#*/}
+      case "$marker" in ""|*/*) fail "nested READY marker $p" ;; esac
+      ready_source_valid "$source_id"
+      ;;
+    *) marker=$relative ;;
+  esac
+  printf '%s\n' "$marker" | grep -Eq '^generation-[0-9a-f]{64}\.record\.json$' ||
+    fail "unexpected marker filename $p"
+  [ -f "$p" ] && [ ! -L "$p" ] && [ ! -s "$p" ] &&
+  [ "$(stat -f '%Lp' "$p")" = 600 ] ||
+    fail "READY marker not original zero-byte 0600 regular file $p"
 done
 [ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ] ||
  fail "backup directory already exists"
