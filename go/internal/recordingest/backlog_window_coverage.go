@@ -38,12 +38,11 @@ func verifyBacklogWindowProjectionCoverage(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
-const backlogWindowTypedRootCoverageSQL = `
-SELECT count(*)
-FROM fi.source_record sr
-JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
-WHERE sb.recorded_generation_id=$1 AND sb.batch_id=ANY($2::text[])
- AND CASE sr.record_kind
+// One fail-closed typed-root map for both independent B's bounded group proof
+// and final whole-generation proof. A new signed P6 kind must be added here
+// once, or B rejects it in both phases rather than contradicting itself.
+const fiTypedRootMissingPredicateSQL = `
+CASE sr.record_kind
     WHEN 'CollectorIdentity' THEN NOT EXISTS (SELECT 1 FROM fi.collector_identity x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'DirectoryPrincipalSnapshot' THEN NOT EXISTS (SELECT 1 FROM fi.directory_principal_snapshot x WHERE x.source_record_id=sr.source_record_id)
     WHEN 'FileObservation' THEN NOT EXISTS (SELECT 1 FROM fi.file_observation x WHERE x.source_record_id=sr.source_record_id)
@@ -68,3 +67,17 @@ WHERE sb.recorded_generation_id=$1 AND sb.batch_id=ANY($2::text[])
     ELSE true
  END
 `
+
+const generationTypedRootCoverageSQL = `
+SELECT count(*)
+FROM fi.source_record sr
+JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+WHERE sb.recorded_generation_id=$1
+ AND ` + fiTypedRootMissingPredicateSQL
+
+const backlogWindowTypedRootCoverageSQL = `
+SELECT count(*)
+FROM fi.source_record sr
+JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+WHERE sb.recorded_generation_id=$1 AND sb.batch_id=ANY($2::text[])
+ AND ` + fiTypedRootMissingPredicateSQL
