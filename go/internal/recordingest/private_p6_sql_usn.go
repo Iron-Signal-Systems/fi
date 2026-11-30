@@ -5,7 +5,7 @@
 // Source Review License, Version 1.0, found in the repository root LICENSE file.
 package recordingest
 
-import ("context";"errors";"time")
+import ("context";"errors";"fmt";"time")
 
 // USN is strictly ordered, never generic unordered parallel SQL COPY.
 // Existing capture-state validation, preceding-boundary and nested identity
@@ -13,6 +13,10 @@ import ("context";"errors";"time")
 func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     rows []privateP6Record,ids []int64)error{
     if len(rows)!=len(ids){return errors.New("FI P6 USN: source IDs mismatch")}
+    // Volume changes need no per-event NTFS identity UPSERT or prior header
+    // visibility. Accumulate validated exact signed rows in bounded COPY,
+    // within this SAME USN transaction and before its SQL commit acknowledgment.
+    copyState:=&usnVolumeChangeCopyState{}
     for i,r:=range rows{
         if ids[i]<=0{return errors.New("FI P6 USN: missing signed source FK")}
         if r.prepared.Record.RecordKind!="USNReadBoundary" &&
@@ -30,12 +34,25 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             rowCtx=context.WithValue(ctx,fileObservationBulkBytesContextKey{},
                 r.prepared.RecordBytes)
         }
+        // Keep the established stateful USN observations ordered and visible
+        // to their own subsequent SQL checks. The volume-event COPY remains
+        // independent of a potentially earlier/later source header.
+        if r.prepared.Record.RecordKind!="USNVolumeChange" &&
+            r.prepared.Record.RecordKind!="USNVolumeHeader" &&
+            r.prepared.Record.RecordKind!="USNCustodyExclusion" {
+            if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+        }
         started:=time.Now()
-        err:=ProjectSourceRecord(rowCtx,w.tx,w.sourceID,ids[i],r.prepared)
+        err:=ProjectSourceRecord(context.WithValue(rowCtx,usnVolumeChangeCopyContextKey{},copyState),w.tx,w.sourceID,ids[i],r.prepared)
         elapsed:=time.Since(started)
         w.profile.Projection+=elapsed
         w.profile.OtherProjection+=elapsed
         if err!=nil{return err}
+    }
+    if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+    if copyState.committed>0 {
+        fmt.Printf("FI C1 USN VOLUME CHANGE COPY rows=%d calls=%d wall=%s source_parent_preserved=true same_sql_transaction=true\\n",
+            copyState.committed,copyState.calls,copyState.wall)
     }
     return nil
 }
