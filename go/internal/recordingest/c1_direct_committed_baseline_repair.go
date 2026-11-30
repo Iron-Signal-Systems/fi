@@ -1,0 +1,232 @@
+//go:build fi_c1_sor_dev
+
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the File Intelligence (FI)
+// Source Review License, Version 1.0, found in the repository root LICENSE file.
+//
+// OPERATOR-ONLY, exact-generation, insert-only repair of interrupted C1
+// ServerBaselineObservation/ServerBaselineCollectionError typed projections.
+// Original immutable source/receiver custody is neither replaced nor replayed.
+// Accepted is NEVER written here; the independently verified journal-only
+// recovery remains a separate, explicitly approved command.
+package recordingest
+
+import (
+    "bufio"
+    "context"
+    "crypto/sha256"
+    "encoding/hex"
+    "errors"
+    "fmt"
+    "io"
+    "os"
+
+    "github.com/jackc/pgx/v5"
+)
+
+const c1BaselineRepairAuditChunk = 256
+const c1BaselineRepairWriteChunk = 128
+const c1BaselineRepairMaxMissing = 131072
+const c1BaselineRepairMaxMissingRawBytes int64 = 256 << 20
+const c1BaselineRepairMaxRecordBytes = 256 << 20
+const c1BaselineRepairAdvisoryLock int64 = 0x4649433142415345
+
+type C1DirectBaselineRepairReport struct {
+    SourceID string
+    GenerationID string
+    SignedBatches int
+    SignedRecords int64
+    PreviouslyMissing int64
+    TypedInserted int64
+    AcceptedEvents int64
+}
+
+type c1BaselineRepairRow struct {
+    record privateP6Record
+    sourceRecordID int64
+}
+
+func c1RepairableBaselineKind(kind string)bool {
+    return kind=="ServerBaselineObservation"||kind=="ServerBaselineCollectionError"
+}
+
+// Every signed batch, ordinal, original raw SHA-256, stored source digest,
+// signed timestamp, record kind, and typed-root status is verified before the
+// first INSERT. The incomplete SQL rows are the ONLY records admitted for
+// typed-only repair; no rewrite or fallback to Windows sender is permitted.
+func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfig,
+    g *PreparedGeneration)(C1DirectBaselineRepairReport,error){
+    var result C1DirectBaselineRepairReport
+    if ctx==nil||g==nil||c.AllowReplay||c.Custody.BenchmarkClone||
+        c.Custody.ReceiverVerifiedCacheRoot==""||
+        c.Custody.VerifiedCacheRoot!="" {
+        return result,errors.New("FI C1 baseline repair: exact receiver-authenticated signed source required")
+    }
+    plan,audit,err:=c1DirectCommittedRecoverySourcePlan(ctx,c,g,false)
+    if err!=nil{return result,fmt.Errorf("FI C1 baseline repair: signed ledger preflight: %w",err)}
+    result.SourceID,result.GenerationID=audit.SourceID,audit.GenerationID
+    result.SignedBatches,result.SignedRecords=audit.SignedBatches,audit.SignedRecords
+    result.AcceptedEvents=audit.AcceptedEvents
+
+    conn,_,err:=openC1SoRLocalSQL(ctx,c.WorkerDSN,"")
+    if err!=nil{return result,err}
+    defer conn.Close(context.Background())
+    var lease bool
+    if err=conn.QueryRow(ctx,"SELECT pg_try_advisory_lock($1::bigint)",
+        c1BaselineRepairAdvisoryLock).Scan(&lease);err!=nil{return result,err}
+    if !lease{return result,errors.New("FI C1 baseline repair: another operator repair holds the SQL lease")}
+
+    tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+    if err!=nil{return result,err}
+    // Read-only audit MUST finish before any mutation. Keep only originally
+    // missing typed records; no source/typed SQL IDs or bytes are synthesized.
+    missing:=make([]c1BaselineRepairRow,0,4096)
+    var missingBytes int64
+    var scanned int64
+    auditRows:=func(rows []privateP6Record)error{
+        if len(rows)==0{return nil}
+        states,e:=c1AuditCommittedRowStates(ctx,tx,rows,"fi")
+        if e!=nil{return fmt.Errorf("FI C1 baseline repair: signed row audit: %w",e)}
+        for i,state:=range states{
+            if !state.ParentCommitted||state.SourceRecordID<=0{
+                return errors.New("FI C1 baseline repair: source ledger is not completely committed")
+            }
+            if state.TypedRootCommitted{continue}
+            row:=rows[i]
+            if !c1RepairableBaselineKind(row.prepared.Record.RecordKind){
+                return fmt.Errorf("FI C1 baseline repair: missing non-baseline typed record kind %s; no specialized repair authorized",
+                    row.prepared.Record.RecordKind)
+            }
+            if len(missing)>=c1BaselineRepairMaxMissing||
+                int64(len(row.prepared.RawRecordBytes))>c1BaselineRepairMaxMissingRawBytes-missingBytes{
+                return errors.New("FI C1 baseline repair: bounded missing-record memory capacity exceeded")
+            }
+            missingBytes+=int64(len(row.prepared.RawRecordBytes))
+            missing=append(missing,c1BaselineRepairRow{record:row,sourceRecordID:state.SourceRecordID})
+        }
+        return nil
+    }
+    for i,b:=range g.Batches{
+        if err=ctx.Err();err!=nil{break}
+        if b.DataPath==""||b.Manifest.RecordCount<=0||b.Manifest.DataBytes<=0||
+            i>=len(plan.SQLIDs)||plan.SQLIDs[i]<=0{
+            err=errors.New("FI C1 baseline repair: incomplete signed batch identity")
+            break
+        }
+        var info os.FileInfo
+        info,err=os.Lstat(b.DataPath)
+        if err!=nil{break}
+        if !info.Mode().IsRegular()||info.Size()!=b.Manifest.DataBytes{
+            err=fmt.Errorf("FI C1 baseline repair: signed batch %d is not a regular exact-size file",i)
+            break
+        }
+        var f *os.File
+        f,err=os.Open(b.DataPath)
+        if err!=nil{break}
+        reader:=bufio.NewReaderSize(f,128<<10)
+        digest:=sha256.New()
+        rows:=make([]privateP6Record,0,c1BaselineRepairAuditChunk)
+        var count,byteCount int64
+        for{
+            var raw []byte
+            var readErr error
+            raw,readErr=reader.ReadBytes('\n')
+            if errors.Is(readErr,io.EOF)&&len(raw)==0{break}
+            if readErr!=nil{
+                err=fmt.Errorf("FI C1 baseline repair: unterminated or unreadable signed record batch=%d: %w",i,readErr)
+                break
+            }
+            if len(raw)==0||raw[len(raw)-1]!='\n'||len(raw)>c1BaselineRepairMaxRecordBytes{
+                err=errors.New("FI C1 baseline repair: unbounded or unterminated signed source record")
+                break
+            }
+            _,_=digest.Write(raw)
+            count++
+            byteCount+=int64(len(raw))
+            if count>int64(b.Manifest.RecordCount)||byteCount>b.Manifest.DataBytes{
+                err=errors.New("FI C1 baseline repair: source exceeded signed batch counts or bytes")
+                break
+            }
+            var prepared SourceRecord
+            prepared,err=PrepareSourceRecord(raw)
+            if err!=nil{break}
+            rows=append(rows,privateP6Record{
+                signedBatchIndex:i,sourceBatchID:plan.SQLIDs[i],ordinal:count,prepared:prepared,
+            })
+            if len(rows)==c1BaselineRepairAuditChunk{
+                err=auditRows(rows)
+                if err!=nil{break}
+                rows=make([]privateP6Record,0,c1BaselineRepairAuditChunk)
+            }
+        }
+        closeErr:=f.Close()
+        if err==nil{err=closeErr}
+        if err!=nil{break}
+        if err=auditRows(rows);err!=nil{break}
+        if count!=int64(b.Manifest.RecordCount)||byteCount!=b.Manifest.DataBytes||
+            hex.EncodeToString(digest.Sum(nil))!=b.Manifest.DataSHA256{
+            err=fmt.Errorf("FI C1 baseline repair: signed batch %d SHA/count/byte proof mismatch",i)
+            break
+        }
+        scanned+=count
+    }
+    if err==nil&&scanned!=audit.SignedRecords{
+        err=fmt.Errorf("FI C1 baseline repair: original signed source rows %d != %d",scanned,audit.SignedRecords)
+    }
+    if err!=nil{
+        _=tx.Rollback(context.Background())
+        return result,err
+    }
+    if err=tx.Commit(ctx);err!=nil{return result,err}
+    result.PreviouslyMissing=int64(len(missing))
+
+    // Project ONLY missing server baseline typed children. No source_record,
+    // source_batch, recorded_generation, journal or custody row is written.
+    // Each bounded transaction is fully rolled back on projection error.
+    // An uncertain COMMIT is fatal and is never retried automatically.
+    for start:=0;start<len(missing);start+=c1BaselineRepairWriteChunk{
+        end:=start+c1BaselineRepairWriteChunk
+        if end>len(missing){end=len(missing)}
+        writeTx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
+        if e!=nil{return result,e}
+        for _,item:=range missing[start:end]{
+            var notCommitted bool
+            switch item.record.prepared.Record.RecordKind{
+            case "ServerBaselineObservation":
+                e=writeTx.QueryRow(ctx,`SELECT NOT EXISTS (
+                    SELECT 1 FROM fi.server_baseline_observation WHERE source_record_id=$1)`,
+                    item.sourceRecordID).Scan(&notCommitted)
+            case "ServerBaselineCollectionError":
+                e=writeTx.QueryRow(ctx,`SELECT NOT EXISTS (
+                    SELECT 1 FROM fi.server_baseline_collection_error WHERE source_record_id=$1)`,
+                    item.sourceRecordID).Scan(&notCommitted)
+            default:
+                e=errors.New("FI C1 baseline repair: unapproved typed projection")
+            }
+            if e!=nil||!notCommitted{
+                if e==nil{e=errors.New("FI C1 baseline repair: typed row appeared after signed read-only audit")}
+                break
+            }
+            e=ProjectSourceRecord(ctx,writeTx,audit.SourceID,item.sourceRecordID,
+                item.record.prepared)
+            if e!=nil{break}
+        }
+        if e!=nil{
+            _=writeTx.Rollback(context.Background())
+            return result,fmt.Errorf("FI C1 baseline repair: typed-only batch %d: %w",start,e)
+        }
+        if e=writeTx.Commit(ctx);e!=nil{
+            return result,fmt.Errorf("FI C1 baseline repair: SQL commit uncertain; inspect exact typed state before rerun: %w",e)
+        }
+        result.TypedInserted+=int64(end-start)
+    }
+    // The original strict audit remains authoritative. This test must now
+    // prove all signed typed rows and USN dependencies before any later B run.
+    _,proved,e:=c1DirectCommittedRecoveryPlan(ctx,c,g)
+    if e!=nil{return result,fmt.Errorf("FI C1 baseline repair: typed rows written but strict final read-only coverage failed (Accepted still withheld): %w",e)}
+    if proved.CommittedRecords!=audit.SignedRecords||proved.AcceptedEvents!=0||
+        result.TypedInserted!=result.PreviouslyMissing{
+        return result,errors.New("FI C1 baseline repair: strict post-repair accounting conflict")
+    }
+    return result,nil
+}
