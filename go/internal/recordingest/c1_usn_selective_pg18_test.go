@@ -101,6 +101,12 @@ RETURNING source_record_id
     if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err!=nil{
         t.Fatalf("independent B could not verify exact source-bound outcome: %v",err)
     }
+    // Reproduce C220: a projected USN selective record passed B's group proof
+    // but a second incomplete CASE map caused the final whole-generation
+    // proof to claim that this exact, committed typed root was missing.
+    if err:=verifyGenerationProjectionCoverage(ctx,tx,observationGenerationID);err!=nil{
+        t.Fatalf("B final relational proof rejected a valid USN selective observation: %v",err)
+    }
     // The actual direct C1 Accepted path must invoke this same read-only
     // signed-generation gate, not merely rely on a projector unit test.
     if err:=c1VerifyDirectCanonicalUSNInSnapshot(
