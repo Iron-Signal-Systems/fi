@@ -217,6 +217,28 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
         Start:start,SQLIDs:ids,Batches:original.Batches,
         Descriptors:descriptors,Transfer:transfer,SQLSchema:"fi",
     }
+    // Simulate the real 22B fail-closed state: canonical source/family SQL
+    // was already committed, but independent B failed before Accepted.
+    // An exact read-only recovery must reconstruct the identical signed
+    // plan from the receiver-authenticated cache and committed SQL; it
+    // must not INSERT another source row.
+    recoveryConfig:=C1SoRLocalConfig{
+        SourceID:source,WorkerDSN:workerDSN,PublisherDSN:publisherDSN,
+        SQLWorkersMax:2,Custody:custody,
+    }
+    recovered,audit,err:=c1DirectCommittedRecoveryPlan(ctx,recoveryConfig,cached)
+    if err!=nil{t.Fatalf("C1 direct committed recovery read-only audit: %v",err)}
+    if audit.SignedRecords!=1||audit.CommittedRecords!=1||
+       audit.SignedBatches!=1||audit.ReportingGroups!=1||audit.AcceptedEvents!=0||
+       recovered.Start!=plan.Start || len(recovered.SQLIDs)!=1 ||
+       recovered.SQLIDs[0]!=plan.SQLIDs[0] ||
+       recovered.Transfer!=plan.Transfer||
+       len(recovered.Descriptors)!=len(plan.Descriptors){
+        t.Fatal("C1 direct committed recovery did not reconstruct original exact signed B plan")
+    }
+    // Reuse the independently reconstructed recovery plan for the very
+    // same real separate OS process B and locked journal-only publisher.
+    plan=recovered
     // The original signed row is independently replay-verified in an
     // entirely separate FreeBSD test OS process against real canonical SQL.
     // The parent exercises actual READY -> B PASS -> FINAL PASS IPC.
@@ -252,6 +274,9 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
         source,signed.GenerationID).Scan(&canonicalRows,&acceptedRows,&after);err!=nil{t.Fatal(err)}
     if canonicalRows!=1||acceptedRows!=1||after!=historical+1{
         t.Fatalf("C1 direct canonical changed history or duplicated source rows: source=%d accepted=%d historical=%d after=%d",canonicalRows,acceptedRows,historical,after)
+    }
+    if _,_,err=c1DirectCommittedRecoveryPlan(ctx,recoveryConfig,cached);err==nil{
+        t.Fatal("C1 direct committed recovery accepted duplicate generation")
     }
     t.Logf("PASS: original receiver-signed custody -> original direct canonical P6 SourceParent/family -> distinct process B -> ONE Accepted journal without 49-table republish; preserved prior %d Accepted; fixture system=%s",historical,sid)
 }
