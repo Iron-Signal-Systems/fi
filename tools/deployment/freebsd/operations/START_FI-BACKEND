@@ -114,11 +114,53 @@ if [ "$old" = 1 ];then
   fail 'old worker SQL sessions remain'
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
   fail 'old SQL role unsafe'
- # Refuse to rewrite PostgreSQL authentication/trust mappings silently.
- [ "$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE 'fi_ingest'=ANY(user_name) AND error IS NULL")" = 0 ] ||
-  fail 'PostgreSQL pg_hba explicitly names fi_ingest; review secure authentication mapping'
- [ "$(scalar "SELECT count(*) FROM pg_ident_file_mappings WHERE pg_username='fi_ingest' AND error IS NULL")" = 0 ] ||
-  fail 'PostgreSQL pg_ident explicitly maps fi_ingest; review secure authentication mapping'
+ # Only the ONE original explicit local / fi / fi_ingest HBA entry is
+ # authorized for an in-place role token transition. No TCP/network, host
+ # trust widening, generic regexp replacement, or PostgreSQL auth defaults.
+ hba_jail=$(scalar 'SHOW hba_file')
+ [ "$hba_jail" = /var/db/fi/sor/postgres/pg_hba.conf ] ||
+  fail "unexpected PostgreSQL HBA file $hba_jail"
+ hba=$SOR$hba_jail
+ [ -f "$hba" ] && [ ! -L "$hba" ] || fail 'HBA is missing or symlinked'
+ [ "$(scalar 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL')" = 0 ] ||
+  fail 'HBA already contains syntax errors'
+ hba_old=$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE 'fi_ingest'=ANY(user_name) AND error IS NULL")
+ hba_approved=$(scalar "SELECT count(*) FROM pg_hba_file_rules
+  WHERE user_name=ARRAY['fi_ingest']::text[]
+    AND database=ARRAY['fi']::text[]
+    AND type='local' AND error IS NULL
+    AND auth_method IN ('peer','scram-sha-256','md5','password','trust')
+    AND file_name='$hba_jail'")
+ [ "$hba_old:$hba_approved" = 1:1 ] ||
+  fail "HBA roles are not a single exact local FI-only entry old=$hba_old approved=$hba_approved"
+ [ "$(grep -Ec '^[[:space:]]*local[[:space:]]+fi[[:space:]]+fi_ingest[[:space:]]+(peer|scram-sha-256|md5|password|trust)([[:space:]]|$)' "$hba" || :)" = 1 ] ||
+  fail 'HBA source text is not one unquoted local fi fi_ingest rule'
+ ident_old=$(scalar "SELECT count(*) FROM pg_ident_file_mappings WHERE pg_username='fi_ingest' AND error IS NULL")
+ [ "$(scalar 'SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL')" = 0 ] ||
+  fail 'pg_ident already has parse errors'
+ case "$ident_old" in
+  0) ident='' ;;
+  1)
+   ident_jail=$(scalar 'SHOW ident_file')
+   [ "$ident_jail" = /var/db/fi/sor/postgres/pg_ident.conf ] ||
+    fail 'unexpected PostgreSQL ident file'
+   ident=$SOR$ident_jail
+   [ -f "$ident" ] && [ ! -L "$ident" ] ||
+    fail 'ident mapping file missing or symlinked'
+   ident_map=$(scalar "SELECT map_name FROM pg_ident_file_mappings
+     WHERE pg_username='fi_ingest' AND sys_name='fi-sor' AND error IS NULL")
+   [ -n "$ident_map" ] || fail 'legacy ident map is not a single fi-sor identity'
+   [ "$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE
+       user_name=ARRAY['fi_ingest']::text[] AND 'map='||'$ident_map'=ANY(options)")" = 1 ] ||
+    fail 'legacy ident mapping is not bound to this exact FI HBA rule'
+   [ "$(awk -v m="$ident_map" '
+     $1==m && $2=="fi-sor" && $3=="fi_ingest" && $1 !~ /^#/ {n++}
+     END {print n+0}' "$ident")" = 1 ] ||
+    fail 'ident source text differs from parsed single FI-sor map'
+   ;;
+  *) fail "more than one legacy PostgreSQL identity mapping: $ident_old";;
+ esac
+ echo "C1_AUTH_CUTOVER_PLAN=hba_local_fi=1 ident_fi_sor=$ident_old scope=exact_only read_only=true"
  [ "$(scalar "SELECT CASE WHEN rolpassword LIKE 'md5%' THEN 1 ELSE 0 END FROM pg_authid WHERE rolname='fi_ingest'")" = 0 ] ||
   fail 'MD5 password would be cleared by role rename; require separate offline credential transition'
  [ "$(grep -Fo 'user=fi_ingest' "$CONFIG" | wc -l | tr -d ' ')" = 1 ] ||
@@ -206,6 +248,77 @@ if [ "$old" = 1 ];then
  fi
  [ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
   fail 'FI SQL session appeared; no role migration'
+
+ # Stage and back up the exact Postgres auth files BEFORE SQL RENAME.
+ # Preserve all other authentication rules, order, owners and permissions.
+ say 'UPDATE EXACT FI-ONLY POSTGRESQL AUTHENTICATION RULE'
+ hba_owner=$(stat -f '%u' "$hba")
+ hba_group=$(stat -f '%g' "$hba")
+ hba_mode=$(stat -f '%Lp' "$hba")
+ case "$hba_mode" in 600|640|644) ;; *) fail 'HBA original file mode unexpected';; esac
+ hba_backup=$hba.before-c1-writer-$oldhash
+ [ ! -e "$hba_backup" ] && [ ! -L "$hba_backup" ] ||
+  fail 'HBA backup already exists; review prior attempt'
+ install -o "$hba_owner" -g "$hba_group" -m "$hba_mode" \
+  "$hba" "$hba_backup" || fail 'HBA backup failed'
+ hba_stage=$(mktemp "$SOR/var/db/fi/sor/postgres/.fi-c1-hba.XXXXXXXX") ||
+  fail 'HBA staging failed'
+ sed -E 's/^([[:space:]]*local[[:space:]]+fi[[:space:]]+)fi_ingest([[:space:]]+)/\1fi_c1_writer\2/' \
+  "$hba" > "$hba_stage" || fail 'HBA replacement failed'
+ [ "$(grep -Ec '^[[:space:]]*local[[:space:]]+fi[[:space:]]+fi_c1_writer[[:space:]]+(peer|scram-sha-256|md5|password|trust)([[:space:]]|$)' "$hba_stage" || :)" = 1 ] ||
+  fail 'HBA staging did not produce exactly one renamed FI rule'
+ # No credentials are logged. Compare by reconstructing the old file in
+ # memory, proving every non-target line and auth method is unchanged.
+ sed -E 's/^([[:space:]]*local[[:space:]]+fi[[:space:]]+)fi_c1_writer([[:space:]]+)/\1fi_ingest\2/' \
+  "$hba_stage" | cmp -s - "$hba" || fail 'HBA staged bytes differ beyond expected role'
+ install -o "$hba_owner" -g "$hba_group" -m "$hba_mode" \
+  "$hba_stage" "$hba" || fail 'HBA scoped update failed'
+
+ if [ "$ident_old" = 1 ];then
+  ident_owner=$(stat -f '%u' "$ident")
+  ident_group=$(stat -f '%g' "$ident")
+  ident_mode=$(stat -f '%Lp' "$ident")
+  case "$ident_mode" in 600|640|644) ;; *) fail 'ident file original mode unexpected';; esac
+  ident_backup=$ident.before-c1-writer-$oldhash
+  [ ! -e "$ident_backup" ] && [ ! -L "$ident_backup" ] ||
+   fail 'ident backup already exists; review prior attempt'
+  install -o "$ident_owner" -g "$ident_group" -m "$ident_mode" \
+   "$ident" "$ident_backup" || fail 'ident backup failed'
+  ident_stage=$(mktemp "$SOR/var/db/fi/sor/postgres/.fi-c1-ident.XXXXXXXX") ||
+   fail 'ident staging failed'
+  awk -v m="$ident_map" '
+   $1==m && $2=="fi-sor" && $3=="fi_ingest" && $1 !~ /^#/ {$3="fi_c1_writer";changed++}
+   {print}
+   END {if(changed!=1)exit 1}
+  ' "$ident" > "$ident_stage" || fail 'ident staged scoped map failed'
+  [ "$(awk -v m="$ident_map" '
+   $1==m && $2=="fi-sor" && $3=="fi_c1_writer" {n++}
+   END {print n+0}' "$ident_stage")" = 1 ] ||
+   fail 'ident source mapping change not exact'
+  install -o "$ident_owner" -g "$ident_group" -m "$ident_mode" \
+   "$ident_stage" "$ident" || fail 'ident scoped update failed'
+ fi
+
+ # PG18 catalog views parse the updated files directly; a failed validation
+ # stops before SQL role rename and leaves the original on-disk backups.
+ [ "$(scalar 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL')" = 0 ] ||
+  fail 'HBA change has parse errors; restore backup before proceeding'
+ [ "$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE 'fi_ingest'=ANY(user_name)")" = 0 ] ||
+  fail 'legacy HBA rule still present; restore backup'
+ [ "$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE
+   user_name=ARRAY['fi_c1_writer']::text[] AND database=ARRAY['fi']::text[]
+   AND type='local' AND file_name='$hba_jail'")" = 1 ] ||
+  fail 'new exact FI HBA rule not parsed; restore backup'
+ if [ "$ident_old" = 1 ];then
+  [ "$(scalar 'SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL')" = 0 ] ||
+   fail 'new ident file has parse errors; restore backup'
+  [ "$(scalar "SELECT count(*) FROM pg_ident_file_mappings WHERE pg_username='fi_c1_writer' AND sys_name='fi-sor' AND map_name='$ident_map'")" = 1 ] ||
+   fail 'new ident mapping not parsed; restore backup'
+ fi
+ [ "$(scalar 'SELECT pg_reload_conf()')" = t ] ||
+  fail 'PostgreSQL could not reload scoped authentication change'
+ echo 'C1_HBA_AUTH_CUTOVER_PASS exact_fi_local=true backup_retained=true'
+
  say 'MIGRATE SQL ROLE, CONFINE DIRECT WRITER, AND ISOLATE JOURNAL'
  pg -d fi <<'SQL'
 BEGIN;
