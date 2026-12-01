@@ -1014,6 +1014,20 @@ func writeFinalState(receiverPending bool) {
 		os.Exit(1)
 	}
 
+	// The desired-state plan can converge while runtime services are lost
+	// immediately afterward. A full installation is not accepted on a prior
+	// discovery snapshot: prove all six real SCM processes are Running,
+	// Automatic and executing the sealed FI images for the final window.
+	// This gate is read-only and must run AFTER all installer mutations and
+	// AFTER the last post-install discovery, immediately before PASS.
+	if !receiverPending {
+		if err := install.VerifyFinalFIServiceStability(); err != nil {
+			fmt.Fprintf(installError, "\\nFI INSTALLER FINAL RUNTIME FAIL: %v\\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintln(installOutput, "FI INSTALLER FINAL RUNTIME STABILITY: PASS")
+	}
+
 	if receiverPending {
 		fmt.Fprintln(
 			installOutput,
