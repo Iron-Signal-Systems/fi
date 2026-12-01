@@ -72,6 +72,9 @@ for leaf in generation recorded ready verified-cache transport;do
  [ "$(zfs get -H -o value mounted "$fs")" = yes ] &&
  [ "$(zfs get -H -o value readonly "$fs")" = off ] ||
   fail "$leaf ZFS dataset not mounted read-write: $fs"
+ # The .zfs snapshot directory must not be enumerable by find -delete.
+ [ "$(zfs get -H -o value snapdir "$fs")" = hidden ] ||
+  fail "$leaf dataset exposes .zfs snapshots; unsafe to delete by traversal"
  case "$mountpoint" in
    "$ROOT"|"$ROOT"/*) ;;
    *) fail "$leaf ZFS mountpoint outside dedicated receiver custody: $mountpoint" ;;
@@ -85,10 +88,9 @@ for leaf in generation recorded ready verified-cache transport;do
   fail "$leaf has a nested mount; not authorized to traverse or delete it"
  fi
  # Never clear across symlinks, sockets, devices, or named pipes.
- if find -x "$path" \( -type l -o -type s -o -type p -o -type b -o -type c \) -print |
-      grep -q .;then
-  fail "unexpected nonregular receiver object under $leaf"
- fi
+ invalid=$(find -x "$path" \( -type l -o -type s -o -type p -o -type b -o -type c \) -print) ||
+   fail "$leaf cannot validate all existing receiver entries"
+ [ -z "$invalid" ] || fail "unexpected nonregular receiver object under $leaf"
  case " $DATASETS " in *" $fs "*) ;; *) DATASETS="$DATASETS $fs" ;; esac
  echo "CLEAR_REC_SCOPE=$leaf dataset=$fs mount=$mountpoint"
 done
@@ -150,6 +152,10 @@ for leaf in generation recorded ready verified-cache transport;do
  path=$ROOT/$leaf
  [ -d "$path" ] && [ ! -L "$path" ] ||
   fail "$leaf path changed after snapshot"
+ # Verify there is no new nested mount after the preflight and snapshots.
+ if mount -p | awk -v base="$path" '$2 != base && index($2,base"/")==1 {found=1} END{exit !found}';then
+  fail "$leaf gained a nested mount; stop without crossing a filesystem"
+ fi
  # FreeBSD find -x never traverses a different mounted filesystem.
  # -depth deletes children before parents; the root itself is retained.
  find -x "$path" -depth ! -path "$path" -delete ||
