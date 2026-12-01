@@ -16,6 +16,7 @@ import (
     "testing"
     "time"
 
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
 )
@@ -249,5 +250,67 @@ func TestFIStreamingDispatcherContinuesDuringPublicationAndDoesNotFlushAt128(t *
     status:=j.Status()
     if status.Head!=status.Tail||status.FileObservations!=400||commits.Load()!=1{
         t.Fatalf("unexpected artificial flush or incomplete traversal: commits=%d status=%+v",commits.Load(),status)
+    }
+}
+
+func TestFIStreamingDirectoryDiscoveryDoesNotBlockOtherDirectoryOrFileWorkers(t *testing.T){
+    const root=`G:\FI-Test`
+    j,err:=rooteval.Open(filepath.Join(t.TempDir(),"run"),root,"discovery","2026-12-01T20:30:00Z")
+    if err!=nil{t.Fatal(err)}
+    defer j.Close()
+    first,err:=j.ReadWindow(1)
+    if err!=nil||len(first)!=1{t.Fatalf("initial task: %v",err)}
+    for _,name:=range []string{"slow-dir","fast-dir","file"}{
+        if err:=j.AppendChild(root+"\\"+name);err!=nil{t.Fatal(err)}
+    }
+    if err:=j.Commit(first[0].Next,rooteval.Counters{Entries:1},nil);err!=nil{t.Fatal(err)}
+    ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+    defer cancel()
+    hold:=make(chan struct{})
+    blocked:=make(chan struct{})
+    childPublished:=make(chan struct{})
+    done:=make(chan error,1)
+    go func(){
+        done<-streamBaselineJournalWithInterval(ctx,j,2,
+            func()(baselineTaskObserver,error){
+                return &fixtureBaselineObserver{
+                    observe:func(_ context.Context,path string)(ntfs.Observation,error){
+                        value:=ntfs.Observation{ObservedAt:path}
+                        if strings.HasSuffix(path,"-dir"){value.SubjectKind=records.SubjectDirectory}
+                        return value,nil
+                    },
+                },nil
+            },func(string)bool{return false},
+            func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
+                if !result.Observed||result.Err!=nil||result.DirectoryError!=nil{
+                    return rooteval.Counters{},errors.New("invalid fixture result")
+                }
+                if strings.HasSuffix(task.Path,`fast-dir\child`){close(childPublished)}
+                return rooteval.Counters{Entries:1,FileObservations:1},nil
+            },
+            func(counts rooteval.Counters)error{return j.CommitCompleted(counts,nil)},
+            100*time.Millisecond,
+            func(discoveryCtx context.Context,task baselineQueuedTask,_ baselineTaskObservation)(*rooteval.ChildStage,int,error){
+                if strings.HasSuffix(task.Path,"slow-dir"){
+                    close(blocked)
+                    select{case <-hold:case <-discoveryCtx.Done():return nil,0,discoveryCtx.Err()}
+                }
+                stage,err:=rooteval.NewChildStage(j.Dir())
+                if err!=nil{return nil,0,err}
+                if err:=stage.Append(task.Path+`\child`);err!=nil{_ =stage.Close();return nil,0,err}
+                if err:=stage.Seal();err!=nil{_ =stage.Close();return nil,0,err}
+                return stage,1,nil
+            })
+    }()
+    select{case <-blocked:case <-ctx.Done():t.Fatal("slow directory never reached discovery")}
+    select{
+    case <-childPublished:
+    case <-ctx.Done():t.Fatal("slow directory blocked unrelated directory discovery and child publication")
+    }
+    close(hold)
+    select{case err:=<-done:if err!=nil{t.Fatal(err)};case <-ctx.Done():t.Fatal("discovery did not drain")}
+    p:=j.Status()
+    if p.Head!=p.Tail||p.CompletionRanges!=""||p.Entries!=6||p.FileObservations!=5{
+        t.Fatalf("directory staging failed to reconcile: %+v",p)
     }
 }
