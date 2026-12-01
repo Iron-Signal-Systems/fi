@@ -35,7 +35,10 @@ SOCKET=/var/db/fi/sor/run
 BACKUPS=/home/jwood/fi-dev-sor-backups
 pg(){ jexec -U postgres fi-sor /usr/local/bin/psql -X -w -v ON_ERROR_STOP=1 -P pager=off -h "$SOCKET" -p 5432 "$@"; }
 scalar(){ pg -d postgres -At -c "$1"; }
-empty_dir(){ [ -z "$(ls -A "$1")" ] || fail "nonempty new-epoch receiver intake $1"; }
+empty_dir(){
+ [ -d "$1" ] && [ ! -L "$1" ] || fail "missing or linked receiver intake directory: $1"
+ [ -z "$(ls -A "$1")" ] || fail "nonempty new-epoch receiver intake $1"
+}
 sha_is(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sha256 -q "$1")" = "$2" ] || fail "canonical schema hash changed: $1"; }
 
 say 'DEV HOST, PG CLUSTER AND SERVICE INVENTORY (NO MUTATION)'
