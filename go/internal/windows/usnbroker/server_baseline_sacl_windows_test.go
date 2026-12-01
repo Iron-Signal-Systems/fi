@@ -8,6 +8,8 @@ package usnbroker
 import (
  "bufio"
  "encoding/json"
+ "errors"
+ "fmt"
  "os"
  "path/filepath"
  "strings"
@@ -117,5 +119,70 @@ func TestFIv1ServerBaselineSACLNeverOverwritesGovernedScope(t *testing.T){
  if !snap.allowsGovernedRoot(`G:\FI-Test`){t.Fatal("governed-root authority was lost")}
  if !strings.EqualFold(snap.serverSources["G"].Root,`G:\`){
   t.Fatal("independently inventoried server volume root was changed")
+ }
+}
+
+func TestServerBaselineGroupAuditWaitsForOneDurableFlush(t *testing.T) {
+ queue:=make(chan serverBaselineAuditAppend,serverBaselineAuditGroupMax)
+ results:=make([]chan error,serverBaselineAuditGroupMax)
+ for i:=0;i<serverBaselineAuditGroupMax;i++{
+  results[i]=make(chan error,1)
+  queue<-serverBaselineAuditAppend{
+   item:serverBaselinePrivilegedAccessAudit{
+    Version:serverBaselinePrivilegedAuditVersion,
+    RunID:fmt.Sprintf("run-%d",i),
+   },
+   done:results[i],
+  }
+ }
+ close(queue)
+ calls:=0
+ runServerBaselineAuditDispatcher(queue,func(items []serverBaselinePrivilegedAccessAudit)error{
+  calls++
+  if len(items)!=serverBaselineAuditGroupMax {t.Fatalf("expected one bounded group, got %d",len(items))}
+  for i,item:=range items {
+   if item.RunID!=fmt.Sprintf("run-%d",i) {t.Fatalf("audit order changed index=%d value=%q",i,item.RunID)}
+   if len(results[i])!=0 {t.Fatalf("request acknowledged before group flush at %d",i)}
+  }
+  return nil
+ })
+ if calls!=1 {t.Fatalf("audit group flush count=%d, want 1",calls)}
+ for i,result:=range results{
+  if err:=<-result;err!=nil{t.Fatalf("request %d not acknowledged after flush: %v",i,err)}
+ }
+}
+
+func TestServerBaselineGroupAuditFailureDeniesEveryRequest(t *testing.T) {
+ queue:=make(chan serverBaselineAuditAppend,serverBaselineAuditGroupMax)
+ results:=make([]chan error,serverBaselineAuditGroupMax)
+ for i:=0;i<serverBaselineAuditGroupMax;i++{
+  results[i]=make(chan error,1)
+  queue<-serverBaselineAuditAppend{
+   item:serverBaselinePrivilegedAccessAudit{Version:serverBaselinePrivilegedAuditVersion},
+   done:results[i],
+  }
+ }
+ close(queue)
+ failure:=errors.New("durable audit sync unavailable")
+ runServerBaselineAuditDispatcher(queue,func(items []serverBaselinePrivilegedAccessAudit)error{
+  return failure
+ })
+ for i,result:=range results {
+  if err:=<-result;!errors.Is(err,failure){t.Fatalf("request %d accepted after group audit failure: %v",i,err)}
+ }
+}
+
+func TestServerBaselineAuditGroupRejectsOversizedEntryBeforeWrite(t *testing.T) {
+ base:=t.TempDir()
+ t.Setenv("ProgramData",base)
+ dir,err:=privilegedaudit.Directory()
+ if err!=nil {t.Fatal(err)}
+ if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+ invalid:=serverBaselinePrivilegedAccessAudit{Error:strings.Repeat("x",4097)}
+ if err:=flushServerBaselineAuditGroup([]serverBaselinePrivilegedAccessAudit{invalid});err==nil{
+  t.Fatal("oversized audit record accepted")
+ }
+ if _,err:=os.Stat(filepath.Join(dir,privilegedaudit.AuditName));!os.IsNotExist(err) {
+  t.Fatalf("rejected audit batch touched durable stream: %v",err)
  }
 }
