@@ -26,6 +26,7 @@ const generationRolloverNextPrefix = ".fi-spool-next-"
 type GenerationSealConfig struct {
 	BatchSigner             crypto.Signer
 	BatchSigningCertificate *x509.Certificate
+	MaxCanonicalBytes       uint64
 	MaxEncodedBytes         uint64
 	SourceID                string
 	SpoolDir                string
