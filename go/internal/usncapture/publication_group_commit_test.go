@@ -14,6 +14,21 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
+// groupTestStore uses the production physical-volume capture scope, not the
+// generic queue test scope which is intentionally not a physical NTFS volume.
+func groupTestStore(t *testing.T) (*Store,string) {
+    t.Helper()
+    anchor:=exampleAnchor()
+    scope,err:=VolumeCaptureScopeID(anchor.VolumeIdentity)
+    if err!=nil{t.Fatal(err)}
+    anchor.ScopeID=scope
+    dir:=filepath.Join(t.TempDir(),"capture")
+    if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+    store,err:=Open(dir,DefaultMaxPendingBytes)
+    if err!=nil{t.Fatal(err)}
+    return store,dir
+}
+
 func verifyAndCommitGroupedSourceInTest(
     t *testing.T, store *Store, group []Segment, publishedDir string,
 ) []spool.FinalizedBatch {
@@ -47,9 +62,9 @@ func verifyAndCommitGroupedSourceInTest(
 }
 
 func TestVerifiedGroupedUSNSourceCompletesAndRestartsWithoutSenderSpool(t *testing.T) {
-    store,dir:=exampleStore(t,DefaultMaxPendingBytes)
+    store,dir:=groupTestStore(t)
     for i:=uint64(100);i<300;i+=100{
-        if err:=store.Append(exampleBatch(exampleAnchor(),i,i+100));err!=nil{t.Fatal(err)}
+        if err:=store.Append(exampleBatch(store.CaptureCursor(),i,i+100));err!=nil{t.Fatal(err)}
     }
     group,err:=store.PendingPublicationGroup(PublicationGroupLimits{
         MaxSegments:16,MaxRecords:4096,
@@ -86,9 +101,9 @@ func TestVerifiedGroupedUSNSourceCompletesAndRestartsWithoutSenderSpool(t *testi
 }
 
 func TestTamperedGroupedReceiptCannotAdvanceCursor(t *testing.T){
-    store,dir:=exampleStore(t,DefaultMaxPendingBytes)
+    store,dir:=groupTestStore(t)
     for i:=uint64(100);i<300;i+=100{
-        if err:=store.Append(exampleBatch(exampleAnchor(),i,i+100));err!=nil{t.Fatal(err)}
+        if err:=store.Append(exampleBatch(store.CaptureCursor(),i,i+100));err!=nil{t.Fatal(err)}
     }
     group,err:=store.PendingPublicationGroup(PublicationGroupLimits{
         MaxSegments:16,MaxRecords:4096,
