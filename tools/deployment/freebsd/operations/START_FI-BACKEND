@@ -142,9 +142,10 @@ if [ "$old" = 1 ];then
   fail 'old worker SQL sessions remain'
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
   fail 'old SQL role unsafe'
- # Only the ONE original explicit local / fi / fi_ingest HBA entry is
- # authorized for an in-place role token transition. No TCP/network, host
- # trust widening, generic regexp replacement, or PostgreSQL auth defaults.
+ # C220 has TWO exact historical HBA rules (confirmed by live catalog):
+ # line 13 local fi / fi_ingest, peer map=fi_c1_sor (KEEP and rename);
+ # line 21 host fi / fi_ingest, 172.20.20.21 scram-sha-256 (RETIRED).
+ # Never carry the remote host permission forward to the local-only C1.
  hba_jail=$(scalar 'SHOW hba_file')
  [ "$hba_jail" = /var/db/fi/sor/postgres/pg_hba.conf ] ||
   fail "unexpected PostgreSQL HBA file $hba_jail"
@@ -153,16 +154,35 @@ if [ "$old" = 1 ];then
  [ "$(scalar 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL')" = 0 ] ||
   fail 'HBA already contains syntax errors'
  hba_old=$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE 'fi_ingest'=ANY(user_name) AND error IS NULL")
- hba_approved=$(scalar "SELECT count(*) FROM pg_hba_file_rules
-  WHERE user_name=ARRAY['fi_ingest']::text[]
-    AND database=ARRAY['fi']::text[]
-    AND type='local' AND error IS NULL
-    AND auth_method IN ('peer','scram-sha-256','md5','password','trust')
-    AND file_name='$hba_jail'")
- [ "$hba_old:$hba_approved" = 1:1 ] ||
-  fail "HBA roles are not a single exact local FI-only entry old=$hba_old approved=$hba_approved"
- [ "$(grep -Ec '^[[:space:]]*local[[:space:]]+fi[[:space:]]+fi_ingest[[:space:]]+(peer|scram-sha-256|md5|password|trust)([[:space:]]|$)' "$hba" || :)" = 1 ] ||
-  fail 'HBA source text is not one unquoted local fi fi_ingest rule'
+ hba_approved=$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE
+   file_name='$hba_jail' AND line_number=13
+   AND type='local' AND database=ARRAY['fi']::text[]
+   AND user_name=ARRAY['fi_ingest']::text[] AND auth_method='peer'
+   AND options=ARRAY['map=fi_c1_sor']::text[] AND error IS NULL")
+ hba_retire=$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE
+   file_name='$hba_jail' AND line_number=21
+   AND type='host' AND database=ARRAY['fi']::text[]
+   AND user_name=ARRAY['fi_ingest']::text[]
+   AND address='172.20.20.21' AND auth_method='scram-sha-256'
+   AND error IS NULL")
+ [ "$hba_old:$hba_approved:$hba_retire" = 2:1:1 ] ||
+  fail "HBA contract drift old=$hba_old local_c1=$hba_approved retired_host=$hba_retire"
+ # Match actual physical lines as well as pg_hba_file_rules, so include
+ # files or unrelated rules can never be rewritten through this command.
+ awk '
+   NR==13 {
+    if ($1!="local"||$2!="fi"||$3!="fi_ingest"||
+        $4!="peer"||$5!="map=fi_c1_sor") exit 1
+    local_ok=1
+   }
+   NR==21 {
+    if ($1!="host"||$2!="fi"||$3!="fi_ingest"||
+        $4 !~ /^172[.]20[.]20[.]21(\/32)?$/ ||
+        ($5!="scram-sha-256" && $6!="scram-sha-256")) exit 1
+    remote_ok=1
+   }
+   END {if(local_ok!=1||remote_ok!=1)exit 1}
+ ' "$hba" || fail 'actual HBA lines 13/21 differ from reviewed C220 contract'
  ident_old=$(scalar "SELECT count(*) FROM pg_ident_file_mappings WHERE pg_username='fi_ingest' AND error IS NULL")
  [ "$(scalar 'SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL')" = 0 ] ||
   fail 'pg_ident already has parse errors'
@@ -188,7 +208,7 @@ if [ "$old" = 1 ];then
    ;;
   *) fail "more than one legacy PostgreSQL identity mapping: $ident_old";;
  esac
- echo "C1_AUTH_CUTOVER_PLAN=hba_local_fi=1 ident_fi_sor=$ident_old scope=exact_only read_only=true"
+ echo "C1_AUTH_CUTOVER_PLAN=local_peer_rename=1 legacy_host_retire=1 ident_fi_sor=$ident_old scope=exact_lines_13_21 read_only=true"
  [ "$(scalar "SELECT CASE WHEN rolpassword LIKE 'md5%' THEN 1 ELSE 0 END FROM pg_authid WHERE rolname='fi_ingest'")" = 0 ] ||
   fail 'MD5 password would be cleared by role rename; require separate offline credential transition'
  [ "$(grep -Fo 'user=fi_ingest' "$CONFIG" | wc -l | tr -d ' ')" = 1 ] ||
@@ -291,14 +311,34 @@ if [ "$old" = 1 ];then
   "$hba" "$hba_backup" || fail 'HBA backup failed'
  hba_stage=$(mktemp "$SOR/var/db/fi/sor/postgres/.fi-c1-hba.XXXXXXXX") ||
   fail 'HBA staging failed'
- sed -E 's/^([[:space:]]*local[[:space:]]+fi[[:space:]]+)fi_ingest([[:space:]]+)/\1fi_c1_writer\2/' \
-  "$hba" > "$hba_stage" || fail 'HBA replacement failed'
- [ "$(grep -Ec '^[[:space:]]*local[[:space:]]+fi[[:space:]]+fi_c1_writer[[:space:]]+(peer|scram-sha-256|md5|password|trust)([[:space:]]|$)' "$hba_stage" || :)" = 1 ] ||
-  fail 'HBA staging did not produce exactly one renamed FI rule'
- # No credentials are logged. Compare by reconstructing the old file in
- # memory, proving every non-target line and auth method is unchanged.
- sed -E 's/^([[:space:]]*local[[:space:]]+fi[[:space:]]+)fi_c1_writer([[:space:]]+)/\1fi_ingest\2/' \
-  "$hba_stage" | cmp -s - "$hba" || fail 'HBA staged bytes differ beyond expected role'
+ # Apply ONLY the reviewed line-number-specific changes. Never broaden
+ # network authentication: preserve remote line as a disabled comment.
+ awk '
+ NR==13 {
+   if($1!="local"||$2!="fi"||$3!="fi_ingest"||
+      $4!="peer"||$5!="map=fi_c1_sor")exit 1
+   sub(/fi_ingest/,"fi_c1_writer");local_changed++
+ }
+ NR==21 {
+   if($1!="host"||$2!="fi"||$3!="fi_ingest"||
+      $4 !~ /^172[.]20[.]20[.]21(\/32)?$/ ||
+      ($5!="scram-sha-256" && $6!="scram-sha-256"))exit 1
+   $0="# FI-C1-RETIRED-NETWORK " $0;remote_retired++
+ }
+ {print}
+ END {if(local_changed!=1||remote_retired!=1)exit 1}
+ ' "$hba" > "$hba_stage" || fail 'HBA exact two-rule stage failed'
+ [ "$(awk 'NR==13 && $3=="fi_c1_writer" && $4=="peer" && $5=="map=fi_c1_sor"{n++}END{print n+0}' "$hba_stage")" = 1 ] ||
+  fail 'C1 local peer HBA not correctly staged'
+ [ "$(awk 'NR==21 && $1=="#" && $2=="FI-C1-RETIRED-NETWORK"{n++}END{print n+0}' "$hba_stage")" = 1 ] ||
+  fail 'retired FI network HBA still active'
+ # Reversibility proof: reconstruct exact old bytes from staged lines.
+ awk '
+ NR==13{sub(/fi_c1_writer/,"fi_ingest")}
+ NR==21{sub(/^# FI-C1-RETIRED-NETWORK /,"")}
+ {print}
+ ' "$hba_stage" | cmp -s - "$hba" ||
+  fail 'HBA staging altered unrelated lines/authentication methods'
  auth_cutover_pending=1
  trap 'restore_auth_if_legacy_role' EXIT
  install -o "$hba_owner" -g "$hba_group" -m "$hba_mode" \
@@ -347,7 +387,7 @@ if [ "$old" = 1 ];then
  fi
  [ "$(scalar 'SELECT pg_reload_conf()')" = t ] ||
   fail 'PostgreSQL could not reload scoped authentication change'
- echo 'C1_HBA_AUTH_CUTOVER_PASS exact_fi_local=true backup_retained=true'
+ echo 'C1_HBA_AUTH_CUTOVER_PASS local_peer=fi_c1_writer retired_ingest_host=disabled backup_retained=true'
 
  say 'MIGRATE SQL ROLE, CONFINE DIRECT WRITER, AND ISOLATE JOURNAL'
  pg -d fi <<'SQL'
