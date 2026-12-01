@@ -61,7 +61,7 @@ func PreflightC1SoRBenchmarkClone(ctx context.Context,c C1SoRLocalConfig,root,ex
     publisher,err:=pgx.ParseConfig(c.PublisherDSN)
     if err!=nil{return err}
     for i,role:=range []struct{config *pgx.ConnConfig;name string}{
-        {worker,"fi_ingest"},{publisher,"fi_c1_publisher"},
+        {worker,"fi_c1_writer"},{publisher,"fi_c1_publisher"},
     }{
         if role.config.Host!=sock||role.config.Port!=5432||
             role.config.Database!="fi"||role.config.User!=role.name{
@@ -69,7 +69,7 @@ func PreflightC1SoRBenchmarkClone(ctx context.Context,c C1SoRLocalConfig,root,ex
         }
     }
     for _,dsn:=range []struct{config *pgx.ConnConfig; role string}{
-        {worker,"fi_ingest"},{publisher,"fi_c1_publisher"},
+        {worker,"fi_c1_writer"},{publisher,"fi_c1_publisher"},
     }{
         conn,err:=pgx.ConnectConfig(ctx,dsn.config)
         if err!=nil{return fmt.Errorf("C1 benchmark: local %s connection: %w",dsn.role,err)}
