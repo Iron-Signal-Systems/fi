@@ -140,6 +140,7 @@ type Writer struct {
 	pending          *preparedBatch
 	closed           bool
 	finalized        []FinalizedBatch
+	deferred         bool // private group verifier owns publication; default Writer is unchanged
 }
 
 func DefaultDir() (string, error) {
@@ -236,6 +237,17 @@ func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer,
 		collector:        collector,
 		finalized:        []FinalizedBatch{},
 	}, nil
+}
+
+// NewDeferredWriter keeps finalized batches in the producer-private same-volume
+// work directory until the caller proves complete source conservation and
+// explicitly publishes the entire group. It preserves the normal writer's
+// batch sizing, fsync and manifest digest calculations.
+func NewDeferredWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer, error) {
+    writer, err := NewWriter(dir, batchSize, collector)
+    if err != nil { return nil, err }
+    writer.deferred = true
+    return writer, nil
 }
 
 func (w *Writer) Append(recordKind, scopeID string, payload any) error {
