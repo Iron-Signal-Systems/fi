@@ -104,7 +104,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  }
  if err!=nil{return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
- releaseCPUCap,err:=joinSharedBaselineCPUHardCap()
+ releaseCPUCap,err:=joinSharedBaselineCPUHardCap(current.Baseline.MaxCPUPercent)
  if err!=nil{return fmt.Errorf("server baseline must join shared 50%% CPU hard cap: %w",err)}
  defer releaseCPUCap()
  runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
