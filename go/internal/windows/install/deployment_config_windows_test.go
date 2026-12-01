@@ -253,3 +253,23 @@ func TestFreshSourceModeFileApprovalRoundTripsEveryExactCustodySetting(t *testin
         t.Fatalf("production installer rejected FI v1 protected C: custody layout: %v",err)
     }
 }
+
+func TestDeploymentConfigPreservesNondefaultBaselineWorkers(t *testing.T){
+    report:=deploymentConfigTestReport()
+    manual,err:=BuildManualDeploymentConfigProposal(report,deploymentConfigTestInputs())
+    if err!=nil{t.Fatal(err)}
+    original:=string(manual.Normalized)
+    mutated:=strings.Replace(original,
+        "baseline.workers = 8","baseline.workers = 12",1)
+    if original==mutated{t.Fatal("installer omitted bounded baseline worker field")}
+    path:=filepath.Join(t.TempDir(),"fi.conf")
+    if err:=os.WriteFile(path,[]byte(mutated),0600);err!=nil{t.Fatal(err)}
+    selected,err:=LoadDeploymentConfigProposal(report,path)
+    if err!=nil{t.Fatal(err)}
+    if selected.Inputs.BaselineWorkers!=12{
+        t.Fatalf("installer dropped worker pool setting: %+v",selected.Inputs)
+    }
+    if !strings.Contains(string(selected.Normalized),"baseline.workers = 12"){
+        t.Fatalf("installer changed worker count in signed config: %s",selected.Normalized)
+    }
+}
