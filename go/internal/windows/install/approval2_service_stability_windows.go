@@ -8,6 +8,8 @@ package install
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
@@ -15,7 +17,7 @@ import (
 )
 
 const (
-	approval2ServiceStabilityWindow       = 5 * time.Second
+	approval2ServiceStabilityWindow       = 10 * time.Second
 	approval2ServiceStabilityPollInterval = 250 * time.Millisecond
 )
 
@@ -45,6 +47,47 @@ func approval2ServiceStabilityRequired(
 	}
 
 	return false
+}
+
+// VerifyFinalFIServiceStability is a mandatory, read-only final-acceptance
+// gate. No install path may print FI INSTALLER RESULT: PASS if the actual
+// service processes fail this entire post-convergence stability window.
+// Unlike a planned desired state or a point-in-time discovery report, this
+// checks SCM, automatic startup, PID identity and process image repeatedly.
+func VerifyFinalFIServiceStability() error {
+	return waitForFIServiceStability(approval2ServiceStabilityWindow)
+}
+
+var finalFIServiceImage = map[string]string{
+    "FIUSNReader": `C:\Program Files\FI\fi-usn-reader.exe`,
+    "FIObjReader": `C:\Program Files\FI\fi-obj-reader.exe`,
+    "FICollector": `C:\Program Files\FI\fi-collector.exe`,
+    "FICRLRefresher": `C:\Program Files\FI\fi-crl-refresher.exe`,
+    "FIRootConfigUpdater": `C:\Program Files\FI\fi-root-config-updater.exe`,
+    "FISender": `C:\Program Files\FI\fi-sender.exe`,
+}
+
+// This pure gate is exercised against stopped/misconfigured/stale-process
+// states without relying on a live test server or altering its services.
+func validateFinalFIServiceRuntimeSample(name string, status svc.Status, config mgr.Config, actualImage string, previousPID uint32) error {
+    expected, ok := finalFIServiceImage[name]
+    if !ok { return fmt.Errorf("unknown FI service in final acceptance: %s", name) }
+    if status.State != svc.Running {
+        return fmt.Errorf("FI service %s is not Running at final acceptance (state=%d)", name, status.State)
+    }
+    if config.StartType != mgr.StartAutomatic {
+        return fmt.Errorf("FI service %s is not Automatic at final acceptance (start=%d)", name, config.StartType)
+    }
+    if status.ProcessId == 0 {
+        return fmt.Errorf("FI service %s is Running without an actual process PID", name)
+    }
+    if previousPID != 0 && previousPID != status.ProcessId {
+        return fmt.Errorf("FI service %s restarted during final acceptance: PID %d to %d", name, previousPID, status.ProcessId)
+    }
+    if !strings.EqualFold(filepath.Clean(actualImage), filepath.Clean(expected)) {
+        return fmt.Errorf("FI service %s runs unexpected image %q; required %q", name, actualImage, expected)
+    }
+    return nil
 }
 
 func waitForFIServiceStability(
@@ -102,6 +145,7 @@ func waitForFIServiceStability(
 		)
 	}
 
+	verifiedPIDs := make(map[string]uint32, len(opened))
 	check := func() error {
 		for _, current := range opened {
 			status, err := current.service.Query()
@@ -113,14 +157,17 @@ func waitForFIServiceStability(
 				)
 			}
 
-			if status.State != svc.Running {
-				return fmt.Errorf(
-					"FI service %s did not remain Running during %s stability window; state=%d",
-					current.name,
-					window,
-					status.State,
-				)
-			}
+			if status.State != svc.Running || status.ProcessId == 0 {
+                return fmt.Errorf("FI service %s was not Running with a valid PID during final stability window %s: state=%d pid=%d",current.name,window,status.State,status.ProcessId)
+            }
+            configuration, err := current.service.Config()
+            if err != nil { return fmt.Errorf("query FI service %s startup configuration: %w",current.name,err) }
+            image, err := runningProcessPathByID(status.ProcessId)
+            if err != nil { return fmt.Errorf("prove FI service %s PID=%d executable: %w",current.name,status.ProcessId,err) }
+            if err := validateFinalFIServiceRuntimeSample(current.name,status,configuration,image,verifiedPIDs[current.name]);err!=nil {
+                return err
+            }
+            verifiedPIDs[current.name]=status.ProcessId
 		}
 		return nil
 	}
