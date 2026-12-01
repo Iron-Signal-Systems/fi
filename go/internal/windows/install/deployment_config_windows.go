@@ -158,6 +158,7 @@ func loadDeploymentConfigProposalWithIsolation(
         USNCaptureMinFreeBytes:parsed.Collector.USNCaptureMinFreeBytes,
         USNObservationEvery:parsed.Collector.USNObservationEvery,
         USNObservationMaxObjectsPerSegment:parsed.Collector.USNObservationMaxObjectsPerSegment,
+        BaselineMaxCPUPercent:parsed.Baseline.MaxCPUPercent,
 	}
 
 	digest := sha256.Sum256(raw)
@@ -193,6 +194,7 @@ func loadDeploymentConfigProposalWithIsolation(
             USNCaptureMinFreeBytes:inputs.USNCaptureMinFreeBytes,
             USNObservationEvery:inputs.USNObservationEvery,
             USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
+            BaselineMaxCPUPercent:inputs.BaselineMaxCPUPercent,
 		},
 	)
 	if err != nil {
