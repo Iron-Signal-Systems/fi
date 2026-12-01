@@ -6,6 +6,7 @@
 package main
 
 import (
+    "context"
     "errors"
     "fmt"
     "syscall"
@@ -129,4 +130,12 @@ func joinSharedBaselineCPUHardCap()(func(),error){
     // The OS enforces the shared quota; no expensive or lossy userspace
     // polling, time-based sleeps or forced NTFS/USN cursor changes.
     return release,nil
+}
+
+// baselineCPUOnlyGate preserves cancellation for the durable queue and NTFS
+// readers. Background scheduling and the shared Windows job, not per-I/O
+// sleeps, enforce the 50% baseline CPU budget.
+func baselineCPUOnlyGate(ctx context.Context)error{
+    if ctx==nil{return errors.New("FI baseline context missing")}
+    return ctx.Err()
 }
