@@ -29,6 +29,34 @@ SQLSOCKET=/var/db/fi/sor/run
 CONFIG=$SOR/etc/rc.conf.d/fi_c1_sor
 pg(){ jexec -U postgres fi-sor /usr/local/bin/psql -X -w -v ON_ERROR_STOP=1 -P pager=off -h "$SQLSOCKET" -p 5432 "$@"; }
 scalar(){ pg -d postgres -At -c "$1"; }
+# PostgreSQL HBA updates are not part of ALTER ROLE's SQL transaction.
+# If the rename did not commit, restore the original files on any failure.
+# Never restore a legacy HBA rule after the new login is committed.
+auth_cutover_pending=0
+hba_backup=''
+ident_old=0
+ident_backup=''
+restore_auth_if_legacy_role(){
+ [ "$auth_cutover_pending" = 1 ] || return 0
+ remaining=$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'" 2>/dev/null || :)
+ if [ "$remaining" != 1 ];then
+  echo 'START_FI-BACKEND: SQL role outcome uncertain/new; NOT restoring legacy HBA. C1 remains stopped.' >&2
+  return 0
+ fi
+ echo 'START_FI-BACKEND: restoring original FI-only PostgreSQL authentication rules' >&2
+ if [ -n "$hba_backup" ] && [ -f "$hba_backup" ];then
+  install -o "$hba_owner" -g "$hba_group" -m "$hba_mode" \
+    "$hba_backup" "$hba" ||
+   echo 'HBA restoration failed: inspect retained backup' >&2
+ fi
+ if [ "$ident_old" = 1 ] && [ -n "$ident_backup" ] && [ -f "$ident_backup" ];then
+  install -o "$ident_owner" -g "$ident_group" -m "$ident_mode" \
+   "$ident_backup" "$ident" ||
+   echo 'ident restoration failed: inspect retained backup' >&2
+ fi
+ scalar 'SELECT pg_reload_conf()' >/dev/null 2>&1 ||
+  echo 'PostgreSQL auth reload failed after restoration; inspect before proceeding' >&2
+}
 status(){
  say 'BACKEND SERVICE STATUS'
  jexec fi-sor service postgresql onestatus || :
@@ -271,6 +299,8 @@ if [ "$old" = 1 ];then
  # memory, proving every non-target line and auth method is unchanged.
  sed -E 's/^([[:space:]]*local[[:space:]]+fi[[:space:]]+)fi_c1_writer([[:space:]]+)/\1fi_ingest\2/' \
   "$hba_stage" | cmp -s - "$hba" || fail 'HBA staged bytes differ beyond expected role'
+ auth_cutover_pending=1
+ trap 'restore_auth_if_legacy_role' EXIT
  install -o "$hba_owner" -g "$hba_group" -m "$hba_mode" \
   "$hba_stage" "$hba" || fail 'HBA scoped update failed'
 
@@ -342,6 +372,8 @@ COMMIT;
 SQL
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")" = 0 ] ||
   fail 'retired PostgreSQL identity remains'
+ auth_cutover_pending=0
+ trap - EXIT
  install -o root -g wheel -m 0555 "$binary" "$installed" ||
   fail 'new C1 binary deployment failed; C1 remains stopped'
  install -o root -g "$gid" -m 0640 "$newconfig" "$CONFIG" ||
