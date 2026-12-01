@@ -122,8 +122,8 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
  finished:=false
  defer func(){if !finished{_ =writer.Abandon()}}()
  lastPublished:=0
- // No task cursor moves before the full ordered window is published,
- // its cryptographic manifests checked, and queue additions fsynced.
+ // Commit only the published contiguous prefix, after full manifest verification
+ // and queue synchronization. Timed/end flushes do not govern dispatch.
  commit:=func(cursor int64,counts rooteval.Counters)error{
   if err:=writer.Flush();err!=nil{return err}
   all:=writer.FinalizedBatches()
@@ -142,7 +142,7 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
     DataSHA256:verified.Manifest.DataSHA256,RecordCount:verified.Manifest.RecordCount,
    })
   }
-  if err:=j.Commit(cursor,counts,batches);err!=nil{return err}
+  if err:=j.CommitStaged(cursor,counts,batches);err!=nil{return err}
   lastPublished=len(all)
   return nil
  }
@@ -177,6 +177,7 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
   },
   func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
    var counts rooteval.Counters
+   if err:=gate(ctx);err!=nil{return counts,err}
    path:=task.Path
    counts.Entries++
    if task.Excluded {
