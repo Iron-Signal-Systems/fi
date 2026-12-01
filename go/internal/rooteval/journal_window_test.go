@@ -60,3 +60,35 @@ func TestReadWindowPreservesCommittedOrderAndRecoveryBoundary(t *testing.T){
     if _,err:=resumed.ReadWindow(0);err==nil{t.Fatal("unbounded zero-sized task window accepted")}
     if _,err:=resumed.ReadWindow(4097);err==nil{t.Fatal("oversized task window accepted")}
 }
+
+
+func TestReadWindowFromStreamingCursorNeverCrossesCommittedTail(t *testing.T){
+    root:=`G:\FI-Test`
+    j,err:=Open(filepath.Join(t.TempDir(),"queue"),root,"run-stream-read","2026-12-01T17:25:00Z")
+    if err!=nil{t.Fatal(err)}
+    defer j.Close()
+    first,err:=j.ReadWindow(1)
+    if err!=nil||len(first)!=1{t.Fatalf("missing root: %v %v",first,err)}
+    for i:=0;i<40;i++{
+        if err:=j.AppendChild(fmt.Sprintf("%s\\task-%02d",root,i));err!=nil{t.Fatal(err)}
+    }
+    // An appended but uncommitted task is not dispatchable.
+    zero,err:=j.ReadWindowFrom(first[0].Next,20)
+    if err!=nil||len(zero)!=0{t.Fatalf("stream read uncommitted children: %v %v",zero,err)}
+    if err:=j.Commit(first[0].Next,Counters{Entries:1},nil);err!=nil{t.Fatal(err)}
+    all,err:=j.ReadWindow(40)
+    if err!=nil||len(all)!=40{t.Fatalf("first committed batch: %v %v",len(all),err)}
+    afterFirst,err:=j.ReadWindowFrom(all[6].Next,11)
+    if err!=nil||len(afterFirst)!=11{t.Fatalf("stream offset read: %v %v",afterFirst,err)}
+    for i,task:=range afterFirst{
+        if task!=all[i+7]{t.Fatalf("stream cursor mismatch at %d: %+v expected %+v",i,task,all[i+7])}
+    }
+    if _,err:=j.ReadWindowFrom(j.Status().Head-1,1);err==nil{t.Fatal("dispatch below committed head accepted")}
+    if _,err:=j.ReadWindowFrom(j.Status().Tail+1,1);err==nil{t.Fatal("dispatch beyond committed tail accepted")}
+    if err:=j.Commit(all[9].Next,Counters{Entries:10},nil);err!=nil{t.Fatal(err)}
+    if _,err:=j.ReadWindowFrom(all[3].Next,1);err==nil{
+        t.Fatal("replayed already checkpointed tasks through stale streaming cursor")
+    }
+    newWindow,err:=j.ReadWindowFrom(all[9].Next,30)
+    if err!=nil||len(newWindow)!=30{t.Fatalf("lost uncommitted suffix during prefix checkpoint: %v %v",len(newWindow),err)}
+}
