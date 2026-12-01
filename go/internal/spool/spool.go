@@ -247,6 +247,29 @@ func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer,
 func NewDeferredWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer, error) {
     writer, err := NewWriter(dir, batchSize, collector)
     if err != nil { return nil, err }
+
+    // The ordinary FI collector work directory is scanned by
+    // RecoverAbandonedPublications at startup, and complete prepared pairs
+    // found there are automatically published. A grouped USN batch MUST NOT
+    // enter that namespace: it is unpublishable until every original source
+    // interval and the complete group roster have been independently proved.
+    //
+    // Use a unique, same-volume sibling of the ordinary collector work
+    // directory. Both startup recovery and rollover recovery scan ONLY the
+    // ordinary work directory; an interrupted private group remains durable
+    // and quarantined by its original grouped source publication intent.
+    privateDir, err := os.MkdirTemp(
+        filepath.Dir(writer.workDir),
+        filepath.Base(writer.workDir)+"-usn-unverified-group-",
+    )
+    if err != nil {
+        return nil, fmt.Errorf("create isolated FI original USN group work directory: %w", err)
+    }
+    info, err := os.Lstat(privateDir)
+    if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+        return nil, fmt.Errorf("validate isolated FI original USN group work directory: %v", err)
+    }
+    writer.workDir = privateDir
     writer.deferred = true
     return writer, nil
 }
