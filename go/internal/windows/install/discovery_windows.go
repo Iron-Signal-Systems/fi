@@ -79,6 +79,7 @@ type ConfigState struct {
     USNCaptureMinFreeBytes uint64
     USNObservationEvery time.Duration
     USNObservationMaxObjectsPerSegment int
+    BaselineMaxCPUPercent int
 	VersionID       string
 }
 
