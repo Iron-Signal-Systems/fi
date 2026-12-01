@@ -5,11 +5,46 @@
 package spool
 
 import (
+    "crypto/sha256"
+    "encoding/hex"
     "errors"
     "fmt"
     "path/filepath"
     "reflect"
+    "strings"
 )
+
+// PublishedGroupProof is an in-process, publication-complete capability.
+// Its fields are intentionally private: no collector/cursor caller can
+// manufacture this proof from a mere private manifest or source digest.
+type PublishedGroupProof struct {
+    manifestDigest string
+    complete bool
+}
+func (p PublishedGroupProof) Digest() string {
+    if !p.complete { return "" }
+    return p.manifestDigest
+}
+
+// ManifestRosterDigest binds the original ordered batch IDs and data SHA256s.
+// The private source verifier and publisher independently compute the SAME
+// digest; an omitted, duplicated or re-ordered manifest cannot authorize the
+// original captured USN cursor.
+func ManifestRosterDigest(batches []FinalizedBatch) string {
+    if len(batches)==0{return ""}
+    var roster strings.Builder
+    for _,batch:=range batches{
+        if batch.Manifest.BatchID==""||!validSHA256(batch.Manifest.DataSHA256){
+            return ""
+        }
+        roster.WriteString(batch.Manifest.BatchID)
+        roster.WriteByte(':')
+        roster.WriteString(batch.Manifest.DataSHA256)
+        roster.WriteByte('\n')
+    }
+    sum:=sha256.Sum256([]byte(roster.String()))
+    return hex.EncodeToString(sum[:])
+}
 
 // PublishDeferredVerified authorizes one sender-visible handoff of an already
 // closed, privately finalized group. verify must independently prove source
@@ -23,7 +58,7 @@ import (
 // independent custody reconciliation proves the disposition.
 func (w *Writer) PublishDeferredVerified(
     verify func([]FinalizedBatch) error,
-    commit func([]FinalizedBatch) error,
+    commit func([]FinalizedBatch, PublishedGroupProof) error,
 ) (_ []FinalizedBatch, returnErr error) {
     if w == nil || !w.deferred || !w.closed ||
         w.pending != nil || w.file != nil ||
@@ -77,7 +112,11 @@ func (w *Writer) PublishDeferredVerified(
     // Sender may take custody immediately after the lock is released.
     // commit must use the original privately verified proof and immutable
     // manifest digests; it MUST NOT attempt to reopen public spool pairs.
-    if err := commit(published); err != nil {
+    rosterDigest:=ManifestRosterDigest(published)
+    if rosterDigest=="" {return nil,errors.New("FI grouped manifest roster cannot authorize source cursor")}
+    if err := commit(published,PublishedGroupProof{
+        manifestDigest:rosterDigest,complete:true,
+    }); err != nil {
         return nil, fmt.Errorf("FI grouped publication receipt uncertain: %w", err)
     }
     w.finalized = published
