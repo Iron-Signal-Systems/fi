@@ -63,7 +63,7 @@ func verifyAndCommitGroupedSourceInTest(
             }
             return err
         },
-        func([]spool.FinalizedBatch,published spool.PublishedGroupProof) error {
+        func(_ []spool.FinalizedBatch,published spool.PublishedGroupProof) error {
             return store.CommitProcessedGroup(group,proof,published)
         },
     )
