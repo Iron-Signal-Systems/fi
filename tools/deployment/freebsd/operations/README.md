@@ -90,6 +90,13 @@ as `/usr/local/sbin/START_FI-BACKEND` on physical C220.
 - `START_FI-BACKEND --status`: inventories backend services without
   starting or modifying them.
 
+On the as-built C220, the one-time SQL identity cutover also renames
+`pg_hba.conf` line 13 (`local fi fi_ingest peer map=fi_c1_sor`) to
+`fi_c1_writer` while commenting out the **obsolete remote host** rule
+on line 21 (`172.20.20.21`, formerly `fi_ingest`). It never carries that
+remote access over to the new C1 role. Both auth files are preserved for
+recovery and a failed SQL rename restores their original contents.
+
 These scripts are *development-only*. The legacy `fi-ingest` jail and
 `fi_c1_sor_local` service must remain disabled. The temporary
 `fi_ingest` name appears only in original checksum-pinned offline SQL
