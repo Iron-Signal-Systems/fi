@@ -139,6 +139,7 @@ jobs:
           fi
           echo 'CLEAR_REC OFFLINE CI PASS'
       - name: DEV-only backend start and role isolation offline checks
+        working-directory: .
         run: |
           set -eu
           s=tools/deployment/freebsd/operations/START_FI-BACKEND
