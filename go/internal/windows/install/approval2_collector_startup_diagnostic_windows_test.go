@@ -59,3 +59,33 @@ func TestApproval2CollectorStartupFailureAbsentOrUntrustedJournalFailsClosed(t *
 		t.Fatal("missing FI startup journal incorrectly claimed a diagnosis")
 	}
 }
+
+func TestApproval2SenderStartupFailureCapturedBeforeRollback(t *testing.T){
+    root:=t.TempDir()
+    now:=time.Now().UTC()
+    type record struct{
+        RecordKind string `json:"record_kind"`
+        Service string `json:"service"`
+        Timestamp string `json:"timestamp"`
+        Error string `json:"error"`
+    }
+    encode:=func(at time.Time,kind,reason string)[]byte{
+        raw,err:=json.Marshal(record{RecordKind:kind,Service:"FISender",
+            Timestamp:at.UTC().Format(time.RFC3339Nano),Error:reason})
+        if err!=nil{t.Fatal(err)}
+        return append(raw,'\n')
+    }
+    raw:=append(encode(now.Add(-time.Hour),"SenderTerminalRuntimeError","stale failure"),
+        encode(now.Add(time.Millisecond),"SenderTerminalRuntimeError",
+            "FI generation rollover fail-stopped: freeze FI active spool generation: sharing violation")...)
+    raw=append(raw,encode(now.Add(2*time.Millisecond),"SenderStarted","not a failure")...)
+    if err:=os.WriteFile(filepath.Join(root,"sender-runtime-errors.jsonl"),raw,0600);err!=nil{t.Fatal(err)}
+    got,err:=readFISenderStartupFailureSince(root,now)
+    if err!=nil{t.Fatal(err)}
+    if !strings.Contains(got,"freeze FI active spool generation")||strings.Contains(got,"stale failure"){
+        t.Fatalf("installer suppressed the actual FISender startup error: %q",got)
+    }
+    if _,err:=readFISenderStartupFailureSince(root,now.Add(time.Minute));err==nil{
+        t.Fatal("accepted stale FISender startup diagnosis")
+    }
+}
