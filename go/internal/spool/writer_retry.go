@@ -26,6 +26,7 @@ type preparedBatch struct {
 	manifest         Manifest
 	dataPrepared     bool
 	manifestPrepared bool
+	manifestSHA256 string
 }
 
 // finishPendingBatch completes a finalized in-memory batch without accepting
@@ -178,6 +179,7 @@ func (w *Writer) finishPendingBatch() error {
 		return err
 	}
 
+	if len(pending.manifestSHA256)!=64{return errors.New("FI batch publication lacks verified manifest digest")}
 	w.finalized =
 		append(
 			w.finalized,
@@ -185,6 +187,7 @@ func (w *Writer) finishPendingBatch() error {
 				DataPath:     dataPath,
 				ManifestPath: manifestPath,
 				Manifest:     pending.manifest,
+				ManifestSHA256: pending.manifestSHA256,
 			},
 		)
 
