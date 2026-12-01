@@ -4,7 +4,7 @@ These scripts are current C220-specific operational or read-only verification he
 
 | Script | Purpose |
 |---|---|
-| `RESET_DB` | **DEV ONLY**, physical C220/PG18-cluster-pinned, operator-confirmed reset. `RESET_DB --preflight` is read-only; `RESET_DB` independently stops C220 receiver/C1, archives old receiver epoch, verifies an FI-only backup, resets the `fi` database to 0011, and leaves services stopped. NEVER install in production. |
+| `RESET_DB` | **DEV ONLY**, physical C220/PG18-cluster-pinned, operator-confirmed reset. `RESET_DB --preflight` is read-only; `RESET_DB` independently stops C220 receiver/C1, verifies an FI-only SQL backup, drops and rebuilds only the development `fi` database to 0011, and leaves services stopped; receiver custody is untouched. NEVER install in production. |
 | `fi_c1_c220_operational_install.sh` | Explicit host-pinned stage/start helper (operator-controlled; **not** a fresh-install recipe) |
 | `fi_c1_freebsd_postgres18_native.sh` | Disposable GitHub FreeBSD VM / PG18 acceptance test; hard refuses physical C220 |
 | `fi_c1_c220_telemetry_peer_auth.sh` | Telemetry PostgreSQL peer-auth inspection |
@@ -28,10 +28,12 @@ C220 only, use `RESET_DB --preflight` for the read-only inspection, then
 `RESET_DB` for a single interactive command (type `RESET_DEV_FI_DB`). The
 operator separately replaces Windows FI and establishes a new source epoch.
 The utility has hardcoded physical-host, PostgreSQL system-identifier, role,
-SQL migration SHA-256 and receiver-custody boundaries; it does not accept an
+SQL migration SHA-256 checks; it does not accept an
 arbitrary server, database, configuration or location argument. It preserves
-`fi_telemetry`, the PostgreSQL cluster, old receiver evidence in an epoch
-archive, and a verified FI-only logical backup. Receiver/C1 are left stopped.
+`fi_telemetry`, the PostgreSQL cluster, and **all original receiver custody, READY markers, and cache** untouched, while retaining a verified FI-only logical backup.
+Receiver/C1 are left stopped. Do not restart them as a clean epoch until the
+old receiver intake has been separately reconciled or isolated. That operation
+is intentionally **not** part of `RESET_DB`.
 
 **Operator installation is separate**: after syncing and reviewing the
 `backend-usn` branch on fi-dev, copy the script into `/usr/local/sbin/RESET_DB`
