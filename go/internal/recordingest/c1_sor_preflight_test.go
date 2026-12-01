@@ -18,7 +18,7 @@ import (
 func TestC1SoRPreflightRejectsInvalidJailAndSQLBeforeNetwork(t *testing.T) {
     baseline:=C1SoRServerConfig{
         Bind:"172.20.10.12:8443",
-        LocalPostgresDSN:"host=/var/db/fi/sor/run port=5432 dbname=fi user=fi_ingest",
+        LocalPostgresDSN:"host=/var/db/fi/sor/run port=5432 dbname=fi user=fi_c1_writer",
         PublisherPostgresDSN:"host=/var/db/fi/sor/run port=5432 dbname=fi user=fi_c1_publisher",
         SharedRAMDir:"/var/run/fi-c1-handoff",
         CustodyRoot:"/var/db/fi/custody/generation",
@@ -36,7 +36,7 @@ func TestC1SoRPreflightRejectsInvalidJailAndSQLBeforeNetwork(t *testing.T) {
         {"zero-sql-workers",func(c *C1SoRServerConfig){c.SQLWorkersMax=0}},
         {"excess-sql-workers",func(c *C1SoRServerConfig){c.SQLWorkersMax=33}},
         {"remote-postgresql",func(c *C1SoRServerConfig){
-            c.LocalPostgresDSN="host=192.168.20.1 port=5432 dbname=fi user=fi_ingest"
+            c.LocalPostgresDSN="host=192.168.20.1 port=5432 dbname=fi user=fi_c1_writer"
         }},
         {"publisher-uses-ingest-role",func(c *C1SoRServerConfig){
             c.PublisherPostgresDSN=c.LocalPostgresDSN
