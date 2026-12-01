@@ -92,3 +92,43 @@ func TestReadWindowFromStreamingCursorNeverCrossesCommittedTail(t *testing.T){
     newWindow,err:=j.ReadWindowFrom(all[9].Next,30)
     if err!=nil||len(newWindow)!=30{t.Fatalf("lost uncommitted suffix during prefix checkpoint: %v %v",len(newWindow),err)}
 }
+
+func TestStagedDispatchDoesNotAdvanceDurableRecoveryBoundary(t *testing.T){
+    root:=`G:\FI-Test`
+    dir:=filepath.Join(t.TempDir(),"queue")
+    j,err:=Open(dir,root,"run-staged","2026-12-01T19:30:00Z")
+    if err!=nil{t.Fatal(err)}
+    first,err:=j.ReadWindow(1)
+    if err!=nil||len(first)!=1{t.Fatalf("missing root task: %v %v",first,err)}
+    view,err:=j.NewDispatchView()
+    if err!=nil{t.Fatal(err)}
+    if err:=j.AppendChild(root+`\child`);err!=nil{t.Fatal(err)}
+    if view.Tail()!=j.Status().Tail{t.Fatal("partial child staging was exposed prematurely")}
+    if err:=j.ExposeStagedTasks(view);err!=nil{t.Fatal(err)}
+    child,err:=view.ReadWindowFrom(first[0].Next,1)
+    if err!=nil||len(child)!=1||child[0].Path!=root+`\child`{
+        t.Fatalf("dispatcher cannot read exposed child before publication: %+v %v",child,err)
+    }
+    before:=j.Status()
+    if before.Head!=0||before.Tail!=first[0].Next||before.Entries!=0{
+        t.Fatalf("dispatch changed durable progress: %+v",before)
+    }
+    if err:=j.Commit(child[0].Next,Counters{Entries:2},nil);err==nil{
+        t.Fatal("ordinary recovery commit accepted uncommitted staged tail")
+    }
+    if err:=j.Close();err!=nil{t.Fatal(err)}
+    j,err=Open(dir,root,"run-staged","2026-12-01T19:30:00Z")
+    if err!=nil{t.Fatal(err)}
+    defer j.Close()
+    if got:=j.Status();got!=before{t.Fatalf("uncommitted staged dispatch survived crash: %+v",got)}
+    if err:=j.AppendChild(root+`\child`);err!=nil{t.Fatal(err)}
+    view,err=j.NewDispatchView()
+    if err!=nil{t.Fatal(err)}
+    if err:=j.ExposeStagedTasks(view);err!=nil{t.Fatal(err)}
+    child,err=view.ReadWindowFrom(first[0].Next,1)
+    if err!=nil||len(child)!=1{t.Fatalf("missing replayed child: %+v %v",child,err)}
+    if err:=j.CommitStaged(child[0].Next,Counters{Entries:2,FileObservations:2},nil);err!=nil{t.Fatal(err)}
+    if got:=j.Status();got.Head!=got.Tail||got.Entries!=2||got.FileObservations!=2{
+        t.Fatalf("verified staged prefix failed to commit atomically: %+v",got)
+    }
+}
