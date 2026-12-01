@@ -24,6 +24,11 @@ governed_root: D:\SharedData
 # Default: 50 when omitted. Changes require restarting baseline workers.
 baseline.max_cpu_percent                  = 50
 
+// Number of concurrent file observe->hash->verify workers in EACH independent
+// baseline process. Workers share the CPU hard cap above across processes.
+// Default: 8. Allowed: 1-32. Applied on baseline worker process start.
+baseline.workers                          = 8
+
 
 ######## Collector Settings ########
 
