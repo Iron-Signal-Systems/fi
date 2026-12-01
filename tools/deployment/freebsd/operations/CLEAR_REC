@@ -7,6 +7,26 @@ umask 077
 fail(){ printf 'CLEAR_REC BLOCKED: %s\n' "$*" >&2; exit 1; }
 say(){ printf '\n===== %s =====\n' "$*"; }
 
+# Explicit fixed receiver-to-ZFS map. Some receiver paths use dedicated
+# child datasets; verified-cache and transport may use the authorized
+# parent filesystem. Never accept an arbitrary child or external dataset.
+valid_receiver_mount(){
+ leaf=$1
+ fs=$2
+ mp=$3
+ case "$leaf:$fs:$mp" in
+  generation:work/fi-c220-20261114/generation:/work/fi-c220-20261114/custody/generation|\
+  recorded:work/fi-c220-20261114/recorded:/work/fi-c220-20261114/custody/recorded|\
+  ready:work/fi-c220-20261114/ready:/work/fi-c220-20261114/custody/ready|\
+  verified-cache:work/fi-c220-20261114:/work/fi-c220-20261114|\
+  verified-cache:work/fi-c220-20261114/verified-cache:/work/fi-c220-20261114/custody/verified-cache|\
+  transport:work/fi-c220-20261114:/work/fi-c220-20261114|\
+  transport:work/fi-c220-20261114/transport:/work/fi-c220-20261114/custody/transport)
+   return 0 ;;
+ esac
+ return 1
+}
+
 [ "$#" -le 1 ] || fail 'usage: CLEAR_REC [--preflight|--selftest]'
 mode=${1:---reset}
 case "$mode" in --preflight|--reset|--selftest) ;; *) fail 'usage: CLEAR_REC [--preflight|--selftest]';; esac
@@ -15,7 +35,24 @@ if [ "$mode" = --selftest ];then
               'generation recorded ready verified-cache transport' 'fi_receiver_custody_root';do
   grep -Fq "$value" "$0" || fail "missing DEV safety contract $value"
  done
- echo 'CLEAR_REC SELFTEST PASS offline=true development_only=true'
+ # Read-only offline positive and negative mapping tests, including the
+ # actual C220 verified-cache parent-ZFS layout.
+ valid_receiver_mount verified-cache work/fi-c220-20261114 /work/fi-c220-20261114 ||
+  fail 'parent dataset verified-cache mapping rejected'
+ valid_receiver_mount transport work/fi-c220-20261114 /work/fi-c220-20261114 ||
+  fail 'parent dataset transport mapping rejected'
+ valid_receiver_mount generation work/fi-c220-20261114/generation /work/fi-c220-20261114/custody/generation ||
+  fail 'dedicated generation mapping rejected'
+ if valid_receiver_mount generation work/fi-c220-20261114 /work/fi-c220-20261114;then
+  fail 'generation must not be accepted on parent dataset'
+ fi
+ if valid_receiver_mount verified-cache work/unrelated /work/unrelated;then
+  fail 'unrelated verified cache mount accepted'
+ fi
+ if valid_receiver_mount verified-cache work/fi-c220-20261114 /work/fi-c220-20261114/custody/verified-cache;then
+  fail 'parent dataset with incorrect reported mountpoint accepted'
+ fi
+ echo 'CLEAR_REC SELFTEST PASS offline=true development_only=true exact_dataset_map=true'
  exit 0
 fi
 
@@ -62,10 +99,6 @@ for leaf in generation recorded ready verified-cache transport;do
  fs=$(df -P "$path" | awk 'NR==2 {print $1}') ||
   fail "cannot identify ZFS filesystem for $leaf"
  [ -n "$fs" ] || fail "no ZFS filesystem for $leaf"
- case "$fs" in
-   work/fi-c220-20261114/*) ;;
-   *) fail "$leaf filesystem is outside dedicated DEV custody: $fs" ;;
- esac
  mountpoint=$(zfs get -H -o value mountpoint "$fs") ||
   fail "$leaf is not a ZFS dataset: $fs"
  [ "$(zfs get -H -o value type "$fs")" = filesystem ] &&
@@ -75,10 +108,8 @@ for leaf in generation recorded ready verified-cache transport;do
  # The .zfs snapshot directory must not be enumerable by find -delete.
  [ "$(zfs get -H -o value snapdir "$fs")" = hidden ] ||
   fail "$leaf dataset exposes .zfs snapshots; unsafe to delete by traversal"
- case "$mountpoint" in
-   "$ROOT"|"$ROOT"/*) ;;
-   *) fail "$leaf ZFS mountpoint outside dedicated receiver custody: $mountpoint" ;;
- esac
+ valid_receiver_mount "$leaf" "$fs" "$mountpoint" ||
+  fail "$leaf ZFS dataset/mountpoint not an approved DEV receiver mapping: dataset=$fs mount=$mountpoint"
  case "$path" in
    "$mountpoint"|"$mountpoint"/*) ;;
    *) fail "$leaf path not contained by its reported ZFS mount: $path" ;;
