@@ -15,6 +15,7 @@ import (
  "os"
  "path/filepath"
  "strings"
+ "sync"
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
@@ -24,6 +25,9 @@ import (
 )
 
 const serverBaselinePrivilegedAuditVersion="fi-server-baseline-privileged-sacl/1"
+
+// One durable append-only audit stream is shared by concurrent broker clients.
+var serverBaselineAuditMu sync.Mutex
 
 // A source baseline is NOT a governed-root SACL read. Only exact, frozen,
 // locally inventoried NTFS volume roots are accepted; an active durable
@@ -75,6 +79,8 @@ type serverBaselinePrivilegedAccessAudit struct{
 // A request is durably logged BEFORE the privileged read. Failure to sync
 // the request denies the read; failure to sync the result withholds evidence.
 func appendServerBaselinePrivilegedAccessAudit(item serverBaselinePrivilegedAccessAudit)error{
+ serverBaselineAuditMu.Lock()
+ defer serverBaselineAuditMu.Unlock()
  path,err:=privilegedaudit.File()
  if err!=nil{return err}
  dir:=filepath.Dir(path)
