@@ -27,6 +27,15 @@ const (
 	sealedGenerationDirectoryPrefix = "generation-"
 )
 
+var ErrCanonicalLimitExceeded = errors.New("FI generation canonical payload exceeds configured sender limit")
+
+// ValidateGenerationCanonicalLimit is used on freshly sealed and recovered
+// immutable generations before retiring raw custody or beginning transport.
+func ValidateGenerationCanonicalLimit(canonicalBytes,maximum uint64)error{
+	if maximum==0||canonicalBytes<=maximum{return nil}
+	return fmt.Errorf("%w: canonical=%d max=%d",ErrCanonicalLimitExceeded,canonicalBytes,maximum)
+}
+
 var ErrEncodedLimitExceeded = errors.New(
 	"FI generation encoded payload exceeds configured sender limit",
 )
@@ -39,6 +48,7 @@ type CreateConfig struct {
 
 	GenerationID string
 
+	MaxCanonicalBytes     uint64
 	MaxEncodedBytes       uint64
 	MaxReadBytesPerSecond uint64
 
@@ -142,6 +152,7 @@ func CreateSealedGeneration(
 				)
 		}
 
+		if err := ValidateGenerationCanonicalLimit(existing.Signed.Descriptor.CanonicalBytes,config.MaxCanonicalBytes); err != nil { return PublishedGeneration{},err }
 		if err :=
 			validateEncodedGenerationLimit(
 				existing.Signed.Descriptor.EncodedDataBytes,
@@ -217,6 +228,7 @@ func CreateSealedGeneration(
 		return PublishedGeneration{}, err
 	}
 
+	if err := ValidateGenerationCanonicalLimit(sealResult.CanonicalBytes,config.MaxCanonicalBytes); err != nil { return PublishedGeneration{},err }
 	if err :=
 		validateEncodedGenerationLimit(
 			sealResult.EncodedBytes,
