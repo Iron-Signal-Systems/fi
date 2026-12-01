@@ -35,6 +35,11 @@ func TestGenerationDirectoryMoveRecoversTransientWindowsDeleteShareConflict(t *t
 	if err := os.WriteFile(filepath.Join(source, fileName), []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Match 22B's protected rotating spool: Administrators/SYSTEM RX,
+	// OWNER RIGHTS Modify (without WRITE_DAC/WRITE_OWNER).
+	if err := secureReplacementSpoolDirectory(source); err != nil {
+		t.Fatalf("apply FI protected spool fixture ACL: %v", err)
+	}
 
 	pointer, err := syscall.UTF16PtrFromString(source)
 	if err != nil {
