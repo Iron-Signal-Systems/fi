@@ -88,13 +88,13 @@ func runRootEvaluationQueue(ctx context.Context,root,scope string,
 func runServerEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
  minFreeBytes uint64,excludedPaths []string,configuredWorkers ...int)(rooteval.Progress,error){
- return runServerOnlyEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,excludedPaths,nil,configuredWorkers...)
+ return runServerOnlyEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,excludedPaths,nil,nil,configuredWorkers...)
 }
 
 func runServerPartitionedEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
- minFreeBytes uint64,excludedPaths,delegatedPaths []string,configuredWorkers ...int)(rooteval.Progress,error){
- return runServerOnlyEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,excludedPaths,delegatedPaths,configuredWorkers...)
+ minFreeBytes uint64,excludedPaths []string,partition serverBaselinePartition,configuredWorkers ...int)(rooteval.Progress,error){
+ return runServerOnlyEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,excludedPaths,partition.Delegated,partition.Governed,configuredWorkers...)
 }
 
 func validatedBaselineWorkers(ctx context.Context,root,scope string,j *rooteval.Journal,
@@ -182,7 +182,7 @@ func baselineDirectoryDiscovery(j *rooteval.Journal,minFreeBytes uint64)baseline
 
 func runServerOnlyEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
- minFreeBytes uint64,excludedPaths,delegatedPaths []string,
+ minFreeBytes uint64,excludedPaths,delegatedPaths []string,governed []ntfs.BaselineNamespace,
  configuredWorkers ...int)(rooteval.Progress,error){
  workers,err:=validatedBaselineWorkers(ctx,root,scope,j,gate,configuredWorkers)
  if err!=nil{return rooteval.Progress{},err}
@@ -251,6 +251,13 @@ func runServerOnlyEvaluationQueue(ctx context.Context,root,scope string,
             Root:root,ObservedAt:serviceNow(),Error:errValue,
     });err!=nil{return counts,err}
     return counts,nil
+   }
+   // A move or alias that bypassed the planned path filter must not become
+   // server evidence or extend the server queue into a governed subtree.
+   for _,boundary:=range governed{
+    delegated,err:=boundary.ContainsObservation(observation)
+    if err!=nil{return counts,err}
+    if delegated{return counts,errors.New("server object entered delegated native governed namespace; retain checkpoint and reverify partition")}
    }
    if observation.ContentHashes==nil{
     return counts,fmt.Errorf("root evaluation observation %q lacks integrated content result",path)
