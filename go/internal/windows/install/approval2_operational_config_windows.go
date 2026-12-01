@@ -187,7 +187,10 @@ func approval2OperationalConfigValue(
 
 	value := config.Config{
 		VersionID: config.Version11,
-        Baseline: config.BaselineSettings{MaxCPUPercent:proposal.BaselineMaxCPUPercent},
+        Baseline: config.BaselineSettings{
+            MaxCPUPercent:proposal.BaselineMaxCPUPercent,
+            Workers:proposal.BaselineWorkers,
+        },
 		GovernedRoots: append(
 			[]string(nil),
 			proposal.GovernedRoots...,
@@ -260,6 +263,13 @@ func approval2OperationalConfigValue(
     }
     if value.Baseline.MaxCPUPercent<1||value.Baseline.MaxCPUPercent>100{
         return config.Config{},fmt.Errorf("baseline.max_cpu_percent must be 1-100, got %d",value.Baseline.MaxCPUPercent)
+    }
+    if value.Baseline.Workers==0{
+        value.Baseline.Workers=config.DefaultBaselineWorkers
+    }
+    if value.Baseline.Workers<1||value.Baseline.Workers>config.MaxBaselineWorkers{
+        return config.Config{},fmt.Errorf("baseline.workers must be 1-%d, got %d",
+            config.MaxBaselineWorkers,value.Baseline.Workers)
     }
 
     // Fresh installation always begins with NO verified inventory completion.
@@ -837,7 +847,8 @@ func renderApproval2OperationalConfig(
         }
 	}
 
-	fmt.Fprintf(&builder, "\nbaseline.max_cpu_percent = %d\n",value.Baseline.MaxCPUPercent)
+	fmt.Fprintf(&builder, "\nbaseline.max_cpu_percent = %d\nbaseline.workers = %d\n",
+        value.Baseline.MaxCPUPercent,value.Baseline.Workers)
 	fmt.Fprintf(
 		&builder,
 		"\ncollector.collection_every = %s\ncollector.supporting_refresh_every = %s\ncollector.usn_every = %s\ncollector.windows_security_every = %s\n",
