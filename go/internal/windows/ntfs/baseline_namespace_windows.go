@@ -50,16 +50,9 @@ func ProjectBaselineNamespace(server,governed BaselineNamespace)(string,bool,err
         return "",false,nil
     }
     if server.Volume!=governed.Volume{return "",false,errors.New("baseline namespace volume identity conflict")}
-    decode:=func(s string)([]uint16,error){
-        data,err:=base64.RawURLEncoding.DecodeString(s)
-        if err!=nil||len(data)==0||len(data)%2!=0{return nil,errors.New("invalid baseline namespace UTF-16 path")}
-        units:=make([]uint16,len(data)/2)
-        for i:=range units{units[i]=binary.LittleEndian.Uint16(data[i*2:])}
-        return trimTrailingSeparators(units),nil
-    }
-    parent,err:=decode(server.ResolvedUTF16LEBase64URL)
+    parent,err:=decodeBaselineNamespacePath(server.ResolvedUTF16LEBase64URL)
     if err!=nil{return "",false,err}
-    child,err:=decode(governed.ResolvedUTF16LEBase64URL)
+    child,err:=decodeBaselineNamespacePath(governed.ResolvedUTF16LEBase64URL)
     if err!=nil{return "",false,err}
     if !pathContainedBy(parent,child){
         return "",false,errors.New("same-volume governed namespace not contained by authoritative traversal root")
@@ -77,4 +70,26 @@ func ProjectBaselineNamespace(server,governed BaselineNamespace)(string,bool,err
         return "",false,errors.New("baseline namespace projection cannot preserve exact native name")
     }
     return projected,true,nil
+}
+
+func decodeBaselineNamespacePath(s string)([]uint16,error){
+        data,err:=base64.RawURLEncoding.DecodeString(s)
+        if err!=nil||len(data)==0||len(data)%2!=0{return nil,errors.New("invalid baseline namespace UTF-16 path")}
+        units:=make([]uint16,len(data)/2)
+        for i:=range units{units[i]=binary.LittleEndian.Uint16(data[i*2:])}
+        return trimTrailingSeparators(units),nil
+}
+
+
+// ContainsObservation uses the native volume and handle-derived path, never
+// the requested pathname, to identify observations that have moved into a
+// delegated governed namespace during a server scan.
+func (root BaselineNamespace) ContainsObservation(observation Observation)(bool,error){
+    if !strings.EqualFold(root.Volume.VolumeGUID,observation.VolumeIdentity.VolumeGUID){return false,nil}
+    if root.Volume!=observation.VolumeIdentity{return false,errors.New("observed native volume identity conflicts with governed namespace")}
+    parent,err:=decodeBaselineNamespacePath(root.ResolvedUTF16LEBase64URL)
+    if err!=nil{return false,err}
+    child,err:=decodeBaselineNamespacePath(observation.PathBinding.ResolvedPathUTF16LEBase64URL)
+    if err!=nil{return false,err}
+    return pathContainedBy(parent,child),nil
 }
