@@ -158,12 +158,20 @@ func (g *rootPressureProbe) Sample()(rootPressure,error){
     return p,nil
 }
 type baselinePressureReader interface{Sample()(rootPressure,error)}
+// Multiple background-I/O checks can occur for a single NTFS observation.
+// Throttle by elapsed time rather than sleeping once per API call.
+const baselineThrottleYieldInterval = 100 * time.Millisecond
+const baselineThrottleYieldDuration = 25 * time.Millisecond
+const baselinePressureSensorFailureLimit = 30 * time.Second
+
 type rootEvaluationGate struct{
     mu sync.Mutex
     probe baselinePressureReader
     measured time.Time
     state rootPressureState
     lastError string
+    firstSensorFailure time.Time
+    lastThrottleYield time.Time
 }
 func newRootEvaluationGate(probe baselinePressureReader)*rootEvaluationGate{
     return &rootEvaluationGate{probe:probe,state:rootPressureThrottle}
@@ -173,32 +181,55 @@ func pauseEvaluation(ctx context.Context,period time.Duration)error{
     defer timer.Stop()
     select{case <-ctx.Done():return ctx.Err();case <-timer.C:return nil}
 }
+// A single observation can make many gated I/O calls. Yield at most once
+// per window in throttle mode; high-pressure mode remains a full pause.
+func baselineThrottleYieldDue(now, last time.Time)bool{
+    return last.IsZero() || !now.Before(last.Add(baselineThrottleYieldInterval))
+}
+
 func (g *rootEvaluationGate) BeforeIO(ctx context.Context)error{
     if ctx==nil||g==nil||g.probe==nil{return errors.New("root evaluation lacks workload sensing")}
     for{
         if err:=ctx.Err();err!=nil{return err}
+        now:=time.Now()
         g.mu.Lock()
-        if g.measured.IsZero()||time.Since(g.measured)>=time.Second{
+        if g.measured.IsZero()||now.Sub(g.measured)>=time.Second{
             sample,err:=g.probe.Sample()
-            g.measured=time.Now()
+            now=time.Now()
+            g.measured=now
             if err!=nil{
                 g.state=rootPressurePause
+                if g.firstSensorFailure.IsZero(){g.firstSensorFailure=now}
                 if err.Error()!=g.lastError{
                     fmt.Fprintf(os.Stderr,"FI BASELINE PAUSED: pressure sensors unavailable: %v\n",err)
                 }
                 g.lastError=err.Error()
+                // Do not silently freeze a live worker forever if its PDH
+                // sensors fail. Exit without advancing the durable queue;
+                // the unchanged run is recoverable after sensor repair.
+                if now.Sub(g.firstSensorFailure)>=baselinePressureSensorFailureLimit{
+                    g.mu.Unlock()
+                    return fmt.Errorf("FI baseline pressure sensors unavailable for >=%s; durable checkpoint retained: %w",
+                        baselinePressureSensorFailureLimit,err)
+                }
             }else{
                 g.state=classifyRootPressure(sample)
                 g.lastError=""
+                g.firstSensorFailure=time.Time{}
             }
         }
         state:=g.state
+        yield:=state==rootPressureThrottle && baselineThrottleYieldDue(now,g.lastThrottleYield)
+        if yield{g.lastThrottleYield=now}
         g.mu.Unlock()
         switch state{
         case rootPressureIdle:return nil
-        case rootPressureThrottle:return pauseEvaluation(ctx,15*time.Millisecond)
+        case rootPressureThrottle:
+            if yield{return pauseEvaluation(ctx,baselineThrottleYieldDuration)}
+            return nil
         case rootPressurePause:
             if err:=pauseEvaluation(ctx,250*time.Millisecond);err!=nil{return err}
+        default:return errors.New("unrecognized FI baseline pressure state")
         }
     }
 }
