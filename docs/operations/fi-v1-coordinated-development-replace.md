@@ -23,17 +23,19 @@ package constitutes operator approval for a destructive operation.
 1. **Windows / 22B:** the operator runs the signed FI v1 installer in
    `REPLACE` mode with a reviewed **new** `fi.conf`. Only Windows FI-owned
    installation and local custody are retired; this does **not** change C220.
-2. **FreeBSD / physical C220 (DEV ONLY):** after stopping Windows FICollector
-   and FISender, issue `RESET_DB --preflight` (read-only) followed by `RESET_DB`
-   (interactive confirmation `RESET_DEV_FI_DB`). The latter automatically
-   stops the C220 receiver and C1 services, builds its pinned 0011 schema
-   admin, verifies an FI-only backup, isolates the **entire original receiver
-   generation/recorded/READY/cache epoch**, and recreates only the approved
-   development `fi` database. The Windows installer **never** calls it.
-   Receiver and C1 services remain stopped afterward.
-3. **Verification / both hosts:** inspect Windows fresh-epoch custody,
-   C220 receiver epoch isolation, PostgreSQL schema and zero accepted/pending
-   counts before any new sender traffic can reach the receiver.
+2. **FreeBSD / physical C220 (DEV ONLY):** after stopping Windows
+   FISender, issue `RESET_DB --preflight` (read-only), then `RESET_DB`
+   (interactive confirmation `RESET_DEV_FI_DB`). The command stops C220
+   receiver/C1, verifies an FI-only SQL backup, and drops/recreates **only**
+   the development `fi` database with pinned 0011 canonical/Pending schema.
+   It never archives, resets, traverses, renames or deletes receiver custody,
+   READY hints, recorded receipts, verified cache, ZFS datasets, or mounts.
+   Receiver/C1 remain stopped. Windows `REPLACE` never calls `RESET_DB`.
+3. **Verification / both hosts:** PostgreSQL is now clean, but receiver
+   evidence is deliberately **not reset**. To start an end-to-end clean test,
+   use a separate approved receiver-epoch isolation procedure and confirm
+   old READY/cache cannot re-admit any previous generation. Only after that,
+   inspect fresh Windows custody and re-enable receiver/C1/sender.
 
 **DEV-only implementation:**
 `tools/deployment/freebsd/operations/RESET_DB` is bound to physical `c220`,
@@ -42,7 +44,9 @@ migration SHA-256 hashes through `0011`; it rejects backend Go/schema drift.
 It must NEVER be installed in a production release. Offline shell/fail-closed
 CI checks do **not** prove live C220 acceptance. Run the read-only preflight
 and review its output before issuing the destructive interactive command.
-The older `fi_backend_usn_reset_dev_sor.sh` is obsolete, pinned to `0009`,
+The database-only tool leaves receiver custody untouched; this does not by
+itself complete a new end-to-end test-epoch reset. The older
+`fi_backend_usn_reset_dev_sor.sh` is obsolete, pinned to `0009`,
 and must not be run for this backend. No generic manual SQL dropping.
 
 ## Coordinated sequence — fail closed
