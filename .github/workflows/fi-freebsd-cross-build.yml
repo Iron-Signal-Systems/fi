@@ -159,28 +159,16 @@ jobs:
           grep -Fq 'restore_auth_if_legacy_role' "$s"
           grep -Fq 'pg_hba_file_rules' "$s"
           grep -Fq 'pg_ident_file_mappings' "$s"
-          # A scoped HBA rewrite must preserve other databases, TCP records,
-          # lines commented out, and the existing authentication mechanism.
-          hba_input=$(mktemp)
-          hba_expected=$(mktemp)
-          hba_actual=$(mktemp)
-          printf '%s\n' \
-            'local fi fi_ingest scram-sha-256 # exact FI only' \
-            'host fi fi_ingest 127.0.0.1/32 scram-sha-256' \
-            'local fi_telemetry fi_ingest scram-sha-256' \
-            '# local fi fi_ingest peer' \
-            'local fi fi_c1_publisher scram-sha-256' > "$hba_input"
-          printf '%s\n' \
-            'local fi fi_c1_writer scram-sha-256 # exact FI only' \
-            'host fi fi_ingest 127.0.0.1/32 scram-sha-256' \
-            'local fi_telemetry fi_ingest scram-sha-256' \
-            '# local fi fi_ingest peer' \
-            'local fi fi_c1_publisher scram-sha-256' > "$hba_expected"
-          sed -E 's/^([[:space:]]*local[[:space:]]+fi[[:space:]]+)fi_ingest([[:space:]]+)/\1fi_c1_writer\2/' \
-            "$hba_input" > "$hba_actual"
-          cmp "$hba_expected" "$hba_actual"
-          rm -f "$hba_input" "$hba_expected" "$hba_actual"
-
+          # The --selftest above runs the SAME HBA rewrite function used
+          # on C220 against approved and rejected line 13/21 fixtures.
+          grep -Fq 'exact_hba_two_rule=true' "$s"
+          grep -Fq '# FI-C1-RETIRED-NETWORK' "$s"
+          grep -Fq 'hba_old:$hba_approved:$hba_retire' "$s"
+          grep -Fq '172.20.20.21' "$s"
+          grep -Fq 'map=fi_c1_sor' "$s"
+          grep -Fq 'restore_auth_if_legacy_role' "$s"
+          # Keep role change scoped to the local peer mapping and retire,
+          # rather than forward, obsolete fi-ingest network authentication.
           if grep -Eq 'DROP DATABASE|TRUNCATE TABLE|rm -rf|zfs destroy' "$s";then
             echo "FAIL: backend START command has destructive reset operation" >&2
             exit 1
