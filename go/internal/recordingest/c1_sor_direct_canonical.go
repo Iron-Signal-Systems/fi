@@ -52,7 +52,7 @@ func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
     err=tx.QueryRow(ctx,`SELECT has_table_privilege(current_user,'fi.ingest_journal','INSERT'),
       has_schema_privilege(current_user,'fi','CREATE')`).Scan(&journalWrite,&schemaCreate)
     if err!=nil{return err}
-    if role!="fi_ingest"||tables!=int64(len(bootstrapSoRTables))||denied!=0||seqDenied!=0||journalWrite||schemaCreate {
+    if role!="fi_c1_writer"||tables!=int64(len(bootstrapSoRTables))||denied!=0||seqDenied!=0||journalWrite||schemaCreate {
         return fmt.Errorf("C1 direct: canonical insert-only worker permissions missing/unsafe role=%s tables=%d denied=%d sequences_denied=%d journal_insert=%t schema_create=%t",
             role,tables,denied,seqDenied,journalWrite,schemaCreate)
     }
@@ -216,7 +216,7 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     // The independently signed B result is necessary but not sufficient
     // for the newly introduced source-bound USN family. Require a fresh,
     // read-only relational completion check before publishing Accepted.
-    // This uses the confined fi_ingest SQL worker role, not the privileged
+    // This uses the confined fi_c1_writer SQL worker role, not the privileged
     // publisher role. Nothing here mutates canonical tables or custody.
     err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)
     if err==nil{
