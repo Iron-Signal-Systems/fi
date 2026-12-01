@@ -128,7 +128,9 @@ func TestTamperedGroupedReceiptCannotAdvanceCursor(t *testing.T){
     altered:=strings.Replace(string(raw),group[1].SHA256,strings.Repeat("b",64),1)
     if altered==string(raw){t.Fatal("source identity was not present in durable receipt")}
     if err:=atomicWrite(path,[]byte(altered));err!=nil{t.Fatal(err)}
-    if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(exampleAnchor()));err!=nil{t.Fatal(err)}
+    rewound:=store.ProcessingCursor()
+    rewound.NextUSN=group[0].Batch.StartUSN
+    if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(rewound));err!=nil{t.Fatal(err)}
     if _,err:=Open(dir,DefaultMaxPendingBytes);!errors.Is(err,ErrCorrupt){
         t.Fatalf("tampered grouped source was accepted during restart: %v",err)
     }
