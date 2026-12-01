@@ -87,4 +87,7 @@ func TestUnverifiedUSNGroupIsNotPublishedByGenericStartupOrRolloverRecovery(t *t
     if verified, err := VerifyManifest(published[0].ManifestPath); err != nil || !verified.Verified {
         t.Fatalf("published FI USN batch no longer verifies: %v",err)
     }
+    if _,err:=os.Lstat(writer.workDir); !os.IsNotExist(err) {
+        t.Fatalf("completed USN source left persistent empty private directory: %v",err)
+    }
 }
