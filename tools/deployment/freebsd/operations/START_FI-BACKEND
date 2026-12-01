@@ -102,6 +102,14 @@ case "$old:$new" in 1:0|0:1) ;; *) fail "ambiguous SQL writer state old=$old new
  fail 'publisher privilege drift'
 echo "C1_ROLE_INVENTORY old_login_count=$old c1_writer_count=$new"
 if [ "$old" = 1 ];then
+ # A one-time role transition belongs ONLY to a clean development test epoch.
+ # Never rename the writer while old canonical/Pending generations are live.
+ old_rows=$(pg -d fi -At -c "SELECT
+   (SELECT count(*) FROM fi.recorded_generation)+
+   (SELECT count(*) FROM fi.ingest_journal)+
+   (SELECT count(*) FROM fi_c1_pending.generation_control)")
+ [ "$old_rows" = 0 ] ||
+  fail "cannot migrate C1 writer role against a populated FI test epoch: $old_rows"
  [ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE usename='fi_ingest'")" = 0 ] ||
   fail 'old worker SQL sessions remain'
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
