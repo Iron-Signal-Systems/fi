@@ -51,6 +51,7 @@ type PlanInputs struct {
     USNObservationEvery time.Duration
     USNObservationMaxObjectsPerSegment int
     BaselineMaxCPUPercent int
+    BaselineWorkers int
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
@@ -65,7 +66,7 @@ func (inputs PlanInputs) ConfigEmpty() bool {
         inputs.USNCaptureEvery==0 && inputs.USNProcessingEvery==0 &&
         inputs.USNCaptureMaxBytes==0 && inputs.USNCaptureMinFreeBytes==0 &&
         inputs.USNObservationEvery==0 &&
-        inputs.USNObservationMaxObjectsPerSegment==0 && inputs.BaselineMaxCPUPercent==0
+        inputs.USNObservationMaxObjectsPerSegment==0 && inputs.BaselineMaxCPUPercent==0 && inputs.BaselineWorkers==0
 }
 
 func (inputs PlanInputs) Empty() bool {
