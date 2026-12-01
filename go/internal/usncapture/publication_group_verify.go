@@ -80,9 +80,17 @@ func VerifyGroupedVolumeSourcePublication(
         if seg.Exclusion!=nil{
             if err:=appendExpected("USNCustodyExclusion",seg.Batch.ScopeID,*seg.Exclusion);err!=nil{return empty,err}
         }
+        exactChanges:=make([]VolumeSourceChange,0,len(seg.Batch.Records))
         for ord,change:=range seg.Batch.Records{
             event:=OriginalVolumeChangeAt(header,ord,change)
+            exactChanges=append(exactChanges,event)
             if err:=appendExpected("USNVolumeChange",seg.Batch.ScopeID,event);err!=nil{return empty,err}
+        }
+        // Keep original raw-source conservation contract intact across
+        // interval coalescing: each interval independently proves every
+        // original ordinal and source-bound USN fact.
+        if err:=ValidateRawSourceConservation(seg,header,exactChanges);err!=nil{
+            return empty,fmt.Errorf("group original interval %d raw source: %w",index,err)
         }
         seen:=make(map[string]bool,len(projections[index]))
         for _,p:=range projections[index]{
