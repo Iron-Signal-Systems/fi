@@ -7,6 +7,7 @@ package usncapture
 import (
     "errors"
     "fmt"
+    "strconv"
 )
 
 // PublicationGroupLimits bounds how many already durable NTFS source intervals
@@ -64,8 +65,10 @@ func PlanPublicationGroup(available []Segment, limits PublicationGroupLimits) ([
                 break
             }
         }
-        if seg.Batch.StartUSN == seg.Batch.NextUSN {
-            return nil, fmt.Errorf("%w: zero-width source interval %s", ErrConflict, seg.Name)
+        startUSN, startErr := strconv.ParseUint(seg.Batch.StartUSN, 10, 64)
+        nextUSN, nextErr := strconv.ParseUint(seg.Batch.NextUSN, 10, 64)
+        if startErr != nil || nextErr != nil || nextUSN <= startUSN {
+            return nil, fmt.Errorf("%w: non-advancing source interval %s", ErrConflict, seg.Name)
         }
         selected = append(selected, seg)
         totalRecords += len(seg.Batch.Records)
