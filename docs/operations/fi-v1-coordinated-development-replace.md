@@ -31,11 +31,16 @@ package constitutes operator approval for a destructive operation.
    It never archives, resets, traverses, renames or deletes receiver custody,
    READY hints, recorded receipts, verified cache, ZFS datasets, or mounts.
    Receiver/C1 remain stopped. Windows `REPLACE` never calls `RESET_DB`.
-3. **Verification / both hosts:** PostgreSQL is now clean, but receiver
-   evidence is deliberately **not reset**. To start an end-to-end clean test,
-   use a separate approved receiver-epoch isolation procedure and confirm
-   old READY/cache cannot re-admit any previous generation. Only after that,
-   inspect fresh Windows custody and re-enable receiver/C1/sender.
+3. **Receiver reset / physical C220 (DEV ONLY):** run
+   `CLEAR_REC --preflight`, then separately `CLEAR_REC` with interactive
+   `CLEAR_DEV_RECEIVER` authorization. It snapshots each underlying ZFS
+   custody filesystem, then clears the five active receiver-owned sources
+   (signed generations, recorded receipts, READY, verified cache, and
+   transport). It never changes PostgreSQL. It leaves receiver/C1 stopped.
+4. **Verification / both hosts:** prove the database is empty, the active
+   receiver roots are empty and correctly mounted, and Windows fresh-epoch
+   custody has no old publication intents or spool. Only then re-enable
+   receiver/C1/sender and validate a new signed generation end to end.
 
 **DEV-only implementation:**
 `tools/deployment/freebsd/operations/RESET_DB` is bound to physical `c220`,
