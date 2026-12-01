@@ -12,7 +12,7 @@ import (
 )
 
 func TestBaselineCPUHardCapIsSharedAndFiftyPercent(t *testing.T){
-    info,err:=fiBaselineCPURate(fiBaselineCPUPercent)
+    info,err:=fiBaselineCPURate(50)
     if err!=nil{t.Fatal(err)}
     if info.ControlFlags!=jobObjectCPURateEnable|jobObjectCPURateHardCap{
         t.Fatalf("Windows job must use ENABLE|HARD_CAP; flags=%#x",info.ControlFlags)
@@ -20,7 +20,7 @@ func TestBaselineCPUHardCapIsSharedAndFiftyPercent(t *testing.T){
     if info.CpuRate!=5000{
         t.Fatalf("FI baseline must reserve only 50 percent of system CPU: rate=%d",info.CpuRate)
     }
-    if fiBaselineCPUJobName!="Global\\ISS-FI-Baseline-CPU50-v1"{
+    if fiBaselineCPUJobName!="Global\\ISS-FI-Baseline-CPU-v1"{
         t.Fatalf("workers must share the same named Windows job: %q",fiBaselineCPUJobName)
     }
 }
@@ -36,6 +36,19 @@ func TestBaselineCPUHardCapRejectsUnsafeRates(t *testing.T){
         }
     }
 }
+func TestBaselineCPUHardCapUsesConfiguredPercentage(t *testing.T){
+    for _,tt:=range []struct{percent uint32;want uint32}{
+        {1,100},{25,2500},{50,5000},{75,7500},{100,10000},
+    }{
+        info,err:=fiBaselineCPURate(tt.percent)
+        if err!=nil{t.Fatal(err)}
+        if info.CpuRate!=tt.want{
+            t.Fatalf("baseline %d%% produced job rate %d, want %d",
+                tt.percent,info.CpuRate,tt.want)
+        }
+    }
+}
+
 func TestBaselineCPUGateNeverSleepsPerIO(t *testing.T){
     for i:=0;i<10000;i++{
         if err:=baselineCPUOnlyGate(context.Background());err!=nil{
