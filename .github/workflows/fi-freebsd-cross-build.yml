@@ -22,6 +22,7 @@ on:
       - 'tools/deployment/freebsd/runtime.d/**'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh'
       - 'tools/deployment/freebsd/operations/RESET_DB'
+      - 'tools/deployment/freebsd/operations/CLEAR_REC'
       - '.github/workflows/fi-freebsd-cross-build.yml'
   pull_request:
   workflow_dispatch:
@@ -71,7 +72,8 @@ jobs:
             tools/deployment/freebsd/runtime.d/fi-telemetry-upload.rc.d \
             tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh \
             tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh \
-            tools/deployment/freebsd/operations/RESET_DB
+            tools/deployment/freebsd/operations/RESET_DB \
+            tools/deployment/freebsd/operations/CLEAR_REC
           do sh -n "$s"; done
       - name: Dev-only RESET_DB offline fail-closed checks
         working-directory: .
@@ -107,3 +109,26 @@ jobs:
           grep -Fq 'verify_schema_contract post_reset' "$r"
           grep -Fq 'OLD_PENDING_EPOCH_VIEW_STAGE=0010' "$r"
           echo 'RESET_DB OFFLINE CI PASS'
+      - name: DEV-only CLEAR_REC offline safety checks
+        working-directory: .
+        run: |
+          set -eu
+          c=tools/deployment/freebsd/operations/CLEAR_REC
+          sh -n "$c"
+          sh "$c" --selftest
+          if sh "$c" --preflight > /tmp/clear-rec-host-reject.txt 2>&1;then
+            echo 'FAIL: foreign host accepted CLEAR_REC preflight' >&2
+            exit 1
+          fi
+          grep -Fq 'physical root@c220 on FreeBSD required' /tmp/clear-rec-host-reject.txt
+          grep -Fq 'fi_receiver_generation_custody_root' "$c"
+          grep -Fq 'fi_receiver_generation_recorded_root' "$c"
+          grep -Fq 'fi_receiver_generation_verified_cache_root' "$c"
+          grep -Fq 'zfs snapshot "$fs@$stamp"' "$c"
+          grep -Fq 'find -x "$path" -depth ! -path "$path" -delete' "$c"
+          grep -Fq 'CLEAR_REC PASS dev_only=true' "$c"
+          if grep -Eq 'DROP DATABASE|TRUNCATE|rm -rf|zfs destroy|zfs rollback|zfs set readonly=' "$c"; then
+            echo 'FAIL: CLEAR_REC contains forbidden SQL/ZFS operation' >&2
+            exit 1
+          fi
+          echo 'CLEAR_REC OFFLINE CI PASS'
