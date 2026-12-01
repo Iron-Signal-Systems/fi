@@ -4,6 +4,7 @@ These scripts are current C220-specific operational or read-only verification he
 
 | Script | Purpose |
 |---|---|
+| `CLEAR_REC` | **DEV ONLY** separate receiver reset. `CLEAR_REC --preflight` inventories five exact custody roots across independent ZFS filesystems. `CLEAR_REC` confirms, stops receiver/C1, snapshots each affected ZFS dataset, clears only receiver generation/recorded/READY/cache/transport contents, verifies them empty and leaves services stopped. Never touches PostgreSQL, trust roots, or receiver configuration. **Never ship in production.** |
 | `RESET_DB` | **DEV ONLY**, physical C220/PG18-cluster-pinned, operator-confirmed reset. `RESET_DB --preflight` is read-only; `RESET_DB` independently stops C220 receiver/C1, verifies an FI-only SQL backup, drops and rebuilds only the development `fi` database to 0011, and leaves services stopped; receiver custody is untouched. NEVER install in production. |
 | `fi_c1_c220_operational_install.sh` | Explicit host-pinned stage/start helper (operator-controlled; **not** a fresh-install recipe) |
 | `fi_c1_freebsd_postgres18_native.sh` | Disposable GitHub FreeBSD VM / PG18 acceptance test; hard refuses physical C220 |
@@ -45,3 +46,22 @@ authorize resetting PostgreSQL.
 The older `fi_backend_usn_reset_dev_sor.sh` is pinned to the obsolete 0009
 schema. Do not use it for the current 0011+ backend. See
 `docs/operations/fi-v1-coordinated-development-replace.md`.
+
+## FI development-only receiver reset (separate from RESET_DB)
+
+`CLEAR_REC --preflight` is read-only and reports each of the five receiver
+custody directories and the actual ZFS dataset backing it. It does **not**
+require the directories to share a filesystem. On the exact authorized DEV
+C220, `CLEAR_REC` stops the receiver and C1 services, requires interactive
+`CLEAR_DEV_RECEIVER` approval, and snapshots each verified receiver custody
+ZFS dataset **before** recursively deleting only the children of the five
+approved directories. ZFS snapshots preserve the old test epoch for rollback;
+there is no `zfs rollback`, `zfs destroy`, mount change, PostgreSQL
+reset, or service restart in this command.
+
+This operation is destructive to the *active* receiver test intake. It is
+**never** part of production deployment, Windows `REPLACE`, or `RESET_DB`.
+Windows FISender must be stopped and its previous test spool retired by a
+separate Windows REPLACE. `RESET_DB` independently resets the development
+SoR. Run both development tools and verify clean state before reactivating
+receiver/C1 and FISender, otherwise old sender generations can be re-admitted.
