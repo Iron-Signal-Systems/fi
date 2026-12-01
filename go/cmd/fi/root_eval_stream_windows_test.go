@@ -1,0 +1,193 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+//
+//go:build windows
+
+package main
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "path/filepath"
+    "strings"
+    "sync"
+    "sync/atomic"
+    "testing"
+    "time"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
+)
+
+func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
+    const root = `G:\FI-Test`
+    j,err:=rooteval.Open(filepath.Join(t.TempDir(),"root"),root,
+        "run-pipelined","2026-12-01T17:25:00Z")
+    if err!=nil{t.Fatal(err)}
+    defer j.Close()
+    initial,err:=j.ReadWindow(1)
+    if err!=nil||len(initial)!=1{t.Fatalf("initial durable root: %v %+v",err,initial)}
+    for i:=0;i<300;i++{
+        if err:=j.AppendChild(fmt.Sprintf("%s\\task-%03d",root,i));err!=nil{t.Fatal(err)}
+    }
+    if err:=j.Commit(initial[0].Next,rooteval.Counters{Entries:1},nil);err!=nil{t.Fatal(err)}
+
+    hold:=make(chan struct{})
+    defer func(){select{case <-hold:default:close(hold)}}()
+    blocked:=make(chan struct{})
+    later:=make(chan struct{})
+    var blockOnce,laterOnce sync.Once
+    var opened,closed atomic.Int32
+    factory:=func()(baselineTaskObserver,error){
+        opened.Add(1)
+        return &fixtureBaselineObserver{
+            observe:func(ctx context.Context,path string)(ntfs.Observation,error){
+                if strings.HasSuffix(path,"task-180"){
+                    blockOnce.Do(func(){close(blocked)})
+                    select{
+                    case <-hold:
+                    case <-ctx.Done():return ntfs.Observation{},ctx.Err()
+                    }
+                }
+                if strings.HasSuffix(path,"task-230"){
+                    laterOnce.Do(func(){close(later)})
+                }
+                return ntfs.Observation{ObservedAt:path},nil
+            },
+            close:func()error{closed.Add(1);return nil},
+        },nil
+    }
+    commits:=make(chan int64,20)
+    ctx,cancel:=context.WithTimeout(context.Background(),8*time.Second)
+    defer cancel()
+    done:=make(chan error,1)
+    go func(){
+        done<-streamBaselineJournal(ctx,j,4,factory,func(string)bool{return false},
+            func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
+                if !result.Observed||result.Err!=nil||result.Value.ObservedAt!=task.Path{
+                    return rooteval.Counters{},fmt.Errorf("incorrect result for %s: %+v",task.Path,result)
+                }
+                return rooteval.Counters{Entries:1,FileObservations:1},nil
+            },
+            func(cursor int64,count rooteval.Counters)error{
+                if err:=j.Commit(cursor,count,nil);err!=nil{return err}
+                select{case commits<-j.Status().Entries:default:}
+                return nil
+            })
+    }()
+    // Durable progress must advance without waiting for a later slow hash.
+    select {
+    case <-blocked:
+    case <-ctx.Done():t.Fatalf("slow task never entered worker: %v",ctx.Err())
+    }
+    sawPrefix:=false
+    for !sawPrefix {
+        select {
+        case count:=<-commits:
+            if count>=129{sawPrefix=true}
+        case err:=<-done:
+            t.Fatalf("stream terminated before blocked hash resumed: %v",err)
+        case <-ctx.Done():
+            t.Fatalf("prefix did not commit before slow file was released: %v",ctx.Err())
+        }
+    }
+    select{
+    case <-later: // Another worker executed a later task while hash 180 blocked.
+    case <-ctx.Done():t.Fatalf("slow hash blocked all other source workers: %v",ctx.Err())
+    }
+    close(hold)
+    select{
+    case err:=<-done:if err!=nil{t.Fatal(err)}
+    case <-ctx.Done():t.Fatalf("stream did not finish after slow file resumed: %v",ctx.Err())
+    }
+    status:=j.Status()
+    if status.Head!=status.Tail||status.Entries!=301||status.FileObservations!=300{
+        t.Fatalf("lost or duplicated source task during streaming commit: %+v",status)
+    }
+    if opened.Load()!=4||closed.Load()!=4{
+        t.Fatalf("worker source context leaks or per-window reopen: open=%d close=%d",opened.Load(),closed.Load())
+    }
+}
+
+func TestFIStreamingPoolPublishesDiscoveredChildrenAndExclusions(t *testing.T){
+    const root = `C:\`
+    j,err:=rooteval.Open(filepath.Join(t.TempDir(),"server"),root,
+        "server-stream","2026-12-01T17:25:00Z")
+    if err!=nil{t.Fatal(err)}
+    defer j.Close()
+    var processed []string
+    var actualCalls int
+    err=streamBaselineJournal(context.Background(),j,2,
+        func()(baselineTaskObserver,error){
+            return &fixtureBaselineObserver{
+                observe:func(_ context.Context,path string)(ntfs.Observation,error){
+                    actualCalls++
+                    return ntfs.Observation{ObservedAt:path},nil
+                },
+            },nil
+        },
+        func(path string)bool{return strings.Contains(path,"FI-custody")},
+        func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
+            processed=append(processed,task.Path)
+            if task.Path==root{
+                if err:=j.AppendChild(`C:\FI-custody`);err!=nil{return rooteval.Counters{},err}
+                if err:=j.AppendChild(`C:\Windows`);err!=nil{return rooteval.Counters{},err}
+            }
+            if task.Excluded{
+                if result.Observed{return rooteval.Counters{},errors.New("excluded FI custody was read by worker")}
+                return rooteval.Counters{Entries:1,CollectionErrors:1},nil
+            }
+            if !result.Observed||result.Err!=nil{
+                return rooteval.Counters{},errors.New("nonexcluded task was not observed")
+            }
+            return rooteval.Counters{Entries:1,FileObservations:1},nil
+        },
+        func(cursor int64,c rooteval.Counters)error{return j.Commit(cursor,c,nil)})
+    if err!=nil{t.Fatal(err)}
+    s:=j.Status()
+    if s.Head!=s.Tail||s.Entries!=3||s.FileObservations!=2||
+        s.CollectionErrors!=1||actualCalls!=2{
+        t.Fatalf("lost child or observed excluded FI custody: status=%+v calls=%d",s,actualCalls)
+    }
+    if strings.Join(processed,"|")!=root+`|C:\FI-custody|C:\Windows`{
+        t.Fatalf("stream publisher reordered durable tree queue: %q",processed)
+    }
+}
+
+func TestFIStreamingPoolCancellationDoesNotCommitPendingTask(t *testing.T){
+    j,err:=rooteval.Open(filepath.Join(t.TempDir(),"root"),`G:\FI-Test`,
+        "cancel-stream","2026-12-01T17:25:00Z")
+    if err!=nil{t.Fatal(err)}
+    defer j.Close()
+    ctx,cancel:=context.WithCancel(context.Background())
+    started:=make(chan struct{})
+    var once sync.Once
+    result:=make(chan error,1)
+    go func(){
+        result<-streamBaselineJournal(ctx,j,1,
+            func()(baselineTaskObserver,error){
+                return &fixtureBaselineObserver{
+                    observe:func(ctx context.Context,_ string)(ntfs.Observation,error){
+                        once.Do(func(){close(started)})
+                        <-ctx.Done()
+                        return ntfs.Observation{},ctx.Err()
+                    },
+                },nil
+            },
+            func(string)bool{return false},
+            func(baselineQueuedTask,baselineTaskObservation)(rooteval.Counters,error){
+                return rooteval.Counters{},errors.New("unverified observation was published")
+            },
+            func(cursor int64,counts rooteval.Counters)error{return j.Commit(cursor,counts,nil)})
+    }()
+    select{case <-started:case <-time.After(3*time.Second):cancel();t.Fatal("worker never started")}
+    cancel()
+    select{
+    case err:=<-result:if !errors.Is(err,context.Canceled){t.Fatalf("cancellation accepted: %v",err)}
+    case <-time.After(3*time.Second):t.Fatal("worker pool did not stop")
+    }
+    if s:=j.Status();s.Head!=0||s.Entries!=0{
+        t.Fatalf("cancellation advanced unverified durable cursor: %+v",s)
+    }
+}
