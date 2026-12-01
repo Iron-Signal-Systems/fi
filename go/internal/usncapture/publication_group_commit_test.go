@@ -81,7 +81,9 @@ func TestVerifiedGroupedUSNSourceCompletesAndRestartsWithoutSenderSpool(t *testi
     }
     // Model an interruption after the durable group completion receipt,
     // before the processed cursor update reached stable storage.
-    if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(exampleAnchor()));err!=nil{
+    rewound:=store.ProcessingCursor()
+    rewound.NextUSN=group[0].Batch.StartUSN
+    if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(rewound));err!=nil{
         t.Fatal(err)
     }
     // FI sender may have legitimately transferred/retired the public
