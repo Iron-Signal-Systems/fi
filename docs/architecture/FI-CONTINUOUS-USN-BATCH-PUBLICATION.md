@@ -1,6 +1,6 @@
 # FI continuous USN transport batching — engineering contract (development)
 
-Status: **NOT ACTIVATED; NOT ACCEPTED FOR 22B**.
+Status: **ACTIVATED ONLY IN THE ISOLATED DEVELOPMENT BRANCH; NOT INSTALLED OR ACCEPTED ON 22B**.
 Target integration branch: `windows-usn`; prototype branch: `windows-usn-batched-publication`.
 
 ## Why this exists
@@ -38,12 +38,12 @@ benchmark. Preserve independent C1 ingest/verification/publication clocks.
 ## Target policy
 
 Start with the existing spool writer's 32 MiB target and 262,144-record
-hard cap; use a separately bounded *source-interval group* (initial
-engineering candidate: at most 256 intervals), and a maximum publication
-wait (initial candidate: 10 seconds) so idle servers do not hold data
-indefinitely. These group limits are workload-tuning parameters, not a
-new source-record format. Measure the actual sender batch-size
-distribution before selecting final defaults.
+hard cap; the current Windows development scheduler selects up to
+128 consecutive source intervals, up to 16,384 original USN change
+records, or a maximum 10-second publication wait. These are publication
+group limits, not transport-batch limits and not a new source-record
+format. Verify the actual signed batch-size distribution on 22B before
+treating these values as final performance defaults.
 
 If an individual source interval exceeds the planning limit, preserve
 it intact and let the existing spool writer finalize its transport
@@ -62,6 +62,12 @@ batches by bytes or count. Never drop or splice a native USN interval.
 3. Stream all original header, exclusion, USN change, and governed
    projection records into bounded private transport batches. Retain
    per-interval record order and identity. Do not rewrite source facts.
+   Store private batches in a unique, same-volume sibling directory
+   outside BOTH the sender-visible spool and the ordinary collector work
+   directory. This is mandatory: FI's existing startup recovery will
+   automatically publish verified prepared pairs in the ordinary work
+   directory without the additional group-source proof. Unverified
+   groups must never enter that generic recovery namespace.
 4. Verify the complete private batch contents and ordered interval
    conservation **before the sender-visible final-manifest ownership
    handoff**. The Phase 1 producer must not need to reopen a manifest
@@ -79,7 +85,10 @@ batches by bytes or count. Never drop or splice a native USN interval.
    must advance once, without re-publishing any member interval.
 8. Source retention remains separate: retain original capture
    segments until downstream authenticated custody/acknowledgment and
-   independent observation completion authorize retirement.
+   independent observation completion authorize retirement. Only after
+   durable group completion, remove the now-empty unique private work
+   directory; interrupted or partial groups retain their private
+   evidence without generic startup publication.
 
 No partial group may be described as complete. An interruption after
 manifest publication but before a durable group completion receipt
@@ -118,3 +127,25 @@ The existing per-segment publisher stays selected until these
 source-custody and crash-recovery requirements pass. No code or
 configuration from this prototype branch is to be installed on 22B
 or live C220 by inference, and `main` remains unchanged.
+
+## Interrupted-group operational rules (read-only first)
+
+- A durable group intent **without** a complete durable group receipt is
+  an ambiguous publication. It is NOT an automatic replay or cursor-reset
+  authorization, even when the sender-visible spool appears empty.
+- Inspect the exact source group intent, retained original USN segments,
+  isolated private batch directory, outbound generation records and
+  receiver/C1/SoR accepted custody. Sender files may already have moved
+  or been ACKed, so absence from the active spool proves nothing.
+- Do not invoke generic abandoned-publication recovery against an
+  isolated private group. That normal FI recovery path is intentionally
+  restricted to ordinary (not source-group) collector work.
+- Do not delete or rebuild captured NTFS source, overwrite the processed
+  cursor, forge a completion receipt, or bypass independent A/B proof.
+  Resolve a partial group only through a separate, source-bound,
+  operator-reviewed downstream reconciliation contract.
+- Tests must prove that a real sender rollover ignores the unverified
+  private group, blocks until the grouped receipt completes, and then
+  freezes a complete, verified publication. Windows source integration
+  must also prove 32 separate captured intervals yield one signed
+  transport batch with all source records conserved.
