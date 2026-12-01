@@ -118,7 +118,8 @@ while read -r name digest;do sha_is "$SCHEMA/$name" "$digest";done <<'MIGRATIONS
 MIGRATIONS
 
 # RESET_DB deliberately affects PostgreSQL fi ONLY. Receiver custody,
-# READY hints, and cache remain outside this command's scope.\necho "DEV_PG_ID=$CLUSTER_ID backend=$head pre_reset_contract=exact_verified"
+# READY hints, and cache remain outside this command's scope.
+echo "DEV_PG_ID=$CLUSTER_ID backend=$head pre_reset_contract=exact_verified"
 echo 'Windows FISender MUST BE STOPPED before reset; receiver/C1 will stop after approval.'
 if [ "$mode" = --preflight ];then
  echo 'RESET_DB PREFLIGHT PASS read_only=true dev_only=true database_only=true service_shutdown_in_execute=true'
