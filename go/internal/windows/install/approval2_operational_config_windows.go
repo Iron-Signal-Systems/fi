@@ -208,7 +208,7 @@ func approval2OperationalConfigValue(
 		},
 		Sender: config.SenderSettings{
 			GenerationInterval:        10 * time.Minute,
-			GenerationMaxEncodedBytes: 68719476736,
+			GenerationMaxEncodedBytes: 17179869184,
 			GenerationTransferTimeout: 2 * time.Hour,
 			PollInterval:              5 * time.Second,
 			RecoveryThresholdBytes:    0,
