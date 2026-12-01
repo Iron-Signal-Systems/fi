@@ -5,7 +5,7 @@
 // Source Review License, Version 1.0, found in the repository root LICENSE file.
 //
 // C1 publication is a separate fi-sor-local PostgreSQL authority, NOT the
-// fi_ingest SQL worker. It holds the strong canonical locks needed to make
+// fi_c1_writer SQL worker. It holds the strong canonical locks needed to make
 // one accepted generation atomically visible; ingest workers never obtain
 // the publisher DSN, privileges, passfile, or network database access.
 package recordingest
@@ -58,7 +58,7 @@ func openC1SoRLocalPublisherSQL(ctx context.Context,dsn string)(*pgx.Conn,error)
 }
 
 // Read-only SQL authorization survey for a separate least-privileged SoR
-// publisher. The normal fi_ingest worker must NOT gain canonical MAINTAIN/UPDATE,
+// publisher. The normal fi_c1_writer worker must NOT gain canonical MAINTAIN/UPDATE,
 // DELETE or TRUNCATE just to satisfy PostgreSQL strong table locks.
 func c1ReadOnlyPublisherPrivileges(ctx context.Context,tx pgx.Tx)error{
     if ctx==nil||tx==nil{return errors.New("C1 canonical: read-only publisher privilege preflight required")}
