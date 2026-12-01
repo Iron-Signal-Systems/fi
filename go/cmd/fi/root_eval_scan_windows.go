@@ -82,7 +82,7 @@ func runRootEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
  minFreeBytes uint64,configuredWorkers ...int)(rooteval.Progress,error){
  return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
-   "FileObservation","NTFSCollectionError",nil,configuredWorkers...)
+   "FileObservation","NTFSCollectionError",nil,nil,configuredWorkers...)
 }
 
 // Server baseline is a separate process and separate source provenance.
@@ -90,12 +90,19 @@ func runServerEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
  minFreeBytes uint64,excludedPaths []string,configuredWorkers ...int)(rooteval.Progress,error){
  return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
-   "ServerBaselineObservation","ServerBaselineCollectionError",excludedPaths,configuredWorkers...)
+   "ServerBaselineObservation","ServerBaselineCollectionError",excludedPaths,nil,configuredWorkers...)
+}
+
+func runServerPartitionedEvaluationQueue(ctx context.Context,root,scope string,
+ j *rooteval.Journal,gate func(context.Context)error,
+ minFreeBytes uint64,excludedPaths,delegatedPaths []string,configuredWorkers ...int)(rooteval.Progress,error){
+ return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
+   "ServerBaselineObservation","ServerBaselineCollectionError",excludedPaths,delegatedPaths,configuredWorkers...)
 }
 
 func runEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
- minFreeBytes uint64,observationKind,errorKind string,excludedPaths []string,
+ minFreeBytes uint64,observationKind,errorKind string,excludedPaths,delegatedPaths []string,
  configuredWorkers ...int)(rooteval.Progress,error){
  if ctx==nil||j==nil||gate==nil||root==""||scope==""{
   return rooteval.Progress{},errors.New("root evaluator requires explicit independent workload authority")
@@ -170,7 +177,7 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
   },
   func(path string)bool{
    return observationKind=="ServerBaselineObservation" &&
-    baselineInternalNamespace(path,excludedPaths)
+    (baselineInternalNamespace(path,excludedPaths)||delegatedGovernedNamespace(path,delegatedPaths))
   },
   func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
    var counts rooteval.Counters
@@ -181,12 +188,14 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
     exact,encErr:=pathUTF16LEBase64URL(path)
     if encErr!=nil{return counts,encErr}
     counts.CollectionErrors++
+    reason:="FIInternalNamespaceExplicitlyExcludedFromServerBaselineToPreventFeedback"
+    if delegatedGovernedNamespace(path,delegatedPaths){reason="GovernedNamespaceDelegatedToIndependentRootCollector; server baseline makes no coverage claim for this subtree"}
     if err:=writer.Append("ServerBaselineCollectionError",scope,serverBaselineErrorEnvelope{
       Version:"fi-server-baseline-error/1",RunID:runID,
       SourceVolumeScopeID:scope,Root:root,ObservedAt:serviceNow(),
       Error:spooledCollectionError{
         PathDisplay:path,PathUTF16LEBase64URL:exact,
-        Error:"FIInternalNamespaceExplicitlyExcludedFromServerBaselineToPreventFeedback",
+        Error:reason,
       },
     });err!=nil{return counts,err}
     return counts,nil
