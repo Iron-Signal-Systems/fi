@@ -164,37 +164,24 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
   readSACL=ntfs.DefaultBaselineSACLReader
  }
  observationContext:=ntfs.WithBackgroundIOGate(ctx,gate)
- for{
-  if err:=ctx.Err();err!=nil{return j.Status(),err}
-  progress:=j.Status()
-  if progress.Head==progress.Tail{break}
-  // Read only the previously committed queue tail. Children discovered while
-  // committing this window are staged for a LATER window, never guessed.
-  queued,err:=j.ReadWindow(rootEvaluationCheckpointEvery)
-  if err!=nil{return j.Status(),err}
-  tasks:=make([]baselineQueuedTask,0,len(queued))
-  for _,task:=range queued{
-   if err:=gate(ctx);err!=nil{return j.Status(),err}
-   tasks=append(tasks,baselineQueuedTask{Path:task.Path,Next:task.Next,
-    Excluded:observationKind=="ServerBaselineObservation" && baselineInternalNamespace(task.Path,excludedPaths),
-   })
-  }
-  if len(tasks)==0{return j.Status(),errors.New("baseline queue made no forward progress")}
-  // Workers own NTFS source handles and complete observe->hash->verify;
-  // the coordinator alone appends signed-source evidence or children.
-  observed,err:=collectBaselineWindow(observationContext,tasks,workers,
-   func()(baselineTaskObserver,error){
-    return ntfs.OpenBaselineObserver(observationContext,scope,root,readSACL)
-   })
-  if err!=nil{return j.Status(),fmt.Errorf("baseline observation window failed before publication: %w",err)}
-  var counts rooteval.Counters
-  for index,task:=range tasks{
-   if err:=gate(ctx);err!=nil{return j.Status(),err}
+ // Persistent independently proved worker contexts; only the coordinator
+ // writes source evidence, enumerates children and advances the queue head.
+ // Ready prefixes are committed before unrelated in-flight work is complete.
+ err=streamBaselineJournal(observationContext,j,workers,
+  func()(baselineTaskObserver,error){
+   return ntfs.OpenBaselineObserver(observationContext,scope,root,readSACL)
+  },
+  func(path string)bool{
+   return observationKind=="ServerBaselineObservation" &&
+    baselineInternalNamespace(path,excludedPaths)
+  },
+  func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
+   var counts rooteval.Counters
    path:=task.Path
    counts.Entries++
    if task.Excluded {
     exact,encErr:=pathUTF16LEBase64URL(path)
-    if encErr!=nil{return j.Status(),encErr}
+    if encErr!=nil{return counts,encErr}
     counts.CollectionErrors++
     if err:=writer.Append("ServerBaselineCollectionError",scope,serverBaselineErrorEnvelope{
       Version:"fi-server-baseline-error/1",RunID:runID,
@@ -203,17 +190,17 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
         PathDisplay:path,PathUTF16LEBase64URL:exact,
         Error:"FIInternalNamespaceExplicitlyExcludedFromServerBaselineToPreventFeedback",
       },
-    });err!=nil{return j.Status(),err}
-    continue
+    });err!=nil{return counts,err}
+    return counts,nil
    }
-   if !observed[index].Observed{
-    return j.Status(),fmt.Errorf("baseline task %d has no worker observation",index)
+   if !result.Observed{
+    return counts,fmt.Errorf("baseline task %d has no worker observation",index)
    }
-   observation:=observed[index].Value
-   collectErr:=observed[index].Err
+   observation:=result.Value
+   collectErr:=result.Err
    if collectErr!=nil{
     exact,encErr:=pathUTF16LEBase64URL(path)
-    if encErr!=nil{return j.Status(),encErr}
+    if encErr!=nil{return counts,encErr}
     counts.CollectionErrors++
     errValue:=spooledCollectionError{
        PathDisplay:path,PathUTF16LEBase64URL:exact,
@@ -224,15 +211,15 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
             Version:"fi-server-baseline-error/1",
             RunID:runID,SourceVolumeScopeID:scope,
             Root:root,ObservedAt:serviceNow(),Error:errValue,
-        });err!=nil{return j.Status(),err}
-    }else if err:=writer.Append(errorKind,scope,errValue);err!=nil{return j.Status(),err}
-    continue
+        });err!=nil{return counts,err}
+    }else if err:=writer.Append(errorKind,scope,errValue);err!=nil{return counts,err}
+    return counts,nil
    }
    if observation.ContentHashes==nil{
-    return j.Status(),fmt.Errorf("root evaluation observation %q lacks integrated content result",path)
+    return counts,fmt.Errorf("root evaluation observation %q lacks integrated content result",path)
    }
    hashes:=*observation.ContentHashes
-   if err:=records.ValidateContentHashObservation(hashes);err!=nil{return j.Status(),err}
+   if err:=records.ValidateContentHashObservation(hashes);err!=nil{return counts,err}
    if hashes.State==records.ContentHashError{counts.HashErrors++}
    if observation.ObservationStatus!=records.ObservationComplete{
     counts.IncompleteObservations++
@@ -245,8 +232,8 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
       Version:"fi-server-baseline-observation/1",
       RunID:runID,SourceVolumeScopeID:scope,Root:root,
       Evidence:fileValue,
-    });err!=nil{return j.Status(),err}
-   }else if err:=writer.Append(observationKind,scope,fileValue);err!=nil{return j.Status(),err}
+    });err!=nil{return counts,err}
+   }else if err:=writer.Append(observationKind,scope,fileValue);err!=nil{return counts,err}
    counts.FileObservations++
    if observation.SubjectKind==records.SubjectDirectory &&
       observation.Reparse.State!=records.ReparseStatePresent{
@@ -270,16 +257,17 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
       recorded,recordErr:=recordBaselineDirectoryAccessGap(ctx,enumerateErr,
        scope,root,path,runID,errorKind,childCount,
        &counts,writer.Append)
-      if recordErr!=nil{return j.Status(),fmt.Errorf("persist incomplete directory source coverage at %q: %w",path,recordErr)}
+      if recordErr!=nil{return counts,fmt.Errorf("persist incomplete directory source coverage at %q: %w",path,recordErr)}
       if !recorded{
-       return j.Status(),fmt.Errorf("directory %q could not be fully enumerated; no checkpoint advanced: %w",path,enumerateErr)
+       return counts,fmt.Errorf("directory %q could not be fully enumerated; no checkpoint advanced: %w",path,enumerateErr)
       }
     }
    }
-  }
-  // All 512-or-fewer source tasks completed; never leapfrog or skip one.
-  if err:=commit(tasks[len(tasks)-1].Next,counts);err!=nil{return j.Status(),err}
- }
+   return counts,nil
+  },
+  commit,
+ )
+ if err!=nil{return j.Status(),err}
  if err:=writer.Close();err!=nil{return j.Status(),err}
  finished=true
  return j.Status(),nil
