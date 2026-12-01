@@ -26,8 +26,55 @@ import (
 
 const serverBaselinePrivilegedAuditVersion="fi-server-baseline-privileged-sacl/1"
 
-// One durable append-only audit stream is shared by concurrent broker clients.
-var serverBaselineAuditMu sync.Mutex
+// A bounded group is durably synced as one append. Per-request privilege
+// ordering is unchanged: callers cannot perform a read or return its result
+// until their respective audit append has been synced.
+const (
+ serverBaselineAuditGroupMax = 32
+ serverBaselineAuditGroupDelay = 2 * time.Millisecond
+)
+type serverBaselineAuditAppend struct {
+ item serverBaselinePrivilegedAccessAudit
+ done chan error
+}
+var (
+ serverBaselineAuditOnce sync.Once
+ serverBaselineAuditQueue chan serverBaselineAuditAppend
+)
+
+func serverBaselineAuditDispatcher() chan serverBaselineAuditAppend {
+ serverBaselineAuditOnce.Do(func(){
+  serverBaselineAuditQueue=make(chan serverBaselineAuditAppend,128)
+  go runServerBaselineAuditDispatcher(serverBaselineAuditQueue,flushServerBaselineAuditGroup)
+ })
+ return serverBaselineAuditQueue
+}
+
+func runServerBaselineAuditDispatcher(queue <-chan serverBaselineAuditAppend,
+ flush func([]serverBaselinePrivilegedAccessAudit)error) {
+ for first := range queue {
+  group:=[]serverBaselineAuditAppend{first}
+  timer:=time.NewTimer(serverBaselineAuditGroupDelay)
+ collect:
+  for len(group)<serverBaselineAuditGroupMax {
+   select {
+   case item,ok:=<-queue:
+    if !ok {break collect}
+    group=append(group,item)
+   case <-timer.C:
+    break collect
+   }
+  }
+  if !timer.Stop() {
+   select {case <-timer.C: default:}
+  }
+  values:=make([]serverBaselinePrivilegedAccessAudit,len(group))
+  for i,item:=range group {values[i]=item.item}
+  err:=flush(values)
+  for _,item:=range group {item.done<-err}
+ }
+}
+
 
 // A source baseline is NOT a governed-root SACL read. Only exact, frozen,
 // locally inventoried NTFS volume roots are accepted; an active durable
@@ -79,8 +126,18 @@ type serverBaselinePrivilegedAccessAudit struct{
 // A request is durably logged BEFORE the privileged read. Failure to sync
 // the request denies the read; failure to sync the result withholds evidence.
 func appendServerBaselinePrivilegedAccessAudit(item serverBaselinePrivilegedAccessAudit)error{
- serverBaselineAuditMu.Lock()
- defer serverBaselineAuditMu.Unlock()
+ done:=make(chan error,1)
+ serverBaselineAuditDispatcher()<-serverBaselineAuditAppend{item:item,done:done}
+ return <-done
+}
+
+// A sync failure denies every caller in the group. Validation and bounds
+// are checked before the stream is opened, and no caller is acknowledged
+// before os.File.Sync and Close have both succeeded.
+func flushServerBaselineAuditGroup(items []serverBaselinePrivilegedAccessAudit)error{
+ if len(items)==0||len(items)>serverBaselineAuditGroupMax {
+  return errors.New("invalid FI privileged SACL audit group size")
+ }
  path,err:=privilegedaudit.File()
  if err!=nil{return err}
  dir:=filepath.Dir(path)
@@ -101,12 +158,17 @@ func appendServerBaselinePrivilegedAccessAudit(item serverBaselinePrivilegedAcce
    return errors.New("FI privileged helper audit file is not a regular file")
   }
  }else if !errors.Is(statErr,os.ErrNotExist){return statErr}
- payload,err:=json.Marshal(item)
- if err!=nil{return err}
- if len(payload)>4096{return errors.New("FI privileged audit record exceeded bound")}
+ encoded:=make([]byte,0,len(items)*512)
+ for _,item:=range items {
+  payload,err:=json.Marshal(item)
+  if err!=nil{return err}
+  if len(payload)>4096{return errors.New("FI privileged audit record exceeded bound")}
+  encoded=append(encoded,payload...)
+  encoded=append(encoded,'\n')
+ }
  file,err:=os.OpenFile(path,os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600)
  if err!=nil{return err}
- if _,err=file.Write(append(payload,'\n'));err!=nil{_ =file.Close();return err}
+ if _,err=file.Write(encoded);err!=nil{_ =file.Close();return err}
  if err=file.Sync();err!=nil{_ =file.Close();return err}
  return file.Close()
 }
