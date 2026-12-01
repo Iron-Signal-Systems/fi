@@ -80,6 +80,7 @@ type ConfigState struct {
     USNObservationEvery time.Duration
     USNObservationMaxObjectsPerSegment int
     BaselineMaxCPUPercent int
+    BaselineWorkers int
 	VersionID       string
 }
 
