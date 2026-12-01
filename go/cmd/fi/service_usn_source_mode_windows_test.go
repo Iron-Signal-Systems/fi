@@ -15,6 +15,7 @@ import (
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+    "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
 
 func testSourceServiceCollector() spool.CollectorIdentity {
@@ -30,9 +31,11 @@ func TestVolumeSourceServiceProcessingDrainsDurableCapturedSegment(t *testing.T)
     ctx,cancel:=context.WithCancel(context.Background())
     done:=make(chan error,1)
     go func(){
-        done<-runServiceUSNSourceProcessingLoop(ctx,5*time.Millisecond,store,roots,dir,
+        done<-runServiceUSNSourceProcessingLoopWithPolicy(ctx,5*time.Millisecond,store,roots,dir,
             testSourceServiceCollector(),store.CaptureCursor().ScopeID,
-            func(serviceRuntimeRecord)error{return nil})
+            func(serviceRuntimeRecord)error{return nil},
+            usncapture.PublicationGroupLimits{MaxSegments:128,MaxRecords:16384},
+            30*time.Millisecond)
     }()
     deadline:=time.NewTimer(6*time.Second)
     defer deadline.Stop()
