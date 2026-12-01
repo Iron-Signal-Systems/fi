@@ -12,6 +12,8 @@ import (
     "io"
     "os"
     "path/filepath"
+    "reflect"
+    "strconv"
 )
 
 const (
@@ -74,9 +76,7 @@ func (s *Store) BeginGroupedPublication(segments []Segment) error {
     for _, seg := range segments {
         current, readErr := s.loadSegmentLocked(seg.Name)
         if readErr != nil { return readErr }
-        if current.SHA256 != seg.SHA256 ||
-            current.Batch.StartUSN != seg.Batch.StartUSN ||
-            current.Batch.NextUSN != seg.Batch.NextUSN {
+        if !reflect.DeepEqual(current, seg) {
             return fmt.Errorf("%w: grouped original source changed at %s", ErrCorrupt, seg.Name)
         }
         pending, readErr := s.readPublicationIntentLocked(current)
@@ -139,9 +139,11 @@ func (s *Store) readGroupedPublicationIntentLocked(first Segment) (bool, error) 
     }
     cursor := intent.StartUSN
     for i, member := range intent.Members {
+        start, startErr := strconv.ParseUint(cursor, 10, 64)
+        next, nextErr := strconv.ParseUint(member.NextUSN, 10, 64)
         if member.Name != segmentNameMust(cursor) ||
             member.StartUSN != cursor ||
-            member.NextUSN == cursor ||
+            startErr != nil || nextErr != nil || next <= start ||
             !canonicalDecimal(member.NextUSN) ||
             !validCaptureSHA256(member.SourceSHA256) {
             return false, fmt.Errorf("%w: group intent member %d is not contiguous", ErrCorrupt, i)
