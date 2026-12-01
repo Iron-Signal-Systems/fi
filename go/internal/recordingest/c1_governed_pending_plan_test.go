@@ -116,7 +116,7 @@ func TestC1GovernedPendingControlCannotClaimAcceptance(t *testing.T) {
 func TestC1GovernedPending0011ExactViewContractForDevReset(t *testing.T) {
     plan,err:=C1GovernedPendingPlan()
     if err!=nil{t.Fatal(err)}
-    viewDDL:=regexp.MustCompile("(?im)^\\s*CREATE (?:OR REPLACE )?VIEW fi_c1_pending\\.([a-z_]+)\\s+AS")
+    viewDDL:=regexp.MustCompile("(?im)^\\s*CREATE (?:OR REPLACE )?VIEW fi_c1_pending\\.([a-z0-9_]+)\\s+AS")
     count:=make(map[string]int)
     for _,step:=range plan {
         for _,match:=range viewDDL.FindAllStringSubmatch(c1PendingExecutableSQL(step.SQL),-1){
