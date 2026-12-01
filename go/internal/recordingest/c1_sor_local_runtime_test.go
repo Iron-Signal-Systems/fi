@@ -60,7 +60,7 @@ func TestC1SoRLocalUsesOriginalSignedContinuousGroups(t *testing.T){
 func TestC1SoRLocalRejectsUnconfiguredOrForeignWorker(t *testing.T){
     c:=C1SoRLocalConfig{
         SourceID:"iss-fs-22a.iss.local",
-        WorkerDSN:"host=/var/run/postgresql port=5432 user=fi_ingest dbname=fi",
+        WorkerDSN:"host=/var/run/postgresql port=5432 user=fi_c1_writer dbname=fi",
         PublisherDSN:"host=/var/run/postgresql port=5432 user=fi_c1_publisher dbname=fi",
         SQLWorkersMax:32,
         Custody:C1NativeBCustodyConfig{
@@ -82,7 +82,7 @@ func TestC1SoRLocalRejectsUnconfiguredOrForeignWorker(t *testing.T){
         t.Fatal("unbounded SQL pool admitted")
     }
     c.SQLWorkersMax=32
-    c.WorkerDSN="host=192.168.20.4 port=5432 user=fi_ingest dbname=fi"
+    c.WorkerDSN="host=192.168.20.4 port=5432 user=fi_c1_writer dbname=fi"
     if err:=validateC1SoRLocalConfig(c);err==nil{
         t.Fatal("remote PostgreSQL endpoint admitted")
     }
