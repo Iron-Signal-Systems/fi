@@ -6,7 +6,7 @@ umask 077
 fail(){ printf 'START_FI-BACKEND BLOCKED: %s\n' "$*" >&2; exit 1; }
 say(){ printf '\n===== %s =====\n' "$*"; }
 [ "$#" -le 1 ] || fail 'usage: START_FI-BACKEND [--preflight|--status]'
-mode=\${1:---start}
+mode=${1:---start}
 case "$mode" in --start|--preflight|--status|--selftest) ;; *) fail 'invalid mode';; esac
 if [ "$mode" = --selftest ];then
  for word in 'fi_c1_writer' 'fi_c1_publisher' 'ALTER ROLE fi_ingest RENAME TO fi_c1_writer' \
@@ -19,7 +19,7 @@ if [ "$mode" = --selftest ];then
 fi
 [ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] &&
 [ "$(id -u)" -eq 0 ] || fail 'physical DEV root@c220 required'
-[ "\${FI_ENVIRONMENT:-development}" != production ] ||
+[ "${FI_ENVIRONMENT:-development}" != production ] ||
  fail 'PRODUCTION ROLE CUTOVER/START FORBIDDEN'
 DBID=7690295447535908318
 SOR=/fast/jails/roots/fi-sor
