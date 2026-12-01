@@ -40,7 +40,7 @@ collector.windows_security_every           = 1m
 
 ######## Spool Settings ########
 
-spool.target_batch_bytes                  = 33554432       # 32 MiB
+spool.target_batch_bytes                  = 134217728      # 128 MiB
 spool.max_record_bytes                    = 67108864       # 64 MiB
 spool.max_batch_records                   = 262144
 
