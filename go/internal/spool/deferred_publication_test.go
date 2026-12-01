@@ -63,7 +63,7 @@ func TestDeferredGroupIsPrivateUntilVerifiedAndCommitted(t *testing.T) {
         t.Fatalf("group publication incomplete: batches=%d verified=%t committed=%t err=%v",len(output),verified,committed,err)
     }
     if _, err := writer.PublishDeferredVerified(func([]FinalizedBatch) error{return nil},
-        func([]FinalizedBatch,_ PublishedGroupProof) error{return nil}); err == nil {
+        func(_ []FinalizedBatch,_ PublishedGroupProof) error{return nil}); err == nil {
         t.Fatal("sender-visible group was published twice")
     }
 }
@@ -79,7 +79,7 @@ func TestDeferredGroupVerifierErrorDoesNotExposeSpool(t *testing.T) {
     if err := writer.Close(); err != nil { t.Fatal(err) }
     if _, err := writer.PublishDeferredVerified(
         func([]FinalizedBatch) error { return errors.New("source data not conserved") },
-        func([]FinalizedBatch,_ PublishedGroupProof) error { t.Fatal("unverified publication reached commit"); return nil },
+        func(_ []FinalizedBatch,_ PublishedGroupProof) error { t.Fatal("unverified publication reached commit"); return nil },
     ); err == nil {
         t.Fatal("missing independent source proof permitted publication")
     }
