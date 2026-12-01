@@ -14,9 +14,9 @@ import (
 )
 
 func TestPrivateGroupedUSNVerificationRejectsMissingAndReorderedIntervals(t *testing.T) {
-    store,_:=exampleStore(t,DefaultMaxPendingBytes)
+    store,_:=groupTestStore(t)
     for i:=uint64(100);i<300;i+=100{
-        if err:=store.Append(exampleBatch(exampleAnchor(),i,i+100));err!=nil{t.Fatal(err)}
+        if err:=store.Append(exampleBatch(store.CaptureCursor(),i,i+100));err!=nil{t.Fatal(err)}
     }
     group,err:=store.PendingPublicationGroup(PublicationGroupLimits{
         MaxSegments:16,MaxRecords:4096,
@@ -57,8 +57,8 @@ func TestPrivateGroupedUSNVerificationRejectsMissingAndReorderedIntervals(t *tes
 }
 
 func TestPrivateGroupedUSNVerificationRejectsExtraSourceRecord(t *testing.T) {
-    store,_:=exampleStore(t,DefaultMaxPendingBytes)
-    if err:=store.Append(exampleBatch(exampleAnchor(),100,200));err!=nil{t.Fatal(err)}
+    store,_:=groupTestStore(t)
+    if err:=store.Append(exampleBatch(store.CaptureCursor(),100,200));err!=nil{t.Fatal(err)}
     group,err:=store.PendingPublicationGroup(PublicationGroupLimits{
         MaxSegments:16,MaxRecords:4096,
     })
