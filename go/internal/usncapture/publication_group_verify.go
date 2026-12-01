@@ -29,6 +29,7 @@ const groupedVolumeProofPrefix = "verified-fi-usn-volume-group-spool/1:"
 // The durable group receipt is written after complete sender publication.
 type GroupedPublicationProof struct {
     receipt string
+    manifestDigest string
     members []groupedPublicationMember
     captureScopeID string
     journalID string
@@ -186,8 +187,11 @@ func VerifyGroupedVolumeSourcePublication(
     }
     for _,m:=range manifestIdentity{source.WriteString(m);source.WriteByte('\n')}
     digest:=sha256.Sum256([]byte(source.String()))
+    manifestDigest:=spool.ManifestRosterDigest(private)
+    if manifestDigest==""{return empty,errors.New("group original manifest roster missing")}
     return GroupedPublicationProof{
         receipt: groupedVolumeProofPrefix+hex.EncodeToString(digest[:]),
+        manifestDigest:manifestDigest,
         members:members,captureScopeID:originals[0].Batch.ScopeID,
         journalID:originals[0].Batch.JournalID,
         startUSN:originals[0].Batch.StartUSN,
