@@ -90,6 +90,17 @@ jobs:
           grep -Fq 'fi_c1_pending' "$r"
           grep -Fq 'RESET_DEV_FI_DB' "$r"
           grep -Fq 'RESET_DB PASS DEV_ONLY=true' "$r"
+          grep -Fq 'database_only=true' "$r"
+          grep -Fq 'receiver_custody_untouched=true' "$r"
+          # RESET_DB is strictly SQL-only; never move/purge receiver custody.
+          if grep -Eq '^[[:space:]]*(mv|rm|zfs|mount|umount)[[:space:]]' "$r"; then
+            echo 'FAIL: database-only RESET_DB contains receiver/filesystem mutations' >&2
+            exit 1
+          fi
+          if grep -Eq 'CUSTODY=|reset-db-archives|archive=\$CUSTODY|for leaf in generation recorded ready' "$r";then
+            echo 'FAIL: reset command still depends on receiver custody filesystem' >&2
+            exit 1
+          fi
           grep -Fq 'EXPECTED_PENDING_0010=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage' "$r"
           grep -Fq 'EXPECTED_VIEWS_0011=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage' "$r"
           grep -Fq 'verify_schema_contract pre_reset' "$r"
