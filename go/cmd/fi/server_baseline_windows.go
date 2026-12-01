@@ -72,6 +72,9 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   return fmt.Errorf("server baseline NTFS volume %s has no matching original USN source anchor; no baseline silently activates it",source.CaptureScopeID)
  }
  authoritative:=source.RepresentativeRoot
+ partition,err:=resolveServerBaselinePartition(ctx,authoritative,current.GovernedRoots)
+ if err!=nil{return fmt.Errorf("server baseline ownership partition: %w",err)}
+ if partition.Server.Volume!=source.VolumeIdentity{return errors.New("server baseline partition disagrees with original source volume")}
  workload:=serverbaseline.Source{CaptureScopeID:source.CaptureScopeID,
   VolumeIdentity:source.VolumeIdentity,Root:authoritative}
  stateDir,err:=serverbaseline.SourceStateDir(current.Storage.StateDir,workload)
@@ -109,6 +112,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  defer releaseCPUCap()
  runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
  if err!=nil{return err}
+ if err:=verifyServerBaselinePartition(runDir,partition);err!=nil{return err}
  journal,err:=rooteval.Open(runDir,authoritative,attempt.RunID,attempt.StartedUTC)
  if err!=nil{return err}
  defer journal.Close()
@@ -132,9 +136,9 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  // The helper writes outside collector custody. Exclude its changing audit
  // stream from the server baseline with explicit Partial coverage. Original
  // USN source capture remains unfiltered and records these native writes.
- excluded:=[]string{current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
- progress,scanErr:=runServerEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
-  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,current.Baseline.Workers)
+ excluded:=[]string{current.Storage.CustodyRoot,current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
+ progress,scanErr:=runServerPartitionedEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
+  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition.Delegated,current.Baseline.Workers)
  if scanErr!=nil{
   _=appendRootEvaluationEvent(stateDir,map[string]any{
    "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
@@ -143,6 +147,9 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   })
   return scanErr
  }
+ latestPartition,err:=resolveServerBaselinePartition(ctx,authoritative,current.GovernedRoots)
+ if err!=nil{return err}
+ if err:=verifyServerBaselinePartition(runDir,latestPartition);err!=nil{return fmt.Errorf("server baseline final scope verification: %w",err)}
  if err:=verifyRootEvaluationRecordedBatches(ctx,journal,baselineCPUOnlyGate);err!=nil{
   return fmt.Errorf("server baseline completion cannot verify original batches: %w",err)
  }
