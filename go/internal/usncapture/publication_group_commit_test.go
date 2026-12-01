@@ -60,6 +60,10 @@ func TestVerifiedGroupedUSNSourceCompletesAndRestartsWithoutSenderSpool(t *testi
         t.Fatalf("group did not coalesce: %+v",published)
     }
     if store.ProcessingCursor().NextUSN!="300"{t.Fatal("group receipt failed to advance source")}
+    if reclaimed,bytes,err:=store.ReclaimAcknowledged();
+        reclaimed!=0||bytes!=0||!errors.Is(err,ErrRetentionNotAuthorized){
+        t.Fatalf("group source was retired or mistaken for corruption: %d %d %v",reclaimed,bytes,err)
+    }
     // Model an interruption after the durable group completion receipt,
     // before the processed cursor update reached stable storage.
     if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(exampleAnchor()));err!=nil{
