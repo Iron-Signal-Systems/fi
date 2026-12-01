@@ -25,7 +25,7 @@ fi
 CLUSTER_ID=7690295447535908318
 # Last accepted backend implementation: later docs/reset-script commits are
 # permitted, but any unreviewed Go or schema drift blocks the reset.
-APPROVED_BACKEND=5a7f9f7ff7d4f9ac70d1f23dcbb1fdf57011705f
+APPROVED_BACKEND=2314143e7b152b8ff09ba640178518f13ec3a49f
 DEV=/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
 HOST_DEV=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
 SOR=/fast/jails/roots/fi-sor
@@ -55,9 +55,14 @@ echo "FI_ACTIVE_SESSIONS_BEFORE_STOP=$(scalar "SELECT count(*) FROM pg_stat_acti
 [ "$(scalar "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='fi'")" = fi_owner ] || fail 'FI DB ownership'
 [ "$(scalar "SELECT count(*) FROM pg_database WHERE datname='fi_telemetry' AND pg_get_userbyid(datdba)='postgres'")" = 1 ] || fail 'fi_telemetry identity changed'
 [ "$(scalar "SELECT pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype FROM pg_database WHERE datname='fi'")" = 'UTF8|C.UTF-8|C.UTF-8' ] || fail 'FI DB locale drift'
-for role in fi_owner fi_ingest fi_c1_publisher;do
+for role in fi_owner fi_c1_publisher;do
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='$role' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] || fail "unsafe/missing $role role"
 done
+old_writer=$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")
+new_writer=$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_c1_writer' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")
+[ "$old_writer:$new_writer" = 1:0 ] ||
+[ "$old_writer:$new_writer" = 0:1 ] ||
+ fail "DEV SQL worker role ambiguous old=$old_writer new=$new_writer"
 [ "$(scalar "SELECT count(*) FROM pg_shdepend s WHERE s.refobjid=(SELECT oid FROM pg_roles WHERE rolname='fi_c1_publisher') AND NOT (s.dbid=(SELECT oid FROM pg_database WHERE datname='fi') OR (s.dbid=0 AND s.classid='pg_database'::regclass AND s.objid=(SELECT oid FROM pg_database WHERE datname='fi')))")" = 0 ] || fail 'publisher dependency outside FI'
 # Exact 0011 relational contract: 59 canonical/60 Pending tables and
 # five explicitly named source-attestation/coverage views in EACH schema.
@@ -203,6 +208,12 @@ pg -d postgres -c "CREATE DATABASE fi WITH OWNER=fi_owner TEMPLATE=template0 ENC
 pg -d fi -c 'REVOKE ALL ON DATABASE fi FROM PUBLIC'
 pg -d fi -c 'GRANT CONNECT ON DATABASE fi TO fi_ingest'
 
+# The original checksum-pinned DDL uses the pre-C1 staging identity.
+# Rename only for offline schema construction, then restore fi_c1_writer.
+if [ "$new_writer" = 1 ];then
+ pg -d postgres -c 'ALTER ROLE fi_c1_writer RENAME TO fi_ingest' ||
+  fail 'cannot stage temporary schema-build SQL role'
+fi
 say 'REBUILD PINNED 0011 CANONICAL AND GOVERNED PENDING'
 # Migration 0004 executes DROP INDEX CONCURRENTLY, so apply each migration
 # individually, with fi_owner as the schema owner in that session.
@@ -217,6 +228,30 @@ jexec -U postgres fi-sor env FI_C1_GOVERNED_PENDING_INSTALL_APPROVED=OFFLINE_EXI
  "$adminjail" -governed-pending -postgres-admin-local \
  "host=$SOCKET port=5432 dbname=fi user=postgres" ||
  fail 'pending schema installation failed; receiver and C1 remain stopped'
+
+say 'RESTORE DIRECT C1 WRITER IDENTITY AND INSERT-ONLY PERMISSIONS'
+pg -d fi <<'WRITER_SQL'
+BEGIN;
+ALTER ROLE fi_ingest RENAME TO fi_c1_writer;
+GRANT CONNECT ON DATABASE fi TO fi_c1_writer;
+GRANT USAGE ON SCHEMA fi TO fi_c1_writer;
+GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA fi TO fi_c1_writer;
+GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA fi TO fi_c1_writer;
+REVOKE UPDATE,DELETE,TRUNCATE,MAINTAIN ON ALL TABLES IN SCHEMA fi FROM fi_c1_writer;
+REVOKE INSERT ON fi.ingest_journal FROM fi_c1_writer;
+REVOKE TEMPORARY ON DATABASE fi FROM fi_c1_writer;
+REVOKE INSERT ON ALL TABLES IN SCHEMA fi FROM fi_c1_publisher;
+GRANT SELECT,MAINTAIN ON ALL TABLES IN SCHEMA fi TO fi_c1_publisher;
+GRANT INSERT ON fi.ingest_journal TO fi_c1_publisher;
+GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA fi TO fi_c1_publisher;
+GRANT TEMPORARY ON DATABASE fi TO fi_c1_publisher;
+ALTER DEFAULT PRIVILEGES FOR ROLE fi_owner IN SCHEMA fi REVOKE INSERT ON TABLES FROM fi_c1_publisher;
+ALTER DEFAULT PRIVILEGES FOR ROLE fi_owner IN SCHEMA fi GRANT SELECT,INSERT ON TABLES TO fi_c1_writer;
+ALTER DEFAULT PRIVILEGES FOR ROLE fi_owner IN SCHEMA fi GRANT USAGE,SELECT ON SEQUENCES TO fi_c1_writer;
+COMMIT;
+WRITER_SQL
+[ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")" = 0 ] ||
+ fail 'retired temporary SQL role survived development reset'
 
 say 'VERIFY FI EMPTY AND SCHEMA 0011'
 verify_schema_contract post_reset
@@ -252,6 +287,6 @@ BEGIN
 END $fi_reset_verify$;
 COMMIT;
 FI_RESET_SQL
-echo 'RESET_DB PASS DEV_ONLY=true FI_EMPTY=true 0011=PASS receiver_custody_untouched=true'
+echo 'RESET_DB PASS DEV_ONLY=true FI_EMPTY=true 0011=PASS c1_writer=fi_c1_writer receiver_custody_untouched=true'
 echo 'Receiver and C1 remain STOPPED. Old READY/cache still exist; DO NOT restart as a clean epoch without separate receiver isolation.'
 echo 'Windows REPLACE is independent and does not reset this PostgreSQL database.'
