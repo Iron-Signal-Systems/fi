@@ -194,7 +194,7 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
     return counts,nil
    }
    if !result.Observed{
-    return counts,fmt.Errorf("baseline task %d has no worker observation",index)
+    return counts,fmt.Errorf("baseline task %q has no worker observation",path)
    }
    observation:=result.Value
    collectErr:=result.Err
