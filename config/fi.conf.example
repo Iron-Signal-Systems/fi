@@ -17,6 +17,14 @@ governed_root: C:\Data\DepartmentA
 governed_root: D:\SharedData
 
 
+######## Baseline Resource Budget ########
+
+# Shared across server-wide and governed-root baselines (not per worker).
+# Windows Job Object CPU hard cap, 1-100% of host CPU capacity.
+# Default: 50 when omitted. Changes require restarting baseline workers.
+baseline.max_cpu_percent                  = 50
+
+
 ######## Collector Settings ########
 
 collector.collection_every               = 1m
