@@ -38,10 +38,19 @@ type CollectorSettings struct {
 	WindowsSecurityEvery   time.Duration
 }
 
+// DefaultBaselineCPUMaxPercent limits combined server-wide and governed
+// baseline CPU consumption when the operator omits the optional directive.
+const DefaultBaselineCPUMaxPercent = 50
+
+type BaselineSettings struct {
+    MaxCPUPercent int
+}
+
 type Config struct {
 	VersionID     string
 	GovernedRoots []string
     RootBaselines []GovernedRootBaseline
+    Baseline      BaselineSettings
 	Collector     CollectorSettings
 	Receiver      ReceiverSettings
 	Sender        SenderSettings
@@ -311,6 +320,12 @@ func Parse(reader io.Reader) (Config, error) {
 
 func assignSetting(value *Config, key string, rawValue string) error {
 	switch key {
+    case "baseline.max_cpu_percent":
+        percent,err:=strconv.ParseUint(rawValue,10,32)
+        if err!=nil || percent<1 || percent>100{
+            return fmt.Errorf("%s must be an integer from 1 to 100",key)
+        }
+        value.Baseline.MaxCPUPercent=int(percent)
 	case "collector.collection_every":
 		duration, err := parsePositiveDuration(key, rawValue)
 		if err != nil {
@@ -577,6 +592,9 @@ func stripInlineComment(value string) string {
 }
 
 func validateVersion11(value *Config, seen map[string]struct{}) error {
+    if _,ok:=seen["baseline.max_cpu_percent"];!ok {
+        value.Baseline.MaxCPUPercent=DefaultBaselineCPUMaxPercent
+    }
 	required := []string{
 		"collector.collection_every",
 		"collector.supporting_refresh_every",
