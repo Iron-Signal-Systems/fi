@@ -64,22 +64,31 @@ done
 # Exact 0011 relational contract: 59 canonical/60 Pending tables and
 # five explicitly named source-attestation/coverage views in EACH schema.
 # Do not weaken an individual view-identity check to a mere count.
-EXPECTED_VIEWS=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage
+EXPECTED_VIEWS_0011=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage
+EXPECTED_PENDING_0010=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage
 verify_schema_contract(){
  label=$1
  [ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 59 ] ||
   fail "$label canonical 0011 table contract differs"
  [ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 60 ] ||
-  fail "$label Pending 0011 table contract differs"
+  fail "$label Pending table contract differs"
  for schema in fi fi_c1_pending;do
   actual=$(pg -d fi -At -c "SELECT COALESCE(string_agg(c.relname,',' ORDER BY c.relname),'')
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='$schema' AND c.relkind='v'") ||
    fail "$label cannot inspect $schema view identity"
-  [ "$actual" = "$EXPECTED_VIEWS" ] ||
-   fail "$label $schema view contract changed: $actual"
+  # Pending 0010 was installed before the 0011 canonical-only view
+  # correction on the real C220. It is a disposable OLD-epoch input,
+  # not a live compatibility target. After reset BOTH schemas must be 0011.
+  if [ "$label" = pre_reset ] && [ "$schema" = fi_c1_pending ] &&
+     [ "$actual" = "$EXPECTED_PENDING_0010" ];then
+   echo 'OLD_PENDING_EPOCH_VIEW_STAGE=0010 exact_four_view_contract=true'
+  else
+   [ "$actual" = "$EXPECTED_VIEWS_0011" ] ||
+    fail "$label $schema unapproved view contract: $actual"
+  fi
  done
- echo "SCHEMA_CONTRACT_PASS=$label canonical_tables=59 pending_tables=60 canonical_views=5 pending_views=5"
+ echo "SCHEMA_CONTRACT_PASS=$label canonical_tables=59 pending_tables=60 view_names_verified=true"
 }
 # Preflight must reject an unexpected existing schema; the same check is
 # repeated after rebuilding the fresh schema, before receiver reactivation.
@@ -146,7 +155,7 @@ if [ -e "$CUSTODY/reset-db-archives" ];then
  [ -d "$CUSTODY/reset-db-archives" ] && [ ! -L "$CUSTODY/reset-db-archives" ] ||
  fail 'unsafe reset epoch archive directory'
 fi
-echo "DEV_PG_ID=$CLUSTER_ID backend=$head schema_0011=59/60/5/5"
+echo "DEV_PG_ID=$CLUSTER_ID backend=$head pre_reset_contract=exact_verified"
 echo 'WINDOWS FICollector + FISender MUST BE STOPPED before execution.'
 if [ "$mode" = --preflight ];then
  echo 'RESET_DB PREFLIGHT PASS read_only=true dev_only=true service_shutdown_in_execute=true'
