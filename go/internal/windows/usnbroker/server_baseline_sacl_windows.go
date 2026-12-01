@@ -12,6 +12,7 @@ import (
  "encoding/json"
  "errors"
  "fmt"
+ "io"
  "os"
  "path/filepath"
  "strings"
@@ -168,7 +169,9 @@ func flushServerBaselineAuditGroup(items []serverBaselinePrivilegedAccessAudit)e
  }
  file,err:=os.OpenFile(path,os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600)
  if err!=nil{return err}
- if _,err=file.Write(encoded);err!=nil{_ =file.Close();return err}
+ n,err:=file.Write(encoded)
+ if err!=nil{_ =file.Close();return err}
+ if n!=len(encoded){_ =file.Close();return io.ErrShortWrite}
  if err=file.Sync();err!=nil{_ =file.Close();return err}
  return file.Close()
 }
