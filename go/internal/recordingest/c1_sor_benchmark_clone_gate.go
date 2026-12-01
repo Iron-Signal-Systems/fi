@@ -8,6 +8,9 @@
 // physically distinct disposable PG18 instance. Unlike a DSN hostname
 // comparison, PostgreSQL reports its actual PGDATA after connecting.
 // This gate is read-only and must pass before any signed generation loads.
+// This is a DISPOSABLE private/Pending clone preflight. The live direct-to-
+// canonical C1 service uses fi_c1_writer and never invokes this role gate.
+
 package recordingest
 
 import (
@@ -61,7 +64,7 @@ func PreflightC1SoRBenchmarkClone(ctx context.Context,c C1SoRLocalConfig,root,ex
     publisher,err:=pgx.ParseConfig(c.PublisherDSN)
     if err!=nil{return err}
     for i,role:=range []struct{config *pgx.ConnConfig;name string}{
-        {worker,"fi_c1_writer"},{publisher,"fi_c1_publisher"},
+        {worker,"fi_ingest"},{publisher,"fi_c1_publisher"},
     }{
         if role.config.Host!=sock||role.config.Port!=5432||
             role.config.Database!="fi"||role.config.User!=role.name{
@@ -69,7 +72,7 @@ func PreflightC1SoRBenchmarkClone(ctx context.Context,c C1SoRLocalConfig,root,ex
         }
     }
     for _,dsn:=range []struct{config *pgx.ConnConfig; role string}{
-        {worker,"fi_c1_writer"},{publisher,"fi_c1_publisher"},
+        {worker,"fi_ingest"},{publisher,"fi_c1_publisher"},
     }{
         conn,err:=pgx.ConnectConfig(ctx,dsn.config)
         if err!=nil{return fmt.Errorf("C1 benchmark: local %s connection: %w",dsn.role,err)}
