@@ -117,12 +117,12 @@ func TestFIStreamingPoolPublishesDiscoveredChildrenAndExclusions(t *testing.T){
     if err!=nil{t.Fatal(err)}
     defer j.Close()
     var processed []string
-    var actualCalls int
+    var actualCalls atomic.Int32
     err=streamBaselineJournal(context.Background(),j,2,
         func()(baselineTaskObserver,error){
             return &fixtureBaselineObserver{
                 observe:func(_ context.Context,path string)(ntfs.Observation,error){
-                    actualCalls++
+                    actualCalls.Add(1)
                     return ntfs.Observation{ObservedAt:path},nil
                 },
             },nil
@@ -147,8 +147,8 @@ func TestFIStreamingPoolPublishesDiscoveredChildrenAndExclusions(t *testing.T){
     if err!=nil{t.Fatal(err)}
     s:=j.Status()
     if s.Head!=s.Tail||s.Entries!=3||s.FileObservations!=2||
-        s.CollectionErrors!=1||actualCalls!=2{
-        t.Fatalf("lost child or observed excluded FI custody: status=%+v calls=%d",s,actualCalls)
+        s.CollectionErrors!=1||actualCalls.Load()!=2{
+        t.Fatalf("lost child or observed excluded FI custody: status=%+v calls=%d",s,actualCalls.Load())
     }
     if strings.Join(processed,"|")!=root+`|C:\FI-custody|C:\Windows`{
         t.Fatalf("stream publisher reordered durable tree queue: %q",processed)
