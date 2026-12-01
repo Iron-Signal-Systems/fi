@@ -141,6 +141,7 @@ type Writer struct {
 	closed           bool
 	finalized        []FinalizedBatch
 	deferred         bool // private group verifier owns publication; default Writer is unchanged
+    deferredPublishTestHook func(int) error // unexported failure injection; nil in production
 }
 
 func DefaultDir() (string, error) {
