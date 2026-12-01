@@ -663,33 +663,38 @@ func restoreNamedSecurityDescriptorFromSDDL(
         }
     }
 
-	// A previous owner can legitimately be a service identity. Microsoft
-	// documents SeRestorePrivilege as the authority that permits assigning
-	// any valid user/group SID as owner. Enable it only for this narrow call,
-	// then restore the original process-token privilege state.
+	// A previous owner can legitimately be a service identity. Prefer
+	// existing ordinary owner authority and avoid requiring SeRestorePrivilege
+	// when the captured owner is already correct. Only a genuine owner
+	// change requiring elevation uses the scoped process-token privilege.
 	if owner != nil {
-		if err := withEnabledProcessPrivilege(
-			"SeRestorePrivilege",
-			func() error {
-				if err := windows.SetNamedSecurityInfo(
-					path,
-					windows.SE_FILE_OBJECT,
+		current, readErr := windows.GetNamedSecurityInfo(
+			path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION,
+		)
+		ownerMatches := false
+		if readErr == nil && current != nil {
+			currentOwner, _, currentErr := current.Owner()
+			ownerMatches = currentErr == nil && currentOwner != nil &&
+				strings.EqualFold(currentOwner.String(), owner.String())
+		}
+		if !ownerMatches {
+			restoreOwner := func() error {
+				return windows.SetNamedSecurityInfo(
+					path, windows.SE_FILE_OBJECT,
 					windows.OWNER_SECURITY_INFORMATION,
-					owner,
-					nil,
-					nil,
-					nil,
-				); err != nil {
+					owner, nil, nil, nil,
+				)
+			}
+			if directErr := restoreOwner(); directErr != nil {
+				if privilegedErr := withEnabledProcessPrivilege(
+					"SeRestorePrivilege", restoreOwner,
+				); privilegedErr != nil {
 					return fmt.Errorf(
-						"restore owner for %s: %w",
-						path,
-						err,
+						"restore owner for %s: ordinary=%v privileged=%w",
+						path, directErr, privilegedErr,
 					)
 				}
-				return nil
-			},
-		); err != nil {
-			return err
+			}
 		}
 	}
 
