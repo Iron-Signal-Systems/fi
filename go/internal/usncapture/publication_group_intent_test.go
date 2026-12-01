@@ -77,6 +77,17 @@ func TestGroupedPublicationIntentIsAtomicAndBoundToExactSource(t *testing.T) {
     if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
         t.Fatalf("invalid group generated an intent: %v", err)
     }
+
+    // An unchanged checksum string cannot authorize altered in-memory
+    // source content. The live queue is independently reopened.
+    altered := append([]Segment(nil), group...)
+    altered[1].Batch.ObservedAt = "2099-01-01T00:00:00.000000000Z"
+    if err := s.BeginGroupedPublication(altered); !errors.Is(err, ErrCorrupt) {
+        t.Fatalf("changed interval payload with stale digest was trusted: %v", err)
+    }
+    if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+        t.Fatalf("altered source created a group intent: %v", err)
+    }
     if err := s.BeginGroupedPublication(group); err != nil { t.Fatal(err) }
     if err := s.BeginGroupedPublication(group); !errors.Is(err, ErrAmbiguousPublication) {
         t.Fatalf("duplicate group intent was accepted: %v", err)
