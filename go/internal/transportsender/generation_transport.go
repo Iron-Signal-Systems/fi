@@ -103,6 +103,7 @@ func BuildRawTransportGeneration(
 			raw.GenerationID,
 			config.MaxEncodedBytes,
 		)
+		if loadErr == nil { loadErr=transportgeneration.ValidateGenerationCanonicalLimit(generation.Published.Signed.Descriptor.CanonicalBytes,config.MaxCanonicalBytes) }
 		if loadErr != nil {
 			return TransportGeneration{}, fmt.Errorf(
 				"load already-promoted FI transport generation: %w",
@@ -132,6 +133,7 @@ func BuildRawTransportGeneration(
 			BatchSigningCertificate: config.BatchSigningCertificate,
 			FrozenDir:               raw.GenerationDir,
 			GenerationID:            raw.GenerationID,
+			MaxCanonicalBytes:       config.MaxCanonicalBytes,
 			MaxEncodedBytes:         config.MaxEncodedBytes,
 			SealedRoot:              buildRoot,
 			SourceID:                config.SourceID,
@@ -273,7 +275,11 @@ func RecoverTransportGenerationBuilds(
 	stageRoot string,
 	sourceID string,
 	maxEncodedBytes uint64,
+	canonicalLimits ...uint64,
 ) error {
+	var maxCanonicalBytes uint64
+	if len(canonicalLimits)>1{return errors.New("multiple FI canonical generation limits supplied")}
+	if len(canonicalLimits)==1{maxCanonicalBytes=canonicalLimits[0]}
 	if err := validateRawGenerationRoot(rawRoot); err != nil {
 		return err
 	}
@@ -351,12 +357,14 @@ func RecoverTransportGenerationBuilds(
 			)
 		}
 
-		if _, err := loadTransportGenerationAt(
+		recovered, err := loadTransportGenerationAt(
 			builtDir,
 			sourceID,
 			generationID,
 			maxEncodedBytes,
-		); err != nil {
+		)
+		if err==nil{err=transportgeneration.ValidateGenerationCanonicalLimit(recovered.Published.Signed.Descriptor.CanonicalBytes,maxCanonicalBytes)}
+		if err != nil {
 			return fmt.Errorf(
 				"verify private FI transport generation during recovery: %w",
 				err,
@@ -416,12 +424,14 @@ func RecoverTransportGenerationBuilds(
 			)
 		}
 
-		if _, err := loadTransportGenerationAt(
+		recovered, err := loadTransportGenerationAt(
 			finalDir,
 			sourceID,
 			generationID,
 			maxEncodedBytes,
-		); err != nil {
+		)
+		if err==nil{err=transportgeneration.ValidateGenerationCanonicalLimit(recovered.Published.Signed.Descriptor.CanonicalBytes,maxCanonicalBytes)}
+		if err != nil {
 			return fmt.Errorf(
 				"verify active FI transport generation during raw reconciliation: %w",
 				err,
