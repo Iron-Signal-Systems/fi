@@ -138,7 +138,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  // USN source capture remains unfiltered and records these native writes.
  excluded:=[]string{current.Storage.CustodyRoot,current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
  progress,scanErr:=runServerPartitionedEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
-  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition.Delegated,current.Baseline.Workers)
+  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition,current.Baseline.Workers)
  if scanErr!=nil{
   _=appendRootEvaluationEvent(stateDir,map[string]any{
    "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
