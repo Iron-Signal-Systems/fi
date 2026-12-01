@@ -7,6 +7,8 @@ package recordingest
 
 import (
 	"strings"
+    "regexp"
+    "sort"
 	"testing"
 )
 
@@ -105,4 +107,36 @@ func TestC1GovernedPendingControlCannotClaimAcceptance(t *testing.T) {
 			t.Fatalf("C1 pending control can claim authority prematurely: %q", forbidden)
 		}
 	}
+}
+
+
+// The C220 DEV-only RESET_DB must validate the actual 0011 pending view
+// contract, not a stale 0009 view count. Both namespaces have exactly five
+// named views; the 0011 migration legitimately REPLACES one created by 0010.
+func TestC1GovernedPending0011ExactViewContractForDevReset(t *testing.T) {
+    plan,err:=C1GovernedPendingPlan()
+    if err!=nil{t.Fatal(err)}
+    viewDDL:=regexp.MustCompile("(?im)^\\s*CREATE (?:OR REPLACE )?VIEW fi_c1_pending\\.([a-z_]+)\\s+AS")
+    count:=make(map[string]int)
+    for _,step:=range plan {
+        for _,match:=range viewDDL.FindAllStringSubmatch(c1PendingExecutableSQL(step.SQL),-1){
+            count[match[1]]++
+        }
+    }
+    want:=map[string]int{
+        "usn_volume_interval_coverage":1,
+        "usn_volume_unmatched_changes":1,
+        "server_baseline_receipt_evidence_counts":1,
+        "usn_volume_v2_attested_coverage":2, // 0010 definition replaced by 0011
+        "usn_volume_source_coverage":1,
+    }
+    if len(count)!=len(want){t.Fatalf("Pending 0011 expected five views, got %+v",count)}
+    names:=make([]string,0,len(count))
+    for name,n:=range count {
+        if want[name]!=n{t.Errorf("Pending view %s DDL occurrences=%d wanted %d",name,n,want[name])}
+        names=append(names,name)
+    }
+    sort.Strings(names)
+    const pinned="server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage"
+    if strings.Join(names,",")!=pinned{t.Fatalf("RESET_DB expected view inventory differs: %q",strings.Join(names,","))}
 }
