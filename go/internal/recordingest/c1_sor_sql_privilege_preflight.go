@@ -8,6 +8,9 @@
 // block signed START, not fail after ingest has prepared millions of rows.
 // No permission is granted or changed by this preflight, and fi-ingest never
 // receives a PostgreSQL connection.
+// This is a DISPOSABLE private/Pending clone preflight. The live direct-to-
+// canonical C1 service uses fi_c1_writer and never invokes this role gate.
+
 package recordingest
 
 import (
@@ -18,7 +21,7 @@ import (
     "github.com/jackc/pgx/v5"
 )
 
-// c1ReadOnlyWorkerPrivatePrivileges requires the actual fi_c1_writer SQL role,
+// c1ReadOnlyWorkerPrivatePrivileges requires the actual fi_ingest SQL role,
 // the two pre-existing private schemas and every table/sequence privilege
 // consumed by C1's five-family SQL worker pool. It performs no DDL or writes.
 func c1ReadOnlyWorkerPrivatePrivileges(ctx context.Context,tx pgx.Tx)error{
@@ -31,8 +34,8 @@ func c1ReadOnlyWorkerPrivatePrivileges(ctx context.Context,tx pgx.Tx)error{
         to_regnamespace('fi_recovery_projection') IS NOT NULL,
         to_regnamespace('fi_recovery') IS NOT NULL`).
         Scan(&role,&projection,&ledger);err!=nil{return err}
-    if role!="fi_c1_writer"||!projection||!ledger{
-        return errors.New("C1 fi-sor: private schemas unavailable or SQL worker not fi_c1_writer")
+    if role!="fi_ingest"||!projection||!ledger{
+        return errors.New("C1 fi-sor: private schemas unavailable or SQL worker not fi_ingest")
     }
     var projectionUse,ledgerUse,projectionCreate,ledgerCreate bool
     if err:=tx.QueryRow(ctx,`SELECT
