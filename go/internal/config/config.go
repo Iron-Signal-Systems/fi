@@ -41,9 +41,14 @@ type CollectorSettings struct {
 // DefaultBaselineCPUMaxPercent limits combined server-wide and governed
 // baseline CPU consumption when the operator omits the optional directive.
 const DefaultBaselineCPUMaxPercent = 50
+// DefaultBaselineWorkers is the per-process observe/hash/verify concurrency.
+// Both independent baseline processes still share the configured Windows CPU cap.
+const DefaultBaselineWorkers = 8
+const MaxBaselineWorkers = 32
 
 type BaselineSettings struct {
     MaxCPUPercent int
+    Workers int
 }
 
 type Config struct {
@@ -326,6 +331,12 @@ func assignSetting(value *Config, key string, rawValue string) error {
             return fmt.Errorf("%s must be an integer from 1 to 100",key)
         }
         value.Baseline.MaxCPUPercent=int(percent)
+    case "baseline.workers":
+        count,err:=strconv.ParseUint(rawValue,10,32)
+        if err!=nil || count<1 || count>MaxBaselineWorkers {
+            return fmt.Errorf("%s must be an integer from 1 to %d",key,MaxBaselineWorkers)
+        }
+        value.Baseline.Workers=int(count)
 	case "collector.collection_every":
 		duration, err := parsePositiveDuration(key, rawValue)
 		if err != nil {
@@ -594,6 +605,9 @@ func stripInlineComment(value string) string {
 func validateVersion11(value *Config, seen map[string]struct{}) error {
     if _,ok:=seen["baseline.max_cpu_percent"];!ok {
         value.Baseline.MaxCPUPercent=DefaultBaselineCPUMaxPercent
+    }
+    if _,ok:=seen["baseline.workers"];!ok{
+        value.Baseline.Workers=DefaultBaselineWorkers
     }
 	required := []string{
 		"collector.collection_every",
