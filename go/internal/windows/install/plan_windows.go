@@ -50,6 +50,7 @@ type PlanInputs struct {
     USNCaptureMinFreeBytes uint64
     USNObservationEvery time.Duration
     USNObservationMaxObjectsPerSegment int
+    BaselineMaxCPUPercent int
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
@@ -64,7 +65,7 @@ func (inputs PlanInputs) ConfigEmpty() bool {
         inputs.USNCaptureEvery==0 && inputs.USNProcessingEvery==0 &&
         inputs.USNCaptureMaxBytes==0 && inputs.USNCaptureMinFreeBytes==0 &&
         inputs.USNObservationEvery==0 &&
-        inputs.USNObservationMaxObjectsPerSegment==0
+        inputs.USNObservationMaxObjectsPerSegment==0 && inputs.BaselineMaxCPUPercent==0
 }
 
 func (inputs PlanInputs) Empty() bool {
@@ -417,6 +418,7 @@ func planConfiguration(
         USNCaptureMinFreeBytes: inputs.USNCaptureMinFreeBytes,
         USNObservationEvery:inputs.USNObservationEvery,
         USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
+        BaselineMaxCPUPercent: inputs.BaselineMaxCPUPercent,
 	}
 
 	if err := applyFIStorageDefaults(&proposal); err != nil {
