@@ -91,6 +91,12 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   attempt,resumed,err=serverbaseline.OpenInitial(current.Storage.StateDir,workload)
  }
  if errors.Is(err,serverbaseline.ErrAlreadySealed){
+  sealedRunDir,scopeErr:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
+  if scopeErr!=nil{return scopeErr}
+  if _,scopeErr:=os.Stat(filepath.Join(sealedRunDir,"scope-partition.json"));scopeErr!=nil{
+   return fmt.Errorf("sealed server baseline has no verified partition witness; explicit new evaluation required: %w",scopeErr)
+  }
+  if scopeErr:=verifyServerBaselinePartition(sealedRunDir,partition);scopeErr!=nil{return scopeErr}
   receipt,digest,verifyErr:=serverbaseline.VerifySealedReceipt(current.Storage.StateDir,attempt)
   if verifyErr!=nil{return fmt.Errorf("previous baseline receipt failed independent verification: %w",verifyErr)}
   if _,err:=publishServerBaselineReceipt(ctx,current.Storage.StateDir,attempt);err!=nil{
