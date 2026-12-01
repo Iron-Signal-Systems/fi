@@ -161,6 +161,41 @@ func (j *Journal) NextAt(cursor int64)(path string,nextHead int64,ok bool,err er
  if _,err:=encodeTask(path);err!=nil{return "",0,false,err}
  return path,cursor+int64(len(line)),true,nil
 }
+// WindowTask is a task from the already committed journal interval.
+// Neither the task nor its next byte offset is mutable by source workers.
+type WindowTask struct {
+    Path string
+    Next int64
+}
+
+// ReadWindow scans committed task bytes with ONE buffered section reader.
+// The former per-file NextAt loop repeatedly constructed a new 32-KiB reader
+// and discarded most of its read-ahead for every task. The window stops at
+// the authoritative committed Tail, not uncommitted appended child tasks.
+func (j *Journal) ReadWindow(max int)([]WindowTask,error){
+    if j==nil||j.queue==nil{return nil,errors.New("root evaluation journal not open")}
+    if max<1||max>4096{return nil,errors.New("root evaluation window exceeds bound")}
+    if j.progress.Head==j.progress.Tail{return nil,nil}
+    cursor:=j.progress.Head
+    reader:=bufio.NewReaderSize(io.NewSectionReader(j.queue,cursor,
+        j.progress.Tail-cursor),64*1024)
+    tasks:=make([]WindowTask,0,max)
+    for len(tasks)<max&&cursor<j.progress.Tail{
+        line,err:=reader.ReadBytes('\n')
+        if err!=nil{return nil,fmt.Errorf("root evaluation window has truncated task: %w",err)}
+        if len(line)>maxTaskBytes{return nil,errors.New("root evaluation task exceeds path bound")}
+        var path string
+        if err:=json.Unmarshal(bytes.TrimSpace(line),&path);err!=nil{return nil,err}
+        if _,err:=encodeTask(path);err!=nil{return nil,err}
+        cursor+=int64(len(line))
+        if cursor>j.progress.Tail{
+            return nil,errors.New("root evaluation window crossed committed tail")
+        }
+        tasks=append(tasks,WindowTask{Path:path,Next:cursor})
+    }
+    return tasks,nil
+}
+
 func (j *Journal) AppendChild(path string)error{
  if j==nil||j.queue==nil{return errors.New("root-evaluation journal not open")}
  encoded,err:=encodeTask(path)
