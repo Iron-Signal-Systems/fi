@@ -77,7 +77,7 @@ if (-not $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Adm
     throw 'AdminBox signed build requires Run as administrator; current PowerShell token is not elevated.'
 }
 $privilegeListing = @(& whoami.exe /priv)
-if ($LASTEXITCODE -ne 0 -or @($privilegeListing | Where-Object { $_ -match '^\\s*SeRestorePrivilege\\s+' }).Count -eq 0) {
+if ($LASTEXITCODE -ne 0 -or @($privilegeListing | Where-Object { $_ -match '^\s*SeRestorePrivilege\s+' }).Count -eq 0) {
     throw 'AdminBox signed build requires SeRestorePrivilege in the elevated process token. Check the Windows user-right assignment; no test is skipped and no privilege is fabricated.'
 }
 Write-Host 'ADMINBOX SECURITY PREFLIGHT: elevated token and SeRestorePrivilege present'
