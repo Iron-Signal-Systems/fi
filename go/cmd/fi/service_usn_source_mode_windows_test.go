@@ -9,6 +9,7 @@ package main
 import (
     "context"
     "errors"
+    "os"
     "path/filepath"
     "strings"
     "testing"
