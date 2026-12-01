@@ -101,10 +101,10 @@ func processCapturedUSNVolumeGroupWithHistory(
             if verificationErr==nil{proof=verified}
             return verificationErr
         },
-        func(_ []spool.FinalizedBatch) error {
+        func(_ []spool.FinalizedBatch, published spool.PublishedGroupProof) error {
             // The sender rollover guard is held. No public-file reopen:
             // durable completion references the private verification proof.
-            return store.CommitProcessedGroup(original,proof)
+            return store.CommitProcessedGroup(original,proof,published)
         },
     )
     if err!=nil{
