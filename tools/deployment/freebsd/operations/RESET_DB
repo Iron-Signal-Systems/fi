@@ -13,7 +13,16 @@ if [ "$mode" = --selftest ];then
  for pattern in '7690295447535908318' '0011_usn_source_attestation_v1.sql' 'fi_c1_pending' 'fi_c1_writer' 'RESET_DEV_FI_DB' 'DROP DATABASE fi';do
   grep -Fq "$pattern" "$0" || fail "missing development guard $pattern"
  done
- echo 'RESET_DB SELFTEST PASS offline=true dev_only=true'
+ # Offline source contract: the retired SQL role is absent in live preflight.
+ # Pinned SQL can reference it only AFTER the existing writer was renamed,
+ # and the direct-C1 identity must be restored after DDL.
+ awk '
+  /^pg -d postgres -c/ && /ALTER ROLE fi_c1_writer RENAME TO fi_ingest/ {staged=NR}
+  /^ALTER ROLE fi_ingest RENAME TO fi_c1_writer;$/ {restored=NR}
+  /^pg -d fi -c/ && /GRANT CONNECT ON DATABASE fi TO fi_ingest/ {early_grant=1}
+  END {if (staged == 0 || restored <= staged || early_grant) exit 1}
+ ' "$0" || fail 'direct-C1 temporary migration role transition/order invalid'
+ echo 'RESET_DB SELFTEST PASS offline=true dev_only=true direct_writer=fi_c1_writer'
  exit 0
 fi
 
