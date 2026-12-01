@@ -14,6 +14,7 @@ import (
     "fmt"
     "io"
     "os"
+    "path/filepath"
     "reflect"
     "strings"
 
@@ -106,19 +107,34 @@ func VerifyGroupedVolumeSourcePublication(
     seenRecords:=0
     manifestIdentity:=make([]string,0,len(private))
     for batchIndex,batch:=range private{
-        verified,err:=spool.VerifyManifest(batch.ManifestPath)
-        if err!=nil || !verified.Verified ||
-            verified.DataPath!=batch.DataPath ||
-            !reflect.DeepEqual(verified.Manifest,batch.Manifest){
-            return empty,fmt.Errorf("group private manifest %d differs: %v",batchIndex,err)
-        }
-        f,err:=os.Open(verified.DataPath)
+        // Decode the original privately finalized manifest. The independent
+        // source verifier hashes the data WHILE checking its exact records,
+        // avoiding a second full-file scan of the private 32 MiB payload.
+        rawManifest,err:=os.ReadFile(batch.ManifestPath)
         if err!=nil{return empty,err}
-        reader:=bufio.NewReaderSize(f,128<<10)
+        var manifest spool.Manifest
+        manifestDecoder:=json.NewDecoder(bytes.NewReader(rawManifest))
+        manifestDecoder.DisallowUnknownFields()
+        if err:=manifestDecoder.Decode(&manifest);err!=nil{return empty,err}
+        var manifestExtra any
+        if err:=manifestDecoder.Decode(&manifestExtra);err!=io.EOF{
+            return empty,errors.New("group private manifest contains trailing JSON")
+        }
+        if !reflect.DeepEqual(manifest,batch.Manifest) ||
+            manifest.DataFile!=filepath.Base(batch.DataPath) ||
+            filepath.Join(filepath.Dir(batch.ManifestPath),manifest.DataFile)!=batch.DataPath {
+            return empty,fmt.Errorf("group private manifest %d differs from original writer",batchIndex)
+        }
+        f,err:=os.Open(batch.DataPath)
+        if err!=nil{return empty,err}
+        dataHasher:=sha256.New()
+        reader:=bufio.NewReaderSize(io.TeeReader(f,dataHasher),128<<10)
         batchRecords:=0
+        var dataBytes int64
         for{
             line,readErr:=reader.ReadBytes('\n')
             if len(line)>0{
+                dataBytes+=int64(len(line))
                 if line[len(line)-1]!='\n'{
                     _=f.Close()
                     return empty,errors.New("group private transport record missing newline")
@@ -151,8 +167,10 @@ func VerifyGroupedVolumeSourcePublication(
             if readErr!=nil{_ =f.Close();return empty,readErr}
         }
         if err:=f.Close();err!=nil{return empty,err}
-        if batchRecords!=batch.Manifest.RecordCount{
-            return empty,errors.New("group private transport batch record count differs from signed manifest")
+        if batchRecords!=batch.Manifest.RecordCount ||
+            dataBytes!=batch.Manifest.DataBytes ||
+            hex.EncodeToString(dataHasher.Sum(nil))!=batch.Manifest.DataSHA256{
+            return empty,errors.New("group private transport SHA256/count/bytes disagree with signed manifest")
         }
         manifestIdentity=append(manifestIdentity,batch.Manifest.BatchID+":"+batch.Manifest.DataSHA256)
     }
