@@ -191,3 +191,61 @@ func TestFIStreamingPoolCancellationDoesNotCommitPendingTask(t *testing.T){
         t.Fatalf("cancellation advanced unverified durable cursor: %+v",s)
     }
 }
+
+func TestFIStreamingDispatcherContinuesDuringPublicationAndDoesNotFlushAt128(t *testing.T){
+    const root=`G:\FI-Test`
+    j,err:=rooteval.Open(filepath.Join(t.TempDir(),"root"),root,
+        "dispatch-independent","2026-12-01T19:30:00Z")
+    if err!=nil{t.Fatal(err)}
+    defer j.Close()
+    first,err:=j.ReadWindow(1)
+    if err!=nil||len(first)!=1{t.Fatalf("root task: %v",err)}
+    for i:=0;i<400;i++{
+        if err:=j.AppendChild(fmt.Sprintf("%s\\task-%03d",root,i));err!=nil{t.Fatal(err)}
+    }
+    if err:=j.Commit(first[0].Next,rooteval.Counters{Entries:1},nil);err!=nil{t.Fatal(err)}
+    ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+    defer cancel()
+    publicationBlocked:=make(chan struct{})
+    observedLater:=make(chan struct{})
+    release:=make(chan struct{})
+    var once sync.Once
+    var commits atomic.Int32
+    done:=make(chan error,1)
+    go func(){
+        done<-streamBaselineJournalWithInterval(ctx,j,4,
+            func()(baselineTaskObserver,error){
+                return &fixtureBaselineObserver{
+                    observe:func(ctx context.Context,path string)(ntfs.Observation,error){
+                        if strings.HasSuffix(path,"task-200"){
+                            once.Do(func(){close(observedLater)})
+                        }
+                        return ntfs.Observation{ObservedAt:path},nil
+                    },
+                },nil
+            },func(string)bool{return false},
+            func(task baselineQueuedTask,r baselineTaskObservation)(rooteval.Counters,error){
+                if !r.Observed||r.Err!=nil||r.Value.ObservedAt!=task.Path{
+                    return rooteval.Counters{},errors.New("invalid fixture observation")
+                }
+                if strings.HasSuffix(task.Path,"task-000"){
+                    close(publicationBlocked)
+                    select{case <-release:case <-ctx.Done():return rooteval.Counters{},ctx.Err()}
+                }
+                return rooteval.Counters{Entries:1,FileObservations:1},nil
+            },
+            func(cursor int64,c rooteval.Counters)error{
+                commits.Add(1)
+                return j.CommitStaged(cursor,c,nil)
+            },time.Hour)
+    }()
+    select{case <-publicationBlocked:case <-ctx.Done():t.Fatal("publisher did not enter blocked callback")}
+    select{case <-observedLater:case <-ctx.Done():t.Fatal("dispatcher/observers stopped behind publisher")}
+    if commits.Load()!=0{t.Fatal("source checkpoint advanced during blocked publication")}
+    close(release)
+    select{case err:=<-done:if err!=nil{t.Fatal(err)};case <-ctx.Done():t.Fatal("stream did not finish")}
+    status:=j.Status()
+    if status.Head!=status.Tail||status.FileObservations!=400||commits.Load()!=1{
+        t.Fatalf("unexpected artificial flush or incomplete traversal: commits=%d status=%+v",commits.Load(),status)
+    }
+}
