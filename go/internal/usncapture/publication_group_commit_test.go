@@ -52,7 +52,15 @@ func verifyAndCommitGroupedSourceInTest(
     published,err:=writer.PublishDeferredVerified(
         func(private []spool.FinalizedBatch) error {
             p,err:=VerifyGroupedVolumeSourcePublication(group,emptyProjections,private)
-            if err==nil{proof=p}
+            if err==nil{
+                proof=p
+                if early:=store.CommitProcessedGroup(group,p,spool.PublishedGroupProof{});early==nil{
+                    t.Fatal("private verification without sender publication advanced processed cursor")
+                }
+                if store.ProcessingCursor().NextUSN!=group[0].Batch.StartUSN{
+                    t.Fatal("private-only source proof changed original processing cursor")
+                }
+            }
             return err
         },
         func([]spool.FinalizedBatch,published spool.PublishedGroupProof) error {
