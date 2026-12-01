@@ -178,8 +178,12 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
     record:=privateP6Record{
         signedBatchIndex:0,sourceBatchID:ids[0],ordinal:1,prepared:prepared,
     }
+    // The old established test connection retains its SQL role OID, but
+    // newly opened workers must authenticate with the renamed LOGIN name.
+    workerConfig:=worker.Config().Copy()
+    workerConfig.User="fi_c1_writer"
     opener:=func(ctx context.Context,_,_ string)(*pgx.Conn,int64,error){
-        conn,err:=pgx.ConnectConfig(ctx,worker.Config().Copy())
+        conn,err:=pgx.ConnectConfig(ctx,workerConfig.Copy())
         if err!=nil{return nil,0,err}
         var pid int64
         if err=conn.QueryRow(ctx,"SELECT pg_backend_pid()::bigint").Scan(&pid);err!=nil{
