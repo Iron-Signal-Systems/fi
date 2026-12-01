@@ -81,51 +81,46 @@ type serverBaselineErrorEnvelope struct{
 func runRootEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
  minFreeBytes uint64,configuredWorkers ...int)(rooteval.Progress,error){
- return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
-   "FileObservation","NTFSCollectionError",nil,nil,configuredWorkers...)
+ return runIndependentGovernedEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,configuredWorkers...)
 }
 
 // Server baseline is a separate process and separate source provenance.
 func runServerEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
  minFreeBytes uint64,excludedPaths []string,configuredWorkers ...int)(rooteval.Progress,error){
- return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
-   "ServerBaselineObservation","ServerBaselineCollectionError",excludedPaths,nil,configuredWorkers...)
+ return runServerOnlyEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,excludedPaths,nil,configuredWorkers...)
 }
 
 func runServerPartitionedEvaluationQueue(ctx context.Context,root,scope string,
  j *rooteval.Journal,gate func(context.Context)error,
  minFreeBytes uint64,excludedPaths,delegatedPaths []string,configuredWorkers ...int)(rooteval.Progress,error){
- return runEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,
-   "ServerBaselineObservation","ServerBaselineCollectionError",excludedPaths,delegatedPaths,configuredWorkers...)
+ return runServerOnlyEvaluationQueue(ctx,root,scope,j,gate,minFreeBytes,excludedPaths,delegatedPaths,configuredWorkers...)
 }
 
-func runEvaluationQueue(ctx context.Context,root,scope string,
- j *rooteval.Journal,gate func(context.Context)error,
- minFreeBytes uint64,observationKind,errorKind string,excludedPaths,delegatedPaths []string,
- configuredWorkers ...int)(rooteval.Progress,error){
+func validatedBaselineWorkers(ctx context.Context,root,scope string,j *rooteval.Journal,
+ gate func(context.Context)error,configuredWorkers []int)(int,error){
  if ctx==nil||j==nil||gate==nil||root==""||scope==""{
-  return rooteval.Progress{},errors.New("root evaluator requires explicit independent workload authority")
+  return 0,errors.New("root evaluator requires explicit independent workload authority")
  }
  workers:=config.DefaultBaselineWorkers
- if len(configuredWorkers)>1{return j.Status(),errors.New("baseline worker count specified more than once")}
+ if len(configuredWorkers)>1{return 0,errors.New("baseline worker count specified more than once")}
  if len(configuredWorkers)==1{workers=configuredWorkers[0]}
  if workers<1||workers>baselineMaximumWorkers{
-  return j.Status(),fmt.Errorf("invalid bounded baseline worker count %d",workers)
+  return 0,fmt.Errorf("invalid bounded baseline worker count %d",workers)
  }
- if observationKind!="FileObservation" && observationKind!="ServerBaselineObservation"{
-  return j.Status(),fmt.Errorf("invalid baseline record family %q",observationKind)
- }
+ return workers,nil
+}
+
+func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(context.Context)error)(
+ *spool.Writer,func(rooteval.Counters)error,error){
  dir,err:=spool.DefaultDir()
- if err!=nil{return j.Status(),err}
+ if err!=nil{return nil,nil,err}
  exe,err:=runtimeidentity.CurrentExecutable()
- if err!=nil{return j.Status(),err}
+ if err!=nil{return nil,nil,err}
  writer,err:=spool.NewWriter(dir,spool.DefaultBatchSize,spool.CollectorIdentity{
   ExecutablePath:exe.Path,ExecutableSHA256:exe.SHA256,
  })
- if err!=nil{return j.Status(),err}
- finished:=false
- defer func(){if !finished{_ =writer.Abandon()}}()
+ if err!=nil{return nil,nil,err}
  lastPublished:=0
  // Commit completed tasks, including sparse ranges beyond slow tasks, only
  // after full manifest verification and queue synchronization.
@@ -151,22 +146,60 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
   lastPublished=len(all)
   return nil
  }
+ return writer,commit,nil
+}
+
+func baselineDirectoryDiscovery(j *rooteval.Journal,minFreeBytes uint64)baselineDiscover{
+ return func(discoveryCtx context.Context,task baselineQueuedTask,result baselineTaskObservation)(*rooteval.ChildStage,int,error){
+   // Directory workers independently prove the directory identity and
+   // enumerate into a private buffered file. Publisher never enumerates.
+   stage,err:=rooteval.NewChildStage(j.Dir())
+   if err!=nil{return nil,0,err}
+   childCount:=0
+   enumerateErr:=ntfs.EnumerateObservedDirectory(discoveryCtx,task.Path,result.Value,func(child string)error{
+     if childCount%128==0{
+       free,err:=volumeSourceAvailableFreeBytes(filepath.Dir(j.Dir()))
+       if err!=nil{return fmt.Errorf("baseline queue free-space check: %w",err)}
+       if free<=minFreeBytes+(64<<20){
+         return fmt.Errorf("baseline evaluator queue paused: insufficient state volume free space (%d)",free)
+       }
+     }
+     if err:=stage.Append(child);err!=nil{return err}
+     childCount++
+     return nil
+   })
+   if enumerateErr!=nil&&(!errors.Is(enumerateErr,ntfs.ErrDirectoryEnumerationSource)||!errors.Is(enumerateErr,os.ErrPermission)){
+     _=stage.Close()
+     return nil,childCount,enumerateErr
+   }
+   if err:=stage.Seal();err!=nil{
+     _=stage.Close()
+     return nil,childCount,fmt.Errorf("seal baseline child staging: %w",err)
+   }
+   return stage,childCount,enumerateErr
+ }
+}
+
+func runServerOnlyEvaluationQueue(ctx context.Context,root,scope string,
+ j *rooteval.Journal,gate func(context.Context)error,
+ minFreeBytes uint64,excludedPaths,delegatedPaths []string,
+ configuredWorkers ...int)(rooteval.Progress,error){
+ workers,err:=validatedBaselineWorkers(ctx,root,scope,j,gate,configuredWorkers)
+ if err!=nil{return rooteval.Progress{},err}
+ writer,commit,err:=openBaselineCheckpoint(ctx,j,gate)
+ if err!=nil{return j.Status(),err}
+ finished:=false
+ defer func(){if !finished{_ =writer.Abandon()}}()
+ const observationKind="ServerBaselineObservation"
+ const errorKind="ServerBaselineCollectionError"
  runID:=j.Status().RunID
- // Server-wide SACL authority retains its independently verified volume/run
- // identity, including for concurrent broker requests. Governed-root reads
- // use the original FIUSNReader SACL path with no privilege broadening.
- var readSACL ntfs.SACLDescriptorReader
- if observationKind=="ServerBaselineObservation"{
-  readSACL=func(readCtx context.Context,brokerRoot string,
+ // Server-wide SACL uses its own immutable volume/run authorization.
+ readSACL:=func(readCtx context.Context,brokerRoot string,
    fileReference uint64,sequence uint16)([]byte,error){
    if !strings.EqualFold(brokerRoot,root){
     return nil,errors.New("server baseline SACL broker attempted to change volume root")
    }
-   return usnbroker.ReadServerBaselineSACL(readCtx,root,scope,runID,
-     fileReference,sequence)
-  }
- }else{
-  readSACL=ntfs.DefaultBaselineSACLReader
+   return usnbroker.ReadServerBaselineSACL(readCtx,root,scope,runID,fileReference,sequence)
  }
  observationContext:=ntfs.WithBackgroundIOGate(ctx,gate)
  // Independent observation and directory workers; the publisher accepts
@@ -176,8 +209,7 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
    return ntfs.OpenBaselineObserver(observationContext,scope,root,readSACL)
   },
   func(path string)bool{
-   return observationKind=="ServerBaselineObservation" &&
-    (baselineInternalNamespace(path,excludedPaths)||delegatedGovernedNamespace(path,delegatedPaths))
+   return baselineInternalNamespace(path,excludedPaths)||delegatedGovernedNamespace(path,delegatedPaths)
   },
   func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
    var counts rooteval.Counters
@@ -213,13 +245,11 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
        PathDisplay:path,PathUTF16LEBase64URL:exact,
        Error:collectErr.Error(),
     }
-    if errorKind=="ServerBaselineCollectionError"{
-        if err:=writer.Append(errorKind,scope,serverBaselineErrorEnvelope{
+    if err:=writer.Append(errorKind,scope,serverBaselineErrorEnvelope{
             Version:"fi-server-baseline-error/1",
             RunID:runID,SourceVolumeScopeID:scope,
             Root:root,ObservedAt:serviceNow(),Error:errValue,
-        });err!=nil{return counts,err}
-    }else if err:=writer.Append(errorKind,scope,errValue);err!=nil{return counts,err}
+    });err!=nil{return counts,err}
     return counts,nil
    }
    if observation.ContentHashes==nil{
@@ -234,13 +264,11 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
    spooled:=observation
    spooled.ContentHashes=nil
    fileValue:=spooledFileObservation{NTFS:spooled,ContentHashes:hashes}
-   if observationKind=="ServerBaselineObservation"{
-    if err:=writer.Append(observationKind,scope,serverBaselineObservationEnvelope{
+   if err:=writer.Append(observationKind,scope,serverBaselineObservationEnvelope{
       Version:"fi-server-baseline-observation/1",
       RunID:runID,SourceVolumeScopeID:scope,Root:root,
       Evidence:fileValue,
-    });err!=nil{return counts,err}
-   }else if err:=writer.Append(observationKind,scope,fileValue);err!=nil{return counts,err}
+   });err!=nil{return counts,err}
    counts.FileObservations++
    if result.DirectoryError!=nil{
       recorded,recordErr:=recordBaselineDirectoryAccessGap(ctx,result.DirectoryError,
@@ -254,34 +282,7 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
    return counts,nil
   },
   commit,
-  func(discoveryCtx context.Context,task baselineQueuedTask,result baselineTaskObservation)(*rooteval.ChildStage,int,error){
-   // Directory workers independently prove the directory identity and
-   // enumerate into a private buffered file. Publisher never enumerates.
-   stage,err:=rooteval.NewChildStage(j.Dir())
-   if err!=nil{return nil,0,err}
-   childCount:=0
-   enumerateErr:=ntfs.EnumerateObservedDirectory(discoveryCtx,task.Path,result.Value,func(child string)error{
-     if childCount%128==0{
-       free,err:=volumeSourceAvailableFreeBytes(filepath.Dir(j.Dir()))
-       if err!=nil{return fmt.Errorf("baseline queue free-space check: %w",err)}
-       if free<=minFreeBytes+(64<<20){
-         return fmt.Errorf("baseline evaluator queue paused: insufficient state volume free space (%d)",free)
-       }
-     }
-     if err:=stage.Append(child);err!=nil{return err}
-     childCount++
-     return nil
-   })
-   if enumerateErr!=nil&&(!errors.Is(enumerateErr,ntfs.ErrDirectoryEnumerationSource)||!errors.Is(enumerateErr,os.ErrPermission)){
-     _=stage.Close()
-     return nil,childCount,enumerateErr
-   }
-   if err:=stage.Seal();err!=nil{
-     _=stage.Close()
-     return nil,childCount,fmt.Errorf("seal baseline child staging: %w",err)
-   }
-   return stage,childCount,enumerateErr
-  },
+  baselineDirectoryDiscovery(j,minFreeBytes),
  )
  if err!=nil{return j.Status(),err}
  if err:=writer.Close();err!=nil{return j.Status(),err}
