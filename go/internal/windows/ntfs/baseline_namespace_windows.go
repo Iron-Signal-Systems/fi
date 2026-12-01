@@ -7,6 +7,11 @@ package ntfs
 
 import (
     "context"
+    "encoding/base64"
+    "encoding/binary"
+    "errors"
+    "path/filepath"
+    "strings"
     "fmt"
     "syscall"
 
@@ -34,4 +39,42 @@ func ResolveBaselineNamespace(ctx context.Context,path string)(BaselineNamespace
     defer syscall.CloseHandle(root.handle)
     return BaselineNamespace{Requested:path,ResolvedUTF16LEBase64URL:utf16LEBase64URL(root.finalPath),
         Volume:root.volumeIdentity,Object:root.objectIdentity},nil
+}
+
+// ProjectBaselineNamespace maps an independently verified governed directory
+// into the server traversal's chosen mount alias. A different physical volume
+// does not intersect this traversal. A same-volume but unprovable relationship
+// is an error, not permission to silently collect both scopes.
+func ProjectBaselineNamespace(server,governed BaselineNamespace)(string,bool,error){
+    if !strings.EqualFold(server.Volume.VolumeGUID,governed.Volume.VolumeGUID){
+        return "",false,nil
+    }
+    if server.Volume!=governed.Volume{return "",false,errors.New("baseline namespace volume identity conflict")}
+    decode:=func(s string)([]uint16,error){
+        data,err:=base64.RawURLEncoding.DecodeString(s)
+        if err!=nil||len(data)==0||len(data)%2!=0{return nil,errors.New("invalid baseline namespace UTF-16 path")}
+        units:=make([]uint16,len(data)/2)
+        for i:=range units{units[i]=binary.LittleEndian.Uint16(data[i*2:])}
+        return trimTrailingSeparators(units),nil
+    }
+    parent,err:=decode(server.ResolvedUTF16LEBase64URL)
+    if err!=nil{return "",false,err}
+    child,err:=decode(governed.ResolvedUTF16LEBase64URL)
+    if err!=nil{return "",false,err}
+    if !pathContainedBy(parent,child){
+        return "",false,errors.New("same-volume governed namespace not contained by authoritative traversal root")
+    }
+    if equalUTF16(parent,child){
+        if server.Object!=governed.Object{return "",false,errors.New("same baseline path has different native object identities")}
+        return server.Requested,true,nil
+    }
+    suffix:=syscall.UTF16ToString(child[len(parent)+1:])
+    projected:=filepath.Join(server.Requested,suffix)
+    // Refuse lossy conversions; a routing decision is never inferred from
+    // a replacement character or a normalization that changes source names.
+    exact,err:=syscall.UTF16FromString(suffix)
+    if err!=nil||!equalUTF16(exact[:len(exact)-1],child[len(parent)+1:]){
+        return "",false,errors.New("baseline namespace projection cannot preserve exact native name")
+    }
+    return projected,true,nil
 }
