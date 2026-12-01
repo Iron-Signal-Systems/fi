@@ -149,7 +149,19 @@ if [ "$old" = 1 ];then
   fail 'worker DSN rewrite failed'
  [ "$(grep -Fo 'user=fi_c1_writer' "$newconfig" | wc -l | tr -d ' ')" = 1 ] ||
   fail 'staged worker DSN is ambiguous'
- passpath=$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor fi_c1_sor_pgpass 2>/dev/null || :)
+ # Preserve the original private runtime configuration before replacement.
+ # It may contain secret DSNs, so retain the original as root-only 0600.
+ configbackup=$CONFIG.before-c1-writer-$oldhash
+ [ ! -e "$configbackup" ] && [ ! -L "$configbackup" ] ||
+  fail 'C1 config backup collision'
+ install -o root -g wheel -m 0600 "$CONFIG" "$configbackup" ||
+  fail 'could not secure an original C1 configuration backup'
+ # The live config overrides the base C1 config. Match the effective
+ # pgpass used by fi-c1-sor-live-run, without ever printing its contents.
+ passpath=$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_pgpass 2>/dev/null || :)
+ if [ -z "$passpath" ];then
+  passpath=$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor fi_c1_sor_pgpass 2>/dev/null || :)
+ fi
  newpass=''
  if [ -n "$passpath" ];then
   case "$passpath" in /var/db/fi/*|/usr/local/etc/fi/*) ;; *) fail 'passfile outside FI root';; esac
@@ -157,6 +169,11 @@ if [ "$old" = 1 ];then
   [ -f "$pass" ] && [ ! -L "$pass" ] && [ "$(stat -f '%Lp' "$pass")" = 600 ] ||
    fail 'C1 private passfile missing or permission drift'
   if grep -Fq ':fi_ingest:' "$pass";then
+   passbackup=$pass.before-c1-writer-$oldhash
+   [ ! -e "$passbackup" ] && [ ! -L "$passbackup" ] ||
+    fail 'private C1 passfile backup collision'
+   install -o root -g wheel -m 0600 "$pass" "$passbackup" ||
+    fail 'could not preserve C1 passfile'
    newpass=$(mktemp "$SOR/var/tmp/fi-c1-pass.XXXXXXXX") ||
     fail 'cannot stage C1 private passfile'
    chmod 0600 "$newpass"
