@@ -187,6 +187,7 @@ func approval2OperationalConfigValue(
 
 	value := config.Config{
 		VersionID: config.Version11,
+        Baseline: config.BaselineSettings{MaxCPUPercent:proposal.BaselineMaxCPUPercent},
 		GovernedRoots: append(
 			[]string(nil),
 			proposal.GovernedRoots...,
@@ -252,6 +253,13 @@ func approval2OperationalConfigValue(
         proposal.USNObservationEvery!=0 ||
         proposal.USNObservationMaxObjectsPerSegment!=0 {
         return config.Config{},errors.New("FI source mode values cannot activate without explicit versioned opt-in")
+    }
+
+    if value.Baseline.MaxCPUPercent==0{
+        value.Baseline.MaxCPUPercent=config.DefaultBaselineCPUMaxPercent
+    }
+    if value.Baseline.MaxCPUPercent<1||value.Baseline.MaxCPUPercent>100{
+        return config.Config{},fmt.Errorf("baseline.max_cpu_percent must be 1-100, got %d",value.Baseline.MaxCPUPercent)
     }
 
     // Fresh installation always begins with NO verified inventory completion.
@@ -829,6 +837,7 @@ func renderApproval2OperationalConfig(
         }
 	}
 
+	fmt.Fprintf(&builder, "\nbaseline.max_cpu_percent = %d\n",value.Baseline.MaxCPUPercent)
 	fmt.Fprintf(
 		&builder,
 		"\ncollector.collection_every = %s\ncollector.supporting_refresh_every = %s\ncollector.usn_every = %s\ncollector.windows_security_every = %s\n",
@@ -932,7 +941,8 @@ func sameApproval2OperationalConfig(
     for index:=range left.RootBaselines{
         if left.RootBaselines[index]!=right.RootBaselines[index]{return false}
     }
-	return left.Collector == right.Collector &&
+	return left.Baseline == right.Baseline &&
+        left.Collector == right.Collector &&
 		left.Receiver == right.Receiver &&
 		left.Sender == right.Sender &&
 		left.Source == right.Source &&
