@@ -167,13 +167,13 @@ func (w *Writer) finishPendingBatch() error {
 	}
 
     if w.deferred {
-        // Private verified-group preparation: complete the exact on-disk
-        // manifest/data pair before any sender-visible publication.
-        verification, err := VerifyManifest(pending.workManifestPath)
-        if err != nil { return fmt.Errorf("verify private FI batch: %w", err) }
-        if !verification.Verified || !reflect.DeepEqual(verification.Manifest, pending.manifest) ||
-            verification.DataPath != pending.workDataPath {
-            return errors.New("FI private batch differs from expected original signed manifest")
+        // Private group preparation: retain the exact synced data/manifest
+        // pair without publishing it. PublishDeferredVerified independently
+        // SHA-checks the complete private data and invokes the source-specific
+        // conservation verifier BEFORE any sender-visible ownership handoff.
+        // Avoid a third full-data scan during every transport batch close.
+        if err := verifyExpectedManifestFile(pending.workManifestPath,pending.manifest); err != nil {
+            return fmt.Errorf("verify private FI batch manifest: %w", err)
         }
         w.finalized = append(w.finalized, FinalizedBatch{
             DataPath: pending.workDataPath,
