@@ -276,9 +276,50 @@ func runServiceUSNSourceProcessingLoop(
     ticker:=time.NewTicker(interval)
     defer ticker.Stop()
     lastWarning:=time.Time{}
+    const groupMaxSegments=128
+    const groupMaxRecords=16384
+    const groupMaxWait=10*time.Second
+    firstGroupUSN:=""
+    firstGroupSeen:=time.Time{}
     for{
         if err:=ctx.Err();err!=nil{return nil}
-        worked,err:=processCapturedUSNVolumeOnceWithHistory(ctx,store,roots,spoolDir,collector,history)
+        worked,err:=(func()(bool,error){
+            group,planErr:=store.PendingPublicationGroup(usncapture.PublicationGroupLimits{
+                MaxSegments:groupMaxSegments,MaxRecords:groupMaxRecords,
+            })
+            if errors.Is(planErr,usncapture.ErrAmbiguousPublication){
+                // Only a previous standalone publisher is eligible for the
+                // existing exact per-interval recovery path. Unresolved
+                // GROUP intents remain fail-closed, never auto-replayed.
+                return processCapturedUSNVolumeOnceWithHistory(ctx,store,roots,spoolDir,collector,history)
+            }
+            if planErr!=nil{return false,planErr}
+            if len(group)==0{
+                firstGroupUSN=""
+                firstGroupSeen=time.Time{}
+                return false,nil
+            }
+            if firstGroupUSN!=group[0].Batch.StartUSN{
+                firstGroupUSN=group[0].Batch.StartUSN
+                firstGroupSeen=time.Now()
+            }
+            count:=0
+            for _,seg:=range group{count+=len(seg.Batch.Records)}
+            if len(group)<groupMaxSegments && count<groupMaxRecords &&
+                time.Since(firstGroupSeen)<groupMaxWait {
+                // Preserve the small, fast raw-capture cadence, but allow
+                // several durable intervals to share 32 MiB transport
+                // batches. Bounded wait prevents idle-server starvation.
+                return false,nil
+            }
+            finished,publicationErr:=processCapturedUSNVolumeGroupWithHistory(
+                ctx,store,group,roots,spoolDir,collector,history)
+            if finished{
+                firstGroupUSN=""
+                firstGroupSeen=time.Time{}
+            }
+            return finished,publicationErr
+        })()
         if err!=nil {
             if ctx.Err()!=nil{return nil}
             // Source corruption or a missing segment is not a recoverable
