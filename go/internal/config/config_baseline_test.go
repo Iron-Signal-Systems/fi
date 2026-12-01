@@ -124,3 +124,31 @@ receiver.timeout = 30s
         }
     }
 }
+
+func TestBaselineCPUQuotaConfiguration(t *testing.T){
+    base:=validVersion11OperationalConfiguration()
+    def,err:=Parse(strings.NewReader(base))
+    if err!=nil{t.Fatal(err)}
+    if def.Baseline.MaxCPUPercent!=DefaultBaselineCPUMaxPercent{
+        t.Fatalf("omitted baseline cap = %d, want %d",def.Baseline.MaxCPUPercent,DefaultBaselineCPUMaxPercent)
+    }
+    for _,tt:=range []struct{raw string;want int}{
+        {"1",1},{"25",25},{"50",50},{"75",75},{"100",100},
+    }{
+        cfg,err:=Parse(strings.NewReader(base+"baseline.max_cpu_percent = "+tt.raw+"\n"))
+        if err!=nil{t.Fatalf("%s was rejected: %v",tt.raw,err)}
+        if cfg.Baseline.MaxCPUPercent!=tt.want{
+            t.Fatalf("configured %s was parsed as %d",tt.raw,cfg.Baseline.MaxCPUPercent)
+        }
+    }
+    for _,bad:=range []string{
+        "0","101","-1","1000","foo","50.0","50%","",
+    }{
+        _,err:=Parse(strings.NewReader(base+"baseline.max_cpu_percent = "+bad+"\n"))
+        if err==nil{t.Fatalf("invalid baseline quota %q was accepted",bad)}
+    }
+    duplicate:=base+"baseline.max_cpu_percent = 50\nbaseline.max_cpu_percent = 75\n"
+    if _,err:=Parse(strings.NewReader(duplicate));err==nil{
+        t.Fatal("duplicate baseline.max_cpu_percent accepted")
+    }
+}
