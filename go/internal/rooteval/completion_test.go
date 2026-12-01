@@ -6,6 +6,7 @@ package rooteval
 import (
     "fmt"
     "path/filepath"
+    "strings"
     "testing"
 )
 
@@ -94,4 +95,34 @@ func TestBufferedChildStageIsExposedOnlyAfterCompleteAppend(t *testing.T){
     if err!=nil||len(tasks)!=1000{t.Fatalf("child staging lost tasks: %d %v",len(tasks),err)}
     if err:=j.CommitCompleted(Counters{Entries:1},nil);err!=nil{t.Fatal(err)}
     if j.Status().Head>=j.Status().Tail{t.Fatal("children falsely completed with parent")}
+}
+
+func TestChildStageSpillsOnlyAboveBoundAndPreservesExactTasks(t *testing.T){
+    root:=`G:\FI-Test`
+    j,err:=Open(filepath.Join(t.TempDir(),"run"),root,"spill","2026-12-01T20:30:00Z")
+    if err!=nil{t.Fatal(err)}
+    defer j.Close()
+    stage,err:=NewChildStage(j.Dir())
+    if err!=nil{t.Fatal(err)}
+    defer stage.Close()
+    small:=root+`\small`
+    if err:=stage.Append(small);err!=nil{t.Fatal(err)}
+    if stage.file!=nil{t.Fatal("small directory created a staging file")}
+    for i:=0;i<1000;i++{
+        if err:=stage.Append(fmt.Sprintf("%s\\%04d-%s",root,i,strings.Repeat("x",100)));err!=nil{t.Fatal(err)}
+    }
+    if stage.file==nil||len(stage.memory)!=0{t.Fatal("large directory did not spill bounded memory")}
+    if err:=stage.Seal();err!=nil{t.Fatal(err)}
+    if err:=j.AppendChildStage(stage);err!=nil{t.Fatal(err)}
+    view,err:=j.NewDispatchView()
+    if err!=nil{t.Fatal(err)}
+    if err:=j.ExposeStagedTasks(view);err!=nil{t.Fatal(err)}
+    children,err:=view.ReadWindowFrom(j.Status().Tail,1001)
+    if err!=nil||len(children)!=1001||children[0].Path!=small{
+        t.Fatalf("spill lost staged children: len=%d err=%v",len(children),err)
+    }
+    for i:=0;i<1000;i++{
+        want:=fmt.Sprintf("%s\\%04d-%s",root,i,strings.Repeat("x",100))
+        if children[i+1].Path!=want{t.Fatalf("spill changed child %d",i)}
+    }
 }
