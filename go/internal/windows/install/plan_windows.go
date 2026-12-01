@@ -420,6 +420,7 @@ func planConfiguration(
         USNObservationEvery:inputs.USNObservationEvery,
         USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
         BaselineMaxCPUPercent: inputs.BaselineMaxCPUPercent,
+        BaselineWorkers: inputs.BaselineWorkers,
 	}
 
 	if err := applyFIStorageDefaults(&proposal); err != nil {
