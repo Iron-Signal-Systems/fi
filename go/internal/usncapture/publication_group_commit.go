@@ -15,6 +15,7 @@ import (
     "path/filepath"
     "reflect"
     "strings"
+    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 const groupedProcessingReceiptVersion = "fi-usn-volume-group-processed/1"
@@ -45,9 +46,12 @@ func validGroupedVolumeProof(value string) bool {
 // callback invoked while the spool rollover lock is still held.
 func (s *Store) CommitProcessedGroup(
     segments []Segment, proof GroupedPublicationProof,
+    publication spool.PublishedGroupProof,
 ) error {
     if s==nil || len(segments)==0 || len(segments)>maxGroupedPublicationSegments ||
-        !validGroupedVolumeProof(proof.receipt) {
+        !validGroupedVolumeProof(proof.receipt) ||
+        proof.manifestDigest=="" ||
+        publication.Digest()!=proof.manifestDigest {
         return errors.New("FI USN processed group requires bounded original source and independent private verification")
     }
     s.mu.Lock()
