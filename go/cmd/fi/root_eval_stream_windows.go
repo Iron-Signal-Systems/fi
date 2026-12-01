@@ -15,15 +15,11 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
 )
 
-// A bounded backlog prevents baseline work from growing with tree size. Unlike
-// the former 512-task stop-the-world collector, this is only a memory bound:
-// workers stay alive and a verified prefix is publishable before the rest
-// of the in-flight tasks finish.
+// These are dispatch memory bounds, NOT evidence batch size limits.
 const (
     baselineStreamMaxInFlight = 256
-    baselineStreamCommitEvery = 128
-    baselineStreamCommitInterval = 2 * time.Second
     baselineStreamReadAhead = 128
+    baselineStreamCommitInterval = 59 * time.Second
 )
 
 type baselineStreamJob struct {
@@ -32,7 +28,7 @@ type baselineStreamJob struct {
 }
 
 type baselineStreamResult struct {
-    sequence uint64
+    job baselineStreamJob
     observation baselineTaskObservation
 }
 
@@ -44,13 +40,13 @@ func addBaselineCounters(to *rooteval.Counters, from rooteval.Counters) {
     to.HashErrors += from.HashErrors
 }
 
-// streamBaselineJournal is the shared engine for governed-root and independent
-// server-volume baselines. It reads ahead only within the *committed* durable
-// queue tail, then pipelines a long-lived bounded worker pool with the serial
-// evidence publisher. The publisher alone appends child tasks and evidence.
-// An out-of-order completed task cannot move the durable Head past an unfinished
-// predecessor; a verified contiguous prefix can commit independently of later
-// in-flight work. Recovered runs replay only their uncommitted suffix.
+// streamBaselineJournal is the shared engine for both independent baselines.
+// A separate dispatcher owns the read cursor; long-lived observers own their
+// NTFS handles; a single ordered publisher owns evidence and durable state.
+// Dispatch continues through spool finalization/verification until its bounded
+// outstanding-work budget is exhausted. No record-count flush trigger exists.
+// Staged children may be dispatched after their parent's complete observation
+// and enumeration, but ONLY verified published prefixes become durable.
 func streamBaselineJournal(
     ctx context.Context,
     journal *rooteval.Journal,
@@ -60,158 +56,188 @@ func streamBaselineJournal(
     publish func(baselineQueuedTask,baselineTaskObservation)(rooteval.Counters,error),
     commit func(int64,rooteval.Counters)error,
 )(returnErr error) {
+    return streamBaselineJournalWithInterval(ctx,journal,workers,open,isExcluded,publish,commit,baselineStreamCommitInterval)
+}
+
+func streamBaselineJournalWithInterval(
+    ctx context.Context,
+    journal *rooteval.Journal,
+    workers int,
+    open func()(baselineTaskObserver,error),
+    isExcluded func(string)bool,
+    publish func(baselineQueuedTask,baselineTaskObservation)(rooteval.Counters,error),
+    commit func(int64,rooteval.Counters)error,
+    interval time.Duration,
+)(returnErr error) {
     if ctx==nil||journal==nil||open==nil||publish==nil||commit==nil||
-        isExcluded==nil||workers<1||workers>baselineMaximumWorkers {
-        return errors.New("FI baseline stream requires bounded workers, durable queue and publisher")
+        isExcluded==nil||workers<1||workers>baselineMaximumWorkers||interval<=0 {
+        return errors.New("FI baseline stream requires bounded workers, staged queue and publisher")
     }
     if err:=ctx.Err();err!=nil{return err}
-
-    // Open each worker's proved NTFS root context once for the entire run.
-    // Root and object identity are still reverified on every observation.
+    view,err:=journal.NewDispatchView()
+    if err!=nil{return err}
+    initialHead:=journal.Status().Head
     observers:=make([]baselineTaskObserver,0,workers)
-    for i:=0;i<workers;i++ {
-        observer,err:=open()
-        if err!=nil{
-            for _,prior:=range observers {_=prior.Close()}
-            return fmt.Errorf("open streaming FI baseline worker %d: %w",i,err)
-        }
-        if observer==nil {
-            for _,prior:=range observers {_=prior.Close()}
-            return errors.New("nil streaming baseline observer")
-        }
-        observers=append(observers,observer)
-    }
-
-    workerCtx,cancel:=context.WithCancel(ctx)
-    jobs:=make(chan baselineStreamJob,baselineStreamMaxInFlight)
-    results:=make(chan baselineStreamResult,baselineStreamMaxInFlight)
-    var wait sync.WaitGroup
-    for _,observer:=range observers{
-        wait.Add(1)
-        go func(o baselineTaskObserver){
-            defer wait.Done()
-            for job:=range jobs {
-                if workerCtx.Err()!=nil{return}
-                value,err:=o.Observe(workerCtx,job.task.Path)
-                // The result channel fits every outstanding job even if the
-                // coordinator returns on a publication or integrity failure.
-                results<-baselineStreamResult{
-                    sequence:job.sequence,
-                    observation:baselineTaskObservation{
-                        Value:value,Err:err,Observed:true,
-                    },
-                }
-            }
-        }(observer)
-    }
     defer func(){
-        cancel()
-        close(jobs)
-        wait.Wait()
         for _,observer:=range observers{
             if err:=observer.Close();err!=nil {
                 returnErr=errors.Join(returnErr,fmt.Errorf("close FI baseline worker: %w",err))
             }
         }
     }()
+    for i:=0;i<workers;i++ {
+        observer,err:=open()
+        if err!=nil{return fmt.Errorf("open streaming FI baseline worker %d: %w",i,err)}
+        if observer==nil{return errors.New("nil streaming baseline observer")}
+        observers=append(observers,observer)
+    }
 
-    status:=journal.Status()
-    dispatchCursor:=status.Head
-    publishedCursor:=status.Head
-    var nextSequence,publishSequence uint64
-    inFlight:=make(map[uint64]baselineQueuedTask)
-    ready:=make(map[uint64]baselineTaskObservation)
+    workerCtx,cancel:=context.WithCancel(ctx)
+    jobs:=make(chan baselineStreamJob,baselineStreamMaxInFlight)
+    results:=make(chan baselineStreamResult,baselineStreamMaxInFlight)
+    slots:=make(chan struct{},baselineStreamMaxInFlight)
+    discovered:=make(chan struct{},1)
+    dispatchErr:=make(chan error,1)
+    var wait sync.WaitGroup
+    defer func(){
+        cancel()
+        wait.Wait()
+    }()
+
+    // Dispatcher reads immutable bytes from a separate run-local view. It
+    // does not read mutable progress or wait for a batch to be finalized.
+    wait.Add(1)
+    go func(){
+        defer wait.Done()
+        defer close(jobs)
+        cursor:=initialHead
+        var sequence uint64
+        for {
+            if workerCtx.Err()!=nil{return}
+            if cursor==view.Tail(){
+                select{case <-workerCtx.Done():return;case <-discovered:}
+                continue
+            }
+            tasks,err:=view.ReadWindowFrom(cursor,baselineStreamReadAhead)
+            if err!=nil||len(tasks)==0{
+                if err==nil{err=errors.New("nonempty exposed baseline queue returned no tasks")}
+                dispatchErr<-err
+                return
+            }
+            for _,item:=range tasks{
+                select{
+                case <-workerCtx.Done():return
+                case slots<-struct{}{}:
+                }
+                job:=baselineStreamJob{sequence:sequence,task:baselineQueuedTask{
+                    Path:item.Path,Next:item.Next,Excluded:isExcluded(item.Path),
+                }}
+                sequence++
+                cursor=item.Next
+                if job.task.Excluded{
+                    select{
+                    case <-workerCtx.Done():return
+                    case results<-baselineStreamResult{job:job}:
+                    }
+                }else{
+                    select{
+                    case <-workerCtx.Done():return
+                    case jobs<-job:
+                    }
+                }
+            }
+        }
+    }()
+
+    for _,observer:=range observers{
+        wait.Add(1)
+        go func(o baselineTaskObserver){
+            defer wait.Done()
+            for job:=range jobs{
+                if workerCtx.Err()!=nil{return}
+                value,err:=o.Observe(workerCtx,job.task.Path)
+                select{
+                case <-workerCtx.Done():return
+                case results<-baselineStreamResult{job:job,observation:baselineTaskObservation{
+                    Value:value,Err:err,Observed:true,
+                }}:
+                }
+            }
+        }(observer)
+    }
+
+    publishedCursor:=initialHead
+    var publishSequence uint64
+    ready:=make(map[uint64]baselineStreamResult)
     var uncommitted rooteval.Counters
     uncommittedTasks:=0
     lastCommit:=time.Now()
+    ticker:=time.NewTicker(interval)
+    defer ticker.Stop()
 
     checkpoint:=func()error{
         if uncommittedTasks==0{return nil}
+        if err:=ctx.Err();err!=nil{return err}
         if err:=commit(publishedCursor,uncommitted);err!=nil{return err}
         uncommitted=rooteval.Counters{}
         uncommittedTasks=0
         lastCommit=time.Now()
+        ticker.Reset(interval)
         return nil
     }
 
     for {
         if err:=ctx.Err();err!=nil{return err}
+        select{case err:=<-dispatchErr:return fmt.Errorf("FI baseline dispatch: %w",err);default:}
 
-        // Deliver in durable task order without a full window barrier. File
-        // results may arrive in any order, and only the contiguous finished
-        // prefix is published. Each successfully observed directory can stage
-        // verified descendants while remaining workers are still hashing.
-        for {
-            observed,ok:=ready[publishSequence]
-            if !ok{break}
-            task,exists:=inFlight[publishSequence]
-            if !exists{return errors.New("FI baseline stream completion lacks task identity")}
-            counts,err:=publish(task,observed)
+        // Check time after every published task so a continuously ready queue
+        // cannot starve the timed flush. Normal size rollover remains owned
+        // by spool.Writer.Append, independently of this checkpoint cadence.
+        if uncommittedTasks>0&&time.Since(lastCommit)>=interval{
+            if err:=checkpoint();err!=nil{return err}
+        }
+        if publishedCursor==view.Tail(){
+            if err:=checkpoint();err!=nil{return err}
+            if journal.Status().Head!=journal.Status().Tail{
+                return errors.New("FI baseline completed without durable queue drain")
+            }
+            return nil
+        }
+
+        if result,ok:=ready[publishSequence];ok{
+            task:=result.job.task
+            if task.Next<=publishedCursor||task.Next>view.Tail(){
+                return errors.New("FI baseline publisher received invalid task cursor")
+            }
+            counts,err:=publish(task,result.observation)
             if err!=nil{return fmt.Errorf("FI baseline streaming publish %q: %w",task.Path,err)}
+            if err:=ctx.Err();err!=nil{return err}
+            // Expose children only AFTER the whole parent publication callback
+            // succeeded. They are staging, not durable source acknowledgement.
+            previousTail:=view.Tail()
+            if err:=journal.ExposeStagedTasks(view);err!=nil{return err}
+            if view.Tail()!=previousTail{
+                select{case discovered<-struct{}{}:default:}
+            }
             addBaselineCounters(&uncommitted,counts)
             uncommittedTasks++
             publishedCursor=task.Next
             delete(ready,publishSequence)
-            delete(inFlight,publishSequence)
             publishSequence++
-        }
-        if uncommittedTasks>=baselineStreamCommitEvery {
-            if err:=checkpoint();err!=nil{return err}
-        }
-        // At the end of a currently visible queue interval, publish any
-        // discovered children before declaring that the run is drained.
-        // No sealed receipt may be created while any task is outstanding.
-        if len(inFlight)==0&&dispatchCursor==journal.Status().Tail {
-            if err:=checkpoint();err!=nil{return err}
-            if journal.Status().Head==journal.Status().Tail{return nil}
-        }
-
-        capacity:=baselineStreamMaxInFlight-len(inFlight)
-        if capacity>0&&dispatchCursor<journal.Status().Tail {
-            if capacity>baselineStreamReadAhead{capacity=baselineStreamReadAhead}
-            tasks,err:=journal.ReadWindowFrom(dispatchCursor,capacity)
-            if err!=nil{return fmt.Errorf("FI baseline streaming queue read: %w",err)}
-            if len(tasks)==0{return errors.New("FI baseline stream had a nonempty committed tail but no tasks")}
-            for _,item:=range tasks {
-                if err:=ctx.Err();err!=nil{return err}
-                task:=baselineQueuedTask{
-                    Path:item.Path,Next:item.Next,Excluded:isExcluded(item.Path),
-                }
-                sequence:=nextSequence
-                nextSequence++
-                inFlight[sequence]=task
-                dispatchCursor=task.Next
-                if task.Excluded {
-                    ready[sequence]=baselineTaskObservation{}
-                }else{
-                    // Capacity is reserved for the entire result, so this
-                    // bounded send cannot prevent the publisher from draining.
-                    jobs<-baselineStreamJob{sequence:sequence,task:task}
-                }
-            }
+            <-slots
             continue
         }
 
-        // Every first-result / full-window barrier is gone. An elapsed timer
-        // also commits a small completed prefix even if a later file is slow.
-        select {
-        case <-ctx.Done():
-            return ctx.Err()
-        case completed:=<-results:
-            if completed.sequence<publishSequence {
-                return errors.New("FI baseline streaming worker returned a previously published task")
-            }
-            if _,ok:=inFlight[completed.sequence];!ok {
-                return errors.New("FI baseline streaming worker returned unknown task")
-            }
-            if _,duplicate:=ready[completed.sequence];duplicate {
-                return errors.New("FI baseline streaming worker returned duplicate completion")
-            }
-            ready[completed.sequence]=completed.observation
-        case <-time.After(baselineStreamCommitInterval):
-            if time.Since(lastCommit)>=baselineStreamCommitInterval{
-                if err:=checkpoint();err!=nil{return err}
-            }
+        select{
+        case <-ctx.Done():return ctx.Err()
+        case err:=<-dispatchErr:return fmt.Errorf("FI baseline dispatch: %w",err)
+        case result:=<-results:
+            sequence:=result.job.sequence
+            if sequence<publishSequence{return errors.New("FI baseline worker returned a previously published task")}
+            if _,duplicate:=ready[sequence];duplicate{return errors.New("FI baseline worker returned duplicate completion")}
+            ready[sequence]=result
+        case <-ticker.C:
+            if err:=checkpoint();err!=nil{return err}
         }
     }
 }
