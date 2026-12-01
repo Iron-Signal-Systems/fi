@@ -1022,7 +1022,7 @@ func writeFinalState(receiverPending bool) {
 	// AFTER the last post-install discovery, immediately before PASS.
 	if !receiverPending {
 		if err := install.VerifyFinalFIServiceStability(); err != nil {
-			fmt.Fprintf(installError, "\\nFI INSTALLER FINAL RUNTIME FAIL: %v\\n", err)
+			fmt.Fprintf(installError, "\nFI INSTALLER FINAL RUNTIME FAIL: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Fprintln(installOutput, "FI INSTALLER FINAL RUNTIME STABILITY: PASS")
