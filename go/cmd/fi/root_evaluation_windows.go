@@ -228,17 +228,16 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   return nil
  }else if !errors.Is(err,os.ErrNotExist){return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
- probe,err:=openRootPressureProbe(root)
- if err!=nil{return fmt.Errorf("root evaluation cannot prove safe file-server headroom: %w",err)}
- defer probe.Close()
+ releaseCPUCap,err:=joinSharedBaselineCPUHardCap()
+ if err!=nil{return fmt.Errorf("governed-root baseline must join shared 50%% CPU hard cap: %w",err)}
+ defer releaseCPUCap()
  if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}
- gate:=newRootEvaluationGate(probe)
  runDir:=filepath.Join(stateDir,"runs",attempt.RunID)
  j,err:=rooteval.Open(runDir,root,attempt.RunID,attempt.StartedUTC)
  if err!=nil{return err}
  defer j.Close()
  if resumed{
-  if err:=verifyRootEvaluationRecordedBatches(ctx,j,gate.BeforeIO);err!=nil{
+  if err:=verifyRootEvaluationRecordedBatches(ctx,j,baselineCPUOnlyGate);err!=nil{
    return fmt.Errorf("original root evaluation checkpoint evidence rejected: %w",err)
   }
  }
@@ -248,7 +247,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "checkpoint_head":j.Status().Head,"checkpoint_tail":j.Status().Tail,
   "explicit_reevaluation":explicit,
  });err!=nil{return err}
- progress,scanErr:=runRootEvaluationQueue(ctx,root,scope,j,gate.BeforeIO,
+ progress,scanErr:=runRootEvaluationQueue(ctx,root,scope,j,baselineCPUOnlyGate,
     value.Collector.USNCaptureMinFreeBytes)
  if scanErr!=nil{
   // An interruption is not a completed evaluation and does not get a
@@ -265,7 +264,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  if progress.Head!=progress.Tail{
   return errors.New("root evaluation cannot complete with durable tasks outstanding")
  }
- if err:=verifyRootEvaluationRecordedBatches(ctx,j,gate.BeforeIO);err!=nil{
+ if err:=verifyRootEvaluationRecordedBatches(ctx,j,baselineCPUOnlyGate);err!=nil{
   return fmt.Errorf("root evaluation final manifest validation: %w",err)
  }
  outcome:=rooteval.TraversalOutcome(progress)
