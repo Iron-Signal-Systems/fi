@@ -51,6 +51,9 @@ func TestDeferredGroupCrashBetweenTwoPublicManifestsDoesNotCommit(t *testing.T){
     if len(entries)!=2{
         t.Fatalf("partial group published %d objects, want one data/manifest pair",len(entries))
     }
+    if info,err:=os.Lstat(writer.workDir);err!=nil||!info.IsDir(){
+        t.Fatalf("interrupted USN group private evidence was incorrectly retired: %v",err)
+    }
     // A retry must fail closed rather than overwrite an already published
     // batch or invent an Accepted group completion receipt.
     writer.deferredPublishTestHook=nil
