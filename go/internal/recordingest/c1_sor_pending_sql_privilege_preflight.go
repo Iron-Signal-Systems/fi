@@ -6,6 +6,9 @@
 //
 // Read-only fi-sor C1 pending schema/ACL preflight. This function does not
 // install schemas or grant privileges; missing/damaged metadata blocks START.
+// This is a DISPOSABLE private/Pending clone preflight. The live direct-to-
+// canonical C1 service uses fi_c1_writer and never invokes this role gate.
+
 package recordingest
 
 import (
@@ -29,7 +32,7 @@ func c1ReadOnlyGovernedPendingWorkerPrivileges(ctx context.Context, tx pgx.Tx) e
 		Scan(&role, &exists, &schemaUse, &schemaCreate); err != nil {
 		return err
 	}
-	if role != "fi_c1_writer" || !exists || !schemaUse || schemaCreate {
+	if role != "fi_ingest" || !exists || !schemaUse || schemaCreate {
 		return errors.New("C1 pending: wrong SQL role or governed schema ACL")
 	}
 	// The ONLY extra relation is generation_control. This prevents a
@@ -126,7 +129,7 @@ WHERE n.nspname='fi_c1_pending'`).Scan(&tableDenied, &sequenceDenied); err != ni
         OR has_table_privilege(current_user,c.oid,'MAINTAIN'))`).
         Scan(&writableCanonicalTables);err!=nil{return err}
     if writableCanonicalTables!=0{
-        return fmt.Errorf("C1 pending: fi_c1_writer can still mutate %d authoritative FI relations",writableCanonicalTables)
+        return fmt.Errorf("C1 pending: fi_ingest can still mutate %d authoritative FI relations",writableCanonicalTables)
     }
 	return nil
 }
