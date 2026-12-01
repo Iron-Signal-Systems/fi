@@ -115,6 +115,9 @@ type FinalizedBatch struct {
 	DataPath     string   `json:"data_path"`
 	ManifestPath string   `json:"manifest_path"`
 	Manifest     Manifest `json:"manifest"`
+	// ManifestSHA256 binds the independently verified work pair to the exact
+	// manifest bytes published while the rollover boundary is held.
+	ManifestSHA256 string `json:"-"`
 }
 
 type Verification struct {
@@ -542,6 +545,26 @@ func (w *Writer) publishPreparedBatch(
 			w.dir,
 			manifestName,
 		)
+
+	// Capture the exact manifest identity before releasing the publication
+	// guard. The prepared pair was already independently verified in the
+	// work namespace; retry paths verify the matching existing pair too.
+	// A delayed baseline checkpoint must not depend on the active spool
+	// pathname still existing after FISender atomically rolls it away.
+	defer func(){
+		if returnErr!=nil{return}
+		if w.pending==nil {returnErr=errors.New("missing FI prepared batch identity");return}
+		raw,err:=os.ReadFile(manifestPath)
+		if err!=nil{returnErr=err;return}
+		actual,err:=DecodeManifest(bytes.NewReader(raw))
+		if err!=nil{returnErr=err;return}
+		if actual!=expected{
+			returnErr=errors.New("published FI manifest changed before boundary release")
+			return
+		}
+		digest:=sha256.Sum256(raw)
+		w.pending.manifestSHA256=hex.EncodeToString(digest[:])
+	}()
 
 	workDataExists, err :=
 		recoveryRegularFileExists(
