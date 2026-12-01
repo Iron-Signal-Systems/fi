@@ -1,235 +1,132 @@
 // Copyright (c) 2026 John Joseph Wood. All rights reserved.
-// Use of this source code is governed by the File Intelligence (FI)
-// Source Review License, Version 1.0, found in the repository root LICENSE file.
-
+// Use of this source code is governed by the FI Source Review License.
+//
 //go:build windows
 
 package main
 
 import (
-    "context"
     "errors"
     "fmt"
-    "math"
-    "os"
-    "path/filepath"
-    "strings"
-    "sync"
     "syscall"
-    "time"
     "unsafe"
 )
 
-// The one-shot evaluator must run in Windows process BACKGROUND mode.
-// This lowers CPU, I/O and memory priority but does not replace load sensing.
-const processModeBackgroundBegin=0x00100000
+// Both independent FI baseline workers join ONE named Windows Job Object.
+// The limit is 50% of system CPU capacity ACROSS THE GROUP, not 50% each.
+// FICollector, FIUSNReader, FISender and foreground file-server workloads
+// never join this job. Unlike the old I/O gate there are NO per-file sleeps,
+// global-SMB pauses, or unbounded waits for an unavailable PDH counter.
+const (
+    fiBaselineCPUJobName = "Global\\ISS-FI-Baseline-CPU50-v1"
+    fiBaselineCPUPercent uint32 = 50
+    jobObjectCpuRateControlInformation uintptr = 15
+    jobObjectCPURateEnable uint32 = 0x1
+    jobObjectCPURateHardCap uint32 = 0x4
+)
+
+type fiBaselineCPURateInfo struct {
+    ControlFlags uint32
+    CpuRate uint32
+}
+
 var (
-    kernel32Eval=syscall.NewLazyDLL("kernel32.dll")
-    getCurrentProcessEval=kernel32Eval.NewProc("GetCurrentProcess")
-    setPriorityClassEval=kernel32Eval.NewProc("SetPriorityClass")
-    pdhEval=syscall.NewLazyDLL("pdh.dll")
-    pdhOpenEval=pdhEval.NewProc("PdhOpenQueryW")
-    pdhAddEnglishEval=pdhEval.NewProc("PdhAddEnglishCounterW")
-    pdhCollectEval=pdhEval.NewProc("PdhCollectQueryData")
-    pdhGetEval=pdhEval.NewProc("PdhGetFormattedCounterValue")
-    pdhCloseEval=pdhEval.NewProc("PdhCloseQuery")
+    fiBaselineKernel32 = syscall.NewLazyDLL("kernel32.dll")
+    fiCreateJobObject = fiBaselineKernel32.NewProc("CreateJobObjectW")
+    fiSetJobInformation = fiBaselineKernel32.NewProc("SetInformationJobObject")
+    fiQueryJobInformation = fiBaselineKernel32.NewProc("QueryInformationJobObject")
+    fiAssignToJob = fiBaselineKernel32.NewProc("AssignProcessToJobObject")
+    fiIsProcessInJob = fiBaselineKernel32.NewProc("IsProcessInJob")
+    fiCurrentProcess = fiBaselineKernel32.NewProc("GetCurrentProcess")
+    fiCloseJobHandle = fiBaselineKernel32.NewProc("CloseHandle")
+    fiSetPriorityClass = fiBaselineKernel32.NewProc("SetPriorityClass")
 )
-func lowerRootEvaluationPriority()error{
-    process,_,_:=getCurrentProcessEval.Call()
+
+func fiBaselineCPURate(percent uint32) (fiBaselineCPURateInfo,error) {
+    if percent == 0 || percent > 100 {
+        return fiBaselineCPURateInfo{},fmt.Errorf("invalid FI baseline CPU hard cap %d%%",percent)
+    }
+    return fiBaselineCPURateInfo{
+        ControlFlags: jobObjectCPURateEnable | jobObjectCPURateHardCap,
+        CpuRate: percent*100,
+    },nil
+}
+
+// Retain OS-managed background CPU and disk priority as an additional
+// production-file-server safeguard; it does NOT artificially sleep per read.
+func lowerRootEvaluationPriority() error {
+    process,_,_:=fiCurrentProcess.Call()
     if process==0{return errors.New("GetCurrentProcess failed")}
-    ok,_,err:=setPriorityClassEval.Call(process,processModeBackgroundBegin)
-    if ok==0{return fmt.Errorf("FI baseline cannot enter background CPU/disk priority: %w",err)}
+    const processModeBackgroundBegin=0x00100000
+    ok,_,err:=fiSetPriorityClass.Call(process,processModeBackgroundBegin)
+    if ok==0{return fmt.Errorf("FI baseline cannot enter Windows background priority: %w",err)}
     return nil
 }
-type rootPressure struct{
-    CPUPercent float64
-    SMBBytesPerSecond float64
-    DiskLatencySeconds float64
-    DiskQueue float64
+
+func fiBaselineWin32Error(operation string,err error)error {
+    if err==nil{return fmt.Errorf("%s failed",operation)}
+    return fmt.Errorf("%s: %w",operation,err)
 }
-type rootPressureState int
-const(
-    rootPressureIdle rootPressureState=iota
-    rootPressureThrottle
-    rootPressurePause
-)
-// Conservative development defaults only, subject to actual file-server
-// SMB latency and throughput acceptance testing under simultaneous load.
-func classifyRootPressure(p rootPressure)rootPressureState{
-    if p.CPUPercent>=85 || p.SMBBytesPerSecond>=2*1024*1024 ||
-        p.DiskLatencySeconds>=0.045||p.DiskQueue>=4{
-        return rootPressurePause
-    }
-    if p.CPUPercent>=60 || p.SMBBytesPerSecond>=256*1024 ||
-        p.DiskLatencySeconds>=0.015||p.DiskQueue>=1.5{
-        return rootPressureThrottle
-    }
-    return rootPressureIdle
-}
-type pdhFormattedDouble struct{CStatus uint32; _ uint32; Double float64}
-type rootPressureProbe struct{
-    query uintptr
-    cpu uintptr
-    smb uintptr
-    latency uintptr
-    queue uintptr
-    closed bool
-}
-// The governed-root evaluator may scan a subdirectory on G:; logical G:
-// measurements correctly apply there. A SERVER volume mounted at
-// C:\\Mount\\Data\\ is a different disk from C:. Conservatively read
-// PhysicalDisk(_Total) if no separate drive-letter root exists. This can
-// over-throttle but must never misread C: as proof that the mounted disk is idle.
-func baselineDiskCounterPrefix(root string,serverVolumeRoot bool)(string,error){
-    volume:=filepath.VolumeName(root)
-    if len(volume)!=2||volume[1]!=':'||!filepath.IsAbs(root){
-        return "",errors.New("baseline pressure probe requires absolute local volume path")
-    }
-    if serverVolumeRoot && len(filepath.Clean(root))>len(volume)+1 {
-        return "\\PhysicalDisk(_Total)\\",nil
-    }
-    return "\\LogicalDisk("+strings.ToUpper(volume)+")\\",nil
-}
-func openRootPressureProbe(root string)(*rootPressureProbe,error){
-    return openRootPressureProbeWithVolumeContext(root,false)
-}
-func openServerVolumePressureProbe(root string)(*rootPressureProbe,error){
-    return openRootPressureProbeWithVolumeContext(root,true)
-}
-func openRootPressureProbeWithVolumeContext(root string,serverVolumeRoot bool)(*rootPressureProbe,error){
-    disk,err:=baselineDiskCounterPrefix(root,serverVolumeRoot)
+
+// joinSharedBaselineCPUHardCap must be invoked by BOTH baseline executables
+// before any evaluation I/O. It holds its job handle for the full worker
+// lifetime. CPU rate control unsupported, a different existing quota, or
+// inability to join the job is a hard failure: never run uncapped.
+func joinSharedBaselineCPUHardCap()(func(),error){
+    info,err:=fiBaselineCPURate(fiBaselineCPUPercent)
     if err!=nil{return nil,err}
-    var query uintptr
-    result,_,_:=pdhOpenEval.Call(0,0,uintptr(unsafe.Pointer(&query)))
-    if result!=0{return nil,fmt.Errorf("PdhOpenQueryW error=0x%x",result)}
-    g:=&rootPressureProbe{query:query}
-    add:=func(path string)(uintptr,error){
-        wide,err:=syscall.UTF16PtrFromString(path)
-        if err!=nil{return 0,err}
-        var counter uintptr
-        result,_,_:=pdhAddEnglishEval.Call(query,uintptr(unsafe.Pointer(wide)),0,uintptr(unsafe.Pointer(&counter)))
-        if result!=0{return 0,fmt.Errorf("PDH counter %q unavailable: 0x%x",path,result)}
-        return counter,nil
+    name,err:=syscall.UTF16PtrFromString(fiBaselineCPUJobName)
+    if err!=nil{return nil,err}
+    job,_,callErr:=fiCreateJobObject.Call(0,uintptr(unsafe.Pointer(name)))
+    if job==0{return nil,fiBaselineWin32Error("CreateJobObjectW FI shared baseline",callErr)}
+    release:=func(){_,_,_=fiCloseJobHandle.Call(job)}
+    // Both workers may arrive at startup simultaneously. Setting the SAME
+    // policy from either process avoids an unconfigured-create race.
+    ok,_,callErr:=fiSetJobInformation.Call(job,jobObjectCpuRateControlInformation,
+        uintptr(unsafe.Pointer(&info)),unsafe.Sizeof(info))
+    if ok==0{
+        release()
+        return nil,fiBaselineWin32Error("SetInformationJobObject 50% hard cap",callErr)
     }
-    fail:=func(err error)(*rootPressureProbe,error){_ =g.Close();return nil,err}
-    if g.cpu,err=add("\\Processor(_Total)\\% Processor Time");err!=nil{return fail(err)}
-    // SMB Server Shares is available on Server 2016+ with SMB Server enabled.
-    // Never substitute zero if both server-activity counter sources are absent.
-    if g.smb,err=add("\\SMB Server Shares(_Total)\\Data Bytes/sec");err!=nil{
-        if g.smb,err=add("\\Server\\Bytes Total/sec");err!=nil{return fail(err)}
+    var verified fiBaselineCPURateInfo
+    var returned uint32
+    ok,_,callErr=fiQueryJobInformation.Call(job,jobObjectCpuRateControlInformation,
+        uintptr(unsafe.Pointer(&verified)),unsafe.Sizeof(verified),
+        uintptr(unsafe.Pointer(&returned)))
+    if ok==0{
+        release()
+        return nil,fiBaselineWin32Error("QueryInformationJobObject 50% hard cap",callErr)
     }
-
-    if g.latency,err=add(disk+"Avg. Disk sec/Transfer");err!=nil{return fail(err)}
-    if g.queue,err=add(disk+"Current Disk Queue Length");err!=nil{return fail(err)}
-    if status,_,_:=pdhCollectEval.Call(query);status!=0{
-        return fail(fmt.Errorf("PdhCollectQueryData initialization: 0x%x",status))
+    if verified!=info || returned!=uint32(unsafe.Sizeof(verified)){
+        release()
+        return nil,fmt.Errorf("FI baseline CPU job policy mismatch flags=%#x rate=%d bytes=%d",
+            verified.ControlFlags,verified.CpuRate,returned)
     }
-    return g,nil
-}
-func (g *rootPressureProbe) Close()error{
-    if g==nil||g.closed{return nil}
-    g.closed=true
-    status,_,_:=pdhCloseEval.Call(g.query)
-    if status!=0{return fmt.Errorf("PdhCloseQuery: 0x%x",status)}
-    return nil
-}
-func (g *rootPressureProbe) Sample()(rootPressure,error){
-    if g==nil||g.closed{return rootPressure{},errors.New("closed baseline pressure probe")}
-    status,_,_:=pdhCollectEval.Call(g.query)
-    if status!=0{return rootPressure{},fmt.Errorf("PdhCollectQueryData: 0x%x",status)}
-    get:=func(counter uintptr)(float64,error){
-        var result pdhFormattedDouble
-        status,_,_:=pdhGetEval.Call(counter,0x00000200,0,uintptr(unsafe.Pointer(&result)))
-        if status!=0{return 0,fmt.Errorf("PdhGetFormattedCounterValue: 0x%x",status)}
-        if result.CStatus!=0&&result.CStatus!=1{
-            return 0,fmt.Errorf("PDH returned nonvalid counter state: 0x%x",result.CStatus)
-        }
-        if math.IsNaN(result.Double)||math.IsInf(result.Double,0)||result.Double<0{
-            return 0,errors.New("PDH returned invalid workload measurement")
-        }
-        return result.Double,nil
+    self,_,_:=fiCurrentProcess.Call()
+    if self==0{
+        release()
+        return nil,errors.New("GetCurrentProcess failed before FI baseline CPU job assignment")
     }
-    var p rootPressure
-    var err error
-    if p.CPUPercent,err=get(g.cpu);err!=nil{return p,err}
-    if p.SMBBytesPerSecond,err=get(g.smb);err!=nil{return p,err}
-    if p.DiskLatencySeconds,err=get(g.latency);err!=nil{return p,err}
-    if p.DiskQueue,err=get(g.queue);err!=nil{return p,err}
-    return p,nil
-}
-type baselinePressureReader interface{Sample()(rootPressure,error)}
-// Multiple background-I/O checks can occur for a single NTFS observation.
-// Throttle by elapsed time rather than sleeping once per API call.
-const baselineThrottleYieldInterval = 100 * time.Millisecond
-const baselineThrottleYieldDuration = 25 * time.Millisecond
-const baselinePressureSensorFailureLimit = 30 * time.Second
-
-type rootEvaluationGate struct{
-    mu sync.Mutex
-    probe baselinePressureReader
-    measured time.Time
-    state rootPressureState
-    lastError string
-    firstSensorFailure time.Time
-    lastThrottleYield time.Time
-}
-func newRootEvaluationGate(probe baselinePressureReader)*rootEvaluationGate{
-    return &rootEvaluationGate{probe:probe,state:rootPressureThrottle}
-}
-func pauseEvaluation(ctx context.Context,period time.Duration)error{
-    timer:=time.NewTimer(period)
-    defer timer.Stop()
-    select{case <-ctx.Done():return ctx.Err();case <-timer.C:return nil}
-}
-// A single observation can make many gated I/O calls. Yield at most once
-// per window in throttle mode; high-pressure mode remains a full pause.
-func baselineThrottleYieldDue(now, last time.Time)bool{
-    return last.IsZero() || !now.Before(last.Add(baselineThrottleYieldInterval))
-}
-
-func (g *rootEvaluationGate) BeforeIO(ctx context.Context)error{
-    if ctx==nil||g==nil||g.probe==nil{return errors.New("root evaluation lacks workload sensing")}
-    for{
-        if err:=ctx.Err();err!=nil{return err}
-        now:=time.Now()
-        g.mu.Lock()
-        if g.measured.IsZero()||now.Sub(g.measured)>=time.Second{
-            sample,err:=g.probe.Sample()
-            now=time.Now()
-            g.measured=now
-            if err!=nil{
-                g.state=rootPressurePause
-                if g.firstSensorFailure.IsZero(){g.firstSensorFailure=now}
-                if err.Error()!=g.lastError{
-                    fmt.Fprintf(os.Stderr,"FI BASELINE PAUSED: pressure sensors unavailable: %v\n",err)
-                }
-                g.lastError=err.Error()
-                // Do not silently freeze a live worker forever if its PDH
-                // sensors fail. Exit without advancing the durable queue;
-                // the unchanged run is recoverable after sensor repair.
-                if now.Sub(g.firstSensorFailure)>=baselinePressureSensorFailureLimit{
-                    g.mu.Unlock()
-                    return fmt.Errorf("FI baseline pressure sensors unavailable for >=%s; durable checkpoint retained: %w",
-                        baselinePressureSensorFailureLimit,err)
-                }
-            }else{
-                g.state=classifyRootPressure(sample)
-                g.lastError=""
-                g.firstSensorFailure=time.Time{}
-            }
-        }
-        state:=g.state
-        yield:=state==rootPressureThrottle && baselineThrottleYieldDue(now,g.lastThrottleYield)
-        if yield{g.lastThrottleYield=now}
-        g.mu.Unlock()
-        switch state{
-        case rootPressureIdle:return nil
-        case rootPressureThrottle:
-            if yield{return pauseEvaluation(ctx,baselineThrottleYieldDuration)}
-            return nil
-        case rootPressurePause:
-            if err:=pauseEvaluation(ctx,250*time.Millisecond);err!=nil{return err}
-        default:return errors.New("unrecognized FI baseline pressure state")
+    var member int32
+    ok,_,callErr=fiIsProcessInJob.Call(self,job,uintptr(unsafe.Pointer(&member)))
+    if ok==0{
+        release()
+        return nil,fiBaselineWin32Error("IsProcessInJob FI shared baseline",callErr)
+    }
+    if member==0{
+        ok,_,callErr=fiAssignToJob.Call(job,self)
+        if ok==0{
+            release()
+            return nil,fiBaselineWin32Error("AssignProcessToJobObject FI baseline worker",callErr)
         }
     }
+    member=0
+    ok,_,callErr=fiIsProcessInJob.Call(self,job,uintptr(unsafe.Pointer(&member)))
+    if ok==0||member==0{
+        release()
+        return nil,fmt.Errorf("FI baseline worker CPU cap not established: %v",callErr)
+    }
+    // The OS enforces the shared quota; no expensive or lossy userspace
+    // polling, time-based sleeps or forced NTFS/USN cursor changes.
+    return release,nil
 }
