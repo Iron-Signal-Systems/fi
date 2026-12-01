@@ -187,7 +187,7 @@ if [ "$old" = 1 ];then
  [ "$(scalar 'SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL')" = 0 ] ||
   fail 'pg_ident already has parse errors'
  case "$ident_old" in
-  0) ident='' ;;
+  0) fail 'local peer map=fi_c1_sor exists but old SQL login has no pg_ident mapping' ;;
   1)
    ident_jail=$(scalar 'SHOW ident_file')
    [ "$ident_jail" = /var/db/fi/sor/postgres/pg_ident.conf ] ||
@@ -197,7 +197,8 @@ if [ "$old" = 1 ];then
     fail 'ident mapping file missing or symlinked'
    ident_map=$(scalar "SELECT map_name FROM pg_ident_file_mappings
      WHERE pg_username='fi_ingest' AND sys_name='fi-sor' AND error IS NULL")
-   [ -n "$ident_map" ] || fail 'legacy ident map is not a single fi-sor identity'
+   [ "$ident_map" = fi_c1_sor ] ||
+    fail 'old FI SQL role is not bound to expected local fi_c1_sor peer map'
    [ "$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE
        user_name=ARRAY['fi_ingest']::text[] AND 'map='||'$ident_map'=ANY(options)")" = 1 ] ||
     fail 'legacy ident mapping is not bound to this exact FI HBA rule'
@@ -349,15 +350,16 @@ if [ "$old" = 1 ];then
   ident_group=$(stat -f '%g' "$ident")
   ident_mode=$(stat -f '%Lp' "$ident")
   case "$ident_mode" in 600|640|644) ;; *) fail 'ident file original mode unexpected';; esac
-  ident_backup=$ident.before-c1-writer-$oldhash
-  [ ! -e "$ident_backup" ] && [ ! -L "$ident_backup" ] ||
+  ident_target=$ident.before-c1-writer-$oldhash
+  [ ! -e "$ident_target" ] && [ ! -L "$ident_target" ] ||
    fail 'ident backup already exists; review prior attempt'
   install -o "$ident_owner" -g "$ident_group" -m "$ident_mode" \
-   "$ident" "$ident_backup" || fail 'ident backup failed'
+   "$ident" "$ident_target" || fail 'ident backup failed'
+  ident_backup=$ident_target
   ident_stage=$(mktemp "$SOR/var/db/fi/sor/postgres/.fi-c1-ident.XXXXXXXX") ||
    fail 'ident staging failed'
   awk -v m="$ident_map" '
-   $1==m && $2=="fi-sor" && $3=="fi_ingest" && $1 !~ /^#/ {$3="fi_c1_writer";changed++}
+   $1==m && $2=="fi-sor" && $3=="fi_ingest" && $1 !~ /^#/ {sub(/fi_ingest/,"fi_c1_writer");changed++}
    {print}
    END {if(changed!=1)exit 1}
   ' "$ident" > "$ident_stage" || fail 'ident staged scoped map failed'
@@ -365,6 +367,8 @@ if [ "$old" = 1 ];then
    $1==m && $2=="fi-sor" && $3=="fi_c1_writer" {n++}
    END {print n+0}' "$ident_stage")" = 1 ] ||
    fail 'ident source mapping change not exact'
+  sed 's/fi_c1_writer/fi_ingest/g' "$ident_stage" | cmp -s - "$ident" ||
+   fail 'ident staging changed unrelated mapping contents'
   install -o "$ident_owner" -g "$ident_group" -m "$ident_mode" \
    "$ident_stage" "$ident" || fail 'ident scoped update failed'
  fi
@@ -377,7 +381,9 @@ if [ "$old" = 1 ];then
   fail 'legacy HBA rule still present; restore backup'
  [ "$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE
    user_name=ARRAY['fi_c1_writer']::text[] AND database=ARRAY['fi']::text[]
-   AND type='local' AND file_name='$hba_jail'")" = 1 ] ||
+   AND type='local' AND auth_method='peer'
+   AND options=ARRAY['map=fi_c1_sor']::text[]
+   AND file_name='$hba_jail'")" = 1 ] ||
   fail 'new exact FI HBA rule not parsed; restore backup'
  if [ "$ident_old" = 1 ];then
   [ "$(scalar 'SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL')" = 0 ] ||
