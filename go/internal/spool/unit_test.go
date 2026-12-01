@@ -5,6 +5,8 @@
 package spool
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -226,5 +228,34 @@ func TestPreserveInterruptedArtifactsMovesOpenManifestBesideFinalizedPair(t *tes
 	}
 	if _, err := os.Stat(openManifestPath); !os.IsNotExist(err) {
 		t.Fatalf("open manifest still exists: %v", err)
+	}
+}
+
+func TestFinalizedBatchDigestSurvivesActiveSpoolRollover(t *testing.T){
+	parent:=t.TempDir()
+	dir:=filepath.Join(parent,"spool")
+	writer,err:=NewWriter(dir,2,CollectorIdentity{
+		ExecutablePath:`C:\Program Files\FI\fi-collector.exe`,
+		ExecutableSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	if err!=nil{t.Fatal(err)}
+	for i:=0;i<2;i++{if err:=writer.Append("FileObservation","scope",map[string]int{"index":i});err!=nil{t.Fatal(err)}}
+	if err:=writer.Close();err!=nil{t.Fatal(err)}
+	batches:=writer.FinalizedBatches()
+	if len(batches)!=1{t.Fatalf("expected one verified batch: %+v",batches)}
+	item:=batches[0]
+	frozen:=filepath.Join(parent,"frozen")
+	if err:=os.Rename(dir,frozen);err!=nil{t.Fatal(err)}
+	if _,err:=os.Stat(item.ManifestPath);!os.IsNotExist(err){t.Fatalf("active manifest path did not disappear: %v",err)}
+	manifest:=filepath.Join(frozen,filepath.Base(item.ManifestPath))
+	raw,err:=os.ReadFile(manifest)
+	if err!=nil{t.Fatal(err)}
+	digest:=sha256.Sum256(raw)
+	if item.ManifestSHA256!=hex.EncodeToString(digest[:]){
+		t.Fatal("finalized publication witness did not bind exact manifest bytes across rollover")
+	}
+	verified,err:=VerifyManifest(manifest)
+	if err!=nil||!verified.Verified||verified.Manifest!=item.Manifest{
+		t.Fatalf("frozen published batch differs from captured evidence: %v",err)
 	}
 }
