@@ -1,0 +1,162 @@
+#!/bin/sh
+# FI receiver development-only disposal. NOT FOR PRODUCTION RELEASES.
+# Operator interface: CLEAR_REC --preflight ; CLEAR_REC
+# No PostgreSQL DROP, SQL mutation, Windows side effects or automatic restart.
+set -eu
+umask 077
+fail(){ printf 'CLEAR_REC BLOCKED: %s\n' "$*" >&2; exit 1; }
+say(){ printf '\n===== %s =====\n' "$*"; }
+
+[ "$#" -le 1 ] || fail 'usage: CLEAR_REC [--preflight|--selftest]'
+mode=${1:---reset}
+case "$mode" in --preflight|--reset|--selftest) ;; *) fail 'usage: CLEAR_REC [--preflight|--selftest]';; esac
+if [ "$mode" = --selftest ];then
+ for value in '7690295447535908318' 'CLEAR_DEV_RECEIVER' 'zfs snapshot' 'find -x' \
+              'generation recorded ready verified-cache transport' 'fi_receiver_custody_root';do
+  grep -Fq "$value" "$0" || fail "missing DEV safety contract $value"
+ done
+ echo 'CLEAR_REC SELFTEST PASS offline=true development_only=true'
+ exit 0
+fi
+
+[ "$(id -u)" -eq 0 ] && [ "$(uname -s)" = FreeBSD ] &&
+[ "$(hostname -s)" = c220 ] ||
+ fail 'physical root@c220 on FreeBSD required; production forbidden'
+[ "${FI_ENVIRONMENT:-development}" != production ] ||
+ fail 'production environment forbidden'
+ROOT=/work/fi-c220-20261114/custody
+RECEIVER=/fast/jails/roots/fi-receiver
+SOR=/fast/jails/roots/fi-sor
+SOCKET=/var/db/fi/sor/run
+CLUSTER_ID=7690295447535908318
+pg(){ jexec -U postgres fi-sor /usr/local/bin/psql -X -w -v ON_ERROR_STOP=1 -At -h "$SOCKET" -p 5432 -d postgres -c "$1"; }
+[ "$(pg 'SELECT system_identifier::text FROM pg_control_system()')" = "$CLUSTER_ID" ] ||
+ fail 'not the approved DEV PostgreSQL cluster on C220'
+[ -d "$ROOT" ] && [ ! -L "$ROOT" ] || fail 'receiver host custody root changed'
+
+for jail in fi-receiver fi-sor;do
+ jls -j "$jail" >/dev/null 2>&1 || fail "$jail jail unavailable"
+done
+
+say 'EXACT DEV RECEIVER PATHS (READ ONLY)'
+conf=/etc/rc.conf.d/fi_receiver
+check_setting(){
+ found=$(jexec fi-receiver sysrc -n -f "$conf" "$1") ||
+  fail "receiver setting $1 unavailable"
+ [ "$found" = "$2" ] || fail "receiver setting $1 changed: $found"
+}
+check_setting fi_receiver_custody_root /var/db/fi/custody/transport
+check_setting fi_receiver_generation_custody_root /var/db/fi/custody/generation
+check_setting fi_receiver_generation_recorded_root /var/db/fi/custody/recorded
+check_setting fi_receiver_generation_ready_root /var/db/fi/custody/ready
+check_setting fi_receiver_generation_verified_cache_root /var/db/fi/verified-cache
+[ "$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_live_ready_root)" = /var/db/fi/custody/ready ] ||
+ fail 'C1 READY differs from receiver READY'
+# No reliance on the five directories sharing a filesystem. Each actual ZFS
+# filesystem is detected, verified, and snapshotted independently.
+DATASETS=''
+for leaf in generation recorded ready verified-cache transport;do
+ path=$ROOT/$leaf
+ [ -d "$path" ] && [ ! -L "$path" ] ||
+  fail "receiver source missing or symlinked: $path"
+ fs=$(df -P "$path" | awk 'NR==2 {print $1}') ||
+  fail "cannot identify ZFS filesystem for $leaf"
+ [ -n "$fs" ] || fail "no ZFS filesystem for $leaf"
+ case "$fs" in
+   work/fi-c220-20261114/*) ;;
+   *) fail "$leaf filesystem is outside dedicated DEV custody: $fs" ;;
+ esac
+ mountpoint=$(zfs get -H -o value mountpoint "$fs") ||
+  fail "$leaf is not a ZFS dataset: $fs"
+ [ "$(zfs get -H -o value type "$fs")" = filesystem ] &&
+ [ "$(zfs get -H -o value mounted "$fs")" = yes ] &&
+ [ "$(zfs get -H -o value readonly "$fs")" = off ] ||
+  fail "$leaf ZFS dataset not mounted read-write: $fs"
+ case "$mountpoint" in
+   "$ROOT"|"$ROOT"/*) ;;
+   *) fail "$leaf ZFS mountpoint outside dedicated receiver custody: $mountpoint" ;;
+ esac
+ case "$path" in
+   "$mountpoint"|"$mountpoint"/*) ;;
+   *) fail "$leaf path not contained by its reported ZFS mount: $path" ;;
+ esac
+ # A nested mounted filesystem would make recursive clearing incomplete.
+ if mount -p | awk -v base="$path" '$2 != base && index($2,base"/")==1 {found=1} END{exit !found}';then
+  fail "$leaf has a nested mount; not authorized to traverse or delete it"
+ fi
+ # Never clear across symlinks, sockets, devices, or named pipes.
+ if find -x "$path" \( -type l -o -type s -o -type p -o -type b -o -type c \) -print |
+      grep -q .;then
+  fail "unexpected nonregular receiver object under $leaf"
+ fi
+ case " $DATASETS " in *" $fs "*) ;; *) DATASETS="$DATASETS $fs" ;; esac
+ echo "CLEAR_REC_SCOPE=$leaf dataset=$fs mount=$mountpoint"
+done
+
+say 'SERVICE INVENTORY (READ ONLY)'
+for spec in 'fi-receiver fi_receiver' 'fi-sor fi_c1_sor_live' 'fi-sor fi_c1_sor_local';do
+ set -- $spec
+ if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then
+  echo "SERVICE_WILL_STOP=$1/$2"
+ else
+  echo "SERVICE_ALREADY_STOPPED=$1/$2"
+ fi
+done
+if [ "$mode" = --preflight ];then
+ echo 'CLEAR_REC PREFLIGHT PASS read_only=true dev_only=true postgres_untouched=true zfs_per_dataset=true'
+ exit 0
+fi
+
+[ -t 0 ] && [ -t 1 ] || fail 'local interactive terminal required'
+echo 'Development reset: receiver signed generations, receipts, READY, verified cache and transport.'
+echo 'ZFS snapshots of each underlying custody dataset are retained.'
+echo 'The receiver/C1 remain stopped; Windows FISender must remain stopped.'
+printf 'Type CLEAR_DEV_RECEIVER to authorize: '
+IFS= read -r confirm || fail 'approval missing'
+[ "$confirm" = CLEAR_DEV_RECEIVER ] || fail 'operator approval missing'
+
+say 'STOP RECEIVER AND C1 — NO DATABASE MUTATION'
+for spec in 'fi-receiver fi_receiver' 'fi-sor fi_c1_sor_live' 'fi-sor fi_c1_sor_local';do
+ set -- $spec
+ if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then
+  jexec "$1" service "$2" onestop || fail "$2 did not stop"
+ fi
+ if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then fail "$2 still running";fi
+done
+if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then
+ fail 'receiver PID remains; no clearing'
+fi
+if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then
+ fail 'C1 PID remains; no clearing'
+fi
+[ "$(pg "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
+ fail 'active FI SQL sessions; no clearing'
+
+say 'ZFS SNAPSHOT ALL RECEIVER CUSTODY DATASETS BEFORE ANY DELETION'
+stamp=fi-dev-clear-rec-$(date -u +%Y%m%dT%H%M%SZ)-$$
+for fs in $DATASETS;do
+ [ -z "$(zfs list -H -o name -t snapshot "$fs@$stamp" 2>/dev/null || :)" ] ||
+  fail "snapshot collision: $fs@$stamp"
+ zfs snapshot "$fs@$stamp" || fail "snapshot failed; do not clear: $fs"
+ echo "RECEIVER_RECOVERY_SNAPSHOT=$fs@$stamp"
+done
+for fs in $DATASETS;do
+ [ "$(zfs list -H -o name -t snapshot "$fs@$stamp")" = "$fs@$stamp" ] ||
+  fail "missing custody snapshot, no clearing: $fs"
+done
+
+say 'CLEAR ONLY FIVE EXACT RECEIVER DIRECTORY CONTENTS'
+for leaf in generation recorded ready verified-cache transport;do
+ path=$ROOT/$leaf
+ [ -d "$path" ] && [ ! -L "$path" ] ||
+  fail "$leaf path changed after snapshot"
+ # FreeBSD find -x never traverses a different mounted filesystem.
+ # -depth deletes children before parents; the root itself is retained.
+ find -x "$path" -depth ! -path "$path" -delete ||
+  fail "$leaf clear incomplete; receiver/C1 must remain stopped"
+ [ -z "$(ls -A "$path")" ] ||
+  fail "$leaf not empty after clear; receiver/C1 must remain stopped"
+ echo "CLEAR_REC_EMPTY=$leaf"
+done
+echo "CLEAR_REC PASS dev_only=true receiver_empty=true postgres_untouched=true snapshots=$stamp"
+echo 'Receiver and C1 remain STOPPED. Reset FI SoR independently and REPLACE Windows state before enabling a new epoch.'
