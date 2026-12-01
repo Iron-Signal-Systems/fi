@@ -104,17 +104,16 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  }
  if err!=nil{return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
- probe,err:=openServerVolumePressureProbe(authoritative)
- if err!=nil{return fmt.Errorf("server baseline cannot prove file-server headroom: %w",err)}
- defer probe.Close()
- gate:=newRootEvaluationGate(probe)
+ releaseCPUCap,err:=joinSharedBaselineCPUHardCap()
+ if err!=nil{return fmt.Errorf("server baseline must join shared 50%% CPU hard cap: %w",err)}
+ defer releaseCPUCap()
  runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
  if err!=nil{return err}
  journal,err:=rooteval.Open(runDir,authoritative,attempt.RunID,attempt.StartedUTC)
  if err!=nil{return err}
  defer journal.Close()
  if resumed {
-  if err:=verifyRootEvaluationRecordedBatches(ctx,journal,gate.BeforeIO);err!=nil{
+  if err:=verifyRootEvaluationRecordedBatches(ctx,journal,baselineCPUOnlyGate);err!=nil{
    return fmt.Errorf("verify retained server baseline evidence: %w",err)
   }
  }
@@ -135,7 +134,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  // USN source capture remains unfiltered and records these native writes.
  excluded:=[]string{current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
  progress,scanErr:=runServerEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
-  journal,gate.BeforeIO,current.Collector.USNCaptureMinFreeBytes,excluded)
+  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded)
  if scanErr!=nil{
   _=appendRootEvaluationEvent(stateDir,map[string]any{
    "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
@@ -144,7 +143,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   })
   return scanErr
  }
- if err:=verifyRootEvaluationRecordedBatches(ctx,journal,gate.BeforeIO);err!=nil{
+ if err:=verifyRootEvaluationRecordedBatches(ctx,journal,baselineCPUOnlyGate);err!=nil{
   return fmt.Errorf("server baseline completion cannot verify original batches: %w",err)
  }
  receipt,err:=serverbaseline.Seal(current.Storage.StateDir,attempt,journal)
