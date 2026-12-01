@@ -41,12 +41,24 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
     }
     // After previous Pending tests, perform the same narrow role cutover
     // planned for real C220. No shared canonical UPDATE, no worker journal.
+    // The disposable PG18 pending installer uses the historical
+    // schema-creation identity. Mimic the DEV-only cutover by renaming
+    // that existing role (OID and grants are preserved).
+    if _,err:=admin.Exec(ctx,"ALTER ROLE fi_ingest RENAME TO fi_c1_writer");err!=nil{
+        t.Fatalf("C1 direct SQL role transition: %v",err)
+    }
+    defer func(){
+        if _,e:=admin.Exec(context.Background(),
+            "ALTER ROLE fi_c1_writer RENAME TO fi_ingest");e!=nil{
+            t.Errorf("C1 direct SQL role restoration: %v",e)
+        }
+    }()
     grants:=[]string{
-        `GRANT USAGE ON SCHEMA fi TO fi_ingest,fi_c1_publisher`,
-        `GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA fi TO fi_ingest`,
-        `GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA fi TO fi_ingest`,
-        `REVOKE UPDATE,DELETE,TRUNCATE,MAINTAIN ON ALL TABLES IN SCHEMA fi FROM fi_ingest`,
-        `REVOKE INSERT ON fi.ingest_journal FROM fi_ingest`,
+        `GRANT USAGE ON SCHEMA fi TO fi_c1_writer,fi_c1_publisher`,
+        `GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA fi TO fi_c1_writer`,
+        `GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA fi TO fi_c1_writer`,
+        `REVOKE UPDATE,DELETE,TRUNCATE,MAINTAIN ON ALL TABLES IN SCHEMA fi FROM fi_c1_writer`,
+        `REVOKE INSERT ON fi.ingest_journal FROM fi_c1_writer`,
         `REVOKE INSERT ON ALL TABLES IN SCHEMA fi FROM fi_c1_publisher`,
         `GRANT SELECT,MAINTAIN ON ALL TABLES IN SCHEMA fi TO fi_c1_publisher`,
         `GRANT INSERT ON fi.ingest_journal TO fi_c1_publisher`,
@@ -62,7 +74,7 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
     // production's separate operator-governed role cutover is unchanged.
     defer func(){
         if _,e:=admin.Exec(context.Background(),
-            "REVOKE INSERT ON ALL TABLES IN SCHEMA fi FROM fi_ingest");e!=nil{
+            "REVOKE INSERT ON ALL TABLES IN SCHEMA fi FROM fi_c1_writer");e!=nil{
             t.Errorf("C1 direct CI role cleanup worker: %v",e)
         }
         if _,e:=admin.Exec(context.Background(),
@@ -86,7 +98,7 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
         }
     }
     if socketDir==""{t.Fatalf("C1 direct: disposable PG18 local Unix socket missing from %q",socketRoots)}
-    workerDSN:=fmt.Sprintf("host=%s port=5432 dbname=fi user=fi_ingest password=isolated-only-test sslmode=disable",socketDir)
+    workerDSN:=fmt.Sprintf("host=%s port=5432 dbname=fi user=fi_c1_writer password=isolated-only-test sslmode=disable",socketDir)
     publisherDSN:=fmt.Sprintf("host=%s port=5432 dbname=fi user=fi_c1_publisher password=isolated-only-test sslmode=disable",socketDir)
     if err:=c1PreflightDirectCanonicalSQL(ctx,workerDSN);err!=nil{
         t.Fatalf("C1 direct role preflight on real disposable canonical SQL: %v",err)
