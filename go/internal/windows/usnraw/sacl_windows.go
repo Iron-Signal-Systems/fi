@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -23,6 +24,11 @@ const (
 	saclPrivilegeEnabled           = 0x00000002
 	saclWindowsErrorNotAllAssigned = syscall.Errno(1300)
 )
+
+// AdjustTokenPrivileges changes the helper process token; concurrent
+// enable/read/restore sequences must not overlap or one request can revoke
+// SeSecurityPrivilege from another in-flight SACL read.
+var saclProcessPrivilegeMu sync.Mutex
 
 type saclLUID struct {
 	LowPart  uint32
@@ -64,6 +70,8 @@ func ReadSACL(
 	fileReferenceNumber uint64,
 	sequenceNumber uint16,
 ) (data []byte, err error) {
+	saclProcessPrivilegeMu.Lock()
+	defer saclProcessPrivilegeMu.Unlock()
 	if fileReferenceNumber >= 1<<48 {
 		return nil, errors.New("file reference number exceeds 48-bit NTFS record number")
 	}
