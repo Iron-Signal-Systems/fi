@@ -25,7 +25,7 @@ fi
 CLUSTER_ID=7690295447535908318
 # Last accepted backend implementation: later docs/reset-script commits are
 # permitted, but any unreviewed Go or schema drift blocks the reset.
-APPROVED_BACKEND=757d20422bdbd90ea7ce3ffa3c121f7b94248bb6
+APPROVED_BACKEND=2dc811d57ca1816eb63f5068c4e3ff80b213c05b
 DEV=/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
 HOST_DEV=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
 SOR=/fast/jails/roots/fi-sor
