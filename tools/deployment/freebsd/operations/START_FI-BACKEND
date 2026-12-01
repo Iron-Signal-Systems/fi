@@ -85,7 +85,7 @@ done
  fail 'unreviewed local source changes'
 # Pin the last Go implementation with a passing current FreeBSD runtime build.
 # Changes to Go require a new explicit source review before start can deploy.
-C1_GO_PIN=2314143e7b152b8ff09ba640178518f13ec3a49f
+C1_GO_PIN=24bb5adde479658ee7db21b24b50ac299a140469
 jexec -U jwood fi-dev git -C "$DEV" merge-base --is-ancestor "$C1_GO_PIN" HEAD ||
  fail 'approved C1 Go implementation not an ancestor'
 go_files=$(jexec -U jwood fi-dev git -C "$DEV" diff --name-only "$C1_GO_PIN" HEAD -- go) ||
