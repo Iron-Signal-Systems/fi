@@ -10,25 +10,19 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
 	saclAccessSystemSecurity       = 0x01000000
 	saclSecurityInformation        = 0x00000008
 	saclMaximumDescriptorBytes     = 128 * 1024
-	saclTokenAdjustPrivileges      = 0x00000020
-	saclTokenQuery                 = 0x00000008
 	saclPrivilegeEnabled           = 0x00000002
 	saclWindowsErrorNotAllAssigned = syscall.Errno(1300)
 )
-
-// AdjustTokenPrivileges changes the helper process token; concurrent
-// enable/read/restore sequences must not overlap or one request can revoke
-// SeSecurityPrivilege from another in-flight SACL read.
-var saclProcessPrivilegeMu sync.Mutex
 
 type saclLUID struct {
 	LowPart  uint32
@@ -40,12 +34,6 @@ type saclLUIDAndAttributes struct {
 	Attributes uint32
 }
 
-type saclPrivilegeScope struct {
-	Token         syscall.Handle
-	Previous      saclTokenPrivileges
-	RestoreNeeded bool
-}
-
 type saclTokenPrivileges struct {
 	PrivilegeCount uint32
 	Privileges     [1]saclLUIDAndAttributes
@@ -55,10 +43,7 @@ var (
 	saclAdvapi32                    = syscall.NewLazyDLL("advapi32.dll")
 	procSACLAdjustTokenPrivileges   = saclAdvapi32.NewProc("AdjustTokenPrivileges")
 	procSACLGetKernelObjectSecurity = saclAdvapi32.NewProc("GetKernelObjectSecurity")
-	procSACLGetCurrentProcess       = kernel32.NewProc("GetCurrentProcess")
 	procSACLLookupPrivilegeValueW   = saclAdvapi32.NewProc("LookupPrivilegeValueW")
-	procSACLOpenProcessToken        = saclAdvapi32.NewProc("OpenProcessToken")
-	procSACLSetLastError            = kernel32.NewProc("SetLastError")
 )
 
 // ReadSACL returns the raw self-relative SACL security descriptor for one exact
@@ -70,8 +55,6 @@ func ReadSACL(
 	fileReferenceNumber uint64,
 	sequenceNumber uint16,
 ) (data []byte, err error) {
-	saclProcessPrivilegeMu.Lock()
-	defer saclProcessPrivilegeMu.Unlock()
 	if fileReferenceNumber >= 1<<48 {
 		return nil, errors.New("file reference number exceeds 48-bit NTFS record number")
 	}
@@ -90,130 +73,123 @@ func ReadSACL(
 		return nil, err
 	}
 
-	privilegeScope, err := enableSACLPrivilege()
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		restoreErr := restoreSACLPrivilege(privilegeScope)
-		if restoreErr != nil {
-			data = nil
-			err = errors.Join(err, restoreErr)
-		}
-	}()
-
-	targetHandle, err := containmentOpenFileByIDAccess(
-		rootHandle,
-		fileReferenceNumber,
-		sequenceNumber,
-		saclAccessSystemSecurity,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer syscall.CloseHandle(targetHandle)
-
-	targetPath, err := containmentFinalVolumePath(targetHandle)
-	if err != nil {
-		return nil, err
-	}
-	if !containmentPathContainedBy(rootPath, targetPath) {
-		return nil, syscall.ERROR_ACCESS_DENIED
-	}
-
-	return readSACLDescriptor(targetHandle)
+    return withSACLThreadToken(enableSACLPrivilege,func()([]byte,error){
+        targetHandle,err:=containmentOpenFileByIDAccess(
+            rootHandle,fileReferenceNumber,sequenceNumber,saclAccessSystemSecurity,
+        )
+        if err!=nil{return nil,err}
+        defer syscall.CloseHandle(targetHandle)
+        targetPath,err:=containmentFinalVolumePath(targetHandle)
+        if err!=nil{return nil,err}
+        if !containmentPathContainedBy(rootPath,targetPath){
+            return nil,syscall.ERROR_ACCESS_DENIED
+        }
+        return readSACLDescriptor(targetHandle)
+    })
 }
 
-func enableSACLPrivilege() (saclPrivilegeScope, error) {
-	process, _, _ := procSACLGetCurrentProcess.Call()
+// Run each privileged read on a private, pinned OS thread using a duplicate
+// of the helper's own process token. Never adjust the shared process token,
+// impersonate the client for the read, or enable a privilege not assigned
+// to the helper. The duplicate is discarded after reverting impersonation.
+// If cleanup fails, withhold the result and retire the locked thread by
+// letting its goroutine exit without UnlockOSThread (Go runtime contract).
+func withSACLThreadToken(prepare func(windows.Token)error,work func()([]byte,error))([]byte,error){
+    type outcome struct{data []byte;err error}
+    done:=make(chan outcome,1)
+    go func(){
+        runtime.LockOSThread()
+        reusable:=true
+        var result outcome
+        defer func(){
+            if reusable{runtime.UnlockOSThread()}
+            done<-result
+        }()
+        // A preexisting impersonation token is never silently overwritten.
+        var existing windows.Token
+        if err:=windows.OpenThreadToken(windows.CurrentThread(),windows.TOKEN_QUERY,true,&existing);err==nil{
+            _=existing.Close()
+            reusable=false
+            result.err=errors.New("unexpected existing impersonation on FI SACL worker thread")
+            return
+        }else if !errors.Is(err,windows.ERROR_NO_TOKEN){
+            reusable=false
+            result.err=fmt.Errorf("verify clean FI SACL worker thread: %w",err)
+            return
+        }
+        var primary windows.Token
+        if err:=windows.OpenProcessToken(windows.CurrentProcess(),windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY,&primary);err!=nil{
+            result.err=fmt.Errorf("open FI helper token for duplication: %w",err)
+            return
+        }
+        var token windows.Token
+        err:=windows.DuplicateTokenEx(primary,
+            windows.TOKEN_QUERY|windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_IMPERSONATE,
+            nil,windows.SecurityImpersonation,windows.TokenImpersonation,&token)
+        closeErr:=primary.Close()
+        if err!=nil{
+            result.err=errors.Join(fmt.Errorf("duplicate FI helper impersonation token: %w",err),closeErr)
+            return
+        }
+        defer func(){
+            if err:=token.Close();err!=nil{
+                result.data=nil
+                result.err=errors.Join(result.err,fmt.Errorf("close FI SACL worker token: %w",err))
+            }
+        }()
+        if closeErr!=nil{result.err=closeErr;return}
+        if err:=prepare(token);err!=nil{result.err=err;return}
+        if err:=windows.SetThreadToken(nil,token);err!=nil{
+            result.err=fmt.Errorf("attach FI SACL worker token: %w",err)
+            return
+        }
+        defer func(){
+            if err:=windows.RevertToSelf();err!=nil{
+                reusable=false
+                result.data=nil
+                result.err=errors.Join(result.err,fmt.Errorf("revert FI SACL worker impersonation: %w",err))
+                return
+            }
+            var unexpected windows.Token
+            err:=windows.OpenThreadToken(windows.CurrentThread(),windows.TOKEN_QUERY,true,&unexpected)
+            if err==nil{_ =unexpected.Close()}
+            if !errors.Is(err,windows.ERROR_NO_TOKEN){
+                reusable=false
+                result.data=nil
+                result.err=errors.Join(result.err,errors.New("FI SACL worker did not prove impersonation cleanup"),err)
+            }
+        }()
+        result.data,result.err=work()
+    }()
+    result:=<-done
+    return result.data,result.err
+}
 
-	var token syscall.Handle
-	result, _, callErr := procSACLOpenProcessToken.Call(
-		process,
-		uintptr(saclTokenAdjustPrivileges|saclTokenQuery),
-		uintptr(unsafe.Pointer(&token)),
-	)
-	if result == 0 {
-		return saclPrivilegeScope{}, fmt.Errorf(
-			"open process token for SeSecurityPrivilege: %w",
-			saclNormalizeCallError(callErr),
-		)
-	}
-
-	closeOnError := true
-	defer func() {
-		if closeOnError {
-			_ = syscall.CloseHandle(token)
-		}
-	}()
-
-	name, err := syscall.UTF16PtrFromString("SeSecurityPrivilege")
-	if err != nil {
-		return saclPrivilegeScope{}, fmt.Errorf("UTF16PtrFromString(SeSecurityPrivilege): %w", err)
-	}
-
-	var privilegeLUID saclLUID
-	result, _, callErr = procSACLLookupPrivilegeValueW.Call(
-		0,
-		uintptr(unsafe.Pointer(name)),
-		uintptr(unsafe.Pointer(&privilegeLUID)),
-	)
-	if result == 0 {
-		return saclPrivilegeScope{}, fmt.Errorf(
-			"lookup SeSecurityPrivilege: %w",
-			saclNormalizeCallError(callErr),
-		)
-	}
-
-	newState := saclTokenPrivileges{
-		PrivilegeCount: 1,
-		Privileges: [1]saclLUIDAndAttributes{{
-			LUID:       privilegeLUID,
-			Attributes: saclPrivilegeEnabled,
-		}},
-	}
-
-	var previous saclTokenPrivileges
-	var previousLength uint32
-
-	_, _, _ = procSACLSetLastError.Call(0)
-
-	result, _, callErr = procSACLAdjustTokenPrivileges.Call(
-		uintptr(token),
-		0,
-		uintptr(unsafe.Pointer(&newState)),
-		unsafe.Sizeof(previous),
-		uintptr(unsafe.Pointer(&previous)),
-		uintptr(unsafe.Pointer(&previousLength)),
-	)
-	runtime.KeepAlive(&newState)
-	if result == 0 {
-		return saclPrivilegeScope{}, fmt.Errorf(
-			"enable SeSecurityPrivilege: %w",
-			saclNormalizeCallError(callErr),
-		)
-	}
-
-	switch code := saclWindowsErrorCode(callErr); code {
-	case 0:
-		closeOnError = false
-		return saclPrivilegeScope{
-			Token:         token,
-			Previous:      previous,
-			RestoreNeeded: previous.PrivilegeCount > 0,
-		}, nil
-	case uint32(saclWindowsErrorNotAllAssigned):
-		return saclPrivilegeScope{}, fmt.Errorf(
-			"SeSecurityPrivilege is not assigned to the process token: %w",
-			saclWindowsErrorNotAllAssigned,
-		)
-	default:
-		return saclPrivilegeScope{}, fmt.Errorf(
-			"enable SeSecurityPrivilege returned Windows error %d: %w",
-			code,
-			saclNormalizeCallError(callErr),
-		)
-	}
+// The token is a private duplicate, not the primary process token. There is
+// no enable/read/restore lock and no privilege transition visible to peers.
+func enableSACLPrivilege(token windows.Token)error{
+    if token==0||token==windows.Token(windows.InvalidHandle){
+        return errors.New("invalid FI SACL impersonation token")
+    }
+    name,err:=syscall.UTF16PtrFromString("SeSecurityPrivilege")
+    if err!=nil{return err}
+    var privilegeLUID saclLUID
+    result,_,callErr:=procSACLLookupPrivilegeValueW.Call(
+        0,uintptr(unsafe.Pointer(name)),uintptr(unsafe.Pointer(&privilegeLUID)),
+    )
+    if result==0{return fmt.Errorf("lookup SeSecurityPrivilege: %w",saclNormalizeCallError(callErr))}
+    desired:=saclTokenPrivileges{PrivilegeCount:1,Privileges:[1]saclLUIDAndAttributes{{
+        LUID:privilegeLUID,Attributes:saclPrivilegeEnabled,
+    }}}
+    result,_,callErr=procSACLAdjustTokenPrivileges.Call(
+        uintptr(token),0,uintptr(unsafe.Pointer(&desired)),0,0,0,
+    )
+    runtime.KeepAlive(&desired)
+    if result==0{return fmt.Errorf("enable worker SeSecurityPrivilege: %w",saclNormalizeCallError(callErr))}
+    if code:=saclWindowsErrorCode(callErr);code!=0{
+        return fmt.Errorf("enable worker SeSecurityPrivilege returned Windows error %d: %w",code,saclNormalizeCallError(callErr))
+    }
+    return nil
 }
 
 func readSACLDescriptor(handle syscall.Handle) ([]byte, error) {
@@ -251,45 +227,6 @@ func readSACLDescriptor(handle syscall.Handle) ([]byte, error) {
 		return nil, fmt.Errorf("GetKernelObjectSecurity(SACL) returned invalid length %d", needed)
 	}
 	return append([]byte(nil), buffer[:needed]...), nil
-}
-
-func restoreSACLPrivilege(scope saclPrivilegeScope) error {
-	if scope.Token == 0 || scope.Token == syscall.InvalidHandle {
-		return errors.New("restore SeSecurityPrivilege: process token handle is invalid")
-	}
-
-	var restoreErr error
-	if scope.RestoreNeeded {
-		_, _, _ = procSACLSetLastError.Call(0)
-
-		result, _, callErr := procSACLAdjustTokenPrivileges.Call(
-			uintptr(scope.Token),
-			0,
-			uintptr(unsafe.Pointer(&scope.Previous)),
-			0,
-			0,
-			0,
-		)
-		switch {
-		case result == 0:
-			restoreErr = fmt.Errorf(
-				"restore SeSecurityPrivilege: %w",
-				saclNormalizeCallError(callErr),
-			)
-		case saclWindowsErrorCode(callErr) != 0:
-			restoreErr = fmt.Errorf(
-				"restore SeSecurityPrivilege returned Windows error %d: %w",
-				saclWindowsErrorCode(callErr),
-				saclNormalizeCallError(callErr),
-			)
-		}
-	}
-
-	closeErr := syscall.CloseHandle(scope.Token)
-	if closeErr != nil {
-		closeErr = fmt.Errorf("close SeSecurityPrivilege process token: %w", closeErr)
-	}
-	return errors.Join(restoreErr, closeErr)
 }
 
 func saclNormalizeCallError(err error) error {
