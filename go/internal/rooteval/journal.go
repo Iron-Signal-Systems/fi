@@ -16,6 +16,7 @@ import (
  "os"
  "path/filepath"
  "strings"
+ "sync/atomic"
 )
 
 const Version="fi-root-eval-work/2"
@@ -186,11 +187,49 @@ func (j *Journal) ReadWindowFrom(cursor int64,max int)([]WindowTask,error){
     if cursor<j.progress.Head||cursor>j.progress.Tail{
         return nil,errors.New("root evaluation streaming reader crossed durable queue boundary")
     }
-    if cursor==j.progress.Tail{return nil,nil}
-    reader:=bufio.NewReaderSize(io.NewSectionReader(j.queue,cursor,
-        j.progress.Tail-cursor),64*1024)
+    return readQueueWindow(j.queue,cursor,j.progress.Tail,max)
+}
+
+// DispatchView is a run-local, read-only view of fully written task staging.
+// It is not a recovery checkpoint. Only the journal owner exposes descendants
+// after their parent's complete observation and enumeration have been accepted
+// for publication. Dispatch may proceed before evidence is made durable;
+// recovery still truncates everything beyond the last committed Tail.
+type DispatchView struct {
+    queue *os.File
+    start int64
+    tail atomic.Int64
+}
+func (j *Journal) NewDispatchView()(*DispatchView,error){
+    if j==nil||j.queue==nil{return nil,errors.New("root evaluation journal not open")}
+    v:=&DispatchView{queue:j.queue,start:j.progress.Head}
+    v.tail.Store(j.progress.Tail)
+    return v,nil
+}
+// ExposeStagedTasks is called ONLY by the journal's single publisher, after
+// a complete parent task. The caller must join all dispatch readers before
+// closing the journal. ReadAt and WriteAt operate on disjoint byte intervals.
+func (j *Journal) ExposeStagedTasks(v *DispatchView)error{
+    if j==nil||v==nil||v.queue!=j.queue||j.pendingTail<v.tail.Load(){
+        return errors.New("invalid root evaluation staged dispatch view")
+    }
+    v.tail.Store(j.pendingTail)
+    return nil
+}
+func (v *DispatchView) ReadWindowFrom(cursor int64,max int)([]WindowTask,error){
+    if v==nil||v.queue==nil{return nil,errors.New("missing baseline dispatch view")}
+    tail:=v.tail.Load()
+    if cursor<v.start||cursor>tail||max<1||max>4096{
+        return nil,errors.New("baseline dispatch crossed exposed staging boundary")
+    }
+    return readQueueWindow(v.queue,cursor,tail,max)
+}
+func (v *DispatchView) Tail()int64{return v.tail.Load()}
+func readQueueWindow(queue *os.File,cursor,tail int64,max int)([]WindowTask,error){
+    if cursor==tail{return nil,nil}
+    reader:=bufio.NewReaderSize(io.NewSectionReader(queue,cursor,tail-cursor),64*1024)
     tasks:=make([]WindowTask,0,max)
-    for len(tasks)<max&&cursor<j.progress.Tail{
+    for len(tasks)<max&&cursor<tail{
         line,err:=reader.ReadBytes('\n')
         if err!=nil{return nil,fmt.Errorf("root evaluation window has truncated task: %w",err)}
         if len(line)>maxTaskBytes{return nil,errors.New("root evaluation task exceeds path bound")}
@@ -198,9 +237,7 @@ func (j *Journal) ReadWindowFrom(cursor int64,max int)([]WindowTask,error){
         if err:=json.Unmarshal(bytes.TrimSpace(line),&path);err!=nil{return nil,err}
         if _,err:=encodeTask(path);err!=nil{return nil,err}
         cursor+=int64(len(line))
-        if cursor>j.progress.Tail{
-            return nil,errors.New("root evaluation window crossed committed tail")
-        }
+        if cursor>tail{return nil,errors.New("root evaluation window crossed exposed tail")}
         tasks=append(tasks,WindowTask{Path:path,Next:cursor})
     }
     return tasks,nil
@@ -217,8 +254,19 @@ func (j *Journal) AppendChild(path string)error{
  return nil
 }
 func (j *Journal) Commit(nextHead int64,counts Counters,newBatches []Batch)error{
+ if j==nil{return errors.New("root-evaluation journal not open")}
+ return j.commitThrough(nextHead,j.progress.Tail,counts,newBatches)
+}
+// CommitStaged commits a contiguous published prefix and its discovered
+// children in ONE durable transition. Call only after all prefix evidence
+// is verified. An unfinished or undiscovered task can never be acknowledged.
+func (j *Journal) CommitStaged(nextHead int64,counts Counters,newBatches []Batch)error{
+ if j==nil{return errors.New("root-evaluation journal not open")}
+ return j.commitThrough(nextHead,j.pendingTail,counts,newBatches)
+}
+func (j *Journal) commitThrough(nextHead,allowedTail int64,counts Counters,newBatches []Batch)error{
  if j==nil||j.queue==nil||j.manifests==nil{return errors.New("root-evaluation journal not open")}
- if nextHead<j.progress.Head||nextHead>j.progress.Tail||j.pendingTail<j.progress.Tail{
+ if nextHead<j.progress.Head||nextHead>allowedTail||j.pendingTail<j.progress.Tail{
   return errors.New("invalid root-evaluation durable cursor movement")
  }
  if counts.Entries<0||counts.FileObservations<0||
