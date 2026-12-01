@@ -190,51 +190,64 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 		return err
 	}
 
-	// FI v1 previously serialized every privileged read on a single named
-	// pipe instance. Keep a listener available while at most 15 independently
-	// authenticated clients are being served. The 16th instance is reserved
-	// for the listener. Client authority never derives from its queue position.
+	// Keep exclusive pipe-name ownership continuously: create the successor
+	// listener BEFORE the accepted instance may be closed by its handler.
+	// Fifteen independently authenticated requests may run while the sixteenth
+	// instance is held as the next listener. A connected, not-yet-dispatched
+	// listener still owns the pipe name when all handler slots are occupied.
 	activeSlots := make(chan struct{}, pipeMaxActiveClients)
 	var active sync.WaitGroup
 	defer active.Wait()
-	firstInstance := true
+	listener, err := createServerPipeWithFirstInstance(securityAttributes, true)
+	if err != nil { return err }
 	for {
 		select {
 		case <-ctx.Done():
+			_ = windows.CloseHandle(listener)
 			return nil
 		case activeSlots <- struct{}{}:
 		}
-		handle, err := createServerPipeWithFirstInstance(securityAttributes, firstInstance)
-		if err != nil {
+		if ctx.Err() != nil {
+			_ = windows.CloseHandle(listener)
 			<-activeSlots
-			return err
+			return nil
 		}
-		firstInstance = false
-		connectErr := windows.ConnectNamedPipe(handle, nil)
+		connectErr := windows.ConnectNamedPipe(listener, nil)
 		if connectErr != nil && connectErr != windows.ERROR_PIPE_CONNECTED {
-			_ = windows.CloseHandle(handle)
+			_ = windows.CloseHandle(listener)
 			<-activeSlots
 			if ctx.Err() != nil { return nil }
 			return fmt.Errorf("connect FI USN named pipe: %w", connectErr)
 		}
 		if ctx.Err() != nil {
-			_ = windows.DisconnectNamedPipe(handle)
-			_ = windows.CloseHandle(handle)
+			_ = windows.DisconnectNamedPipe(listener)
+			_ = windows.CloseHandle(listener)
 			<-activeSlots
 			return nil
 		}
+		// This open succeeds while at most 14 prior handlers and the just-
+		// accepted connection exist (one handler slot was acquired above).
+		// It never uses FILE_FLAG_FIRST_PIPE_INSTANCE a second time.
+		nextListener, err := createServerPipeWithFirstInstance(securityAttributes, false)
+		if err != nil {
+			_ = windows.DisconnectNamedPipe(listener)
+			_ = windows.CloseHandle(listener)
+			<-activeSlots
+			return fmt.Errorf("establish continuous FI USN listener: %w", err)
+		}
+		client := listener
+		listener = nextListener
 		active.Add(1)
 		go func(client windows.Handle) {
 			defer active.Done()
 			defer func() { <-activeSlots }()
 			connectionErr := handleConnection(client, collectorSID, authority, stateRoot)
 			if connectionErr == nil {
-				// Preserve response durability before the per-client disconnect.
 				_ = syscall.FlushFileBuffers(syscall.Handle(client))
 			}
 			_ = windows.DisconnectNamedPipe(client)
 			_ = windows.CloseHandle(client)
-		}(handle)
+		}(client)
 	}
 }
 
