@@ -236,7 +236,7 @@ jobs:
         run: >-
           go test -count=1
           ./cmd/fi ./cmd/fi-volume-inventory ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh
-          ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/serverbaseline ./internal/volumecoverage ./internal/ficustody ./internal/transportcrl ./internal/transportpackage
+          ./internal/windows/... ./internal/spool ./internal/usncapture ./internal/rooteval ./internal/serverbaseline ./internal/volumecoverage ./internal/ficustody ./internal/transportcrl ./internal/transportpackage
           ./internal/transporttrust ./internal/transportsender
           ./internal/transportwire ./internal/releaselab ./internal/releasecms
 

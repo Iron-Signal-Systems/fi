@@ -81,12 +81,19 @@ if ($approvedHash -ine $localPolicy) {
 # A developer may have edited files, test artifacts, or untracked builds in
 # the active checkout. None are deleted, staged, reset, copied, or signed.
 $branch = (& git -C $RepoRoot branch --show-current).Trim()
-if ($LASTEXITCODE -ne 0 -or $branch -ne 'windows-usn') {
-    throw "Expected an active windows-usn development checkout; found '$branch'"
+if ($LASTEXITCODE -ne 0 -or $branch -notin @('windows-usn','windows-usn-batched-publication')) {
+    throw "Expected an active FI Windows development checkout; found '$branch'"
 }
-$remoteHead = (& git -C $RepoRoot rev-parse refs/remotes/origin/windows-usn).Trim()
+# Isolated batching development is never a staging or installation authority.
+# Its only permitted operation is the same detached, exact-commit build-only
+# path used by windows-usn. Do not merge or switch the normal developer branch.
+if ($branch -eq 'windows-usn-batched-publication' -and -not $BuildOnly) {
+    throw 'Unmerged batching development branch permits -BuildOnly only; no transfer or install.'
+}
+$remoteRef = "refs/remotes/origin/$branch"
+$remoteHead = (& git -C $RepoRoot rev-parse $remoteRef).Trim()
 if ($LASTEXITCODE -ne 0 -or $remoteHead -ine $commit) {
-    throw "Local windows-usn commit $commit differs from fetched origin/windows-usn $remoteHead. Fetch and fast-forward first."
+    throw "Local $branch commit $commit differs from fetched $remoteRef ($remoteHead). Fetch and fast-forward first."
 }
 
 $sourceStatus = @(& git -C $RepoRoot status --porcelain --untracked-files=all)

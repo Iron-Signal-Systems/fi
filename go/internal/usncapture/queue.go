@@ -680,7 +680,16 @@ func (s *Store) recoverProcessedReceiptsLocked() error {
         name:=segmentNameMust(s.processed.NextUSN)
         receiptPath:=filepath.Join(s.dir,"receipt-"+name)
         raw,err:=os.ReadFile(receiptPath)
-        if errors.Is(err,os.ErrNotExist){return nil}
+        if errors.Is(err,os.ErrNotExist){
+            // A whole verified transport group may have been published and
+            // durably receipted just before the processed cursor fsync.
+            // Recover its ORIGINAL contiguous source roster without
+            // reopening sender-owned spool files or replaying source.
+            advanced,groupErr:=s.recoverOneGroupedReceiptLocked(name)
+            if groupErr!=nil{return groupErr}
+            if advanced{continue}
+            return nil
+        }
         if err!=nil{return err}
         var receipt struct{
             Version string `json:"version"`
@@ -830,6 +839,10 @@ func (s *Store) ReclaimAcknowledged() (int, uint64, error) {
 	}
 	processed, _ := strconv.ParseUint(s.processed.NextUSN, 10, 64)
     hasCandidates:=false
+    // Grouped publication persists one receipt for its entire original
+    // source roster. Audit it ONCE at the first member and reuse only its
+    // independently validated membership in this read-only scan.
+    groupedMembers:=make(map[string]bool)
 	for _, name := range items {
 		seg, err := s.loadSegmentLocked(name)
 		if err != nil {
@@ -839,8 +852,31 @@ func (s *Store) ReclaimAcknowledged() (int, uint64, error) {
 		if end > processed {
 			continue
 		}
+        if groupedMembers[name] {
+            hasCandidates=true
+            continue
+        }
 		path := filepath.Join(s.dir, "receipt-"+name)
 		raw, err := os.ReadFile(path)
+        if errors.Is(err,os.ErrNotExist){
+            group,found,proofErr:=s.verifyOneGroupedReceiptLocked(name)
+            if proofErr!=nil{return 0,0,proofErr}
+            if !found{
+                return 0,0,fmt.Errorf("%w: no standalone or grouped processing receipt for %s",ErrCorrupt,name)
+            }
+            if group.NextUSN==""{
+                return 0,0,fmt.Errorf("%w: group lacks a complete original USN end",ErrCorrupt)
+            }
+            groupEnd,parseErr:=strconv.ParseUint(group.NextUSN,10,64)
+            if parseErr!=nil||groupEnd>processed{
+                return 0,0,fmt.Errorf("%w: grouped processing receipt exceeds processed cursor",ErrCorrupt)
+            }
+            for _,member:=range group.Members{
+                groupedMembers[member.Name]=true
+            }
+            hasCandidates=true
+            continue
+        }
 		if err != nil {
 			return 0,0,fmt.Errorf("%w: missing durable processing receipt for %s: %v", ErrCorrupt, name, err)
 		}

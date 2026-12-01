@@ -18,11 +18,16 @@ func TestPlannedACLTargetsUseProposedConfigAndRetainedTrust(
 ) {
 	t.Parallel()
 
+	// Plan against an isolated proposed spool, never an installed AdminBox FI
+	// directory (which could be a junction or have protected access).
+	spoolParent := t.TempDir()
+	spoolDir := filepath.Join(spoolParent, "spool")
+
 	report := Report{
 		Config: ConfigState{
 			Path:     `C:\ProgramData\FI\config\fi.conf`,
 			Presence: presenceAbsent,
-			SpoolDir: `C:\ProgramData\FI\spool`,
+			SpoolDir: spoolDir,
 			StageDir: `C:\ProgramData\FI\transport-v2-drain\stage`,
 			StateDir: `C:\ProgramData\FI\state`,
 		},
@@ -69,19 +74,19 @@ func TestPlannedACLTargetsUseProposedConfigAndRetainedTrust(
 		),
 
 		"FI spool directory": filepath.Clean(
-			`C:\ProgramData\FI\spool`,
+			spoolDir,
 		),
 
 		"FI active spool parent directory": filepath.Clean(
-			`C:\ProgramData\FI`,
+			spoolParent,
 		),
 
 		"FI raw generation directory": filepath.Clean(
-			`C:\ProgramData\FI\generation-raw`,
+			filepath.Join(spoolParent, "generation-raw"),
 		),
 
 		"FI collector work directory": filepath.Clean(
-			`C:\ProgramData\FI\.fi-spool-collector-work`,
+			filepath.Join(spoolParent, ".fi-spool-collector-work"),
 		),
 
 		"FI stage directory": filepath.Clean(

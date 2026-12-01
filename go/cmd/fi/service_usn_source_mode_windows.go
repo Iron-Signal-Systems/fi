@@ -267,18 +267,81 @@ func runServiceUSNSourceProcessingLoop(
     appendRecord serviceAppendRecordFunc,
     optionalHistory ...*usncapture.DirectoryHistoryIndex,
 ) error {
+    return runServiceUSNSourceProcessingLoopWithPolicy(
+        ctx,interval,store,roots,spoolDir,collector,volumeScopeID,
+        appendRecord,usncapture.PublicationGroupLimits{
+            MaxSegments:128,MaxRecords:16384,
+        },10*time.Second,optionalHistory...)
+}
+
+// The explicit policy seam keeps bounded production latency independent
+// from short deterministic scheduler tests and controlled lab comparisons.
+func runServiceUSNSourceProcessingLoopWithPolicy(
+    ctx context.Context,interval time.Duration,store *usncapture.Store,
+    roots []usncapture.GovernedProcessingPlan,spoolDir string,
+    collector spool.CollectorIdentity,volumeScopeID string,
+    appendRecord serviceAppendRecordFunc,
+    groupLimits usncapture.PublicationGroupLimits, groupMaxWait time.Duration,
+    optionalHistory ...*usncapture.DirectoryHistoryIndex,
+) error {
     var history *usncapture.DirectoryHistoryIndex
     if len(optionalHistory)>0{history=optionalHistory[0]}
-    if ctx==nil||store==nil||interval<=0||
+    if ctx==nil||store==nil||interval<=0||groupMaxWait<=0||
+        groupLimits.MaxSegments<=0||groupLimits.MaxRecords<=0||
         spoolDir==""||volumeScopeID==""||appendRecord==nil{
         return errors.New("FI physical volume processing worker requires independent source and custody")
     }
     ticker:=time.NewTicker(interval)
     defer ticker.Stop()
     lastWarning:=time.Time{}
+    firstGroupUSN:=""
+    firstGroupSeen:=time.Time{}
     for{
         if err:=ctx.Err();err!=nil{return nil}
-        worked,err:=processCapturedUSNVolumeOnceWithHistory(ctx,store,roots,spoolDir,collector,history)
+        worked,err:=(func()(bool,error){
+            group,planErr:=store.PendingPublicationGroup(usncapture.PublicationGroupLimits{
+                MaxSegments:groupLimits.MaxSegments,MaxRecords:groupLimits.MaxRecords,
+            })
+            if errors.Is(planErr,usncapture.ErrAmbiguousPublication){
+                // Only a previous standalone publisher is eligible for the
+                // existing exact per-interval recovery path. Unresolved
+                // GROUP intents remain fail-closed, never auto-replayed.
+                return processCapturedUSNVolumeOnceWithHistory(ctx,store,roots,spoolDir,collector,history)
+            }
+            if planErr!=nil{return false,planErr}
+            if len(group)==0{
+                firstGroupUSN=""
+                firstGroupSeen=time.Time{}
+                return false,nil
+            }
+            if firstGroupUSN!=group[0].Batch.StartUSN{
+                firstGroupUSN=group[0].Batch.StartUSN
+                firstGroupSeen=time.Now()
+            }
+            count:=0
+            for _,seg:=range group{count+=len(seg.Batch.Records)}
+            // A group can also be full when the NEXT already captured
+            // interval does not fit MaxRecords. Its count and segment count
+            // are both then below their limits, but holding it for another
+            // 10 seconds would throttle every sustained burst. A durable
+            // captured successor proves the prefix is bounded; publish now.
+            capturedSuccessor := group[len(group)-1].Batch.NextUSN !=
+                store.CaptureCursor().NextUSN
+            if !capturedSuccessor &&
+                len(group)<groupLimits.MaxSegments && count<groupLimits.MaxRecords &&
+                time.Since(firstGroupSeen)<groupMaxWait {
+                // Only an unsaturated, fully selected captured prefix may
+                // wait to coalesce more short raw-capture intervals.
+                return false,nil
+            }
+            finished,publicationErr:=processCapturedUSNVolumeGroupWithHistory(
+                ctx,store,group,roots,spoolDir,collector,history)
+            if finished{
+                firstGroupUSN=""
+                firstGroupSeen=time.Time{}
+            }
+            return finished,publicationErr
+        })()
         if err!=nil {
             if ctx.Err()!=nil{return nil}
             // Source corruption or a missing segment is not a recoverable

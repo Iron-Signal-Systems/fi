@@ -57,6 +57,11 @@ func (s *Store) BeginScopedPublication(seg Segment) error {
 	if current.SHA256 != seg.SHA256 || current.Batch.NextUSN != seg.Batch.NextUSN {
 		return fmt.Errorf("%w: scoped publication source changed", ErrCorrupt)
 	}
+	groupPending, err := s.readGroupedPublicationIntentLocked(current)
+	if err != nil { return err }
+	if groupPending {
+		return fmt.Errorf("%w: unresolved source group at %s", ErrAmbiguousPublication, current.Name)
+	}
 	path := publicationIntentPath(s.dir, current)
 	already, err := s.readPublicationIntentLocked(current)
 	if err != nil {
@@ -77,6 +82,11 @@ func (s *Store) BeginScopedPublication(seg Segment) error {
 }
 
 func (s *Store) blockUnresolvedPublicationLocked(seg Segment) error {
+	groupPending, err := s.readGroupedPublicationIntentLocked(seg)
+	if err != nil { return err }
+	if groupPending {
+		return fmt.Errorf("%w: unresolved grouped publication at %s", ErrAmbiguousPublication, seg.Name)
+	}
 	exists, err := s.readPublicationIntentLocked(seg)
 	if err != nil {
 		return err
