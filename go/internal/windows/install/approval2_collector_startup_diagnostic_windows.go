@@ -107,3 +107,62 @@ func readFICollectorStartupFailureSince(stateDir string, startedAt time.Time) (s
 	}
 	return reason, nil
 }
+
+// readFISenderStartupFailureFromInstalledConfig reports the actual terminal
+// sender error if SCM activation fails. FI's sender error journal is durable,
+// and must be read BEFORE rollback retains the custody directory. Never
+// infer a cause from the 30-second SCM wait alone.
+func readFISenderStartupFailureFromInstalledConfig(startedAt time.Time)(string,error){
+    value,_,err:=config.LoadDefault()
+    if err!=nil{return "",fmt.Errorf("load installed FI config for sender error: %w",err)}
+    return readFISenderStartupFailureSince(value.Storage.StateDir,startedAt)
+}
+
+func readFISenderStartupFailureSince(stateDir string,startedAt time.Time)(string,error){
+    if strings.TrimSpace(stateDir)==""||!filepath.IsAbs(stateDir){
+        return "",errors.New("FISender installed custody state path missing or not absolute")
+    }
+    path:=filepath.Join(stateDir,"sender-runtime-errors.jsonl")
+    file,err:=os.Open(path)
+    if err!=nil{return "",fmt.Errorf("open FI sender startup journal %s: %w",path,err)}
+    defer file.Close()
+    stat,err:=file.Stat();if err!=nil{return "",err}
+    start:=stat.Size()-fiCollectorStartupTailLimit
+    if start<0{start=0}
+    raw:=make([]byte,int(stat.Size()-start))
+    n,err:=file.ReadAt(raw,start)
+    if err!=nil&&!errors.Is(err,io.EOF){return "",err}
+    raw=raw[:n]
+    if start!=0{
+        idx:=bytes.IndexByte(raw,'\n')
+        if idx<0{return "",errors.New("FI sender journal tail has no complete record")}
+        raw=raw[idx+1:]
+    }
+    var latest time.Time
+    var reason string
+    for _,line:=range bytes.Split(raw,[]byte{'\n'}){
+        if len(line)==0||len(line)>64<<10{continue}
+        var record struct{
+            RecordKind string `json:"record_kind"`
+            Service string `json:"service"`
+            Timestamp string `json:"timestamp"`
+            Error string `json:"error"`
+        }
+        if err:=json.Unmarshal(line,&record);err!=nil||
+           record.RecordKind!="SenderTerminalRuntimeError"||
+           record.Service!="FISender"||strings.TrimSpace(record.Error)==""{continue}
+        at,err:=time.Parse(time.RFC3339Nano,record.Timestamp)
+        if err!=nil||at.Before(startedAt.Add(-2*time.Second))||
+           at.After(time.Now().UTC().Add(time.Minute))||
+           (!latest.IsZero()&&at.Before(latest)){continue}
+        latest=at
+        reason=record.Error
+    }
+    if reason==""{
+        return "",fmt.Errorf("no FISender terminal error after %s in %s",
+            startedAt.UTC().Format(time.RFC3339Nano),path)
+    }
+    reason=strings.NewReplacer("\n"," ","\r"," ","\x00"," ").Replace(reason)
+    if len(reason)>4096{reason=reason[:4096]+"...(truncated)"}
+    return reason,nil
+}
