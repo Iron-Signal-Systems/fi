@@ -166,6 +166,25 @@ func (w *Writer) finishPendingBatch() error {
 		}
 	}
 
+    if w.deferred {
+        // Private verified-group preparation: complete the exact on-disk
+        // manifest/data pair before any sender-visible publication.
+        verification, err := VerifyManifest(pending.workManifestPath)
+        if err != nil { return fmt.Errorf("verify private FI batch: %w", err) }
+        if !verification.Verified || !reflect.DeepEqual(verification.Manifest, pending.manifest) ||
+            verification.DataPath != pending.workDataPath {
+            return errors.New("FI private batch differs from expected original signed manifest")
+        }
+        w.finalized = append(w.finalized, FinalizedBatch{
+            DataPath: pending.workDataPath,
+            ManifestPath: pending.workManifestPath,
+            Manifest: pending.manifest,
+        })
+        w.pending = nil
+        w.resetCurrent()
+        return nil
+    }
+
 	dataPath, manifestPath, err :=
 		w.publishPreparedBatch(
 			pending.workDataPath,
