@@ -170,18 +170,14 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
   if progress.Head==progress.Tail{break}
   // Read only the previously committed queue tail. Children discovered while
   // committing this window are staged for a LATER window, never guessed.
-  cursor:=progress.Head
-  tasks:=make([]baselineQueuedTask,0,rootEvaluationCheckpointEvery)
-  for n:=0;n<rootEvaluationCheckpointEvery;n++{
-   path,next,ok,err:=j.NextAt(cursor)
-   if err!=nil{return j.Status(),err}
-   if !ok{break}
+  queued,err:=j.ReadWindow(rootEvaluationCheckpointEvery)
+  if err!=nil{return j.Status(),err}
+  tasks:=make([]baselineQueuedTask,0,len(queued))
+  for _,task:=range queued{
    if err:=gate(ctx);err!=nil{return j.Status(),err}
-   tasks=append(tasks,baselineQueuedTask{Path:path,Next:next,
-    Excluded:observationKind=="ServerBaselineObservation" && baselineInternalNamespace(path,excludedPaths),
+   tasks=append(tasks,baselineQueuedTask{Path:task.Path,Next:task.Next,
+    Excluded:observationKind=="ServerBaselineObservation" && baselineInternalNamespace(task.Path,excludedPaths),
    })
-   cursor=next
-   if cursor==progress.Tail{break}
   }
   if len(tasks)==0{return j.Status(),errors.New("baseline queue made no forward progress")}
   // Workers own NTFS source handles and complete observe->hash->verify;
