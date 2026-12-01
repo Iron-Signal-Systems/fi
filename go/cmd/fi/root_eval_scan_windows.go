@@ -120,9 +120,9 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
  finished:=false
  defer func(){if !finished{_ =writer.Abandon()}}()
  lastPublished:=0
- // Commit only the published contiguous prefix, after full manifest verification
- // and queue synchronization. Timed/end flushes do not govern dispatch.
- commit:=func(cursor int64,counts rooteval.Counters)error{
+ // Commit completed tasks, including sparse ranges beyond slow tasks, only
+ // after full manifest verification and queue synchronization.
+ commit:=func(counts rooteval.Counters)error{
   if err:=writer.Flush();err!=nil{return err}
   all:=writer.FinalizedBatches()
   if lastPublished>len(all){return errors.New("root evaluation spool publication count regressed")}
@@ -140,7 +140,7 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
     DataSHA256:item.Manifest.DataSHA256,RecordCount:item.Manifest.RecordCount,
    })
   }
-  if err:=j.CommitStaged(cursor,counts,batches);err!=nil{return err}
+  if err:=j.CommitCompleted(counts,batches);err!=nil{return err}
   lastPublished=len(all)
   return nil
  }
@@ -162,9 +162,8 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
   readSACL=ntfs.DefaultBaselineSACLReader
  }
  observationContext:=ntfs.WithBackgroundIOGate(ctx,gate)
- // Persistent independently proved worker contexts; only the coordinator
- // writes source evidence, enumerates children and advances the queue head.
- // Ready prefixes are committed before unrelated in-flight work is complete.
+ // Independent observation and directory workers; the publisher accepts
+ // completed evidence in arrival order and stages children in bulk.
  err=streamBaselineJournal(observationContext,j,workers,
   func()(baselineTaskObserver,error){
    return ntfs.OpenBaselineObserver(observationContext,scope,root,readSACL)
@@ -234,37 +233,46 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
     });err!=nil{return counts,err}
    }else if err:=writer.Append(observationKind,scope,fileValue);err!=nil{return counts,err}
    counts.FileObservations++
-   if observation.SubjectKind==records.SubjectDirectory &&
-      observation.Reparse.State!=records.ReparseStatePresent{
-    // Serial directory enumeration runs only AFTER this directory was fully
-    // verified by its worker. Children are appended to the durable task queue,
-    // not published as observations or counted until individually processed.
-    childCount:=0
-    enumerateErr:=ntfs.EnumerateObservedDirectory(
-      observationContext,path,observation,func(child string)error{
-        childCount++
-        if childCount%128==1{
-          free,err:=volumeSourceAvailableFreeBytes(filepath.Dir(j.Dir()))
-          if err!=nil{return fmt.Errorf("baseline queue free-space check: %w",err)}
-          if free<=minFreeBytes+(64<<20){
-            return fmt.Errorf("baseline evaluator queue paused: insufficient state volume free space (%d)",free)
-          }
-        }
-        return j.AppendChild(child)
-      })
-    if enumerateErr!=nil{
-      recorded,recordErr:=recordBaselineDirectoryAccessGap(ctx,enumerateErr,
-       scope,root,path,runID,errorKind,childCount,
+   if result.DirectoryError!=nil{
+      recorded,recordErr:=recordBaselineDirectoryAccessGap(ctx,result.DirectoryError,
+       scope,root,path,runID,errorKind,result.DirectoryChildren,
        &counts,writer.Append)
       if recordErr!=nil{return counts,fmt.Errorf("persist incomplete directory source coverage at %q: %w",path,recordErr)}
       if !recorded{
-       return counts,fmt.Errorf("directory %q could not be fully enumerated; no checkpoint advanced: %w",path,enumerateErr)
+       return counts,fmt.Errorf("directory %q could not be fully enumerated; no checkpoint advanced: %w",path,result.DirectoryError)
       }
-    }
    }
    return counts,nil
   },
   commit,
+  func(discoveryCtx context.Context,task baselineQueuedTask,result baselineTaskObservation)(*rooteval.ChildStage,int,error){
+   // Directory workers independently prove the directory identity and
+   // enumerate into a private buffered file. Publisher never enumerates.
+   stage,err:=rooteval.NewChildStage(j.Dir())
+   if err!=nil{return nil,0,err}
+   childCount:=0
+   enumerateErr:=ntfs.EnumerateObservedDirectory(discoveryCtx,task.Path,result.Value,func(child string)error{
+     if childCount%128==0{
+       free,err:=volumeSourceAvailableFreeBytes(filepath.Dir(j.Dir()))
+       if err!=nil{return fmt.Errorf("baseline queue free-space check: %w",err)}
+       if free<=minFreeBytes+(64<<20){
+         return fmt.Errorf("baseline evaluator queue paused: insufficient state volume free space (%d)",free)
+       }
+     }
+     if err:=stage.Append(child);err!=nil{return err}
+     childCount++
+     return nil
+   })
+   if enumerateErr!=nil&&(!errors.Is(enumerateErr,ntfs.ErrDirectoryEnumerationSource)||!errors.Is(enumerateErr,os.ErrPermission)){
+     _=stage.Close()
+     return nil,childCount,enumerateErr
+   }
+   if err:=stage.Seal();err!=nil{
+     _=stage.Close()
+     return nil,childCount,fmt.Errorf("seal baseline child staging: %w",err)
+   }
+   return stage,childCount,enumerateErr
+  },
  )
  if err!=nil{return j.Status(),err}
  if err:=writer.Close();err!=nil{return j.Status(),err}
