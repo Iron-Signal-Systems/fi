@@ -127,6 +127,10 @@ jobs:
           grep -Fq 'zfs snapshot "$fs@$stamp"' "$c"
           grep -Fq 'find -x "$path" -depth ! -path "$path" -delete' "$c"
           grep -Fq 'CLEAR_REC PASS dev_only=true' "$c"
+          grep -Fq 'valid_receiver_mount verified-cache work/fi-c220-20261114 /work/fi-c220-20261114' "$c"
+          grep -Fq 'valid_receiver_mount transport work/fi-c220-20261114 /work/fi-c220-20261114' "$c"
+          grep -Fq 'valid_receiver_mount generation work/fi-c220-20261114 /work/fi-c220-20261114' "$c"
+          grep -Fq 'exact_dataset_map=true' "$c"
           if grep -Eq 'DROP DATABASE|TRUNCATE|rm -rf|zfs destroy|zfs rollback|zfs set readonly=' "$c"; then
             echo 'FAIL: CLEAR_REC contains forbidden SQL/ZFS operation' >&2
             exit 1
