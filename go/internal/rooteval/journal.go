@@ -19,7 +19,7 @@ import (
  "sync/atomic"
 )
 
-const Version="fi-root-eval-work/2"
+const Version="fi-root-eval-work/3"
 const maxTaskBytes=256*1024
 
 type Batch struct {
@@ -42,6 +42,7 @@ type Progress struct {
  HashErrors int64 `json:"hash_errors"`
  ManifestTail int64 `json:"manifest_tail"`
  BatchCount int64 `json:"batch_count"`
+ CompletionRanges string `json:"completion_ranges,omitempty"`
 }
 type Counters struct{ Entries,FileObservations,IncompleteObservations,CollectionErrors,HashErrors int64 }
 type Journal struct{
@@ -51,6 +52,9 @@ type Journal struct{
  progress Progress
  pendingTail int64
  pendingManifestTail int64
+ completionHead int64
+ completed []ByteRange
+ pendingCompletions int64
 }
 func encodeTask(path string)([]byte,error){
  if path==""||strings.ContainsRune(path,0)||len(path)>maxTaskBytes/2{return nil,errors.New("invalid bounded root-evaluation task path")}
@@ -124,6 +128,7 @@ func Open(dir,root,runID,started string)(*Journal,error){
  }
  j.pendingTail=p.Tail
  j.pendingManifestTail=p.ManifestTail
+ if err:=j.restoreCompletionRanges();err!=nil{_ =j.Close();return nil,err}
  return j,nil
 }
 func (j *Journal) Dir()string{
@@ -199,10 +204,11 @@ type DispatchView struct {
     queue *os.File
     start int64
     tail atomic.Int64
+    completed []ByteRange
 }
 func (j *Journal) NewDispatchView()(*DispatchView,error){
     if j==nil||j.queue==nil{return nil,errors.New("root evaluation journal not open")}
-    v:=&DispatchView{queue:j.queue,start:j.progress.Head}
+    v:=&DispatchView{queue:j.queue,start:j.progress.Head,completed:append([]ByteRange(nil),j.completed...)}
     v.tail.Store(j.progress.Tail)
     return v,nil
 }
@@ -265,6 +271,12 @@ func (j *Journal) CommitStaged(nextHead int64,counts Counters,newBatches []Batch
  return j.commitThrough(nextHead,j.pendingTail,counts,newBatches)
 }
 func (j *Journal) commitThrough(nextHead,allowedTail int64,counts Counters,newBatches []Batch)error{
+ if j==nil||len(j.completed)!=0||j.pendingCompletions!=0{return errors.New("legacy contiguous commit cannot overwrite sparse completion authority")}
+ if err:=j.commitThroughRanges(nextHead,allowedTail,counts,newBatches,"");err!=nil{return err}
+ j.completionHead=nextHead
+ return nil
+}
+func (j *Journal) commitThroughRanges(nextHead,allowedTail int64,counts Counters,newBatches []Batch,completed string)error{
  if j==nil||j.queue==nil||j.manifests==nil{return errors.New("root-evaluation journal not open")}
  if nextHead<j.progress.Head||nextHead>allowedTail||j.pendingTail<j.progress.Tail{
   return errors.New("invalid root-evaluation durable cursor movement")
@@ -291,6 +303,7 @@ func (j *Journal) commitThrough(nextHead,allowedTail int64,counts Counters,newBa
  next:=j.progress
  next.Head=nextHead
  next.Tail=j.pendingTail
+ next.CompletionRanges=completed
  next.Entries+=counts.Entries
  next.FileObservations+=counts.FileObservations
  next.IncompleteObservations+=counts.IncompleteObservations
