@@ -5,7 +5,7 @@
 //go:build windows
 
 package main
-import("context";"errors";"testing";"time")
+import("context";"errors";"strings";"testing";"time")
 func TestBaselinePressurePrioritizesProductionFileServer(t *testing.T){
  for _,v:=range []struct{p rootPressure;want rootPressureState}{
   {rootPressure{},rootPressureIdle},
@@ -78,4 +78,37 @@ func TestServerBaselineFIInternalNamespaceIsExplicitAndBounded(t *testing.T){
     t.Fatalf("ordinary file %q was mistakenly declared FI-internal",path)
   }
  }
+}
+
+func TestBaselineThrottleIsPacedByTimeNotNestedIOCalls(t *testing.T){
+    start:=time.Date(2026,time.December,1,12,0,0,0,time.UTC)
+    if !baselineThrottleYieldDue(start,time.Time{}){t.Fatal("first throttle must yield")}
+    for _,elapsed:=range []time.Duration{0,time.Millisecond,20*time.Millisecond,99*time.Millisecond}{
+        if baselineThrottleYieldDue(start.Add(elapsed),start){
+            t.Fatalf("nested I/O requested repeated yield after %s",elapsed)
+        }
+    }
+    if !baselineThrottleYieldDue(start.Add(100*time.Millisecond),start){
+        t.Fatal("new throttle window must yield")
+    }
+}
+func TestBaselineInvalidPressureSensorsFailClosedAfterBoundedWait(t *testing.T){
+    problem:=errors.New("G: performance counter unavailable")
+    gate:=newRootEvaluationGate(testPressureProbe{err:problem})
+    // Reproduce a child whose pressure counter has failed continuously;
+    // do not require sleeping 30 seconds in the unit test.
+    gate.firstSensorFailure=time.Now().Add(-baselinePressureSensorFailureLimit-time.Second)
+    err:=gate.BeforeIO(context.Background())
+    if err==nil||!errors.Is(err,problem)||
+        !strings.Contains(err.Error(),"durable checkpoint retained"){
+        t.Fatalf("sustained pressure failure was swallowed: %v",err)
+    }
+}
+func TestBaselineRecoveredPressureSensorClearsFailure(t *testing.T){
+    gate:=newRootEvaluationGate(testPressureProbe{})
+    gate.firstSensorFailure=time.Now().Add(-baselinePressureSensorFailureLimit-time.Second)
+    if err:=gate.BeforeIO(context.Background());err!=nil{t.Fatal(err)}
+    if !gate.firstSensorFailure.IsZero(){
+        t.Fatal("recovered pressure sensor must clear prior failure")
+    }
 }
