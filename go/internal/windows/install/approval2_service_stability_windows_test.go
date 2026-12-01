@@ -131,3 +131,54 @@ func TestApproval2ServicesMustNotClaimManualStartupIsAcceptable(t *testing.T){
         }
     }
 }
+
+
+func TestFinalFIServiceRuntimeRequiresSixDistinctExactImages(t *testing.T) {
+    if len(finalFIServiceImage) != len(approval2FIServiceStabilityOrder) {
+        t.Fatalf("final service image contract count=%d order count=%d",len(finalFIServiceImage),len(approval2FIServiceStabilityOrder))
+    }
+    names:=make(map[string]bool)
+    for _,name:=range approval2FIServiceStabilityOrder {
+        if names[name] { t.Fatalf("duplicate required FI service: %s",name) }
+        names[name]=true
+        if finalFIServiceImage[name]=="" { t.Fatalf("missing required executable for %s",name) }
+    }
+}
+
+func TestFinalFIServiceRuntimeRejectsOfflineAndWrongPIDOrImage(t *testing.T) {
+    const name = "FICollector"
+    const image = `C:\Program Files\FI\fi-collector.exe`
+    running := svc.Status{State:svc.Running,ProcessId:713}
+    automatic := mgr.Config{StartType:mgr.StartAutomatic}
+    if err:=validateFinalFIServiceRuntimeSample(name,running,automatic,image,0);err!=nil{
+        t.Fatalf("valid running auto service rejected: %v",err)
+    }
+    for _,tc:=range []struct{
+        name string
+        status svc.Status
+        config mgr.Config
+        image string
+        previous uint32
+    }{
+        {"stopped despite auto",svc.Status{State:svc.Stopped},automatic,image,0},
+        {"stop pending",svc.Status{State:svc.StopPending,ProcessId:713},automatic,image,0},
+        {"running without PID",svc.Status{State:svc.Running},automatic,image,0},
+        {"manual startup",running,mgr.Config{StartType:mgr.StartManual},image,0},
+        {"disabled startup",running,mgr.Config{StartType:mgr.StartDisabled},image,0},
+        {"untrusted executable",running,automatic,`C:\Temp\fi-collector.exe`,0},
+        {"restart during final verification",running,automatic,image,112},
+    }{
+        t.Run(tc.name,func(t *testing.T){
+            if err:=validateFinalFIServiceRuntimeSample(name,tc.status,tc.config,tc.image,tc.previous);err==nil{
+                t.Fatalf("wrong runtime accepted: %+v %+v %q priorPID=%d",tc.status,tc.config,tc.image,tc.previous)
+            }
+        })
+    }
+}
+
+func TestFinalFIServiceRuntimeRejectsUnknownServiceIdentity(t *testing.T) {
+    err:=validateFinalFIServiceRuntimeSample("AnotherService",
+        svc.Status{State:svc.Running,ProcessId:123},mgr.Config{StartType:mgr.StartAutomatic},
+        `C:\Program Files\FI\fi-collector.exe`,0)
+    if err==nil{t.Fatal("unknown service identity accepted")}
+}
