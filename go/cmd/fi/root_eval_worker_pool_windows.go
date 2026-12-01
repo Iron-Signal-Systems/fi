@@ -26,6 +26,8 @@ type baselineTaskObservation struct {
     Value ntfs.Observation
     Err error
     Observed bool
+    DirectoryChildren int
+    DirectoryError error
 }
 
 type baselineTaskObserver interface {
