@@ -43,7 +43,7 @@ func main() {
     custody:=f.String("custody-root","","receiver original generation custody mounted read-only in fi-sor")
     recorded:=f.String("recorded-root","","receiver original recorded receipts mounted read-only in fi-sor")
     namespaces:=f.Bool("source-namespaces",false,"original per-source receipt namespaces")
-    db:=f.String("postgres-local","","fi-sor local Unix socket DSN, fi_ingest")
+    db:=f.String("postgres-local","","fi-sor local Unix socket DSN, fi_c1_writer")
     publisher:=f.String("postgres-publisher-local","","fi-sor local canonical publisher Unix socket DSN")
     max:=f.Int("sql-workers-max",32,"tested adaptive shared SQL pool maximum")
     replay:=f.Bool("reconcile-private-replay",false,"EXPLICIT Pending replay only; not direct canonical recovery")
