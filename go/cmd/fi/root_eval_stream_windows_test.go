@@ -63,7 +63,7 @@ func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
     defer cancel()
     done:=make(chan error,1)
     go func(){
-        done<-streamBaselineJournal(ctx,j,4,factory,func(string)bool{return false},
+        done<-streamBaselineJournalWithInterval(ctx,j,4,factory,func(string)bool{return false},
             func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
                 if !result.Observed||result.Err!=nil||result.Value.ObservedAt!=task.Path{
                     return rooteval.Counters{},fmt.Errorf("incorrect result for %s: %+v",task.Path,result)
@@ -71,10 +71,10 @@ func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
                 return rooteval.Counters{Entries:1,FileObservations:1},nil
             },
             func(cursor int64,count rooteval.Counters)error{
-                if err:=j.Commit(cursor,count,nil);err!=nil{return err}
+                if err:=j.CommitStaged(cursor,count,nil);err!=nil{return err}
                 select{case commits<-j.Status().Entries:default:}
                 return nil
-            })
+            },100*time.Millisecond)
     }()
     // Durable progress must advance without waiting for a later slow hash.
     select {
@@ -143,7 +143,7 @@ func TestFIStreamingPoolPublishesDiscoveredChildrenAndExclusions(t *testing.T){
             }
             return rooteval.Counters{Entries:1,FileObservations:1},nil
         },
-        func(cursor int64,c rooteval.Counters)error{return j.Commit(cursor,c,nil)})
+        func(cursor int64,c rooteval.Counters)error{return j.CommitStaged(cursor,c,nil)})
     if err!=nil{t.Fatal(err)}
     s:=j.Status()
     if s.Head!=s.Tail||s.Entries!=3||s.FileObservations!=2||
@@ -179,7 +179,7 @@ func TestFIStreamingPoolCancellationDoesNotCommitPendingTask(t *testing.T){
             func(baselineQueuedTask,baselineTaskObservation)(rooteval.Counters,error){
                 return rooteval.Counters{},errors.New("unverified observation was published")
             },
-            func(cursor int64,counts rooteval.Counters)error{return j.Commit(cursor,counts,nil)})
+            func(cursor int64,counts rooteval.Counters)error{return j.CommitStaged(cursor,counts,nil)})
     }()
     select{case <-started:case <-time.After(3*time.Second):cancel();t.Fatal("worker never started")}
     cancel()
