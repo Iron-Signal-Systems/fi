@@ -1116,7 +1116,18 @@ func discoverAccountRights(
 	)
 }
 
+// Running FI brokers may briefly drop their only named-pipe instance
+// between clients. A single zero-timeout snapshot is not evidence of failure.
 func namedPipePresent(name string) (bool, error) {
+    for attempt := 0; attempt < 6; attempt++ {
+        present, err := namedPipePresentOnce(name)
+        if err != nil || present { return present, err }
+        if attempt < 5 { time.Sleep(40 * time.Millisecond) }
+    }
+    return false, nil
+}
+
+func namedPipePresentOnce(name string) (bool, error) {
 	path, err := syscall.UTF16PtrFromString(`\\.\pipe\` + name)
 	if err != nil {
 		return false, fmt.Errorf("encode named-pipe path: %w", err)
