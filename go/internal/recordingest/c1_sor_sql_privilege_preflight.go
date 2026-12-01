@@ -18,7 +18,7 @@ import (
     "github.com/jackc/pgx/v5"
 )
 
-// c1ReadOnlyWorkerPrivatePrivileges requires the actual fi_ingest SQL role,
+// c1ReadOnlyWorkerPrivatePrivileges requires the actual fi_c1_writer SQL role,
 // the two pre-existing private schemas and every table/sequence privilege
 // consumed by C1's five-family SQL worker pool. It performs no DDL or writes.
 func c1ReadOnlyWorkerPrivatePrivileges(ctx context.Context,tx pgx.Tx)error{
@@ -31,8 +31,8 @@ func c1ReadOnlyWorkerPrivatePrivileges(ctx context.Context,tx pgx.Tx)error{
         to_regnamespace('fi_recovery_projection') IS NOT NULL,
         to_regnamespace('fi_recovery') IS NOT NULL`).
         Scan(&role,&projection,&ledger);err!=nil{return err}
-    if role!="fi_ingest"||!projection||!ledger{
-        return errors.New("C1 fi-sor: private schemas unavailable or SQL worker not fi_ingest")
+    if role!="fi_c1_writer"||!projection||!ledger{
+        return errors.New("C1 fi-sor: private schemas unavailable or SQL worker not fi_c1_writer")
     }
     var projectionUse,ledgerUse,projectionCreate,ledgerCreate bool
     if err:=tx.QueryRow(ctx,`SELECT
