@@ -23,10 +23,10 @@ func c1SoRLocalConnectionConfig(dsn string)(*pgx.ConnConfig,error){
     if dsn==""{return nil,errors.New("C1 fi-sor: PostgreSQL DSN required")}
     config,err:=pgx.ParseConfig(dsn)
     if err!=nil{return nil,err}
-    if config.Database!="fi"||config.User!="fi_ingest"||config.Port!=5432||
+    if config.Database!="fi"||config.User!="fi_c1_writer"||config.Port!=5432||
         !filepath.IsAbs(config.Host)||filepath.Clean(config.Host)!=config.Host||
         strings.Contains(config.Host,"..") {
-        return nil,errors.New("C1 fi-sor: SQL pool must use fi_ingest/fi on a local Unix-domain PostgreSQL socket")
+        return nil,errors.New("C1 fi-sor: SQL pool must use fi_c1_writer/fi on a local Unix-domain PostgreSQL socket")
     }
     return config,nil
 }
@@ -43,7 +43,7 @@ func openC1SoRLocalSQL(ctx context.Context,dsn,_ string)(*pgx.Conn,int64,error){
     err=conn.QueryRow(ctx,`SELECT current_database(),current_user,pg_is_in_recovery(),
         pg_backend_pid()::bigint,inet_server_addr()::text,inet_client_addr()::text`).
         Scan(&database,&user,&inRecovery,&pid,&serverIP,&clientIP)
-    if err!=nil||database!="fi"||user!="fi_ingest"||inRecovery||pid<=0||
+    if err!=nil||database!="fi"||user!="fi_c1_writer"||inRecovery||pid<=0||
         serverIP!=nil||clientIP!=nil{
         _=conn.Close(context.Background())
         return nil,0,fmt.Errorf("C1 fi-sor: rejected nonlocal, wrong-role, or standby PostgreSQL connection: %v",err)
