@@ -91,180 +91,7 @@ jexec -U jwood fi-dev git -C "$DEV" merge-base --is-ancestor "$C1_GO_PIN" HEAD |
 go_files=$(jexec -U jwood fi-dev git -C "$DEV" diff --name-only "$C1_GO_PIN" HEAD -- go) ||
  fail 'cannot compare approved Go source'
 # Test-source refinements do not change the compiled C1 executable.
-go_drift=$(printf '%s\n' "$go_files" | grep -v '_test\.go
-[ "$(jexec -U jwood fi-dev git -C "$DEV" grep -l 'config.User!="fi_c1_writer"' -- go/internal/recordingest/c1_sor_local_sql.go)" = go/internal/recordingest/c1_sor_local_sql.go ] ||
- fail 'C1 worker executable source still references retired SQL identity'
-old=$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")
-new=$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_c1_writer'")
-case "$old:$new" in 1:0|0:1) ;; *) fail "ambiguous SQL writer state old=$old new=$new";; esac
-[ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_c1_publisher' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
- fail 'publisher privilege drift'
-echo "C1_ROLE_INVENTORY old_login_count=$old c1_writer_count=$new"
-if [ "$old" = 1 ];then
- [ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE usename='fi_ingest'")" = 0 ] ||
-  fail 'old worker SQL sessions remain'
- [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
-  fail 'old SQL role unsafe'
- [ "$(scalar "SELECT CASE WHEN rolpassword LIKE 'md5%' THEN 1 ELSE 0 END FROM pg_authid WHERE rolname='fi_ingest'")" = 0 ] ||
-  fail 'MD5 password would be cleared by role rename; require separate offline credential transition'
- [ "$(grep -Fo 'user=fi_ingest' "$CONFIG" | wc -l | tr -d ' ')" = 1 ] ||
-  fail 'expected precisely one legacy C1 worker DSN'
- if jexec fi-sor service fi_c1_sor_live onestatus >/dev/null 2>&1;then
-  fail 'C1 running during role migration'
- fi
-fi
-if [ "$mode" = --preflight ];then
- echo 'START_FI-BACKEND PREFLIGHT PASS read_only=true dev_only=true'
- status
- exit 0
-fi
-
-if [ "$old" = 1 ];then
- [ -t 0 ] && [ -t 1 ] || fail 'first migration requires interactive DEV operator'
- say 'ONE-TIME DEV C1 SQL ROLE MIGRATION'
- echo 'This transitions fi_ingest to fi_c1_writer and replaces the C1 binary.'
- printf 'Type MIGRATE_DEV_C1_WRITER: '
- IFS= read -r answer || fail 'operator approval missing'
- [ "$answer" = MIGRATE_DEV_C1_WRITER ] || fail 'operator did not approve'
-
- say 'BUILD C1 ON FI-DEV BEFORE CHANGING POSTGRESQL'
- builddir=$(jexec -U jwood fi-dev mktemp -d /home/jwood/fi-c1-build.XXXXXXXX) ||
-  fail 'fi-dev build dir failed'
- jexec -U jwood fi-dev /bin/sh -c '
-  set -eu
-  cd "$1/go"
-  CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -tags fi_c1_sor_dev -o "$2/fi-c1-sor-live" ./cmd/fi-c1-sor-local
- ' sh "$DEV" "$builddir" || fail 'C1 build failed, no SQL changes'
- binary=/fast/jails/roots/fi-dev$builddir/fi-c1-sor-live
- [ -s "$binary" ] && [ ! -L "$binary" ] || fail 'built C1 binary unavailable'
- installed=$SOR/usr/local/sbin/fi-c1-sor-live
- [ -f "$installed" ] && [ ! -L "$installed" ] || fail 'current C1 executable missing'
- oldhash=$(sha256 -q "$installed")
- backupbinary=$installed.before-c1-writer-$oldhash
- [ ! -e "$backupbinary" ] && [ ! -L "$backupbinary" ] ||
-  fail 'old C1 binary already staged; operator review'
- install -o root -g wheel -m 0555 "$installed" "$backupbinary" ||
-  fail 'could not back up C1 executable'
-
- uid=$(stat -f '%u' "$CONFIG")
- gid=$(stat -f '%g' "$CONFIG")
- modebits=$(stat -f '%Lp' "$CONFIG")
- [ "$uid" = 0 ] && [ "$modebits" = 640 ] ||
-  fail 'C1 configuration ownership/mode changed'
- newconfig=$(mktemp "$SOR/etc/rc.conf.d/.fi_c1_sor.writer.XXXXXXXX") ||
-  fail 'cannot stage C1 config'
- chmod 0600 "$newconfig"
- sed 's/user=fi_ingest/user=fi_c1_writer/g' "$CONFIG" > "$newconfig" ||
-  fail 'worker DSN rewrite failed'
- [ "$(grep -Fo 'user=fi_c1_writer' "$newconfig" | wc -l | tr -d ' ')" = 1 ] ||
-  fail 'staged worker DSN is ambiguous'
- # Preserve the original private runtime configuration before replacement.
- # It may contain secret DSNs, so retain the original as root-only 0600.
- configbackup=$CONFIG.before-c1-writer-$oldhash
- [ ! -e "$configbackup" ] && [ ! -L "$configbackup" ] ||
-  fail 'C1 config backup collision'
- install -o root -g wheel -m 0600 "$CONFIG" "$configbackup" ||
-  fail 'could not secure an original C1 configuration backup'
- # The live config overrides the base C1 config. Match the effective
- # pgpass used by fi-c1-sor-live-run, without ever printing its contents.
- passpath=$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor_live fi_c1_sor_pgpass 2>/dev/null || :)
- if [ -z "$passpath" ];then
-  passpath=$(jexec fi-sor sysrc -n -f /etc/rc.conf.d/fi_c1_sor fi_c1_sor_pgpass 2>/dev/null || :)
- fi
- newpass=''
- if [ -n "$passpath" ];then
-  case "$passpath" in /var/db/fi/*|/usr/local/etc/fi/*) ;; *) fail 'passfile outside FI root';; esac
-  pass=$SOR$passpath
-  [ -f "$pass" ] && [ ! -L "$pass" ] && [ "$(stat -f '%Lp' "$pass")" = 600 ] ||
-   fail 'C1 private passfile missing or permission drift'
-  if grep -Fq ':fi_ingest:' "$pass";then
-   passbackup=$pass.before-c1-writer-$oldhash
-   [ ! -e "$passbackup" ] && [ ! -L "$passbackup" ] ||
-    fail 'private C1 passfile backup collision'
-   install -o root -g wheel -m 0600 "$pass" "$passbackup" ||
-    fail 'could not preserve C1 passfile'
-   newpass=$(mktemp "$SOR/var/tmp/fi-c1-pass.XXXXXXXX") ||
-    fail 'cannot stage C1 private passfile'
-   chmod 0600 "$newpass"
-   sed 's/:fi_ingest:/:fi_c1_writer:/g' "$pass" > "$newpass" ||
-    fail 'passfile identity rewrite failed'
-  fi
- fi
- [ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
-  fail 'FI SQL session appeared; no role migration'
- say 'MIGRATE SQL ROLE, CONFINE DIRECT WRITER, AND ISOLATE JOURNAL'
- pg -d fi <<'SQL'
-BEGIN;
-ALTER ROLE fi_ingest RENAME TO fi_c1_writer;
-GRANT CONNECT ON DATABASE fi TO fi_c1_writer;
-GRANT USAGE ON SCHEMA fi TO fi_c1_writer;
-GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA fi TO fi_c1_writer;
-GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA fi TO fi_c1_writer;
-REVOKE UPDATE,DELETE,TRUNCATE,MAINTAIN ON ALL TABLES IN SCHEMA fi FROM fi_c1_writer;
-REVOKE INSERT ON fi.ingest_journal FROM fi_c1_writer;
-REVOKE TEMPORARY ON DATABASE fi FROM fi_c1_writer;
-REVOKE INSERT ON ALL TABLES IN SCHEMA fi FROM fi_c1_publisher;
-GRANT SELECT,MAINTAIN ON ALL TABLES IN SCHEMA fi TO fi_c1_publisher;
-GRANT INSERT ON fi.ingest_journal TO fi_c1_publisher;
-GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA fi TO fi_c1_publisher;
-GRANT TEMPORARY ON DATABASE fi TO fi_c1_publisher;
-ALTER DEFAULT PRIVILEGES FOR ROLE fi_owner IN SCHEMA fi REVOKE INSERT ON TABLES FROM fi_c1_publisher;
-ALTER DEFAULT PRIVILEGES FOR ROLE fi_owner IN SCHEMA fi GRANT SELECT,INSERT ON TABLES TO fi_c1_writer;
-ALTER DEFAULT PRIVILEGES FOR ROLE fi_owner IN SCHEMA fi GRANT USAGE,SELECT ON SEQUENCES TO fi_c1_writer;
-COMMIT;
-SQL
- [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")" = 0 ] ||
-  fail 'retired PostgreSQL identity remains'
- install -o root -g wheel -m 0555 "$binary" "$installed" ||
-  fail 'new C1 binary deployment failed; C1 remains stopped'
- install -o root -g "$gid" -m 0640 "$newconfig" "$CONFIG" ||
-  fail 'new C1 config deployment failed; C1 remains stopped'
- if [ -n "$newpass" ];then
-  puid=$(stat -f '%u' "$pass"); pgid=$(stat -f '%g' "$pass")
-  install -o "$puid" -g "$pgid" -m 0600 "$newpass" "$pass" ||
-   fail 'new pgpass deployment failed; C1 remains stopped'
- fi
- echo "DEV_C1_ROLE_CUTOVER_PASS old_binary=$oldhash new_binary=$(sha256 -q "$installed")"
-fi
-
-[ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_c1_writer'")" = 1 ] &&
-[ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")" = 0 ] ||
- fail 'worker SQL role is not exclusively fi_c1_writer'
-[ "$(grep -Fo 'user=fi_c1_writer' "$CONFIG" | wc -l | tr -d ' ')" = 1 ] ||
- fail 'C1 runtime DSN is not fi_c1_writer'
-
-say 'START IDENTITY-PINNED BACKEND SERVICES'
-start(){
- scope=$1; name=$2
- if [ "$scope" = host ];then
-  if ! service "$name" onestatus >/dev/null 2>&1;then
-   service "$name" onestart || fail "host service $name start failed"
-  fi
-  service "$name" onestatus >/dev/null 2>&1 || fail "host service $name not running"
- else
-  if ! jexec "$scope" service "$name" onestatus >/dev/null 2>&1;then
-   jexec "$scope" service "$name" onestart || fail "$scope service $name start failed"
-  fi
-  jexec "$scope" service "$name" onestatus >/dev/null 2>&1 ||
-   fail "$scope service $name not running"
- fi
- echo "FI_SERVICE_RUNNING=$scope/$name"
-}
-start host fi_telemetry_sample
-start fi-sor fi_telemetry_sample
-start fi-sor fi_telemetry_upload
-start fi-receiver fi_receiver
-if jexec fi-sor service fi_c1_sor_local onestatus >/dev/null 2>&1;then
- fail 'obsolete C1 Local still running'
-fi
-say 'LIVE C1 READ-ONLY START PREFLIGHT'
-jexec -U fi-sor fi-sor env FI_C1_LIVE_PREFLIGHT=YES \
- /usr/local/libexec/fi-c1-sor-live-run ||
- fail 'C1 SQL/verification preflight failed; C1 remains stopped'
-start fi-sor fi_c1_sor_live
-echo 'START_FI-BACKEND PASS postgresql=running receiver=running c1_live=running telemetry=running c1_writer=fi_c1_writer old_ingest=absent'
-echo 'Windows 22B FISender is not managed by this command.'
- || :)
+go_drift=$(printf '%s\n' "$go_files" | grep -v '_test[.]go$' || :)
 [ -z "$go_drift" ] || fail "C1 executable source changed since pinned runtime tests: $go_drift"
 [ "$(jexec -U jwood fi-dev git -C "$DEV" grep -l 'config.User!="fi_c1_writer"' -- go/internal/recordingest/c1_sor_local_sql.go)" = go/internal/recordingest/c1_sor_local_sql.go ] ||
  fail 'C1 worker executable source still references retired SQL identity'
@@ -279,6 +106,11 @@ if [ "$old" = 1 ];then
   fail 'old worker SQL sessions remain'
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] ||
   fail 'old SQL role unsafe'
+ # Refuse to rewrite PostgreSQL authentication/trust mappings silently.
+ [ "$(scalar "SELECT count(*) FROM pg_hba_file_rules WHERE 'fi_ingest'=ANY(user_name) AND error IS NULL")" = 0 ] ||
+  fail 'PostgreSQL pg_hba explicitly names fi_ingest; review secure authentication mapping'
+ [ "$(scalar "SELECT count(*) FROM pg_ident_file_mappings WHERE pg_username='fi_ingest' AND error IS NULL")" = 0 ] ||
+  fail 'PostgreSQL pg_ident explicitly maps fi_ingest; review secure authentication mapping'
  [ "$(scalar "SELECT CASE WHEN rolpassword LIKE 'md5%' THEN 1 ELSE 0 END FROM pg_authid WHERE rolname='fi_ingest'")" = 0 ] ||
   fail 'MD5 password would be cleared by role rename; require separate offline credential transition'
  [ "$(grep -Fo 'user=fi_ingest' "$CONFIG" | wc -l | tr -d ' ')" = 1 ] ||
