@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -33,6 +34,8 @@ const (
 	fileFlagFirstPipeInstance = 0x00080000
 	pipeRejectRemoteClients   = 0x00000008
 	pipeBufferSize            = 64 * 1024
+	pipeMaxInstances          = 16
+	pipeMaxActiveClients      = pipeMaxInstances - 1
 )
 
 var (
@@ -187,39 +190,51 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 		return err
 	}
 
+	// FI v1 previously serialized every privileged read on a single named
+	// pipe instance. Keep a listener available while at most 15 independently
+	// authenticated clients are being served. The 16th instance is reserved
+	// for the listener. Client authority never derives from its queue position.
+	activeSlots := make(chan struct{}, pipeMaxActiveClients)
+	var active sync.WaitGroup
+	defer active.Wait()
+	firstInstance := true
 	for {
-		if err := ctx.Err(); err != nil {
+		select {
+		case <-ctx.Done():
 			return nil
+		case activeSlots <- struct{}{}:
 		}
-
-		handle, err := createServerPipe(securityAttributes)
+		handle, err := createServerPipeWithFirstInstance(securityAttributes, firstInstance)
 		if err != nil {
+			<-activeSlots
 			return err
 		}
-
+		firstInstance = false
 		connectErr := windows.ConnectNamedPipe(handle, nil)
 		if connectErr != nil && connectErr != windows.ERROR_PIPE_CONNECTED {
-			windows.CloseHandle(handle)
-			if ctx.Err() != nil {
-				return nil
-			}
+			_ = windows.CloseHandle(handle)
+			<-activeSlots
+			if ctx.Err() != nil { return nil }
 			return fmt.Errorf("connect FI USN named pipe: %w", connectErr)
 		}
 		if ctx.Err() != nil {
-			windows.DisconnectNamedPipe(handle)
-			windows.CloseHandle(handle)
+			_ = windows.DisconnectNamedPipe(handle)
+			_ = windows.CloseHandle(handle)
+			<-activeSlots
 			return nil
 		}
-
-		connectionErr := handleConnection(handle, collectorSID, authority, stateRoot)
-		if connectionErr == nil {
-			// Named-pipe writes may still be buffered when writeResponse returns.
-			// Flush before disconnecting so the client can consume the complete
-			// response instead of racing DisconnectNamedPipe.
-			_ = syscall.FlushFileBuffers(syscall.Handle(handle))
-		}
-		_ = windows.DisconnectNamedPipe(handle)
-		_ = windows.CloseHandle(handle)
+		active.Add(1)
+		go func(client windows.Handle) {
+			defer active.Done()
+			defer func() { <-activeSlots }()
+			connectionErr := handleConnection(client, collectorSID, authority, stateRoot)
+			if connectionErr == nil {
+				// Preserve response durability before the per-client disconnect.
+				_ = syscall.FlushFileBuffers(syscall.Handle(client))
+			}
+			_ = windows.DisconnectNamedPipe(client)
+			_ = windows.CloseHandle(client)
+		}(handle)
 	}
 }
 
@@ -314,15 +329,23 @@ func brokerJournal(value usnraw.Journal) Journal {
 }
 
 func createServerPipe(securityAttributes *windows.SecurityAttributes) (windows.Handle, error) {
+	return createServerPipeWithFirstInstance(securityAttributes, true)
+}
+
+// The first instance asserts exclusive pipe-name ownership; later instances
+// must not set FILE_FLAG_FIRST_PIPE_INSTANCE and must reuse the exact DACL.
+func createServerPipeWithFirstInstance(securityAttributes *windows.SecurityAttributes, first bool) (windows.Handle, error) {
 	pipeUnits, err := windows.UTF16PtrFromString(PipePath)
 	if err != nil {
 		return windows.InvalidHandle, err
 	}
+	mode := uint32(pipeAccessDuplex)
+	if first { mode |= fileFlagFirstPipeInstance }
 	handle, err := windows.CreateNamedPipe(
 		pipeUnits,
-		pipeAccessDuplex|fileFlagFirstPipeInstance,
+		mode,
 		pipeRejectRemoteClients,
-		1,
+		pipeMaxInstances,
 		pipeBufferSize,
 		pipeBufferSize,
 		0,
