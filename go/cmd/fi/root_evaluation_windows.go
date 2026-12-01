@@ -228,7 +228,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   return nil
  }else if !errors.Is(err,os.ErrNotExist){return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
- releaseCPUCap,err:=joinSharedBaselineCPUHardCap()
+ releaseCPUCap,err:=joinSharedBaselineCPUHardCap(value.Baseline.MaxCPUPercent)
  if err!=nil{return fmt.Errorf("governed-root baseline must join shared 50%% CPU hard cap: %w",err)}
  defer releaseCPUCap()
  if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}
