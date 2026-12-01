@@ -108,6 +108,11 @@ func (w *Writer) PublishDeferredVerified(
         if err := durableRename(batch.ManifestPath, published[i].ManifestPath); err != nil {
             return nil, fmt.Errorf("FI grouped batch manifest publication %d: %w", i, err)
         }
+        if w.deferredPublishTestHook != nil {
+            if err := w.deferredPublishTestHook(i); err != nil {
+                return nil, fmt.Errorf("FI injected grouped publication interruption after batch %d: %w",i,err)
+            }
+        }
     }
     // Sender may take custody immediately after the lock is released.
     // commit must use the original privately verified proof and immutable
