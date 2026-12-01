@@ -504,6 +504,15 @@ func startApproval2CreatedServices(
 				return fmt.Errorf("service FICollector start failed: %w; durable startup cause: %s",
 					err, detail)
 			}
+            if name == "FISender" {
+                detail, diagnosticErr := readFISenderStartupFailureFromInstalledConfig(startedAt)
+                if diagnosticErr!=nil{
+                    return fmt.Errorf("service FISender start failed: %w; startup diagnostic unavailable: %v",
+                        err,diagnosticErr)
+                }
+                return fmt.Errorf("service FISender start failed: %w; durable startup cause: %s",
+                    err,detail)
+            }
 			return fmt.Errorf("service %s start failed: %w", name, err)
 		}
 		return nil
