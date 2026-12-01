@@ -84,7 +84,7 @@ func publishGenerationDirectory(
 		}
 		if !retryableGenerationMoveError(callErr) || attempt == generationMoveRetryAttempts {
 			return fmt.Errorf(
-				"MoveFileExW FI directory rename %q to %q failed after %d attempt(s): %w",
+				"MoveFileExW FI directory rename %s to %s failed after %d attempt(s): %w",
 				source, destination, attempt, callErr,
 			)
 		}
