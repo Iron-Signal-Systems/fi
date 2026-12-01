@@ -66,6 +66,22 @@ if ($policySHA -ine $ExpectedReleasePolicySHA256) {
 if ($ReleaseID -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]+$') {
     throw 'ReleaseID must contain only letters, numbers, dash, underscore or period.'
 }
+# Authenticode trust and protected Windows ACL integration tests both
+# require an elevated token with SeRestorePrivilege *present*. A disabled
+# privilege is fine; FI enables it only around the relevant security call.
+# Fail before starting a build rather than misdiagnosing host policy as an
+# FI code regression or skipping privileged installer acceptance tests.
+$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+if (-not $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'AdminBox signed build requires Run as administrator; current PowerShell token is not elevated.'
+}
+$privilegeListing = @(& whoami.exe /priv)
+if ($LASTEXITCODE -ne 0 -or @($privilegeListing | Where-Object { $_ -match '^\\s*SeRestorePrivilege\\s+' }).Count -eq 0) {
+    throw 'AdminBox signed build requires SeRestorePrivilege in the elevated process token. Check the Windows user-right assignment; no test is skipped and no privilege is fabricated.'
+}
+Write-Host 'ADMINBOX SECURITY PREFLIGHT: elevated token and SeRestorePrivilege present'
+
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 if (Test-Path -LiteralPath $OutputRoot) {
     throw "Build output already exists: $OutputRoot. Never overwrite a signed release."
