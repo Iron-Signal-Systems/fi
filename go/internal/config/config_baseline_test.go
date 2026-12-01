@@ -152,3 +152,29 @@ func TestBaselineCPUQuotaConfiguration(t *testing.T){
         t.Fatal("duplicate baseline.max_cpu_percent accepted")
     }
 }
+
+func TestBaselineWorkersConfiguration(t *testing.T){
+    base:=validVersion11OperationalConfiguration()
+    defaults,err:=Parse(strings.NewReader(base))
+    if err!=nil{t.Fatal(err)}
+    if defaults.Baseline.Workers!=DefaultBaselineWorkers{
+        t.Fatalf("omitted worker count=%d, want %d",defaults.Baseline.Workers,DefaultBaselineWorkers)
+    }
+    for _,tt:=range []struct{raw string;count int}{
+        {"1",1},{"4",4},{"8",8},{"16",16},{"32",32},
+    }{
+        value,err:=Parse(strings.NewReader(base+"baseline.workers = "+tt.raw+"\n"))
+        if err!=nil{t.Fatalf("worker count %s rejected: %v",tt.raw,err)}
+        if value.Baseline.Workers!=tt.count{
+            t.Fatalf("worker count %s parsed as %d",tt.raw,value.Baseline.Workers)
+        }
+    }
+    for _,bad:=range []string{"0","33","-1","3.5","unlimited","100",""}{
+        if _,err:=Parse(strings.NewReader(base+"baseline.workers = "+bad+"\n"));err==nil{
+            t.Fatalf("unsafe baseline worker count %q accepted",bad)
+        }
+    }
+    if _,err:=Parse(strings.NewReader(base+"baseline.workers = 4\nbaseline.workers = 8\n"));err==nil{
+        t.Fatal("duplicate baseline worker directive accepted")
+    }
+}
