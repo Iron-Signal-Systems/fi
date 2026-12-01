@@ -76,8 +76,8 @@ func TestApproval2OperationalConfigRenderRoundTripsExactVersion11Contract(
 	for _, expected := range []string{
 		"version_id: 1.1",
 		"collector.collection_every = 1m0s",
-		"spool.target_batch_bytes = 33554432",
-		"sender.generation_max_encoded_bytes = 68719476736",
+		"spool.target_batch_bytes = 134217728",
+		"sender.generation_max_encoded_bytes = 17179869184",
 		"sender.recovery_threshold_bytes = 0",
 		"receiver.timeout = 30s",
 		"troubleshoot.enabled = false",
