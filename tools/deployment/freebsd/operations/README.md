@@ -51,7 +51,12 @@ schema. Do not use it for the current 0011+ backend. See
 
 `CLEAR_REC --preflight` is read-only and reports each of the five receiver
 custody directories and the actual ZFS dataset backing it. It does **not**
-require the directories to share a filesystem. On the exact authorized DEV
+require the directories to share a filesystem. On this C220, `generation`,
+`recorded`, and `ready` have dedicated datasets, while `verified-cache`
+resides on the authorized parent dataset `work/fi-c220-20261114`.
+The parent snapshot may include unrelated contents of that same dataset;
+`CLEAR_REC` deletes **only** children of the five exact receiver paths,
+never any other directory on the parent dataset. On the exact authorized DEV
 C220, `CLEAR_REC` stops the receiver and C1 services, requires interactive
 `CLEAR_DEV_RECEIVER` approval, and snapshots each verified receiver custody
 ZFS dataset **before** recursively deleting only the children of the five
