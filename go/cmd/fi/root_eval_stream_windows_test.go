@@ -20,7 +20,7 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
 )
 
-func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
+func TestFIStreamingPoolPublishesBeyondOutstandingLimitWhileFirstHashIsBlocked(t *testing.T) {
     const root = `G:\FI-Test`
     j,err:=rooteval.Open(filepath.Join(t.TempDir(),"root"),root,
         "run-pipelined","2026-12-01T17:25:00Z")
@@ -28,7 +28,7 @@ func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
     defer j.Close()
     initial,err:=j.ReadWindow(1)
     if err!=nil||len(initial)!=1{t.Fatalf("initial durable root: %v %+v",err,initial)}
-    for i:=0;i<300;i++{
+    for i:=0;i<800;i++{
         if err:=j.AppendChild(fmt.Sprintf("%s\\task-%03d",root,i));err!=nil{t.Fatal(err)}
     }
     if err:=j.Commit(initial[0].Next,rooteval.Counters{Entries:1},nil);err!=nil{t.Fatal(err)}
@@ -43,14 +43,14 @@ func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
         opened.Add(1)
         return &fixtureBaselineObserver{
             observe:func(ctx context.Context,path string)(ntfs.Observation,error){
-                if strings.HasSuffix(path,"task-180"){
+                if strings.HasSuffix(path,"task-000"){
                     blockOnce.Do(func(){close(blocked)})
                     select{
                     case <-hold:
                     case <-ctx.Done():return ntfs.Observation{},ctx.Err()
                     }
                 }
-                if strings.HasSuffix(path,"task-230"){
+                if strings.HasSuffix(path,"task-799"){
                     laterOnce.Do(func(){close(later)})
                 }
                 return ntfs.Observation{ObservedAt:path},nil
@@ -70,13 +70,13 @@ func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
                 }
                 return rooteval.Counters{Entries:1,FileObservations:1},nil
             },
-            func(cursor int64,count rooteval.Counters)error{
-                if err:=j.CommitStaged(cursor,count,nil);err!=nil{return err}
+            func(count rooteval.Counters)error{
+                if err:=j.CommitCompleted(count,nil);err!=nil{return err}
                 select{case commits<-j.Status().Entries:default:}
                 return nil
             },100*time.Millisecond)
     }()
-    // Durable progress must advance without waiting for a later slow hash.
+    // All 799 later tasks must publish and checkpoint while the first hash remains blocked.
     select {
     case <-blocked:
     case <-ctx.Done():t.Fatalf("slow task never entered worker: %v",ctx.Err())
@@ -85,15 +85,15 @@ func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
     for !sawPrefix {
         select {
         case count:=<-commits:
-            if count>=129{sawPrefix=true}
+            if count>=800{sawPrefix=true}
         case err:=<-done:
             t.Fatalf("stream terminated before blocked hash resumed: %v",err)
         case <-ctx.Done():
-            t.Fatalf("prefix did not commit before slow file was released: %v",ctx.Err())
+            t.Fatalf("later evidence did not commit before slow file was released: %v",ctx.Err())
         }
     }
     select{
-    case <-later: // Another worker executed a later task while hash 180 blocked.
+    case <-later: // Other workers executed 799 later tasks while the first hash blocked.
     case <-ctx.Done():t.Fatalf("slow hash blocked all other source workers: %v",ctx.Err())
     }
     close(hold)
@@ -102,7 +102,7 @@ func TestFIStreamingPoolCommitsPrefixWhileLaterHashIsBlocked(t *testing.T) {
     case <-ctx.Done():t.Fatalf("stream did not finish after slow file resumed: %v",ctx.Err())
     }
     status:=j.Status()
-    if status.Head!=status.Tail||status.Entries!=301||status.FileObservations!=300{
+    if status.Head!=status.Tail||status.Entries!=801||status.FileObservations!=800{
         t.Fatalf("lost or duplicated source task during streaming commit: %+v",status)
     }
     if opened.Load()!=4||closed.Load()!=4{
@@ -143,16 +143,18 @@ func TestFIStreamingPoolPublishesDiscoveredChildrenAndExclusions(t *testing.T){
             }
             return rooteval.Counters{Entries:1,FileObservations:1},nil
         },
-        func(cursor int64,c rooteval.Counters)error{return j.CommitStaged(cursor,c,nil)})
+        func(c rooteval.Counters)error{return j.CommitCompleted(c,nil)})
     if err!=nil{t.Fatal(err)}
     s:=j.Status()
     if s.Head!=s.Tail||s.Entries!=3||s.FileObservations!=2||
         s.CollectionErrors!=1||actualCalls.Load()!=2{
         t.Fatalf("lost child or observed excluded FI custody: status=%+v calls=%d",s,actualCalls.Load())
     }
-    if strings.Join(processed,"|")!=root+`|C:\FI-custody|C:\Windows`{
-        t.Fatalf("stream publisher reordered durable tree queue: %q",processed)
+    if len(processed)!=3||processed[0]!=root{
+        t.Fatalf("parent or child observations missing: %q",processed)
     }
+    children:=map[string]bool{processed[1]:true,processed[2]:true}
+    if !children[`C:\FI-custody`]||!children[`C:\Windows`]{t.Fatalf("incorrect child results: %q",processed)}
 }
 
 func TestFIStreamingPoolCancellationDoesNotCommitPendingTask(t *testing.T){
@@ -179,7 +181,7 @@ func TestFIStreamingPoolCancellationDoesNotCommitPendingTask(t *testing.T){
             func(baselineQueuedTask,baselineTaskObservation)(rooteval.Counters,error){
                 return rooteval.Counters{},errors.New("unverified observation was published")
             },
-            func(cursor int64,counts rooteval.Counters)error{return j.CommitStaged(cursor,counts,nil)})
+            func(counts rooteval.Counters)error{return j.CommitCompleted(counts,nil)})
     }()
     select{case <-started:case <-time.After(3*time.Second):cancel();t.Fatal("worker never started")}
     cancel()
@@ -234,9 +236,9 @@ func TestFIStreamingDispatcherContinuesDuringPublicationAndDoesNotFlushAt128(t *
                 }
                 return rooteval.Counters{Entries:1,FileObservations:1},nil
             },
-            func(cursor int64,c rooteval.Counters)error{
+            func(c rooteval.Counters)error{
                 commits.Add(1)
-                return j.CommitStaged(cursor,c,nil)
+                return j.CommitCompleted(c,nil)
             },time.Hour)
     }()
     select{case <-publicationBlocked:case <-ctx.Done():t.Fatal("publisher did not enter blocked callback")}
