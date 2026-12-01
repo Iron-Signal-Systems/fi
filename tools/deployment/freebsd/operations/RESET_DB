@@ -61,13 +61,29 @@ for role in fi_owner fi_ingest fi_c1_publisher;do
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='$role' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] || fail "unsafe/missing $role role"
 done
 [ "$(scalar "SELECT count(*) FROM pg_shdepend s WHERE s.refobjid=(SELECT oid FROM pg_roles WHERE rolname='fi_c1_publisher') AND NOT (s.dbid=(SELECT oid FROM pg_database WHERE datname='fi') OR (s.dbid=0 AND s.classid='pg_database'::regclass AND s.objid=(SELECT oid FROM pg_database WHERE datname='fi')))")" = 0 ] || fail 'publisher dependency outside FI'
-canon=$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")
-pend=$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")
-[ "$canon" = 59 ] && [ "$pend" = 60 ] || fail "schema 0011 mismatch canonical=$canon pending=$pend"
-[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi'")" = 5 ] ||
- fail 'canonical view contract changed'
-[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi_c1_pending'")" = 3 ] ||
- fail 'pending view contract changed'
+# Exact 0011 relational contract: 59 canonical/60 Pending tables and
+# five explicitly named source-attestation/coverage views in EACH schema.
+# Do not weaken an individual view-identity check to a mere count.
+EXPECTED_VIEWS=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage
+verify_schema_contract(){
+ label=$1
+ [ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 59 ] ||
+  fail "$label canonical 0011 table contract differs"
+ [ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 60 ] ||
+  fail "$label Pending 0011 table contract differs"
+ for schema in fi fi_c1_pending;do
+  actual=$(pg -d fi -At -c "SELECT COALESCE(string_agg(c.relname,',' ORDER BY c.relname),'')
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='$schema' AND c.relkind='v'") ||
+   fail "$label cannot inspect $schema view identity"
+  [ "$actual" = "$EXPECTED_VIEWS" ] ||
+   fail "$label $schema view contract changed: $actual"
+ done
+ echo "SCHEMA_CONTRACT_PASS=$label canonical_tables=59 pending_tables=60 canonical_views=5 pending_views=5"
+}
+# Preflight must reject an unexpected existing schema; the same check is
+# repeated after rebuilding the fresh schema, before receiver reactivation.
+verify_schema_contract pre_reset
 
 say 'CURRENT CLEAN BACKEND-USN AND 11 EXACT SQL SHA256 HASHES'
 [ -d "$HOST_DEV" ] && [ ! -L "$HOST_DEV" ] || fail 'fi-dev source checkout unavailable'
@@ -130,7 +146,7 @@ if [ -e "$CUSTODY/reset-db-archives" ];then
  [ -d "$CUSTODY/reset-db-archives" ] && [ ! -L "$CUSTODY/reset-db-archives" ] ||
  fail 'unsafe reset epoch archive directory'
 fi
-echo "DEV_PG_ID=$CLUSTER_ID backend=$head canonical=$canon pending=$pend"
+echo "DEV_PG_ID=$CLUSTER_ID backend=$head schema_0011=59/60/5/5"
 echo 'WINDOWS FICollector + FISender MUST BE STOPPED before execution.'
 if [ "$mode" = --preflight ];then
  echo 'RESET_DB PREFLIGHT PASS read_only=true dev_only=true service_shutdown_in_execute=true'
@@ -247,9 +263,7 @@ jexec -U postgres fi-sor env FI_C1_GOVERNED_PENDING_INSTALL_APPROVED=OFFLINE_EXI
  fail 'pending schema installation failed; receiver and C1 remain stopped'
 
 say 'VERIFY FI EMPTY, SCHEMA 0011, RECEIVER EMPTY'
-[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 60 ] || fail 'pending table count not 60'
-[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi'")" = 5 ] || fail 'five canonical views missing'
-[ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.views WHERE table_schema='fi_c1_pending'")" = 3 ] || fail 'three pending views missing'
+verify_schema_contract post_reset
 [ "$(pg -d fi -At -c "SELECT (SELECT count(*) FROM fi.recorded_generation)+(SELECT count(*) FROM fi.source_batch)+(SELECT count(*) FROM fi.source_record)+(SELECT count(*) FROM fi.ingest_journal)+(SELECT count(*) FROM fi_c1_pending.generation_control)+(SELECT count(*) FROM fi_c1_pending.source_record)")" = 0 ] ||
  fail 'new FI SoR not empty'
 for leaf in generation recorded ready verified-cache;do empty_dir "$CUSTODY/$leaf";done
