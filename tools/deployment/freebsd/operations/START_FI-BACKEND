@@ -5,6 +5,27 @@ set -eu
 umask 077
 fail(){ printf 'START_FI-BACKEND BLOCKED: %s\n' "$*" >&2; exit 1; }
 say(){ printf '\n===== %s =====\n' "$*"; }
+# Shared by live cutover and offline tests: only two reviewed C220 lines
+# may change. The obsolete remote entry becomes a comment, never a new
+# fi_c1_writer TCP authorization. Do not use broad search/replace.
+rewrite_c1_hba(){
+ input=$1 output=$2
+ awk '
+ NR==13 {
+   if($1!="local"||$2!="fi"||$3!="fi_ingest"||
+      $4!="peer"||$5!="map=fi_c1_sor")exit 1
+   sub(/fi_ingest/,"fi_c1_writer");local_changed++
+ }
+ NR==21 {
+   if($1!="host"||$2!="fi"||$3!="fi_ingest"||
+      $4 !~ /^172[.]20[.]20[.]21(\/32)?$/ ||
+      ($5!="scram-sha-256" && $6!="scram-sha-256"))exit 1
+   $0="# FI-C1-RETIRED-NETWORK " $0;remote_retired++
+ }
+ {print}
+ END {if(local_changed!=1||remote_retired!=1)exit 1}
+ ' "$input" > "$output"
+}
 [ "$#" -le 1 ] || fail 'usage: START_FI-BACKEND [--preflight|--status]'
 mode=${1:---start}
 case "$mode" in --start|--preflight|--status|--selftest) ;; *) fail 'invalid mode';; esac
@@ -14,7 +35,24 @@ if [ "$mode" = --selftest ];then
  'fi_receiver' 'fi_c1_sor_live';do
   grep -Fq "$word" "$0" || fail "missing invariant $word"
  done
- echo 'START_FI-BACKEND SELFTEST PASS development_only=true no_reset=true'
+ testdir=$(mktemp -d) || fail 'offline fixture directory'
+ trap 'rm -rf "$testdir"' EXIT
+ awk 'BEGIN {for(i=1;i<=22;i++){
+   if(i==13) print "local fi fi_ingest peer map=fi_c1_sor # local only"
+   else if(i==21) print "host fi fi_ingest 172.20.20.21/32 scram-sha-256"
+   else print "# untouched " i
+ }}' > "$testdir/input"
+ rewrite_c1_hba "$testdir/input" "$testdir/output" ||
+  fail 'offline exact local/retired HBA fixture failed'
+ awk 'NR==13{if($3!="fi_c1_writer")exit 1} NR==21{
+   if($1!="#"||$2!="FI-C1-RETIRED-NETWORK")exit 1
+ }' "$testdir/output" || fail 'offline HBA result changed incorrectly'
+ awk 'NR==21{sub("172.20.20.21","172.20.20.22")} {print}' \
+  "$testdir/input" > "$testdir/invalid"
+ if rewrite_c1_hba "$testdir/invalid" "$testdir/reject";then
+  fail 'offline unexpected host HBA was authorized'
+ fi
+ echo 'START_FI-BACKEND SELFTEST PASS development_only=true no_reset=true exact_hba_two_rule=true'
  exit 0
 fi
 [ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] &&
@@ -314,21 +352,7 @@ if [ "$old" = 1 ];then
   fail 'HBA staging failed'
  # Apply ONLY the reviewed line-number-specific changes. Never broaden
  # network authentication: preserve remote line as a disabled comment.
- awk '
- NR==13 {
-   if($1!="local"||$2!="fi"||$3!="fi_ingest"||
-      $4!="peer"||$5!="map=fi_c1_sor")exit 1
-   sub(/fi_ingest/,"fi_c1_writer");local_changed++
- }
- NR==21 {
-   if($1!="host"||$2!="fi"||$3!="fi_ingest"||
-      $4 !~ /^172[.]20[.]20[.]21(\/32)?$/ ||
-      ($5!="scram-sha-256" && $6!="scram-sha-256"))exit 1
-   $0="# FI-C1-RETIRED-NETWORK " $0;remote_retired++
- }
- {print}
- END {if(local_changed!=1||remote_retired!=1)exit 1}
- ' "$hba" > "$hba_stage" || fail 'HBA exact two-rule stage failed'
+ rewrite_c1_hba "$hba" "$hba_stage" || fail 'HBA exact two-rule stage failed'
  [ "$(awk 'NR==13 && $3=="fi_c1_writer" && $4=="peer" && $5=="map=fi_c1_sor"{n++}END{print n+0}' "$hba_stage")" = 1 ] ||
   fail 'C1 local peer HBA not correctly staged'
  [ "$(awk 'NR==21 && $1=="#" && $2=="FI-C1-RETIRED-NETWORK"{n++}END{print n+0}' "$hba_stage")" = 1 ] ||
