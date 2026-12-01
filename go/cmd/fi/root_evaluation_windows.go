@@ -248,7 +248,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "explicit_reevaluation":explicit,
  });err!=nil{return err}
  progress,scanErr:=runRootEvaluationQueue(ctx,root,scope,j,baselineCPUOnlyGate,
-    value.Collector.USNCaptureMinFreeBytes)
+    value.Collector.USNCaptureMinFreeBytes,value.Baseline.Workers)
  if scanErr!=nil{
   // An interruption is not a completed evaluation and does not get a
   // completion receipt. The next service start resumes its exact run.
