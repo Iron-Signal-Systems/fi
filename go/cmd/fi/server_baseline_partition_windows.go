@@ -11,6 +11,7 @@ import (
     "encoding/json"
     "errors"
     "fmt"
+    "io"
     "os"
     "path/filepath"
     "reflect"
@@ -49,10 +50,19 @@ func resolveServerBaselinePartition(ctx context.Context,root string,governed []s
 // Freeze the native ownership mapping alongside the original durable attempt.
 // An old checkpoint without this witness is not compatible with the changed
 // coverage contract. An interrupted scan must not silently change its scope.
-func verifyServerBaselinePartition(runDir string,partition serverBaselinePartition,resumed bool)error{
+func verifyServerBaselinePartition(runDir string,partition serverBaselinePartition)error{
     path:=filepath.Join(runDir,"scope-partition.json")
     raw,err:=os.ReadFile(path)
-    if errors.Is(err,os.ErrNotExist)&&!resumed{
+    if errors.Is(err,os.ErrNotExist){
+        // A crash after creating the attempt but before initializing the
+        // queue is safe to resume. Never retrofit ownership into a queue
+        // with any existing checkpoint or work/catalog bytes.
+        for _,name:=range []string{"progress.json","tasks.jsonl","manifests.jsonl"}{
+            if _,statErr:=os.Lstat(filepath.Join(runDir,name));statErr==nil{
+                return errors.New("existing server baseline lacks native partition witness; fresh evaluation required")
+            }else if !errors.Is(statErr,os.ErrNotExist){return statErr}
+        }
+        if err:=os.MkdirAll(runDir,0700);err!=nil{return err}
         return durableRootEvalJSON(path,partition)
     }
     if err!=nil{return fmt.Errorf("server baseline partition witness unavailable: %w",err)}
@@ -60,6 +70,7 @@ func verifyServerBaselinePartition(runDir string,partition serverBaselinePartiti
     dec:=json.NewDecoder(bytes.NewReader(raw))
     dec.DisallowUnknownFields()
     if err:=dec.Decode(&previous);err!=nil{return err}
+    if err:=dec.Decode(new(any));err!=io.EOF{return errors.New("server baseline partition has trailing data")}
     if !reflect.DeepEqual(previous,partition){
         return errors.New("server baseline native ownership changed; explicit new run required")
     }
