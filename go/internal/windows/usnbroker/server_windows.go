@@ -34,7 +34,7 @@ const (
 	fileFlagFirstPipeInstance = 0x00080000
 	pipeRejectRemoteClients   = 0x00000008
 	pipeBufferSize            = 64 * 1024
-	pipeMaxInstances          = 16
+	pipeMaxInstances          = 33
 	pipeMaxActiveClients      = pipeMaxInstances - 1
 )
 
@@ -192,8 +192,9 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 
 	// Keep exclusive pipe-name ownership continuously: create the successor
 	// listener BEFORE the accepted instance may be closed by its handler.
-	// Fifteen independently authenticated requests may run while the sixteenth
-	// instance is held as the next listener. A connected, not-yet-dispatched
+	// Thirty-two independently authenticated requests may run while the next
+	// instance is reserved as the listener. This accommodates both eight-worker
+	// baselines and concurrent USN/audit requests without the old 15-client cap. A connected, not-yet-dispatched
 	// listener still owns the pipe name when all handler slots are occupied.
 	activeSlots := make(chan struct{}, pipeMaxActiveClients)
 	var active sync.WaitGroup
@@ -225,8 +226,8 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 			<-activeSlots
 			return nil
 		}
-		// This open succeeds while at most 14 prior handlers and the just-
-		// accepted connection exist (one handler slot was acquired above).
+		// This open succeeds while at most pipeMaxActiveClients-1 prior handlers
+		// and the just-accepted connection exist (one slot was acquired above).
 		// It never uses FILE_FLAG_FIRST_PIPE_INSTANCE a second time.
 		nextListener, err := createServerPipeWithFirstInstance(securityAttributes, false)
 		if err != nil {
