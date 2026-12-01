@@ -221,7 +221,7 @@ func approval2OperationalConfigValue(
 		Spool: config.SpoolSettings{
 			MaxBatchRecords:  262144,
 			MaxRecordBytes:   67108864,
-			TargetBatchBytes: 33554432,
+			TargetBatchBytes: 134217728,
 		},
 		Storage: config.StorageSettings{
 			SpoolDir: proposal.SpoolDir,
