@@ -9,6 +9,7 @@ import (
     "encoding/hex"
     "errors"
     "fmt"
+    "os"
     "path/filepath"
     "reflect"
     "strings"
@@ -126,5 +127,15 @@ func (w *Writer) PublishDeferredVerified(
     }
     w.finalized = published
     w.deferred = false // prevent second publication
+    // Every successfully published private pair has been renamed out of
+    // this UNIQUE source-group work directory. Remove the now-empty
+    // directory to avoid leaving thousands of empty directories on a
+    // continuously running Windows USN source.
+    //
+    // Cleanup is intentionally best-effort AFTER durable group completion:
+    // an unexpected residual file must be retained for custody inspection,
+    // and a cleanup error may not turn an already-committed group into a
+    // falsely replayable failure. Interrupted groups are never cleaned here.
+    _ = os.Remove(w.workDir)
     return append([]FinalizedBatch(nil), published...), nil
 }
