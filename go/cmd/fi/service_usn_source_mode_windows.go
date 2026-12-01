@@ -267,25 +267,40 @@ func runServiceUSNSourceProcessingLoop(
     appendRecord serviceAppendRecordFunc,
     optionalHistory ...*usncapture.DirectoryHistoryIndex,
 ) error {
+    return runServiceUSNSourceProcessingLoopWithPolicy(
+        ctx,interval,store,roots,spoolDir,collector,volumeScopeID,
+        appendRecord,usncapture.PublicationGroupLimits{
+            MaxSegments:128,MaxRecords:16384,
+        },10*time.Second,optionalHistory...)
+}
+
+// The explicit policy seam keeps bounded production latency independent
+// from short deterministic scheduler tests and controlled lab comparisons.
+func runServiceUSNSourceProcessingLoopWithPolicy(
+    ctx context.Context,interval time.Duration,store *usncapture.Store,
+    roots []usncapture.GovernedProcessingPlan,spoolDir string,
+    collector spool.CollectorIdentity,volumeScopeID string,
+    appendRecord serviceAppendRecordFunc,
+    groupLimits usncapture.PublicationGroupLimits, groupMaxWait time.Duration,
+    optionalHistory ...*usncapture.DirectoryHistoryIndex,
+) error {
     var history *usncapture.DirectoryHistoryIndex
     if len(optionalHistory)>0{history=optionalHistory[0]}
-    if ctx==nil||store==nil||interval<=0||
+    if ctx==nil||store==nil||interval<=0||groupMaxWait<=0||
+        groupLimits.MaxSegments<=0||groupLimits.MaxRecords<=0||
         spoolDir==""||volumeScopeID==""||appendRecord==nil{
         return errors.New("FI physical volume processing worker requires independent source and custody")
     }
     ticker:=time.NewTicker(interval)
     defer ticker.Stop()
     lastWarning:=time.Time{}
-    const groupMaxSegments=128
-    const groupMaxRecords=16384
-    const groupMaxWait=10*time.Second
     firstGroupUSN:=""
     firstGroupSeen:=time.Time{}
     for{
         if err:=ctx.Err();err!=nil{return nil}
         worked,err:=(func()(bool,error){
             group,planErr:=store.PendingPublicationGroup(usncapture.PublicationGroupLimits{
-                MaxSegments:groupMaxSegments,MaxRecords:groupMaxRecords,
+                MaxSegments:groupLimits.MaxSegments,MaxRecords:groupLimits.MaxRecords,
             })
             if errors.Is(planErr,usncapture.ErrAmbiguousPublication){
                 // Only a previous standalone publisher is eligible for the
@@ -305,7 +320,7 @@ func runServiceUSNSourceProcessingLoop(
             }
             count:=0
             for _,seg:=range group{count+=len(seg.Batch.Records)}
-            if len(group)<groupMaxSegments && count<groupMaxRecords &&
+            if len(group)<groupLimits.MaxSegments && count<groupLimits.MaxRecords &&
                 time.Since(firstGroupSeen)<groupMaxWait {
                 // Preserve the small, fast raw-capture cadence, but allow
                 // several durable intervals to share 32 MiB transport
