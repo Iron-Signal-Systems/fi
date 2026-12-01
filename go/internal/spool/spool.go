@@ -25,7 +25,7 @@ const (
 	RecordVersion           = "fi-spool-record/0.1"
 	ManifestVersion         = "fi-batch-manifest/0.1"
 	DefaultBatchSize        = 262144
-	DefaultTargetBatchBytes = 32 * 1024 * 1024
+	DefaultTargetBatchBytes = 128 * 1024 * 1024
 	DefaultMaxBatchBytes    = 64 * 1024 * 1024
 )
 
