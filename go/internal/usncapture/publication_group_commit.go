@@ -119,70 +119,86 @@ func (s *Store) CommitProcessedGroup(
     return nil
 }
 
-func (s *Store) recoverOneGroupedReceiptLocked(name string) (bool,error){
+// verifyOneGroupedReceiptLocked proves the complete immutable group identity
+// without altering source state. Recovery and retention audits use this
+// common validation, not weaker receipt-string checks.
+func (s *Store) verifyOneGroupedReceiptLocked(name string) (groupedProcessingReceipt,bool,error){
+    var empty groupedProcessingReceipt
     first,err:=s.loadSegmentLocked(name)
-    if err!=nil{return false,err}
+    if err!=nil{return empty,false,err}
     path:=groupedProcessingReceiptPath(s.dir,first)
     info,err:=os.Lstat(path)
-    if errors.Is(err,os.ErrNotExist){return false,nil}
-    if err!=nil{return false,err}
+    if errors.Is(err,os.ErrNotExist){return empty,false,nil}
+    if err!=nil{return empty,false,err}
     if !info.Mode().IsRegular() || info.Size()<=0 || info.Size()>maxGroupedPublicationIntentBytes{
-        return false,fmt.Errorf("%w: invalid grouped completion receipt",ErrCorrupt)
+        return empty,false,fmt.Errorf("%w: invalid grouped completion receipt",ErrCorrupt)
     }
     raw,err:=os.ReadFile(path)
-    if err!=nil{return false,err}
+    if err!=nil{return empty,false,err}
     var receipt groupedProcessingReceipt
     decoder:=json.NewDecoder(bytes.NewReader(raw))
     decoder.DisallowUnknownFields()
     if err:=decoder.Decode(&receipt);err!=nil{
-        return false,fmt.Errorf("%w: grouped receipt decode: %v",ErrCorrupt,err)
+        return empty,false,fmt.Errorf("%w: grouped receipt decode: %v",ErrCorrupt,err)
     }
     var extra any
     if err:=decoder.Decode(&extra);err!=io.EOF{
-        return false,fmt.Errorf("%w: grouped receipt trailing content",ErrCorrupt)
+        return empty,false,fmt.Errorf("%w: grouped receipt trailing content",ErrCorrupt)
     }
     if receipt.Version!=groupedProcessingReceiptVersion ||
         !validGroupedVolumeProof(receipt.SpoolProof) ||
         receipt.CaptureScopeID!=first.Batch.ScopeID ||
         receipt.JournalID!=first.Batch.JournalID ||
-        receipt.StartUSN!=s.processed.NextUSN ||
+        receipt.StartUSN!=first.Batch.StartUSN ||
         len(receipt.Members)==0 || len(receipt.Members)>maxGroupedPublicationSegments{
-        return false,fmt.Errorf("%w: grouped receipt lacks original source identity",ErrCorrupt)
+        return empty,false,fmt.Errorf("%w: grouped receipt lacks original source identity",ErrCorrupt)
     }
     hasIntent,err:=s.readGroupedPublicationIntentLocked(first)
-    if err!=nil{return false,err}
+    if err!=nil{return empty,false,err}
     if !hasIntent {
-        return false,fmt.Errorf("%w: grouped receipt has no prior intent",ErrCorrupt)
+        return empty,false,fmt.Errorf("%w: grouped receipt has no prior intent",ErrCorrupt)
     }
     intentRaw,err:=os.ReadFile(groupedPublicationIntentPath(s.dir,first))
-    if err!=nil{return false,err}
+    if err!=nil{return empty,false,err}
     var intent groupedPublicationIntent
-    if err:=json.Unmarshal(intentRaw,&intent);err!=nil{return false,err}
+    if err:=json.Unmarshal(intentRaw,&intent);err!=nil{return empty,false,err}
     if !reflect.DeepEqual(intent.Members,receipt.Members) ||
         intent.CaptureScopeID!=receipt.CaptureScopeID ||
         intent.JournalID!=receipt.JournalID ||
         intent.StartUSN!=receipt.StartUSN ||
         intent.NextUSN!=receipt.NextUSN{
-        return false,fmt.Errorf("%w: grouped completion differs from immutable intent",ErrCorrupt)
+        return empty,false,fmt.Errorf("%w: grouped completion differs from immutable intent",ErrCorrupt)
     }
     cursor:=receipt.StartUSN
     for i,member:=range receipt.Members{
         if member.Name!=segmentNameMust(cursor)||member.StartUSN!=cursor{
-            return false,fmt.Errorf("%w: grouped source gap at %d",ErrCorrupt,i)
+            return empty,false,fmt.Errorf("%w: grouped source gap at %d",ErrCorrupt,i)
         }
         current,err:=s.loadSegmentLocked(member.Name)
-        if err!=nil{return false,err}
+        if err!=nil{return empty,false,err}
         if current.SHA256!=member.SourceSHA256 ||
             current.Batch.NextUSN!=member.NextUSN ||
             current.Batch.ScopeID!=receipt.CaptureScopeID ||
             current.Batch.JournalID!=receipt.JournalID{
-            return false,fmt.Errorf("%w: grouped completed source %d no longer matches original",ErrCorrupt,i)
+            return empty,false,fmt.Errorf("%w: grouped completed source %d no longer matches original",ErrCorrupt,i)
         }
         cursor=member.NextUSN
     }
-    if cursor!=receipt.NextUSN{return false,fmt.Errorf("%w: grouped receipt end changed",ErrCorrupt)}
+    if cursor!=receipt.NextUSN{return empty,false,fmt.Errorf("%w: grouped receipt end changed",ErrCorrupt)}
+    return receipt,true,nil
+}
+
+// A durable group completion can be recovered after a crash between the
+// receipt fsync and the processed cursor fsync; sender-owned spool files
+// are deliberately NOT required for this recovery.
+func (s *Store) recoverOneGroupedReceiptLocked(name string) (bool,error){
+    receipt,found,err:=s.verifyOneGroupedReceiptLocked(name)
+    if err!=nil||!found{return false,err}
+    if receipt.StartUSN!=s.processed.NextUSN{
+        return false,fmt.Errorf("%w: grouped recovery cursor mismatch",ErrConflict)
+    }
     next:=s.processed
-    next.NextUSN=cursor
+    next.NextUSN=receipt.NextUSN
     if err:=atomicWrite(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return false,err}
     s.processed=next
     return true,nil
