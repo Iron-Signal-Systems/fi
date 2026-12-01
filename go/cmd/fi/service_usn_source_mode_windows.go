@@ -320,11 +320,18 @@ func runServiceUSNSourceProcessingLoopWithPolicy(
             }
             count:=0
             for _,seg:=range group{count+=len(seg.Batch.Records)}
-            if len(group)<groupLimits.MaxSegments && count<groupLimits.MaxRecords &&
+            // A group can also be full when the NEXT already captured
+            // interval does not fit MaxRecords. Its count and segment count
+            // are both then below their limits, but holding it for another
+            // 10 seconds would throttle every sustained burst. A durable
+            // captured successor proves the prefix is bounded; publish now.
+            capturedSuccessor := group[len(group)-1].Batch.NextUSN !=
+                store.CaptureCursor().NextUSN
+            if !capturedSuccessor &&
+                len(group)<groupLimits.MaxSegments && count<groupLimits.MaxRecords &&
                 time.Since(firstGroupSeen)<groupMaxWait {
-                // Preserve the small, fast raw-capture cadence, but allow
-                // several durable intervals to share 32 MiB transport
-                // batches. Bounded wait prevents idle-server starvation.
+                // Only an unsaturated, fully selected captured prefix may
+                // wait to coalesce more short raw-capture intervals.
                 return false,nil
             }
             finished,publicationErr:=processCapturedUSNVolumeGroupWithHistory(
