@@ -53,6 +53,25 @@ func TestDeploymentConfigFileProposalNormalizesExactInstallerContract(t *testing
 	}
 }
 
+func TestDeploymentConfigFilePreservesBaselineCPUQuota(t *testing.T) {
+    report:=deploymentConfigTestReport()
+    manual,err:=BuildManualDeploymentConfigProposal(report,deploymentConfigTestInputs())
+    if err!=nil{t.Fatal(err)}
+    raw:=strings.Replace(string(manual.Normalized),
+        "baseline.max_cpu_percent = 50","baseline.max_cpu_percent = 65",1)
+    if raw==string(manual.Normalized){t.Fatal("installer omitted baseline CPU field")}
+    path:=filepath.Join(t.TempDir(),"fi.conf")
+    if err:=os.WriteFile(path,[]byte(raw),0600);err!=nil{t.Fatal(err)}
+    selected,err:=LoadDeploymentConfigProposal(report,path)
+    if err!=nil{t.Fatal(err)}
+    if selected.Inputs.BaselineMaxCPUPercent!=65 {
+        t.Fatalf("installer lost configured baseline CPU: %+v",selected.Inputs)
+    }
+    if !strings.Contains(string(selected.Normalized),"baseline.max_cpu_percent = 65"){
+        t.Fatalf("installer normalized wrong CPU setting: %s",selected.Normalized)
+    }
+}
+
 func TestDeploymentConfigFileRejectsUnsupportedFixedValue(t *testing.T) {
 	report := deploymentConfigTestReport()
 	inputs := deploymentConfigTestInputs()
