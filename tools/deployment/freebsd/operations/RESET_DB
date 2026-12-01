@@ -278,6 +278,36 @@ say 'VERIFY FI EMPTY, SCHEMA 0011, RECEIVER EMPTY'
 verify_schema_contract post_reset
 [ "$(pg -d fi -At -c "SELECT (SELECT count(*) FROM fi.recorded_generation)+(SELECT count(*) FROM fi.source_batch)+(SELECT count(*) FROM fi.source_record)+(SELECT count(*) FROM fi.ingest_journal)+(SELECT count(*) FROM fi_c1_pending.generation_control)+(SELECT count(*) FROM fi_c1_pending.source_record)")" = 0 ] ||
  fail 'new FI SoR not empty'
+# Do not infer "all empty" from a few parent tables: prove every canonical
+# and Pending base table is empty using read-only SQL in the new dev database.
+pg -d fi <<'FI_RESET_SQL'
+BEGIN READ ONLY;
+DO $fi_reset_verify$
+DECLARE
+  relation record;
+  present_rows bigint;
+  checked_tables integer := 0;
+BEGIN
+  FOR relation IN
+    SELECT table_schema, table_name FROM information_schema.tables
+    WHERE table_schema IN ('fi','fi_c1_pending') AND table_type='BASE TABLE'
+    ORDER BY table_schema,table_name
+  LOOP
+    EXECUTE format('SELECT COUNT(*) FROM %I.%I',relation.table_schema,relation.table_name)
+      INTO present_rows;
+    IF present_rows <> 0 THEN
+      RAISE EXCEPTION 'FI DEV RESET NOT EMPTY: %.% has % rows',
+        relation.table_schema,relation.table_name,present_rows;
+    END IF;
+    checked_tables := checked_tables + 1;
+  END LOOP;
+  IF checked_tables <> 119 THEN
+    RAISE EXCEPTION 'FI DEV RESET expected 119 audited base tables, checked %',checked_tables;
+  END IF;
+  RAISE NOTICE 'FI DEV RESET verified 119 empty base tables';
+END $fi_reset_verify$;
+COMMIT;
+FI_RESET_SQL
 for leaf in generation recorded ready verified-cache;do empty_dir "$CUSTODY/$leaf";done
 echo "RESET_DB PASS DEV_ONLY=true FI_EMPTY=true 0011=PASS old_receiver_epoch=$archive"
 echo 'Receiver and C1 remain STOPPED; Windows REPLACE is independent and required for a fresh epoch.'
