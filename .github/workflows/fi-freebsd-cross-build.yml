@@ -23,6 +23,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh'
       - 'tools/deployment/freebsd/operations/RESET_DB'
       - 'tools/deployment/freebsd/operations/CLEAR_REC'
+      - 'tools/deployment/freebsd/operations/START_FI-BACKEND'
       - '.github/workflows/fi-freebsd-cross-build.yml'
   pull_request:
   workflow_dispatch:
@@ -73,7 +74,8 @@ jobs:
             tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh \
             tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh \
             tools/deployment/freebsd/operations/RESET_DB \
-            tools/deployment/freebsd/operations/CLEAR_REC
+            tools/deployment/freebsd/operations/CLEAR_REC \
+            tools/deployment/freebsd/operations/START_FI-BACKEND
           do sh -n "$s"; done
       - name: Dev-only RESET_DB offline fail-closed checks
         working-directory: .
@@ -136,3 +138,23 @@ jobs:
             exit 1
           fi
           echo 'CLEAR_REC OFFLINE CI PASS'
+      - name: DEV-only backend start and role isolation offline checks
+        run: |
+          set -eu
+          s=tools/deployment/freebsd/operations/START_FI-BACKEND
+          sh -n "$s"
+          sh "$s" --selftest
+          if sh "$s" --preflight > /tmp/start-fi-host-rejection.txt 2>&1;then
+            echo "FAIL: foreign host accepted FI backend activation" >&2
+            exit 1
+          fi
+          grep -Fq 'physical DEV root@c220 required' /tmp/start-fi-host-rejection.txt
+          grep -Fq 'fi_c1_writer' "$s"
+          grep -Fq 'REVOKE INSERT ON fi.ingest_journal FROM fi_c1_writer' "$s"
+          grep -Fq 'GRANT INSERT ON fi.ingest_journal TO fi_c1_publisher' "$s"
+          grep -Fq 'MIGRATE_DEV_C1_WRITER' "$s"
+          if grep -Eq 'DROP DATABASE|TRUNCATE TABLE|rm -rf|zfs destroy' "$s";then
+            echo "FAIL: backend START command has destructive reset operation" >&2
+            exit 1
+          fi
+          echo "START_FI-BACKEND OFFLINE CI PASS"
