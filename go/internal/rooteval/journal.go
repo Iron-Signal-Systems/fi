@@ -173,10 +173,20 @@ type WindowTask struct {
 // and discarded most of its read-ahead for every task. The window stops at
 // the authoritative committed Tail, not uncommitted appended child tasks.
 func (j *Journal) ReadWindow(max int)([]WindowTask,error){
+    if j==nil{return nil,errors.New("root evaluation journal not open")}
+    return j.ReadWindowFrom(j.progress.Head,max)
+}
+
+// ReadWindowFrom permits a streaming dispatcher to read ahead within the
+// durable queue tail. The committed Head remains exclusively owned by Commit;
+// dispatching or hashing a task is never a durable source acknowledgement.
+func (j *Journal) ReadWindowFrom(cursor int64,max int)([]WindowTask,error){
     if j==nil||j.queue==nil{return nil,errors.New("root evaluation journal not open")}
     if max<1||max>4096{return nil,errors.New("root evaluation window exceeds bound")}
-    if j.progress.Head==j.progress.Tail{return nil,nil}
-    cursor:=j.progress.Head
+    if cursor<j.progress.Head||cursor>j.progress.Tail{
+        return nil,errors.New("root evaluation streaming reader crossed durable queue boundary")
+    }
+    if cursor==j.progress.Tail{return nil,nil}
     reader:=bufio.NewReaderSize(io.NewSectionReader(j.queue,cursor,
         j.progress.Tail-cursor),64*1024)
     tasks:=make([]WindowTask,0,max)
