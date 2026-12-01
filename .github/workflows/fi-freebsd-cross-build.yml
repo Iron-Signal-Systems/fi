@@ -90,4 +90,9 @@ jobs:
           grep -Fq 'fi_c1_pending' "$r"
           grep -Fq 'RESET_DEV_FI_DB' "$r"
           grep -Fq 'RESET_DB PASS DEV_ONLY=true' "$r"
+          grep -Fq 'EXPECTED_PENDING_0010=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage' "$r"
+          grep -Fq 'EXPECTED_VIEWS_0011=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage' "$r"
+          grep -Fq 'verify_schema_contract pre_reset' "$r"
+          grep -Fq 'verify_schema_contract post_reset' "$r"
+          grep -Fq 'OLD_PENDING_EPOCH_VIEW_STAGE=0010' "$r"
           echo 'RESET_DB OFFLINE CI PASS'
