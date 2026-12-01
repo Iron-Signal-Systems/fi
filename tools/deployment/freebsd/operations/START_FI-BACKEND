@@ -36,7 +36,7 @@ if [ "$mode" = --selftest ];then
   grep -Fq "$word" "$0" || fail "missing invariant $word"
  done
  testdir=$(mktemp -d) || fail 'offline fixture directory'
- trap 'rm -rf "$testdir"' EXIT
+ trap 'rm -f "$testdir/input" "$testdir/output" "$testdir/invalid" "$testdir/reject"; rmdir "$testdir"' EXIT
  awk 'BEGIN {for(i=1;i<=22;i++){
    if(i==13) print "local fi fi_ingest peer map=fi_c1_sor # local only"
    else if(i==21) print "host fi fi_ingest 172.20.20.21/32 scram-sha-256"
