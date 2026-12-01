@@ -8,8 +8,6 @@ package main
 
 import (
  "context"
- "crypto/sha256"
- "encoding/hex"
  "errors"
  "fmt"
  "os"
@@ -131,15 +129,15 @@ func runEvaluationQueue(ctx context.Context,root,scope string,
   var batches []rooteval.Batch
   for _,item:=range all[lastPublished:]{
    if err:=gate(ctx);err!=nil{return err}
-   verified,err:=spool.VerifyManifest(item.ManifestPath)
-   if err!=nil{return fmt.Errorf("verify baseline spool batch %q: %w",item.ManifestPath,err)}
-   if !verified.Verified{return fmt.Errorf("baseline spool batch %q was not verified",item.ManifestPath)}
-   raw,err:=os.ReadFile(item.ManifestPath)
-   if err!=nil{return err}
-   digest:=sha256.Sum256(raw)
+   // The writer independently verifies the prepared data/manifest pair,
+   // captures its exact digest under the spool publication boundary, then
+   // returns only after successful publication. Sender rollover may already
+   // have moved the old active path. Never reread that mutable pathname as
+   // a prerequisite to committing an already verified batch.
+   if len(item.ManifestSHA256)!=64{return errors.New("baseline spool batch lacks verified publication witness")}
    batches=append(batches,rooteval.Batch{
-    ManifestPath:item.ManifestPath,ManifestSHA256:hex.EncodeToString(digest[:]),
-    DataSHA256:verified.Manifest.DataSHA256,RecordCount:verified.Manifest.RecordCount,
+    ManifestPath:item.ManifestPath,ManifestSHA256:item.ManifestSHA256,
+    DataSHA256:item.Manifest.DataSHA256,RecordCount:item.Manifest.RecordCount,
    })
   }
   if err:=j.CommitStaged(cursor,counts,batches);err!=nil{return err}
