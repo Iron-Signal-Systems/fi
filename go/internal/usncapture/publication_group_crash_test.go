@@ -45,7 +45,7 @@ func TestGroupedPublicationCrashAfterPublicManifestBeforeReceiptFailsClosed(t *t
                 make([][]ScopedProjection,len(group)),private)
             return err
         },
-        func([]spool.FinalizedBatch)error{
+        func([]spool.FinalizedBatch,_ spool.PublishedGroupProof)error{
             committed=true
             return errors.New("INJECTED CRASH before durable grouped completion receipt")
         },
