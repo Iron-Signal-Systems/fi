@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
+	"github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/certstore"
 )
 
@@ -42,10 +43,14 @@ func runGenerationQueue(ctx context.Context, config senderConfig) error {
 		return fmt.Errorf("open FI raw-generation queue: %w", err)
 	}
 
+	if err := transportsender.RecoverRawGenerationPartitions(rawRoot); err != nil {
+		return fmt.Errorf("recover FI frozen generation partitions: %w",err)
+	}
 	if err := transportsender.RecoverTransportGenerationBuilds(
 		rawRoot,
 		stageRoot,
 		config.SourceID,
+		config.GenerationMaxEncodedBytes,
 		config.GenerationMaxEncodedBytes,
 	); err != nil {
 		return fmt.Errorf("recover FI transport-generation build state: %w", err)
@@ -169,6 +174,17 @@ func runGenerationBuilder(
 			continue
 		}
 
+		partitioned,err:=transportsender.PartitionRawGenerationForLimit(rawRoot,raw,config.GenerationMaxEncodedBytes)
+		if err!=nil {
+			sendGenerationError(ctx,errorsOut,fmt.Errorf("FI frozen generation partition fail-stopped: %w",err))
+			return
+		}
+		if partitioned {
+			fmt.Printf("Generation:     PARTITIONED\\n")
+			fmt.Printf("GenerationID:   %s\\n",raw.GenerationID)
+			continue
+		}
+
 		identity, err := certstore.LoadLocalMachineSigningIdentity(
 			config.BatchSigningCertificateSHA256,
 		)
@@ -186,6 +202,7 @@ func runGenerationBuilder(
 			transportsender.GenerationSealConfig{
 				BatchSigner:             identity.Signer,
 				BatchSigningCertificate: identity.Certificate,
+				MaxCanonicalBytes:       config.GenerationMaxEncodedBytes,
 				MaxEncodedBytes:         config.GenerationMaxEncodedBytes,
 				SourceID:                config.SourceID,
 				SpoolDir:                config.SpoolDir,
@@ -280,6 +297,12 @@ func sendTransportGeneration(
 		return errors.New("context is required")
 	}
 
+	descriptor := generation.Published.Signed.Descriptor
+	if err:=transportgeneration.ValidateGenerationCanonicalLimit(descriptor.CanonicalBytes,config.GenerationMaxEncodedBytes);err!=nil{return err}
+	if descriptor.EncodedDataBytes>config.GenerationMaxEncodedBytes {
+		return fmt.Errorf("%w: encoded=%d max=%d",transportgeneration.ErrEncodedLimitExceeded,descriptor.EncodedDataBytes,config.GenerationMaxEncodedBytes)
+	}
+
 	// Transport starts here. The generation already exists as a complete durable
 	// semantic-free object in the active transport queue. No build or compression
 	// time consumes this deadline.
@@ -288,8 +311,6 @@ func sendTransportGeneration(
 		return err
 	}
 	defer closeTransport()
-
-	descriptor := generation.Published.Signed.Descriptor
 
 	fmt.Printf("Generation:     SENDING\n")
 	fmt.Printf("GenerationID:   %s\n", generation.GenerationID)
