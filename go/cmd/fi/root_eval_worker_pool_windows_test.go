@@ -34,7 +34,7 @@ func TestBaselineParallelWorkersPreserveOrderAndBoundedContexts(t *testing.T){
     const workers=4
     tasks:=make([]baselineQueuedTask,count)
     for i:=range tasks{tasks[i]=baselineQueuedTask{Path:fmt.Sprintf("task-%02d",i),Next:int64(i+1)}}
-    var opened,closed,active,peak atomic.Int32
+    var opened,closed,active,peak,first atomic.Int32
     started:=make(chan struct{},workers)
     release:=make(chan struct{})
     var mu sync.Mutex
@@ -48,7 +48,7 @@ func TestBaselineParallelWorkersPreserveOrderAndBoundedContexts(t *testing.T){
                     p:=peak.Load()
                     if n<=p||peak.CompareAndSwap(p,n){break}
                 }
-                if n<=workers{started<-struct{}{}}
+                if first.Add(1)<=workers{started<-struct{}{}}
                 select{
                 case <-ctx.Done():active.Add(-1);return ntfs.Observation{},ctx.Err()
                 case <-release:
@@ -102,11 +102,14 @@ func TestBaselineExcludedPathsNeverReachWorker(t *testing.T){
         {Path:"C:\\Users",Next:30},
     }
     var observed []string
+    var mu sync.Mutex
     out,err:=collectBaselineWindow(context.Background(),tasks,2,
         func()(baselineTaskObserver,error){
             return &fixtureBaselineObserver{
                 observe:func(_ context.Context,path string)(ntfs.Observation,error){
+                    mu.Lock()
                     observed=append(observed,path)
+                    mu.Unlock()
                     return ntfs.Observation{ObservedAt:path},nil
                 },
             },nil
