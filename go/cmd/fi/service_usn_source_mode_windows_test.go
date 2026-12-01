@@ -14,6 +14,7 @@ import (
     "testing"
     "time"
 
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
@@ -147,5 +148,83 @@ func TestFirstReleaseNativeSourceCannotSelectRetiredVolumeWorker(t *testing.T){
         // acceptance is required; this test supplies none of them. It
         // cannot start the former pre-native worker by accident.
         t.Fatalf("FI v1 first-release started without native source and custody evidence: %v",err)
+    }
+}
+
+// A queued successor that cannot fit MaxRecords makes the selected prefix
+// publication-ready NOW, even when its own count and segment count fall short
+// of the maxima. The 10-second/idle batching wait must not run once backlog
+// pressure proves the group is bounded.
+func TestVolumeSourceServiceDrainsRecordBoundedBacklogWithoutIdleHold(t *testing.T) {
+    store, roots := testVolumeCaptureForProcessing(t)
+    first, ok, err := store.Next()
+    if err != nil || !ok { t.Fatalf("missing durable first interval: %v", err) }
+
+    second := first.Batch
+    second.StartUSN = "150"
+    second.NextUSN = "200"
+    second.Records = append([]records.USNChangeObservation(nil), first.Batch.Records...)
+    second.Records[0].USN = "154"
+    second.Records[0].FileIdentity.FileReferenceNumber = "7"
+    additional := second.Records[0]
+    additional.USN = "155"
+    additional.FileIdentity.FileReferenceNumber = "8"
+    second.Records = append(second.Records, additional)
+    if err := store.Append(second); err != nil { t.Fatal(err) }
+
+    limits := usncapture.PublicationGroupLimits{MaxSegments:128, MaxRecords:2}
+    prefix, err := store.PendingPublicationGroup(limits)
+    if err != nil || len(prefix) != 1 ||
+        len(prefix[0].Batch.Records) != 1 ||
+        prefix[0].Batch.NextUSN == store.CaptureCursor().NextUSN {
+        t.Fatalf("fixture did not produce a record-bound prefix with captured successor: %d %v", len(prefix), err)
+    }
+
+    dir := filepath.Join(t.TempDir(), "spool")
+    ctx, cancel := context.WithCancel(context.Background())
+    done := make(chan error, 1)
+    go func() {
+        done <- runServiceUSNSourceProcessingLoopWithPolicy(
+            ctx, 5*time.Millisecond, store, roots, dir,
+            testSourceServiceCollector(), store.CaptureCursor().ScopeID,
+            func(serviceRuntimeRecord) error { return nil },
+            limits, time.Hour,
+        )
+    }()
+
+    deadline := time.NewTimer(5*time.Second)
+    defer deadline.Stop()
+    for store.ProcessingCursor().NextUSN != "200" {
+        select {
+        case err := <-done:
+            cancel()
+            t.Fatalf("bounded backlog worker exited before draining source: %v", err)
+        case <-deadline.C:
+            cancel()
+            t.Fatal("queued successor waited for idle batching timer instead of draining immediately")
+        case <-time.After(5*time.Millisecond):
+        }
+    }
+    cancel()
+    select {
+    case err := <-done:
+        if err != nil { t.Fatalf("worker stop: %v", err) }
+    case <-time.After(4*time.Second):
+        t.Fatal("source processing worker failed to stop")
+    }
+
+    entries, err := os.ReadDir(dir)
+    if err != nil { t.Fatal(err) }
+    manifests := 0
+    for _, entry := range entries {
+        if !strings.HasSuffix(entry.Name(), ".manifest.json") { continue }
+        manifests++
+        verified, err := spool.VerifyManifest(filepath.Join(dir, entry.Name()))
+        if err != nil || !verified.Verified {
+            t.Fatalf("bounded group manifest unverified: %v", err)
+        }
+    }
+    if manifests != 2 {
+        t.Fatalf("record-limit backlog expected two independently verified grouped transport batches; got %d", manifests)
     }
 }
