@@ -4,6 +4,7 @@ These scripts are current C220-specific operational or read-only verification he
 
 | Script | Purpose |
 |---|---|
+| `START_FI-BACKEND` | **DEV ONLY** one-command C220 startup for PostgreSQL, receiver, live C1, host/SoR telemetry. Includes a *one-time operator-confirmed* transition from legacy `fi_ingest` PostgreSQL login to `fi_c1_writer` and reviewed direct canonical grants; preserves all FI data and credential backups; never brings back the obsolete `fi-ingest` jail or C1 Local service. `--preflight` is read-only, `--status` inventories services. |
 | `CLEAR_REC` | **DEV ONLY** separate receiver reset. `CLEAR_REC --preflight` inventories five exact custody roots across independent ZFS filesystems. `CLEAR_REC` confirms, stops receiver/C1, snapshots each affected ZFS dataset, clears only receiver generation/recorded/READY/cache/transport contents, verifies them empty and leaves services stopped. Never touches PostgreSQL, trust roots, or receiver configuration. **Never ship in production.** |
 | `RESET_DB` | **DEV ONLY**, physical C220/PG18-cluster-pinned, operator-confirmed reset. `RESET_DB --preflight` is read-only; `RESET_DB` independently stops C220 receiver/C1, verifies an FI-only SQL backup, drops and rebuilds only the development `fi` database to 0011, and leaves services stopped; receiver custody is untouched. NEVER install in production. |
 | `fi_c1_c220_operational_install.sh` | Explicit host-pinned stage/start helper (operator-controlled; **not** a fresh-install recipe) |
@@ -70,3 +71,29 @@ Windows FISender must be stopped and its previous test spool retired by a
 separate Windows REPLACE. `RESET_DB` independently resets the development
 SoR. Run both development tools and verify clean state before reactivating
 receiver/C1 and FISender, otherwise old sender generations can be re-admitted.
+
+## One-command DEV backend start after RESET_DB and CLEAR_REC
+
+With the `backend-usn` source already synced and reviewed on `fi-dev`,
+install the root-owned script `tools/deployment/freebsd/operations/START_FI-BACKEND`
+as `/usr/local/sbin/START_FI-BACKEND` on physical C220.
+
+- `START_FI-BACKEND --preflight`: read-only PostgreSQL cluster/schema/role,
+  approved source, config, and current service inventory. It does not alter
+  SQL roles, credentials, binaries, or services.
+- `START_FI-BACKEND`: idempotently brings PostgreSQL, both scoped telemetry
+  collectors, telemetry uploader, receiver, and C1 Live online. The first
+  time only, prompts `MIGRATE_DEV_C1_WRITER`, builds C1 from an approved
+  checked-out Go tree, backs up its old binary/private DSN, renames the
+  SQL role without changing its OID, narrows canonical writer/publisher
+  authority and verifies C1's real SQL/custody startup preflight.
+- `START_FI-BACKEND --status`: inventories backend services without
+  starting or modifying them.
+
+These scripts are *development-only*. The legacy `fi-ingest` jail and
+`fi_c1_sor_local` service must remain disabled. The temporary
+`fi_ingest` name appears only in original checksum-pinned offline SQL
+migration assets; after the governed C1 role transition there is **no
+active `fi_ingest` PostgreSQL login**. Keep 22B FISender stopped until its
+separate approved Windows `REPLACE` is completed. A passing start is not
+yet an end-to-end signed-generation acceptance proof.
