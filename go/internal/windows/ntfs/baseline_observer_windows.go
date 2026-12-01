@@ -58,3 +58,11 @@ func (worker *BaselineObserver) Close()error{
     worker.closed=true
     return syscall.CloseHandle(worker.root.handle)
 }
+
+// DefaultBaselineSACLReader uses FI's existing privileged broker boundary.
+// A governed-root baseline must never request the independent server-volume
+// SACL authority or use a substitute unprivileged/empty descriptor.
+func DefaultBaselineSACLReader(ctx context.Context,root string,
+    ref uint64,sequence uint16)([]byte,error){
+    return defaultSACLDescriptorReader(ctx,root,ref,sequence)
+}
