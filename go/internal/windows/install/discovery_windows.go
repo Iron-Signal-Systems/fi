@@ -1119,12 +1119,20 @@ func discoverAccountRights(
 // Running FI brokers may briefly drop their only named-pipe instance
 // between clients. A single zero-timeout snapshot is not evidence of failure.
 func namedPipePresent(name string) (bool, error) {
-    for attempt := 0; attempt < 6; attempt++ {
-        present, err := namedPipePresentOnce(name)
+    return retryNamedPipePresence(name, namedPipePresentOnce, time.Sleep)
+}
+
+const brokerPipeDiscoveryAttempts = 6
+const brokerPipeDiscoveryDelay = 40 * time.Millisecond
+
+func retryNamedPipePresence(name string, probe func(string) (bool,error), sleep func(time.Duration)) (bool,error) {
+    if probe == nil || sleep == nil { return false, errors.New("broker pipe discovery probe unavailable") }
+    for attempt := 0; attempt < brokerPipeDiscoveryAttempts; attempt++ {
+        present, err := probe(name)
         if err != nil || present { return present, err }
-        if attempt < 5 { time.Sleep(40 * time.Millisecond) }
+        if attempt+1 < brokerPipeDiscoveryAttempts { sleep(brokerPipeDiscoveryDelay) }
     }
-    return false, nil
+    return false,nil
 }
 
 func namedPipePresentOnce(name string) (bool, error) {
