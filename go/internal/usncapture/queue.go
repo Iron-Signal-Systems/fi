@@ -680,7 +680,16 @@ func (s *Store) recoverProcessedReceiptsLocked() error {
         name:=segmentNameMust(s.processed.NextUSN)
         receiptPath:=filepath.Join(s.dir,"receipt-"+name)
         raw,err:=os.ReadFile(receiptPath)
-        if errors.Is(err,os.ErrNotExist){return nil}
+        if errors.Is(err,os.ErrNotExist){
+            // A whole verified transport group may have been published and
+            // durably receipted just before the processed cursor fsync.
+            // Recover its ORIGINAL contiguous source roster without
+            // reopening sender-owned spool files or replaying source.
+            advanced,groupErr:=s.recoverOneGroupedReceiptLocked(name)
+            if groupErr!=nil{return groupErr}
+            if advanced{continue}
+            return nil
+        }
         if err!=nil{return err}
         var receipt struct{
             Version string `json:"version"`
