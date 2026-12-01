@@ -55,28 +55,31 @@ func (j *Journal) MarkCompleted(start,end int64)error{
     }
     ranges:=j.completed
     i:=sort.Search(len(ranges),func(i int)bool{return ranges[i].End>=start})
-    if i<len(ranges)&&ranges[i].Start<end&&ranges[i].End>start{
-        return errors.New("duplicate or overlapping baseline completion")
-    }
+    first,last:=i,i
     if i<len(ranges)&&ranges[i].End==start{
         start=ranges[i].Start
-        ranges=append(ranges[:i],ranges[i+1:]...)
+        last++
     }
-    if i<len(ranges)&&ranges[i].Start<end{
-        return errors.New("overlapping baseline completion successor")
+    if last<len(ranges)&&ranges[last].Start<end{
+        return errors.New("duplicate or overlapping baseline completion")
     }
-    if i<len(ranges)&&ranges[i].Start==end{
-        end=ranges[i].End
-        ranges=append(ranges[:i],ranges[i+1:]...)
+    if last<len(ranges)&&ranges[last].Start==end{
+        end=ranges[last].End
+        last++
     }
     if start==j.completionHead{
         j.completionHead=end
+        ranges=append(ranges[:first],ranges[last:]...)
+    }else if first<last{
+        ranges[first]=ByteRange{start,end}
+        ranges=append(ranges[:first+1],ranges[last:]...)
     }else{
         ranges=append(ranges,ByteRange{})
-        copy(ranges[i+1:],ranges[i:])
-        ranges[i]=ByteRange{start,end}
+        copy(ranges[first+1:],ranges[first:])
+        ranges[first]=ByteRange{start,end}
     }
     j.completed=ranges
+    j.pendingCompletions++
     return nil
 }
 
@@ -88,7 +91,10 @@ func (j *Journal) CompletionHead()int64{return j.completionHead}
 // manifest catalog advance in the same atomic progress replacement.
 func (j *Journal) CommitCompleted(counts Counters,batches []Batch)error{
     if j==nil{return errors.New("nil baseline completion journal")}
-    return j.commitThroughRanges(j.completionHead,j.pendingTail,counts,batches,encodeCompletionRanges(j.completed))
+    if counts.Entries!=j.pendingCompletions{return errors.New("baseline completion count does not match marked task intervals")}
+    if err:=j.commitThroughRanges(j.completionHead,j.pendingTail,counts,batches,encodeCompletionRanges(j.completed));err!=nil{return err}
+    j.pendingCompletions=0
+    return nil
 }
 
 // Dispatch recovery sees only the immutable initial committed ranges. A
