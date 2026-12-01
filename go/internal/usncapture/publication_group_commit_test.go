@@ -55,7 +55,9 @@ func verifyAndCommitGroupedSourceInTest(
             if err==nil{proof=p}
             return err
         },
-        func([]spool.FinalizedBatch) error {return store.CommitProcessedGroup(group,proof)},
+        func([]spool.FinalizedBatch,published spool.PublishedGroupProof) error {
+            return store.CommitProcessedGroup(group,proof,published)
+        },
     )
     if err!=nil{t.Fatal(err)}
     return published
