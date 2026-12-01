@@ -14,13 +14,12 @@ import (
 )
 
 // Both independent FI baseline workers join ONE named Windows Job Object.
-// The limit is 50% of system CPU capacity ACROSS THE GROUP, not 50% each.
+// The limit is operator-configurable (default 50%) ACROSS THE GROUP, not per worker.
 // FICollector, FIUSNReader, FISender and foreground file-server workloads
 // never join this job. Unlike the old I/O gate there are NO per-file sleeps,
 // global-SMB pauses, or unbounded waits for an unavailable PDH counter.
 const (
-    fiBaselineCPUJobName = "Global\\ISS-FI-Baseline-CPU50-v1"
-    fiBaselineCPUPercent uint32 = 50
+    fiBaselineCPUJobName = "Global\\ISS-FI-Baseline-CPU-v1"
     jobObjectCpuRateControlInformation uintptr = 15
     jobObjectCPURateEnable uint32 = 0x1
     jobObjectCPURateHardCap uint32 = 0x4
@@ -73,8 +72,11 @@ func fiBaselineWin32Error(operation string,err error)error {
 // before any evaluation I/O. It holds its job handle for the full worker
 // lifetime. CPU rate control unsupported, a different existing quota, or
 // inability to join the job is a hard failure: never run uncapped.
-func joinSharedBaselineCPUHardCap()(func(),error){
-    info,err:=fiBaselineCPURate(fiBaselineCPUPercent)
+func joinSharedBaselineCPUHardCap(percent int)(func(),error){
+    // Recheck at the OS boundary; never cast an invalid signed integer to
+    // uint32 and never start a baseline without an enforceable quota.
+    if percent<1||percent>100{return nil,fmt.Errorf("invalid FI baseline.max_cpu_percent %d",percent)}
+    info,err:=fiBaselineCPURate(uint32(percent))
     if err!=nil{return nil,err}
     name,err:=syscall.UTF16PtrFromString(fiBaselineCPUJobName)
     if err!=nil{return nil,err}
@@ -87,7 +89,7 @@ func joinSharedBaselineCPUHardCap()(func(),error){
         uintptr(unsafe.Pointer(&info)),unsafe.Sizeof(info))
     if ok==0{
         release()
-        return nil,fiBaselineWin32Error("SetInformationJobObject 50% hard cap",callErr)
+        return nil,fiBaselineWin32Error("SetInformationJobObject configured baseline CPU hard cap",callErr)
     }
     var verified fiBaselineCPURateInfo
     var returned uint32
@@ -134,7 +136,7 @@ func joinSharedBaselineCPUHardCap()(func(),error){
 
 // baselineCPUOnlyGate preserves cancellation for the durable queue and NTFS
 // readers. Background scheduling and the shared Windows job, not per-I/O
-// sleeps, enforce the 50% baseline CPU budget.
+// sleeps, enforce the operator-configured baseline CPU budget.
 func baselineCPUOnlyGate(ctx context.Context)error{
     if ctx==nil{return errors.New("FI baseline context missing")}
     return ctx.Err()
