@@ -13,7 +13,7 @@ import (
 
 type DesiredFIIdentities struct {
     Independent bool
-    Governed, Source, Sender DesiredFIIdentity
+    Governed, Source, Sender, Security DesiredFIIdentity
 	CRLRefresher    DesiredFIIdentity
 	CollectorSender DesiredFIIdentity
 	ObjReader       DesiredFIIdentity
@@ -155,7 +155,11 @@ func desiredFIIdentity(
 func desiredFIIdentityList(
  identities DesiredFIIdentities,
 ) []DesiredFIIdentity {
- if identities.Independent{return []DesiredFIIdentity{identities.CollectorSender,identities.Governed,identities.Source,identities.Sender,identities.CRLRefresher,identities.USNReader,identities.ObjReader}}
+ if identities.Independent{
+  result:=[]DesiredFIIdentity{identities.CollectorSender,identities.Governed,identities.Source,identities.Sender,identities.CRLRefresher,identities.USNReader,identities.ObjReader}
+  if identities.Security.Account!=""{result=append(result,identities.Security)}
+  return result
+ }
  return []DesiredFIIdentity{
 		identities.CollectorSender,
 		identities.CRLRefresher,
@@ -164,11 +168,16 @@ func desiredFIIdentityList(
 	}
 }
 
-func deriveInstallerIdentities(computer,domain string,independent bool)(DesiredFIIdentities,error){
- if !independent{return DeriveDesiredFIIdentities(computer,domain)}
- i,err:=DeriveIndependentFIIdentities(computer,domain)
+func deriveInstallerIdentities(computer,domain string,independent bool,four ...bool)(DesiredFIIdentities,error){
+ if len(four)>1{return DesiredFIIdentities{},fmt.Errorf("ambiguous FI role inventory")}
+ enabled:=len(four)==1&&four[0]
+ if !independent{
+  if enabled{return DesiredFIIdentities{},fmt.Errorf("four FI producers require independent custody")}
+  return DeriveDesiredFIIdentities(computer,domain)
+ }
+ i,err:=DeriveIndependentFIIdentities(computer,domain,four...)
  if err!=nil{return DesiredFIIdentities{},err}
- return DesiredFIIdentities{Independent:true,CollectorSender:i.Server,Governed:i.Governed,Source:i.Source,Sender:i.Sender,CRLRefresher:i.CRLRefresher,USNReader:i.USNReader,ObjReader:i.ObjReader},nil
+ return DesiredFIIdentities{Independent:true,CollectorSender:i.Server,Governed:i.Governed,Source:i.Source,Sender:i.Sender,Security:i.Security,CRLRefresher:i.CRLRefresher,USNReader:i.USNReader,ObjReader:i.ObjReader},nil
 }
 func(i DesiredFIIdentities) senderIdentity()DesiredFIIdentity{
  if i.Independent{return i.Sender}
@@ -177,4 +186,16 @@ func(i DesiredFIIdentities) senderIdentity()DesiredFIIdentity{
 func(i DesiredFIIdentities) governedIdentity()DesiredFIIdentity{
  if i.Independent{return i.Governed}
  return i.CollectorSender
+}
+
+func(i DesiredFIIdentities) additionalIndependentIdentities()[]DesiredFIIdentity{
+ if !i.Independent{return nil}
+ result:=[]DesiredFIIdentity{i.Governed,i.Source,i.Sender}
+ if i.Security.Account!=""{result=append(result,i.Security)}
+ return result
+}
+
+func independentRoleGroupMembership(id DesiredFIIdentity,group string)bool{
+ return (id.Role=="FIGovernedRootCollector"&&group=="Performance Monitor Users")||
+  (id.Role=="FISecurityEngine"&&group=="Event Log Readers")
 }

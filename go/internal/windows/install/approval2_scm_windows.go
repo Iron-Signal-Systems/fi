@@ -646,6 +646,9 @@ func approval2Server2016ServiceContracts(
  if identities.Independent{
   contracts=append(contracts,approval2ServiceContract{Account:identities.Source.Account,Args:[]string{"-usn-engine-service"},DisplayName:"FI USN Engine",Executable:`C:\Program Files\FI\fi-collector.exe`,Name:"FIUSNEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -usn-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED,StartType:mgr.StartAutomatic})
  }
+ if identities.Independent&&identities.Security.Account!=""{
+  contracts=append(contracts,approval2ServiceContract{Account:identities.Security.Account,Args:[]string{"-security-engine-service"},DisplayName:"FI Security Engine",Executable:`C:\Program Files\FI\fi-collector.exe`,Name:"FISecurityEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED,StartType:mgr.StartAutomatic})
+ }
  return contracts
 }
 

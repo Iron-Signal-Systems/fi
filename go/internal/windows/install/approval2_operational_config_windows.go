@@ -17,7 +17,6 @@ import (
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
- "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
 
 func approval2OperationalConfigProposal(
@@ -189,6 +188,7 @@ func approval2OperationalConfigValue(
 
 	value := config.Config{
 		VersionID: config.Version11,
+        ProducerResources:proposal.ProducerResources,
         Baseline: config.BaselineSettings{
             MaxCPUPercent:proposal.BaselineMaxCPUPercent,
             Workers:proposal.BaselineWorkers,
@@ -409,7 +409,7 @@ func createApproval2OperationalConfig(
         if !plan.Identities.Independent{return nil,errors.New("FI independent config lacks approved role accounts")}
         i:=plan.Identities
         independent,err=BindIndependentFIIdentitySIDs(IndependentFIIdentities{
-            Server:i.CollectorSender,Governed:i.Governed,Source:i.Source,Sender:i.Sender,
+            Server:i.CollectorSender,Governed:i.Governed,Source:i.Source,Sender:i.Sender,Security:i.Security,
             USNReader:i.USNReader,ObjReader:i.ObjReader,CRLRefresher:i.CRLRefresher,
         },func(id DesiredFIIdentity)(string,error){
             sid,err:=authoritativeDesiredFIIdentitySID(id)
@@ -419,7 +419,7 @@ func createApproval2OperationalConfig(
         if err!=nil{return nil,err}
         value.Storage.IndependentWriters=config.IndependentWriterSettings{
             Server:independent.Server.SID,Governed:independent.Governed.SID,
-            USN:independent.Source.SID,Sender:independent.Sender.SID,
+            USN:independent.Source.SID,Sender:independent.Sender.SID,Security:independent.Security.SID,
         }
     }
 	encoded, err := renderApproval2OperationalConfig(
@@ -447,7 +447,7 @@ func createApproval2OperationalConfig(
 
     var rollbackCustody func()error
     if value.Storage.Layout==config.IndependentStorageLayout{
-        layout,err:=ficustody.NewIndependentWindowsLayout(value.Storage.CustodyRoot)
+        layout,err:=value.IndependentProducerLayout()
         if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
         _,rollback,err:=provisionIndependentFreshCustody(layout,independent)
         if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
@@ -944,6 +944,18 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
             fmt.Fprintf(&builder,"storage.server_writer_sid = %s\nstorage.governed_writer_sid = %s\nstorage.usn_writer_sid = %s\nstorage.sender_writer_sid = %s\n",w.Server,w.Governed,w.USN,w.Sender)
         }
     }
+    if value.ProducerResources.Configured(){
+        p:=value.ProducerResources
+        for _,item:=range []struct{prefix string;min,max,cpu int}{
+            {"collector",p.Collector.MinWorkers,p.Collector.MaxWorkers,p.Collector.MaxCPUPercent},
+            {"governed",p.Governed.MinWorkers,p.Governed.MaxWorkers,p.Governed.MaxCPUPercent},
+            {"usn",p.USN.MinWorkers,p.USN.MaxWorkers,p.USN.MaxCPUPercent},
+            {"security",p.Security.MinWorkers,p.Security.MaxWorkers,p.Security.MaxCPUPercent},
+        }{
+            fmt.Fprintf(&builder,"%s.workers_min = %d\n%s.workers_max = %d\n%s.max_cpu_percent = %d\n",item.prefix,item.min,item.prefix,item.max,item.prefix,item.cpu)
+        }
+        if !deployment{fmt.Fprintf(&builder,"storage.security_writer_sid = %s\n",value.Storage.IndependentWriters.Security)}
+    }
     if value.Storage.CustodyRoot!=""{
         fmt.Fprintf(&builder,"storage.custody_root = %s\n",value.Storage.CustodyRoot)
     }
@@ -1018,7 +1030,8 @@ func sameApproval2OperationalConfig(
     for index:=range left.RootBaselines{
         if left.RootBaselines[index]!=right.RootBaselines[index]{return false}
     }
-	return left.Baseline == right.Baseline &&
+	return left.ProducerResources == right.ProducerResources &&
+        left.Baseline == right.Baseline &&
         left.Collector == right.Collector &&
 		left.Receiver == right.Receiver &&
 		left.Sender == right.Sender &&

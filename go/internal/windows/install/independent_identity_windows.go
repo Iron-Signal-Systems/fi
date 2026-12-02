@@ -17,11 +17,12 @@ import (
 // shared CollectorSender identity is retained only as the server collector
 // account; it never authorizes a second runtime in the new plan.
 type IndependentFIIdentities struct {
- Server, Governed, Source, Sender DesiredFIIdentity
+ Server, Governed, Source, Sender, Security DesiredFIIdentity
  USNReader, ObjReader, CRLRefresher DesiredFIIdentity
 }
 
-func DeriveIndependentFIIdentities(computer,domain string)(IndependentFIIdentities,error){
+func DeriveIndependentFIIdentities(computer,domain string,four ...bool)(IndependentFIIdentities,error){
+ if len(four)>1{return IndependentFIIdentities{},errors.New("ambiguous FI independent role inventory")}
  old,err:=DeriveDesiredFIIdentities(computer,domain)
  if err!=nil{return IndependentFIIdentities{},err}
  token:=desiredFIHostToken(computer,domain)
@@ -41,6 +42,10 @@ func DeriveIndependentFIIdentities(computer,domain string)(IndependentFIIdentiti
   Server:server,Governed:governed,Source:source,Sender:sender,
   USNReader:old.USNReader,ObjReader:old.ObjReader,CRLRefresher:old.CRLRefresher,
  }
+ if len(four)==1&&four[0]{
+  result.Security,err=makeRole("FISecurityEngine","gFI-SEC-")
+  if err!=nil{return IndependentFIIdentities{},err}
+ }
  seen:=map[string]bool{}
  for _,id:=range result.List(){
   key:=strings.ToUpper(id.Account)
@@ -51,7 +56,9 @@ func DeriveIndependentFIIdentities(computer,domain string)(IndependentFIIdentiti
 }
 
 func (i IndependentFIIdentities) List()[]DesiredFIIdentity{
- return []DesiredFIIdentity{i.Server,i.Governed,i.Source,i.Sender,i.USNReader,i.ObjReader,i.CRLRefresher}
+ result:=[]DesiredFIIdentity{i.Server,i.Governed,i.Source,i.Sender,i.USNReader,i.ObjReader,i.CRLRefresher}
+ if i.Security.Account!=""{result=append(result,i.Security)}
+ return result
 }
 
 // BindIndependentFIIdentitySIDs binds the AD-proven identity of every role.
@@ -60,7 +67,9 @@ func (i IndependentFIIdentities) List()[]DesiredFIIdentity{
 func BindIndependentFIIdentitySIDs(i IndependentFIIdentities, resolve func(DesiredFIIdentity)(string,error))(IndependentFIIdentities,error){
  if resolve==nil{return IndependentFIIdentities{},errors.New("missing authoritative FI identity resolver")}
  seen:=map[string]bool{}
- for _,p:=range []*DesiredFIIdentity{&i.Server,&i.Governed,&i.Source,&i.Sender,&i.USNReader,&i.ObjReader,&i.CRLRefresher}{
+ pointers:=[]*DesiredFIIdentity{&i.Server,&i.Governed,&i.Source,&i.Sender,&i.USNReader,&i.ObjReader,&i.CRLRefresher}
+ if i.Security.Account!=""{pointers=append(pointers,&i.Security)}else if i.Security!=(DesiredFIIdentity{}){return IndependentFIIdentities{},errors.New("incomplete FI Security identity")}
+ for _,p:=range pointers{
   if p.Account==""||p.SAMAccountName==""{return IndependentFIIdentities{},errors.New("missing FI role account")}
   sid,err:=resolve(*p)
   if err!=nil{return IndependentFIIdentities{},fmt.Errorf("bind %s: %w",p.Role,err)}
@@ -74,7 +83,7 @@ func BindIndependentFIIdentitySIDs(i IndependentFIIdentities, resolve func(Desir
 }
 
 func (i IndependentFIIdentities) Writers()ficustody.IndependentWriterSIDs{
- return ficustody.IndependentWriterSIDs{Server:i.Server.SID,Governed:i.Governed.SID,USN:i.Source.SID,Sender:i.Sender.SID}
+ return ficustody.IndependentWriterSIDs{Server:i.Server.SID,Governed:i.Governed.SID,USN:i.Source.SID,Sender:i.Sender.SID,Security:i.Security.SID}
 }
 
 // Installed writer SIDs must remain identical to the authoritative AD
@@ -83,10 +92,13 @@ func (i IndependentFIIdentities) Writers()ficustody.IndependentWriterSIDs{
 func verifyInstalledIndependentWriterBinding(c ConfigState,ids DesiredFIIdentities)error{
  if !ids.Independent||c.StorageLayout!="independent-v1"{return errors.New("FI independent installed identity contract missing")}
  w:=c.IndependentWriters
- if err:=w.Validate();err!=nil{return err}
- for _,x:=range []struct{expected string;role DesiredFIIdentity}{
+ if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
+ if c.ProducerResources.Configured()!=(ids.Security.Account!=""){return errors.New("FI installed Security identity inventory differs")}
+ pairs:=[]struct{expected string;role DesiredFIIdentity}{
   {w.Server,ids.CollectorSender},{w.Governed,ids.Governed},{w.USN,ids.Source},{w.Sender,ids.Sender},
- }{
+ }
+ if ids.Security.Account!=""{pairs=append(pairs,struct{expected string;role DesiredFIIdentity}{w.Security,ids.Security})}
+ for _,x:=range pairs{
   if x.role.SID==""||x.expected!=x.role.SID{return fmt.Errorf("FI installed writer SID differs from authoritative AD identity for %s",x.role.Role)}
  }
  return nil

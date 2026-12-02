@@ -191,7 +191,10 @@ func bindDesiredFIIdentitySIDs(
 	identities DesiredFIIdentities,
 ) (DesiredFIIdentities, error) {
     pointers:=[]*DesiredFIIdentity{&identities.CollectorSender,&identities.CRLRefresher,&identities.USNReader,&identities.ObjReader}
-    if identities.Independent{pointers=append(pointers,&identities.Governed,&identities.Source,&identities.Sender)}
+    if identities.Independent{
+        pointers=append(pointers,&identities.Governed,&identities.Source,&identities.Sender)
+        if identities.Security.Account!=""{pointers=append(pointers,&identities.Security)}
+    }
     seen:=map[string]bool{}
     for _,identity:=range pointers{
 		state, found :=

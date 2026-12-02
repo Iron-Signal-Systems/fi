@@ -72,6 +72,7 @@ type ConfigState struct {
 	StateDir        string
     StorageLayout string
     IndependentWriters config.IndependentWriterSettings
+    ProducerResources config.ProducerResourceSettings
     CustodyRoot string
     USNMode string
     USNCaptureDir string
@@ -329,6 +330,7 @@ func discoverConfig(report *Report) {
         CustodyRoot: value.Storage.CustodyRoot,
         StorageLayout:value.Storage.Layout,
         IndependentWriters:value.Storage.IndependentWriters,
+        ProducerResources:value.ProducerResources,
         USNMode: value.Collector.USNMode,
         USNCaptureDir: value.Storage.USNCaptureDir,
         USNCaptureEvery: value.Collector.USNCaptureEvery,
@@ -1574,6 +1576,9 @@ func discoverServices(report *Report) {
 		},
 	}
 
+    if report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured(){
+        contracts=append(contracts,serviceContract{DisplayName:"FI Security Engine",Name:"FISecurityEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED})
+    }
     if report.Config.Presence==presenceAbsent||report.Config.StorageLayout=="independent-v1"{
         contracts=append(contracts,serviceContract{DisplayName:"FI USN Engine",Name:"FIUSNEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -usn-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED})
     }
@@ -1765,7 +1770,8 @@ func discoverDesiredIdentitySecurityBoundary(
 	report *Report,
 ) {
 	identities,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,
-        report.Config.StorageLayout==config.IndependentStorageLayout||report.Config.Presence==presenceAbsent)
+        report.Config.StorageLayout==config.IndependentStorageLayout||report.Config.Presence==presenceAbsent,
+        report.Config.ProducerResources.Configured())
 	if err != nil {
 		report.addCheck(
 			checkFail,
@@ -1852,6 +1858,7 @@ func discoverDesiredIdentitySecurityBoundary(
     if identities.Independent{
         states["FIGovernedRootCollector"]=ServiceState{Account:identities.Governed.Account}
         states["FIUSNEngine"]=ServiceState{Account:identities.Source.Account}
+        if identities.Security.Account!=""{states["FISecurityEngine"]=ServiceState{Account:identities.Security.Account}}
         states["FISender"]=ServiceState{Account:identities.Sender.Account}
         discoverIndependentRoleRightsAndGroups(report,identities)
     }
@@ -2772,7 +2779,7 @@ func (report Report) WriteText(writer io.Writer) error {
 }
 
 func discoverIndependentRoleRightsAndGroups(report *Report,ids DesiredFIIdentities){
- for _,id:=range []DesiredFIIdentity{ids.Governed,ids.Source,ids.Sender}{
+ for _,id:=range ids.additionalIndependentIdentities(){
   rights,err:=enumerateDirectAccountRights(id.Account)
   if err!=nil{report.addCheck(checkFail,id.Role+" direct account rights",err.Error())}else{
    report.AccountRights=append(report.AccountRights,AccountRightsState{Account:id.Account,Role:id.Role,Rights:rights})
@@ -2781,7 +2788,7 @@ func discoverIndependentRoleRightsAndGroups(report *Report,ids DesiredFIIdentiti
    report.addCheck(status,id.Role+" direct account rights",fmt.Sprintf("account=%s rights=%v",id.Account,rights))
   }
   for _,group:=range []string{"Administrators","Backup Operators","Event Log Readers","Performance Monitor Users"}{
-   want:=id.Role=="FIGovernedRootCollector"&&group=="Performance Monitor Users"
+   want:=independentRoleGroupMembership(id,group)
    member,err:=accountIsDirectLocalGroupMember(group,id.Account)
    status:=checkPass
    if err!=nil||member!=want{status=checkFail}

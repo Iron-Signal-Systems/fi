@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
     "time"
+    "github.com/Iron-Signal-Systems/fi/go/internal/config"
 )
 
 const (
@@ -34,6 +35,7 @@ type InstallPlan struct {
 
 type PlanInputs struct {
     IndependentCustody bool
+    ProducerResources config.ProducerResourceSettings
 	GovernedRoots   []string
 	ReceiverPending bool
 	PKIChoice       string
@@ -58,7 +60,7 @@ type PlanInputs struct {
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
-	return !inputs.IndependentCustody && len(inputs.GovernedRoots) == 0 &&
+	return !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && len(inputs.GovernedRoots) == 0 &&
 		strings.TrimSpace(inputs.ReceiverAddress) == "" &&
 		strings.TrimSpace(inputs.ReceiverName) == "" &&
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
@@ -109,6 +111,7 @@ func BuildPlanWithInputs(
 
 	identities, identityErr := deriveInstallerIdentities(
  report.Host.Computer,report.Join.Name,inputs.IndependentCustody||report.Config.StorageLayout=="independent-v1",
+ inputs.ProducerResources.Configured()||report.Config.ProducerResources.Configured(),
  )
 	if identityErr == nil {
 		identities, identityErr = bindDesiredFIIdentitySIDs(
@@ -437,6 +440,7 @@ func planConfiguration(
         USNCaptureMinFreeBytes: inputs.USNCaptureMinFreeBytes,
         USNObservationEvery:inputs.USNObservationEvery,
         USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
+        ProducerResources:inputs.ProducerResources,
         BaselineMaxCPUPercent: inputs.BaselineMaxCPUPercent,
         BaselineWorkers: inputs.BaselineWorkers,
         BaselineGovernedWorkers: inputs.BaselineGovernedWorkers,
@@ -1089,7 +1093,7 @@ func planPrivileges(
 	}
 
     if identities.Independent{
-        for _,id:=range []DesiredFIIdentity{identities.Governed,identities.Source,identities.Sender}{
+        for _,id:=range identities.additionalIndependentIdentities(){
             action:=planActionReconcile
             if exactRights(directRights(report,id.Account),[]string{"SeServiceLogonRight"}){action=planActionNoChange}
             plan.Actions=append(plan.Actions,PlanAction{Action:action,Authority:"RIGHTS",Target:id.Account,Detail:"independent runtime requires SeServiceLogonRight only"})
@@ -1316,9 +1320,9 @@ func planLocalGroups(
 	}
 
     if identities.Independent{
-        for _,id:=range []DesiredFIIdentity{identities.Governed,identities.Source,identities.Sender}{
+        for _,id:=range identities.additionalIndependentIdentities(){
             for _,group:=range []string{"Administrators","Backup Operators","Event Log Readers","Performance Monitor Users"}{
-                want:=id.Role=="FIGovernedRootCollector"&&group=="Performance Monitor Users"
+                want:=independentRoleGroupMembership(id,group)
                 contracts=append(contracts,groupContract{account:id.Account,check:id.Role+" direct "+group+" membership",detail:"independent role exact direct membership contract",group:group,want:want})
             }
         }
@@ -1670,6 +1674,11 @@ func planServices(
         }
         expected=append(expected,struct{account,name,path,runtimeState,sidType,startType string}{
             account:identities.Source.Account,name:"FIUSNEngine",path:`"C:\Program Files\FI\fi-collector.exe" -usn-engine-service`,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic",
+        })
+    }
+    if identities.Independent&&identities.Security.Account!=""{
+        expected=append(expected,struct{account,name,path,runtimeState,sidType,startType string}{
+            account:identities.Security.Account,name:"FISecurityEngine",path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic",
         })
     }
     // All FI services are Automatic by the installed runtime contract.
