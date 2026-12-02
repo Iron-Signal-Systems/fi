@@ -105,11 +105,11 @@ jobs:
             echo 'FAIL: reset command still depends on receiver custody filesystem' >&2
             exit 1
           fi
-          grep -Fq 'EXPECTED_PENDING_0010=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage' "$r"
-          grep -Fq 'EXPECTED_VIEWS_0011=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage' "$r"
+          grep -Fq 'EXPECTED_VIEWS=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage' "$r"
+          grep -Fq 'EXPECTED_COLUMNS=source_record_id,source_id,source_volume_scope_id,run_id,outcome,file_observations,collection_errors,accepted_observations,accepted_collection_errors,accepted_count_match_only,independently_verified_complete,delegated_namespaces,accepted_delegated_namespaces,receipt_scope' "$r"
           grep -Fq 'verify_schema_contract pre_reset' "$r"
           grep -Fq 'verify_schema_contract post_reset' "$r"
-          grep -Fq 'OLD_PENDING_EPOCH_VIEW_STAGE=0010' "$r"
+          grep -Fq '0012_server_baseline_delegated_coverage.sql 96946ed0713d7e6a655b9eb2acb2f79285d637f768c3962287e4d4df724cf473' "$r"
           echo 'RESET_DB OFFLINE CI PASS'
       - name: DEV-only CLEAR_REC offline safety checks
         working-directory: .
