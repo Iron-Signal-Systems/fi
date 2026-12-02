@@ -68,6 +68,10 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
                result.GenerationID!=want.generationID{
                 return accepted,errors.New("FI C1 local READY: signed Accepted proof did not match original receipt")
             }
+            // One structured generation event, emitted only after the exact
+            // signed receipt and independent canonical acceptance checks.
+            // Telemetry does not grant SQL authority or affect acceptance.
+            emitC1GenerationPerformance(result,extractionElapsed,completeElapsed)
             fmt.Printf("FI C1 SOR LOCAL END TO END source=%s generation=%s records=%d verify_extract_seconds=%.3f ingestion_seconds=%.3f entire_wall_seconds=%.3f effective_rec_s=%.2f canonical_accepted=true signed_custody_preserved=true\n",
                 c.SourceID,want.generationID,result.Records,
                 extractionElapsed.Seconds(),result.IngestElapsed.Seconds(),

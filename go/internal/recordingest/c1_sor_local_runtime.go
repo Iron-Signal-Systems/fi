@@ -45,6 +45,7 @@ type C1SoRLocalResult struct {
     IndependentlyVerified bool
     CanonicalAccepted bool
     PreviouslyAccepted bool
+    Performance *c1GenerationPerformance
 }
 
 func validateC1SoRLocalConfig(c C1SoRLocalConfig) error {
@@ -270,6 +271,8 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     // Emit the original drained P6 pool/family telemetry outside the
     // ingestion stopwatch; live READY processing previously omitted it.
     service.pool.Stats()
+    result.Performance=service.pool.generationPerformance()
+    result.Performance.SourceBytes=bytes
     fmt.Printf("FI C1 SOR LOCAL INGEST THROUGHPUT records=%d source_bytes=%d ingest_seconds=%.3f records_per_second=%.2f verification_excluded=true publication_excluded=true sql_workers_max=%d original_custody_preserved=true\n",
         count,bytes,elapsed.Seconds(),result.IngestRecordsPerSecond,c.SQLWorkersMax)
     drain:=c1handoff.Frame{
@@ -282,10 +285,12 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
         return result,fmt.Errorf("FI C1 local: independent B verification: %w",err)
     }
     bElapsed:=time.Since(bStart)
+    result.Performance.BFinalizeNS=int64(bElapsed)
     result.IndependentlyVerified=true
     publicationStart:=time.Now()
     final,err:=service.FinalProof(ctx,drain)
     publicationElapsed:=time.Since(publicationStart)
+    result.Performance.PublicationNS=int64(publicationElapsed)
     fmt.Printf("FI C1 SOR LOCAL VERIFICATION/PUBLICATION TIMING independent_b_finalize_seconds=%.3f canonical_publication_readback_retirement_seconds=%.3f verification_parallel_to_ingest=true ingestion_clock_excludes_b_finalize_and_publication=true\n",
         bElapsed.Seconds(),publicationElapsed.Seconds())
     if err!=nil{return result,fmt.Errorf("FI C1 local: canonical publication/Accepted readback: %w",err)}
