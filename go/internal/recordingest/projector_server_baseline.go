@@ -80,6 +80,18 @@ func projectServerBaselineObservation(ctx context.Context,tx pgx.Tx,sourceID str
  if err!=nil{return err}
  objectID,err:=ensureNTFSObject(ctx,tx,volumeID,evidence.ObjectIdentity)
  if err!=nil{return err}
+ return writeResolvedServerBaselineObservation(ctx,tx,sourceRecordID,scope,p,volumeID,objectID)
+}
+
+// The caller must have validated this exact payload and resolved both NTFS
+// identities in the same transaction. The ordinary projector above and C1's
+// lock-ordered prefetch both use this identical relational encoder.
+func writeResolvedServerBaselineObservation(ctx context.Context,tx pgx.Tx,
+ sourceRecordID int64,scope string,p serverBaselineObservationPayload,volumeID,objectID int64)error{
+ if ctx==nil||tx==nil||sourceRecordID<=0||volumeID<=0||objectID<=0||p.SourceVolumeScopeID!=scope{
+  return errors.New("FI server baseline resolved projection input is incomplete")
+ }
+ evidence:=p.Evidence.NTFS
  at,err:=time.Parse(time.RFC3339Nano,evidence.ObservedAt)
  if err!=nil{return err}
  ntfsJSON,err:=json.Marshal(evidence);if err!=nil{return err}
