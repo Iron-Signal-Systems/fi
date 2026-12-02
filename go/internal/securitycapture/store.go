@@ -76,6 +76,7 @@ type Store struct {
 	anchor Anchor
 	maxBytes uint64
 	cursor Cursor
+	initial Cursor
 	poisoned bool
 }
 
@@ -225,6 +226,7 @@ func Open(dir string, anchor Anchor, maxBytes uint64)(*Store,error){
 	if err:=strictJSON(raw,&existing);err!=nil||existing!=anchor{return nil,fmt.Errorf("%w: Security anchor mismatch",ErrCorrupt)}
 	c:=Cursor{BookmarkXML:anchor.BookmarkXML,SHA256:digest(raw),Bytes:uint64(len(raw))}
 	if anchor.BookmarkXML!=""{c.RecordID,err=bookmarkID(anchor.BookmarkXML);if err!=nil{return nil,err}}
+	initial:=c
 	entries,err:=os.ReadDir(dir)
 	if err!=nil{return nil,err}
 	for _,e:=range entries{
@@ -247,7 +249,7 @@ func Open(dir string, anchor Anchor, maxBytes uint64)(*Store,error){
 		c=next
 	}
 	if c.Bytes>maxBytes{return nil,ErrCapacity}
-	return &Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c},nil
+	return &Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c,initial:initial},nil
 }
 
 func advance(c Cursor, s Segment, size uint64)(Cursor,error){
@@ -296,4 +298,42 @@ func writeNew(path string, raw []byte)(retErr error){
 	if err:=f.Sync();err!=nil{return err}
 	if err:=f.Close();err!=nil{return err}
 	return commitNew(f.Name(),path)
+}
+
+// InitialCursor is the immutable starting boundary. The independent
+// processing owner must persist its own cursor only after verified release.
+func (s *Store) InitialCursor() Cursor {
+	return s.initial
+}
+
+// ReadNext returns the next committed raw segment without advancing either
+// cursor. Capture holds its mutex only for the snapshot; immutable segment
+// reads, decoding and validation do not hold the capture lock.
+func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
+	high:=s.Cursor()
+	if previous.Sequence>high.Sequence {
+		return Segment{},previous,false,fmt.Errorf("%w: processing cursor beyond capture",ErrCorrupt)
+	}
+	if previous.Sequence==0 {
+		if previous!=s.initial{return Segment{},previous,false,fmt.Errorf("%w: processing anchor differs",ErrCorrupt)}
+	} else {
+		raw,err:=readBounded(filepath.Join(s.dir,segmentName(previous.Sequence)),MaxSegmentBytes)
+		if err!=nil{return Segment{},previous,false,err}
+		var p Segment
+		if err:=strictJSON(raw,&p);err!=nil{return Segment{},previous,false,err}
+		hash,err:=segmentDigest(p)
+		id,idErr:=bookmarkID(p.Batch.BookmarkXML)
+		if err!=nil||idErr!=nil||p.Version!=version||p.Sequence!=previous.Sequence||
+			hash!=p.SHA256||hash!=previous.SHA256||id!=previous.RecordID||p.Batch.BookmarkXML!=previous.BookmarkXML {
+			return Segment{},previous,false,fmt.Errorf("%w: processing cursor identity differs",ErrCorrupt)
+		}
+	}
+	if previous.Sequence==high.Sequence{return Segment{},previous,false,nil}
+	raw,err:=readBounded(filepath.Join(s.dir,segmentName(previous.Sequence+1)),MaxSegmentBytes)
+	if err!=nil{return Segment{},previous,false,err}
+	var segment Segment
+	if err:=strictJSON(raw,&segment);err!=nil{return Segment{},previous,false,err}
+	next,err:=advance(previous,segment,uint64(len(raw)))
+	if err!=nil{return Segment{},previous,false,err}
+	return segment,next,true,nil
 }

@@ -98,7 +98,7 @@ func (c *Controller) TryStart(now time.Time, cpu float64, valid bool) bool {
 	s := &c.stats
 	if !s.CPUValid {
 		if s.Busy >= s.WorkersMin { return false }
-	} else if s.CPUPercent >= float64(s.CPUMax) {
+	} else if s.CPUMax < 100 && s.CPUPercent >= float64(s.CPUMax) {
 		return false
 	}
 	if s.Busy >= s.WorkersCurrent {

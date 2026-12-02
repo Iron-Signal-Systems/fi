@@ -65,3 +65,22 @@ func TestMissingSegmentAndUnapprovedBootstrap(t *testing.T){
 	if err:=os.Remove(filepath.Join(dir,segmentName(1)));err!=nil{t.Fatal(err)}
 	if _,err:=Open(dir,a,MaxSegmentBytes);err==nil{t.Fatal("missing segment accepted")}
 }
+
+func TestIndependentReadNeverAdvancesCapture(t *testing.T){
+	a:=NewAnchor("source","",true)
+	s,err:=Open(t.TempDir(),a,MaxSegmentBytes)
+	if err!=nil{t.Fatal(err)}
+	initial:=s.InitialCursor()
+	if _,_,ok,err:=s.ReadNext(initial);err!=nil||ok{t.Fatalf("empty: %v %v",ok,err)}
+	if err:=s.Append(batch(1,5));err!=nil{t.Fatal(err)}
+	if err:=s.Append(batch(8));err!=nil{t.Fatal(err)}
+	high:=s.Cursor()
+	seg,next,ok,err:=s.ReadNext(initial)
+	if err!=nil||!ok||seg.Sequence!=1||next.RecordID!=5{t.Fatalf("first: %+v %v %v",next,ok,err)}
+	seg,last,ok,err:=s.ReadNext(next)
+	if err!=nil||!ok||seg.Sequence!=2||last.RecordID!=8{t.Fatalf("second: %+v %v %v",last,ok,err)}
+	if _,_,ok,err:=s.ReadNext(last);err!=nil||ok{t.Fatalf("end: %v %v",ok,err)}
+	next.SHA256="wrong"
+	if _,_,_,err:=s.ReadNext(next);err==nil{t.Fatal("accepted wrong processing cursor")}
+	if s.Cursor()!=high{t.Fatal("read advanced capture")}
+}
