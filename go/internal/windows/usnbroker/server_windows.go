@@ -183,15 +183,8 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 		return fmt.Errorf("resolve FIUSNReader service SID: %w", err)
 	}
 
-	// During the staged transition the new service may not exist yet.
-	// Only an installed, resolvable service SID is admitted; account identity
-	// alone is never a substitute. Other lookup errors fail closed.
-	governedSID, _, _, err := windows.LookupSID("", `NT SERVICE\`+GovernedCollectorServiceName)
-	if errors.Is(err, windows.ERROR_NONE_MAPPED) {
-		governedSID = nil
-	} else if err != nil {
-		return fmt.Errorf("resolve governed collector service SID: %w", err)
-	}
+	governedSID, err := installedGovernedCollectorSID()
+	if err != nil { return err }
 	securityAttributes, err := pipeSecurityAttributes(
 		collectorSID,
 		helperSID,
@@ -261,6 +254,25 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 			_ = windows.CloseHandle(client)
 		}(client)
 	}
+}
+
+// Only an actual SCM registration can extend the pipe DACL. A missing
+// service is expected during the staged transition; all other failures
+// leave startup closed rather than guessing that a service is absent.
+func installedGovernedCollectorSID() (*windows.SID,error) {
+    manager,err:=windows.OpenSCManager(nil,nil,windows.SC_MANAGER_CONNECT)
+    if err!=nil{return nil,fmt.Errorf("open SCM for governed collector authority: %w",err)}
+    defer windows.CloseServiceHandle(manager)
+    name,err:=windows.UTF16PtrFromString(GovernedCollectorServiceName)
+    if err!=nil{return nil,err}
+    service,err:=windows.OpenService(manager,name,windows.SERVICE_QUERY_STATUS)
+    if errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){return nil,nil}
+    if err!=nil{return nil,fmt.Errorf("discover governed collector service authority: %w",err)}
+    defer windows.CloseServiceHandle(service)
+    sid,_,_,err:=windows.LookupSID("",`NT SERVICE\`+GovernedCollectorServiceName)
+    if err!=nil{return nil,fmt.Errorf("resolve registered governed collector service SID: %w",err)}
+    if sid==nil||!sid.IsValid(){return nil,errors.New("registered governed collector has invalid service SID")}
+    return sid,nil
 }
 
 // Wake connects to the helper pipe so a service stop can release a blocking
