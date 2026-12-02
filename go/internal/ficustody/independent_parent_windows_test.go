@@ -27,7 +27,7 @@ func TestIndependentParentACLBoundaries(t *testing.T){
 			if ace.Mask&custodyMutationMask!=0&&(role!=ACLSenderState||ace.SID!=s.Sender){t.Fatal("unexpected parent mutation authority")}
 			if role==ACLProducerParent&&ace.SID==s.Server{t.Fatal("peer collector admitted")}
 		}
-		w.Entries[0].Mask|=uint32(windows.FILE_DELETE_CHILD)
+		w.Entries[0].Mask|=uint32(0x00000040) // FILE_DELETE_CHILD
 		if err:=ValidateIndependentParentACL(w,s,id,role);err==nil{t.Fatal("parent deletion authority accepted")}
 	}
 	if _,err:=IndependentParentACL(s,ServerProducer,ACLAnchorParent);err==nil{t.Fatal("producer accepted for common parent")}
