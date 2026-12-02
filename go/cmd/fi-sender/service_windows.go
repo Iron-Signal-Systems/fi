@@ -17,7 +17,6 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 
-	"github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -43,7 +42,7 @@ func runSenderRuntime(
 		return errors.New("context is required")
 	}
 
-	ownership, err := runtimeowner.AcquireSender()
+	ownership, err := acquireAdmittedSenderOwnership(config)
 	if err != nil {
 		return fmt.Errorf(
 			"acquire FI sender runtime ownership: %w",
@@ -77,6 +76,7 @@ func runSenderRuntimeOwned(
 	if ctx == nil {
 		return errors.New("context is required")
 	}
+    if config.IndependentCustody{return runIndependentSenderRuntimeOwned(ctx,config)}
     if config.USNMode=="volume-source-v1"{
         if err:=verifyFirstReleaseSenderRuntimeAdmission(config);err!=nil{
             return fmt.Errorf("FI v1 sender startup blocked: %w",err)
@@ -173,7 +173,7 @@ func (service *fiSenderService) Execute(
 		return false, 1
 	}
 
-	ownership, err := runtimeowner.AcquireSender()
+	ownership, err := acquireAdmittedSenderOwnership(config)
 	if err != nil {
 		return false, 1
 	}

@@ -38,6 +38,7 @@ func parseSenderConfig() (senderConfig, error) {
 	}
 
 	value := senderConfig{
+        IndependentCustody: operational.Storage.Layout==config.IndependentStorageLayout,
 		BatchSigningCertificateSHA256: trust.BatchSigningCertificateSHA256,
 		GenerationInterval:            operational.Sender.GenerationInterval,
 		GenerationMaxEncodedBytes:     operational.Sender.GenerationMaxEncodedBytes,
@@ -115,6 +116,9 @@ func parseSenderConfig() (senderConfig, error) {
 		}
 	})
 
+    if value.IndependentCustody && len(trustOverrides)+len(senderOverrides)+len(storageOverrides)!=0{
+        return senderConfig{},errors.New("FI independent sender does not permit CLI custody or transport overrides")
+    }
 	if len(trustOverrides) != 0 &&
 		(!operational.Troubleshoot.Enabled || !operational.Troubleshoot.AllowTrustCLIOverride) {
 		return senderConfig{}, fmt.Errorf(
@@ -186,7 +190,7 @@ func parseSenderConfig() (senderConfig, error) {
     // The sender may check native FI custody placement before source startup.
     // Its runtime separately requires the collector's ORIGINAL signed seed
     // before publishing any Windows USN-derived FI spool batch.
-    if operational.Collector.USNMode=="volume-source-v1" {
+    if operational.Collector.USNMode=="volume-source-v1" && !value.IndependentCustody {
         if _,err:=usn.VerifyFirstReleaseCustodyWriterVolume(operational);err!=nil{
             return senderConfig{},fmt.Errorf("FI sender native source placement: %w",err)
         }
