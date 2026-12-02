@@ -5,6 +5,7 @@
 package spool
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,6 +28,8 @@ const (
 	DefaultBatchSize        = 262144
 	DefaultTargetBatchBytes = 128 * 1024 * 1024
 	DefaultMaxBatchBytes    = 64 * 1024 * 1024
+	// Bound per-writer memory while coalescing small record writes.
+	spoolWriteBufferBytes = 256 * 1024
 )
 
 var (
@@ -134,6 +137,7 @@ type Writer struct {
 	maxBatchBytes    int64
 	collector        CollectorIdentity
 	file             *os.File
+	buffer           *bufio.Writer
 	openPath         string
 	batchID          string
 	createdAt        string
@@ -295,7 +299,8 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 		}
 	}
 
-	written, err := w.file.Write(encoded)
+	if w.buffer == nil { return errors.New("FI spool write buffer unavailable") }
+	written, err := w.buffer.Write(encoded)
 	if err != nil {
 		return err
 	}
@@ -349,7 +354,10 @@ func (w *Writer) Abandon() error {
     }
     file:=w.file
     w.file=nil
-    return file.Close()
+    // Preserve accepted open-work bytes for quarantine; never publish them.
+    var flushErr error
+    if w.buffer!=nil{flushErr=w.buffer.Flush();w.buffer=nil}
+    return errors.Join(flushErr,file.Close())
 }
 
 func (w *Writer) FinalizedBatches() []FinalizedBatch {
@@ -384,6 +392,7 @@ func (w *Writer) openBatch() error {
 	}
 
 	w.file = file
+	w.buffer = bufio.NewWriterSize(file, spoolWriteBufferBytes)
 	w.openPath = openPath
 	w.batchID = id
 	w.createdAt = canonicalNow()
@@ -427,6 +436,10 @@ func (w *Writer) finalizeCurrent() error {
 		)
 	}
 
+	// Append is not a durable checkpoint. Drain the bounded buffer before
+	// syncing, constructing the manifest or making any publication visible.
+	if w.buffer == nil { return errors.New("FI spool write buffer unavailable") }
+	if err := w.buffer.Flush(); err != nil { return fmt.Errorf("flush FI spool work data: %w",err) }
 	if err := w.file.Sync(); err != nil {
 		return err
 	}
@@ -495,6 +508,7 @@ func (w *Writer) finalizeCurrent() error {
 		w.file.Close()
 
 	w.file = nil
+	w.buffer = nil
 
 	if closeErr != nil {
 		return fmt.Errorf(
@@ -771,6 +785,7 @@ func requirePublicationPathAbsent(
 }
 
 func (w *Writer) resetCurrent() {
+	w.buffer = nil
 	w.openPath = ""
 	w.batchID = ""
 	w.createdAt = ""
