@@ -46,6 +46,7 @@ type CaptureProcessor struct {
 	path string
 	current captureProcessingCheckpoint
 	release func([]spool.ReleasedBatch) error
+	verified bool
 }
 
 // OpenCaptureProcessor requires explicit bootstrap authority if the processing
@@ -53,14 +54,22 @@ type CaptureProcessor struct {
 // release must durably and idempotently publish exact verified membership.
 func OpenCaptureProcessor(store *securitycapture.Store, path string, bootstrap bool,
 	release func([]spool.ReleasedBatch) error) (*CaptureProcessor, error) {
+	return openCaptureProcessor(store,path,bootstrap,release,false)
+}
+
+func openCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,
+	release func([]spool.ReleasedBatch)error,verified bool)(*CaptureProcessor,error){
 	if store == nil || !filepath.IsAbs(path) || release == nil {
 		return nil, errors.New("Security processing requires owned checkpoint and release authority")
 	}
-	p := &CaptureProcessor{store: store, path: path, release: release}
+	p := &CaptureProcessor{store: store, path: path, release: release, verified:verified}
 	err := readCaptureProcessing(path, &p.current)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, pendingErr := os.Lstat(p.pending()); !errors.Is(pendingErr, os.ErrNotExist) {
 			return nil, errors.New("Security processing checkpoint missing with pending transaction")
+		}
+		if _,stageErr:=os.Lstat(p.stagePath());!errors.Is(stageErr,os.ErrNotExist){
+			return nil,errors.New("Security processing checkpoint missing with frozen preparation")
 		}
 		if !bootstrap {
 			return nil, errors.New("Security processing checkpoint missing; explicit bootstrap required")
@@ -87,9 +96,13 @@ func (p *CaptureProcessor) validateCheckpoint(c captureProcessingCheckpoint) err
 }
 
 func readCaptureProcessing(path string, v any) error {
+	return readCaptureProcessingBounded(path,v,captureProcessingLimit)
+}
+
+func readCaptureProcessingBounded(path string,v any,limit int64)error{
 	info, err := os.Lstat(path)
 	if err != nil { return err }
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > captureProcessingLimit {
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
 		return errors.New("invalid bounded Security processing object")
 	}
 	f, err := os.Open(path)
@@ -97,7 +110,7 @@ func readCaptureProcessing(path string, v any) error {
 	defer f.Close()
 	actual, err := f.Stat()
 	if err != nil || !os.SameFile(info, actual) { return errors.New("Security processing object changed") }
-	d := json.NewDecoder(io.LimitReader(f, captureProcessingLimit))
+	d := json.NewDecoder(io.LimitReader(f, limit))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil { return err }
 	if err := d.Decode(new(any)); err != io.EOF { return errors.New("trailing Security processing data") }
@@ -105,9 +118,13 @@ func readCaptureProcessing(path string, v any) error {
 }
 
 func writeCaptureProcessing(path string, v any) error {
+	return writeCaptureProcessingBounded(path,v,captureProcessingLimit)
+}
+
+func writeCaptureProcessingBounded(path string,v any,limit int)error{
 	raw, err := json.Marshal(v)
 	if err != nil { return err }
-	if len(raw) > captureProcessingLimit { return errors.New("Security processing object too large") }
+	if len(raw) > limit { return errors.New("Security processing object too large") }
 	f, err := os.CreateTemp(filepath.Dir(path), ".fi-security-processing-")
 	if err != nil { return err }
 	defer os.Remove(f.Name())
@@ -152,7 +169,7 @@ func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) e
 	}
 	// Every captured segment needs coverage evidence, even with no selected
 	// file events. The staging adapter validates the exact record contents.
-	if total < uint64(t.Selected)+1 {
+	if total != uint64(t.Selected)+1 {
 		return errors.New("Security processing release lacks selected events or coverage")
 	}
 	return nil
@@ -164,6 +181,9 @@ func (p *CaptureProcessor) recover() error {
 	if errors.Is(err, os.ErrNotExist) { return nil }
 	if err != nil { return err }
 	if err := p.validateTransaction(t); err != nil { return err }
+	if p.verified {
+		if err:=p.verifyFrozenRelease(t);err!=nil{return err}
+	}
 	switch p.current {
 	case t.Before:
 		if err := writeCaptureProcessing(p.path, t.After); err != nil { return err }

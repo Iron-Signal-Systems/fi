@@ -106,6 +106,25 @@ func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 	return batches,nil
 }
 
+// ReplayGroupMembership computes the exact expected release membership from
+// immutable preparation, without accessing the spool. Recovery may use it
+// after the sender has already retired published data.
+func ReplayGroupMembership(g ReplayGroup)([]ReleasedBatch,error){
+	batches,err:=planReplayGroup(g)
+	if err!=nil{return nil,err}
+	out:=make([]ReleasedBatch,0,len(batches))
+	for _,b:=range batches{
+		raw,err:=json.Marshal(b.manifest)
+		if err!=nil{return nil,err}
+		sum:=sha256.Sum256(raw)
+		m,err:=ReleasedBatchReference("batch-"+b.manifest.BatchID+".manifest.json",
+			hex.EncodeToString(sum[:]),b.manifest.DataSHA256,b.manifest.RecordCount)
+		if err!=nil{return nil,err}
+		out=append(out,m)
+	}
+	return out,nil
+}
+
 // writeReplayArtifact preserves an exact existing private object, never
 // overwriting it. A partially written temporary object is not authoritative.
 func writeReplayArtifact(path string, raw []byte)error{
