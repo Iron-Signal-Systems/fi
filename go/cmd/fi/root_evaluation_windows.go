@@ -196,6 +196,8 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   value=p.operational
   if err:=journalExecutableStart();err!=nil{return err}
  }
+ ctx,workers,err:=prepareBaselineAdaptiveChild(ctx,value,value.ProducerResources.Governed,value.Baseline.GovernedWorkers)
+ if err!=nil{return err}
  index:=-1
  for i,candidate:=range value.GovernedRoots{
   if strings.EqualFold(filepath.Clean(candidate),filepath.Clean(root)){index=i;break}
@@ -235,10 +237,9 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   // exact receipt. The gMSA evaluator NEVER gets write rights to fi.conf.
   return nil
  }else if !errors.Is(err,os.ErrNotExist){return err}
- // Development measurement contract: normal OS scheduling, no FI CPU
- // quota, shared Job Object or background-priority demotion. Existing
- // baseline.max_cpu_percent is legacy configuration, not enforced here.
- fmt.Fprintf(os.Stdout,"FI BASELINE RESOURCE POLICY: uncapped=true background_priority=false legacy_cpu_percent=%d\n",value.Baseline.MaxCPUPercent)
+ if !value.ProducerResources.Configured(){
+  fmt.Fprintf(os.Stdout,"FI BASELINE RESOURCE POLICY: uncapped=true background_priority=false legacy_cpu_percent=%d\n",value.Baseline.MaxCPUPercent)
+ }
  if !independent{if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}}
  runDir:=filepath.Join(stateDir,"runs",attempt.RunID)
  j,err:=rooteval.Open(runDir,root,attempt.RunID,attempt.StartedUTC)
@@ -256,7 +257,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "explicit_reevaluation":explicit,
  });err!=nil{return err}
  progress,scanErr:=runRootEvaluationQueue(ctx,root,scope,j,baselineCPUOnlyGate,
-    value.Collector.USNCaptureMinFreeBytes,value.Baseline.GovernedWorkers)
+    value.Collector.USNCaptureMinFreeBytes,workers)
  if scanErr!=nil{
   // An interruption is not a completed evaluation and does not get a
   // completion receipt. The next service start resumes its exact run.

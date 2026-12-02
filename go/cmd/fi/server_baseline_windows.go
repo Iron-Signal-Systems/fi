@@ -58,6 +58,8 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   current=p.operational
   if err:=journalExecutableStart();err!=nil{return err}
  }
+ ctx,workers,err:=prepareBaselineAdaptiveChild(ctx,current,current.ProducerResources.Collector,current.Baseline.ServerWorkers)
+ if err!=nil{return err}
  // Native inventory establishes the baseline workload, NOT a journal
  // anchor. A stopped USN engine, missing seed or journal retention gap
  // must not prevent a separately verified server namespace scan.
@@ -116,10 +118,9 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   return nil
  }
  if err!=nil{return err}
- // Development measurement contract: normal OS scheduling, no FI CPU
- // quota, shared Job Object or background-priority demotion. Existing
- // baseline.max_cpu_percent is legacy configuration, not enforced here.
- fmt.Fprintf(os.Stdout,"FI BASELINE RESOURCE POLICY: uncapped=true background_priority=false legacy_cpu_percent=%d\n",current.Baseline.MaxCPUPercent)
+ if !current.ProducerResources.Configured(){
+  fmt.Fprintf(os.Stdout,"FI BASELINE RESOURCE POLICY: uncapped=true background_priority=false legacy_cpu_percent=%d\n",current.Baseline.MaxCPUPercent)
+ }
  runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
  if err!=nil{return err}
  if err:=verifyServerBaselinePartition(runDir,partition);err!=nil{return err}
@@ -148,7 +149,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  // USN source capture remains unfiltered and records these native writes.
  excluded:=[]string{current.Storage.CustodyRoot,current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
  progress,scanErr:=runServerPartitionedEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
-  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition,current.Baseline.ServerWorkers)
+  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition,workers)
  if scanErr!=nil{
   _=appendRootEvaluationEvent(stateDir,map[string]any{
    "version":"fi-server-baseline-event/1","run_id":attempt.RunID,

@@ -82,6 +82,10 @@ func streamBaselineJournalWithInterval(
         return errors.New("FI baseline stream requires bounded workers, staged queue and publisher")
     }
     if err:=ctx.Err();err!=nil{return err}
+    admission:=baselineAdmissionFromContext(ctx)
+    if admission!=nil&&workers!=admission.controller.Stats().WorkersMax{
+        return errors.New("FI baseline pool differs from adaptive worker maximum")
+    }
     view,err:=journal.NewDispatchView()
     if err!=nil{return err}
     initialProgress:=journal.Status()
@@ -101,7 +105,7 @@ func streamBaselineJournalWithInterval(
         observers=append(observers,observer)
     }
 
-    live:=newBaselineLiveThroughput(journal.Dir(),initialProgress.Root,initialProgress.RunID,workers)
+    live:=newBaselineLiveThroughput(journal.Dir(),initialProgress.Root,initialProgress.RunID,workers,admission)
     defer func(){live.Close(returnErr==nil)}()
 
     workerCtx,cancel:=context.WithCancel(ctx)
@@ -110,7 +114,7 @@ func streamBaselineJournalWithInterval(
     results:=make(chan baselineStreamResult,baselineStreamMaxInFlight)
     slots:=make(chan struct{},baselineStreamMaxInFlight)
     discovered:=make(chan struct{},1)
-    dispatchErr:=make(chan error,1)
+    dispatchErr:=make(chan error,workers+baselineDiscoveryWorkers+1)
     var wait sync.WaitGroup
     defer func(){
         cancel()
@@ -180,7 +184,13 @@ func streamBaselineJournalWithInterval(
                     select{
                     case <-workerCtx.Done():return
                     case item:=<-directories:
+                        if err:=admission.acquire(workerCtx);err!=nil{return}
                         stage,n,err:=discover[0](workerCtx,item.job.task,item.observation)
+                        if finishErr:=admission.finish(0,err!=nil);finishErr!=nil{
+                            if stage!=nil{_ =stage.Close()}
+                            select{case dispatchErr<-finishErr:case <-workerCtx.Done():}
+                            return
+                        }
                         item.children=stage
                         item.observation.DirectoryChildren=n
                         item.observation.DirectoryError=err
@@ -196,9 +206,16 @@ func streamBaselineJournalWithInterval(
             defer wait.Done()
             for job:=range jobs{
                 if workerCtx.Err()!=nil{return}
+                if err:=admission.acquire(workerCtx);err!=nil{return}
                 live.busy.Add(1)
                 value,err:=o.Observe(workerCtx,job.task.Path)
                 live.busy.Add(-1)
+                completed:=uint64(0)
+                if err==nil{completed=1}
+                if finishErr:=admission.finish(completed,err!=nil);finishErr!=nil{
+                    select{case dispatchErr<-finishErr:case <-workerCtx.Done():}
+                    return
+                }
                 live.attempts.Add(1)
                 if err==nil{live.observed.Add(1)}else{live.errors.Add(1)}
                 item:=baselineStreamResult{job:job,observation:baselineTaskObservation{

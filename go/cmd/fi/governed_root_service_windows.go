@@ -50,6 +50,7 @@ func runGovernedRootCollectorService()error{
         owner,err:=runtimeowner.Acquire()
         if err!=nil{return err}
         defer owner.Close()
+        if err:=installBaselineProducerJob(value,value.ProducerResources.Governed);err!=nil{return err}
         stateDir:=p.paths.State
         // Each producer recovers its own prepared pairs before any new
         // child starts. No SCM dependency on FICollector or FIUSNEngine.

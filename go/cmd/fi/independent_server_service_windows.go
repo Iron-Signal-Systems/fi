@@ -70,6 +70,7 @@ func runIndependentServerCollectorService()error{
  owner,err:=runtimeowner.Acquire()
  if err!=nil{return err}
  defer owner.Close()
+ if err:=installBaselineProducerJob(base,base.ProducerResources.Collector);err!=nil{return err}
  if err:=journalExecutableStart();err!=nil{return err}
  snapshot:=serviceSnapshot(p.operational,path)
  supporting:=base.Collector.SupportingRefreshEvery
