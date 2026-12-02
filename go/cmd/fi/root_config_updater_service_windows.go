@@ -20,6 +20,7 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
  "golang.org/x/sys/windows/svc"
@@ -60,9 +61,11 @@ func (w *fiRootConfigUpdater)Execute(_ []string,changes <-chan svc.ChangeRequest
  }
 }
 func recordRootConfigPublisherError(err error){
- value,_,loadErr:=config.LoadDefault()
+ value,configPath,loadErr:=config.LoadDefault()
  if loadErr!=nil{return}
- _ =appendRootEvaluationEvent(filepath.Join(value.Storage.StateDir,"root-config-publisher"),
+ state:=filepath.Join(value.Storage.StateDir,"root-config-publisher")
+ if value.Storage.Layout==config.IndependentStorageLayout{state=filepath.Join(filepath.Dir(configPath),"root-config-publisher")}
+ _ =appendRootEvaluationEvent(state,
   map[string]any{"version":"fi-root-config-publisher/1",
    "at":time.Now().UTC().Format(time.RFC3339Nano),"error":err.Error()})
 }
@@ -112,22 +115,10 @@ func validateVerifiedBaselineReceipt(rootState,root string,raw []byte)(verifiedB
 func verifyCompletedBaselineReceiptCatalog(ctx context.Context,stateDir string,
  receipt verifiedBaselineReceipt)error{
  journalDir:=filepath.Join(stateDir,"runs",receipt.RunID)
- if _,err:=os.Stat(filepath.Join(journalDir,"progress.json"));err!=nil{return err}
- j,err:=rooteval.Open(journalDir,receipt.Root,receipt.RunID,receipt.Started)
- if err!=nil{return err}
- defer j.Close()
- p:=j.Status()
- if p.Head!=p.Tail||p.FileObservations!=receipt.Files||
-  p.CollectionErrors!=0||p.HashErrors!=0||p.BatchCount!=receipt.BatchCount{
-  return errors.New("root evaluation receipt and durable work cursor disagree")
- }
- hash,err:=j.CatalogSHA256()
- if err!=nil{return err}
- if hash!=receipt.CatalogSHA256{return errors.New("root baseline catalog digest mismatch")}
  // Manifest JSON bytes are matched to the ledger's receipt SHA-256. The
  // evaluator previously verified the referenced spool data before commit.
  // The normal FI sender and SoR will independently verify that data again.
- return j.ForEachBatch(func(batch rooteval.Batch)error{
+ p,hash,err:=rooteval.InspectCompleted(journalDir,receipt.Root,receipt.RunID,receipt.Started,func(batch rooteval.Batch)error{
   if err:=ctx.Err();err!=nil{return err}
   if !filepath.IsAbs(batch.ManifestPath){
    return errors.New("root baseline manifest path is not absolute")
@@ -150,6 +141,12 @@ func verifyCompletedBaselineReceiptCatalog(ctx context.Context,stateDir string,
   }
   return nil
  })
+ if err!=nil{return err}
+ if p.Head!=p.Tail||p.FileObservations!=receipt.Files||p.CollectionErrors!=0||
+    p.HashErrors!=0||p.IncompleteObservations!=0||p.BatchCount!=receipt.BatchCount||hash!=receipt.CatalogSHA256{
+  return errors.New("root evaluation receipt and read-only durable catalog disagree")
+ }
+ return nil
 }
 func runRootConfigPublicationPass(ctx context.Context)error{
  cfg,configPath,err:=config.LoadDefault()
@@ -159,10 +156,22 @@ func runRootConfigPublicationPass(ctx context.Context)error{
  }
  // The publisher sees the same configured roots as the collector but has
  // SYSTEM authority ONLY for the validated metadata-only atomic edit.
- if err:=usn.VerifyVolumeSourceStorageIsolation(cfg);err!=nil{return err}
+ state:=cfg.Storage.StateDir
+ if cfg.Storage.Layout==config.IndependentStorageLayout{
+  layout,err:=ficustody.NewIndependentWindowsLayout(cfg.Storage.CustodyRoot)
+  if err!=nil{return err}
+  lane,err:=layout.Producer(ficustody.GovernedProducer)
+  if err!=nil{return err}
+  w:=cfg.Storage.IndependentWriters
+  s:=ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender}
+  if _,err:=ficustody.InspectIndependentParent(layout,s,"",ficustody.ACLAnchorParent);err!=nil{return err}
+  if _,err:=ficustody.InspectIndependentParent(layout,s,ficustody.GovernedProducer,ficustody.ACLProducerParent);err!=nil{return err}
+  if _,err:=ficustody.InspectIndependentLeaf(layout,s,ficustody.GovernedProducer,ficustody.ACLProducerState);err!=nil{return err}
+  state=lane.State
+ }else if err:=usn.VerifyVolumeSourceStorageIsolation(cfg);err!=nil{return err}
  for _,root:=range cfg.GovernedRoots{
   if err:=ctx.Err();err!=nil{return err}
-  rootState:=rootEvaluationStateDir(cfg.Storage.StateDir,root)
+  rootState:=rootEvaluationStateDir(state,root)
   entries,err:=os.ReadDir(rootState)
   if errors.Is(err,os.ErrNotExist){continue}
   if err!=nil{return err}
@@ -217,7 +226,11 @@ func runRootConfigPublicationPass(ctx context.Context)error{
     selected.Finished,selectedHash);err!=nil{
    return fmt.Errorf("root %q protected config publication: %w",root,err)
   }
-  _ =appendRootEvaluationEvent(rootState,map[string]any{
+  auditState:=rootState
+  if cfg.Storage.Layout==config.IndependentStorageLayout{
+   auditState=filepath.Join(filepath.Dir(configPath),"root-config-publisher")
+  }
+  _ =appendRootEvaluationEvent(auditState,map[string]any{
    "version":"fi-root-config-publisher/1",
    "run_id":selected.RunID,"root":root,
    "at":time.Now().UTC().Format(time.RFC3339Nano),
