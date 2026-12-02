@@ -134,18 +134,19 @@ func TestApproval2ServicesMustNotClaimManualStartupIsAcceptable(t *testing.T){
 
 
 func TestFinalFIServiceRuntimeRequiresExactServiceInventory(t *testing.T) {
- for _,independent:=range []bool{false,true}{
+ for _,mode:=range []struct{independent,four bool}{{false,false},{true,false},{true,true}}{
   want:=map[string]bool{"FICollector":true,"FIGovernedRootCollector":true,"FISender":true,"FIObjReader":true,"FIUSNReader":true,"FICRLRefresher":true,"FIRootConfigUpdater":true}
-  if independent{want["FIUSNEngine"]=true}
-  for _,name:=range requiredFIServiceStabilityOrder(independent){
-   if !want[name]{t.Fatalf("independent=%t: unexpected or duplicate required service %s",independent,name)}
+  if mode.independent{want["FIUSNEngine"]=true}
+  if mode.four{want["FISecurityEngine"]=true}
+  for _,name:=range requiredFIServiceStabilityOrder(mode.independent,mode.four){
+   if !want[name]{t.Fatalf("mode=%+v: unexpected or duplicate required service %s",mode,name)}
    if finalFIServiceImage[name]==""{t.Fatalf("missing required executable for %s",name)}
    delete(want,name)
   }
-  if len(want)!=0{t.Fatalf("independent=%t: omitted services %v",independent,want)}
+  if len(want)!=0{t.Fatalf("mode=%+v: omitted services %v",mode,want)}
  }
- if len(finalFIServiceImage)!=8{t.Fatal("unexpected final service image contract")}
- if finalFIServiceImage["FIUSNEngine"]!=finalFIServiceImage["FICollector"]{
+ if len(finalFIServiceImage)!=9{t.Fatal("unexpected final service image contract")}
+ if finalFIServiceImage["FIUSNEngine"]!=finalFIServiceImage["FICollector"]||finalFIServiceImage["FISecurityEngine"]!=finalFIServiceImage["FICollector"]{
   t.Fatal("source service must use the reviewed collector executable dispatch")
  }
 }
