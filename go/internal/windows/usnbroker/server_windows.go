@@ -28,6 +28,7 @@ import (
 
 const (
 	CollectorServiceName = "FICollector"
+	GovernedCollectorServiceName = "FIGovernedRootCollector"
 	HelperServiceName    = "FIUSNReader"
 
 	pipeAccessDuplex          = 0x00000003
@@ -182,9 +183,19 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 		return fmt.Errorf("resolve FIUSNReader service SID: %w", err)
 	}
 
+	// During the staged transition the new service may not exist yet.
+	// Only an installed, resolvable service SID is admitted; account identity
+	// alone is never a substitute. Other lookup errors fail closed.
+	governedSID, _, _, err := windows.LookupSID("", `NT SERVICE\`+GovernedCollectorServiceName)
+	if errors.Is(err, windows.ERROR_NONE_MAPPED) {
+		governedSID = nil
+	} else if err != nil {
+		return fmt.Errorf("resolve governed collector service SID: %w", err)
+	}
 	securityAttributes, err := pipeSecurityAttributes(
 		collectorSID,
 		helperSID,
+		governedSID,
 	)
 	if err != nil {
 		return err
@@ -242,7 +253,7 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 		go func(client windows.Handle) {
 			defer active.Done()
 			defer func() { <-activeSlots }()
-			connectionErr := handleConnection(client, collectorSID, authority, stateRoot)
+			connectionErr := handleConnection(client, collectorSID, authority, stateRoot, governedSID)
 			if connectionErr == nil {
 				_ = syscall.FlushFileBuffers(syscall.Handle(client))
 			}
@@ -273,9 +284,10 @@ func Wake() {
 	}
 }
 
-func authorizeClient(handle windows.Handle, expectedSID *windows.SID) (bool, error) {
+func authorizeClient(handle windows.Handle, expectedSID *windows.SID, additional ...*windows.SID) (bool, error) {
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	reusable := true
+	defer func() { if reusable { runtime.UnlockOSThread() } }()
 
 	r1, _, callErr := procImpersonateNamedPipeClient.Call(uintptr(handle))
 	if r1 == 0 {
@@ -297,23 +309,24 @@ func authorizeClient(handle windows.Handle, expectedSID *windows.SID) (bool, err
 			return false, err
 		}
 		for _, group := range groups.AllGroups() {
-			if group.Sid != nil &&
-				group.Sid.Equals(expectedSID) &&
-				group.Attributes&windows.SE_GROUP_ENABLED != 0 &&
-				group.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
-				return true, nil
+			if group.Sid == nil || group.Attributes&windows.SE_GROUP_ENABLED == 0 ||
+				group.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY != 0 { continue }
+			if expectedSID != nil && group.Sid.Equals(expectedSID) { return true, nil }
+			for _, sid := range additional {
+				if sid != nil && group.Sid.Equals(sid) { return true, nil }
 			}
 		}
 		return false, nil
 	}()
 
 	revertErr := windows.RevertToSelf()
-	if authErr != nil {
-		return false, authErr
-	}
 	if revertErr != nil {
-		return false, revertErr
+		// The handler goroutine must exit without unlocking this contaminated
+		// OS thread. Never return a client impersonation token to Go's pool.
+		reusable = false
+		return false, errors.Join(authErr, revertErr)
 	}
+	if authErr != nil { return false, authErr }
 	return authorized, nil
 }
 
@@ -376,6 +389,7 @@ func handleConnection(
 	collectorSID *windows.SID,
 	authority authoritySnapshot,
 	stateRoot string,
+	governedSID ...*windows.SID,
 ) error {
 	stream := handleIO{handle: handle}
 
@@ -387,12 +401,14 @@ func handleConnection(
 		return writeFailure(stream, err)
 	}
 
-	authorized, err := authorizeClient(handle, collectorSID)
+	var scopedSIDs []*windows.SID
+	if governedCollectorOperationAllowed(value.Operation) { scopedSIDs = governedSID }
+	authorized, err := authorizeClient(handle, collectorSID, scopedSIDs...)
 	if err != nil {
 		return writeFailure(stream, fmt.Errorf("authenticate FICollector pipe client: %w", err))
 	}
 	if !authorized {
-		return writeFailureCode(stream, uint32(windows.ERROR_ACCESS_DENIED), "FICollector service SID is required")
+		return writeFailureCode(stream, uint32(windows.ERROR_ACCESS_DENIED), "authorized FI service SID is required for this operation")
 	}
 
 	switch value.Operation {
@@ -490,6 +506,13 @@ func handleConnection(
 	}
 }
 
+// The dedicated governed collector may only obtain scoped object SACL and
+// containment facts. It cannot read raw journals, query host audit policy,
+// or exercise server-baseline privileged authority.
+func governedCollectorOperationAllowed(operation uint16) bool {
+	return operation == operationSACL || operation == operationContainment
+}
+
 func normalizedGovernedRoot(value string) string {
 	value = strings.TrimRight(value, `\`)
 	if len(value) == 2 && value[1] == ':' {
@@ -501,6 +524,7 @@ func normalizedGovernedRoot(value string) string {
 func pipeSecurityAttributes(
 	collectorSID *windows.SID,
 	helperSID *windows.SID,
+	governedSID ...*windows.SID,
 ) (*windows.SecurityAttributes, error) {
 	if collectorSID == nil || !collectorSID.IsValid() {
 		return nil, errors.New("valid FICollector service SID is required")
@@ -509,7 +533,7 @@ func pipeSecurityAttributes(
 		return nil, errors.New("valid FIUSNReader service SID is required")
 	}
 
-	// FICollector remains the only authorized broker client. FIUSNReader gets
+	// The request handler enforces operation-specific service SID authority. FIUSNReader gets
 	// pipe-connect access only so its SCM Stop/Shutdown path can wake a blocked
 	// ConnectNamedPipe after cancellation.
 	sddl := "D:P" +
@@ -517,6 +541,13 @@ func pipeSecurityAttributes(
 		"(A;;GA;;;BA)" +
 		"(A;;GRGW;;;" + collectorSID.String() + ")" +
 		"(A;;GRGW;;;" + helperSID.String() + ")"
+	if len(governedSID) > 1 { return nil, errors.New("multiple governed collector identities") }
+	if len(governedSID) == 1 && governedSID[0] != nil {
+		if !governedSID[0].IsValid() || governedSID[0].Equals(collectorSID) || governedSID[0].Equals(helperSID) {
+			return nil, errors.New("distinct valid governed collector service SID required")
+		}
+		sddl += "(A;;GRGW;;;" + governedSID[0].String() + ")"
+	}
 	descriptor, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, fmt.Errorf("build FI USN pipe security descriptor: %w", err)
