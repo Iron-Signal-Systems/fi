@@ -102,3 +102,20 @@ func TestServerBaselineReceiptCannotClaimCompleteWithMissingEvidence(t *testing.
   t.Fatalf("valid explicit partial receipt rejected: %v",err)
  }
 }
+
+
+func TestServerBaselineDelegationReceiptVersionAndFailureAreDistinct(t *testing.T){
+ scope,p:=serverBaselineWindowsPublication(t)
+ var r serverBaselineSealedReceipt
+ if err:=json.Unmarshal(p.Receipt,&r);err!=nil{t.Fatal(err)}
+ rehash:=func(){raw,err:=json.Marshal(r);if err!=nil{t.Fatal(err)};sum:=sha256.Sum256(append(append([]byte(nil),raw...),'\n'));p.Receipt=raw;p.ReceiptSHA256="sha256:"+hex.EncodeToString(sum[:])}
+ r.Version=serverBaselineDelegatedReceiptVersion;r.DelegatedNamespaces=2;rehash()
+ got,_,_,err:=validateServerBaselineReceipt(scope,p)
+ if err!=nil||got.DelegatedNamespaces!=2||got.CollectionErrors!=0{t.Fatalf("delegation lost: %+v %v",got,err)}
+ r.CollectionErrors=1;rehash()
+ if _,_,_,err:=validateServerBaselineReceipt(scope,p);err==nil{t.Fatal("delegation hid genuine failure")}
+ r.Outcome="Partial";rehash()
+ if _,_,_,err:=validateServerBaselineReceipt(scope,p);err!=nil{t.Fatal(err)}
+ r.Version=serverBaselineReceiptVersion;rehash()
+ if _,_,_,err:=validateServerBaselineReceipt(scope,p);err==nil{t.Fatal("legacy receipt accepted new semantics")}
+}

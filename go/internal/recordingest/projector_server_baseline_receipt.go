@@ -21,6 +21,7 @@ import (
 const (
  serverBaselinePublicationVersion="fi-server-baseline-publication/1"
  serverBaselineReceiptVersion="fi-server-baseline-receipt/1"
+ serverBaselineDelegatedReceiptVersion="fi-server-baseline-receipt/2"
  serverBaselineAttemptVersion="fi-server-baseline-attempt/1"
 )
 type serverBaselineReceiptSource struct {
@@ -43,6 +44,7 @@ type serverBaselineSealedReceipt struct {
  NotPointInTimeSnapshot bool `json:"not_point_in_time_snapshot"`
  FileObservations int64 `json:"file_observations"`
  CollectionErrors int64 `json:"collection_errors"`
+ DelegatedNamespaces int64 `json:"delegated_namespaces,omitempty"`
  HashErrors int64 `json:"hash_errors"`
  TasksProcessed int64 `json:"tasks_processed"`
  VerifiedBatches int64 `json:"verified_batches"`
@@ -80,7 +82,9 @@ func validateServerBaselineReceipt(scope string,p serverBaselinePublicationPaylo
   return r,nil,nil,errors.New("published baseline receipt does not match original durable file SHA256")
  }
  if err:=decodeStrictPayload(p.Receipt,&r);err!=nil{return r,nil,nil,err}
- if r.Version!=serverBaselineReceiptVersion||
+ if (r.Version!=serverBaselineReceiptVersion&&r.Version!=serverBaselineDelegatedReceiptVersion)||
+    (r.Version==serverBaselineDelegatedReceiptVersion)!=(r.DelegatedNamespaces>0)||
+    r.DelegatedNamespaces<0||r.DelegatedNamespaces>r.TasksProcessed||
     r.Attempt.Version!=serverBaselineAttemptVersion||
     r.Attempt.Source.CaptureScopeID!=scope||
     r.Attempt.RunID==""||r.Attempt.Source.Root==""||

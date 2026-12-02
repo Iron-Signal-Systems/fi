@@ -18,6 +18,8 @@ import (
 const (
  serverBaselineObservationVersion="fi-server-baseline-observation/1"
  serverBaselineErrorVersion="fi-server-baseline-error/1"
+ serverBaselineDelegationVersion="fi-server-baseline-error/2"
+ serverBaselineDelegationDisposition="GovernedNamespaceDelegatedToIndependentRootCollector"
 )
 
 type serverBaselineObservationPayload struct{
@@ -37,7 +39,7 @@ type serverBaselineCollectionErrorPayload struct{
 }
 func validateServerBaselineCommon(scope,version,expected,runID,root string)error{
  if expected!=scope||len(scope)!=39||scope[:7]!="volume-"||
-    runID==""||root==""||version!=serverBaselineObservationVersion&&version!=serverBaselineErrorVersion{
+    runID==""||root==""||version!=serverBaselineObservationVersion&&version!=serverBaselineErrorVersion&&version!=serverBaselineDelegationVersion{
   return errors.New("FI server baseline does not have authenticated volume source and independent run authority")
  }
  return nil
@@ -58,7 +60,10 @@ func validateServerBaselineObservation(scope string,p serverBaselineObservationP
  return nil
 }
 func validateServerBaselineCollectionError(scope string,p serverBaselineCollectionErrorPayload)error{
- if p.Version!=serverBaselineErrorVersion{return errors.New("unreviewed server baseline error version")}
+ if p.Version!=serverBaselineErrorVersion&&p.Version!=serverBaselineDelegationVersion{return errors.New("unreviewed server baseline error version")}
+ if (p.Version==serverBaselineDelegationVersion)!=(p.Error.Error==serverBaselineDelegationDisposition){
+  return errors.New("server baseline delegation disposition and envelope version disagree")
+ }
  if err:=validateServerBaselineCommon(scope,p.Version,p.SourceVolumeScopeID,p.RunID,p.Root);err!=nil{return err}
  if p.Error.PathDisplay==""||p.Error.PathUTF16LEBase64URL==""||p.Error.Error==""{
   return errors.New("server baseline collection failure has missing original path or error")
