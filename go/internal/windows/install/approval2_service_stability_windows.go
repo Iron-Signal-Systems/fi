@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "golang.org/x/sys/windows"
 
 	"golang.org/x/sys/windows/svc"
     "golang.org/x/sys/windows/svc/mgr"
@@ -128,7 +130,14 @@ func waitForFIServiceStability(
 		}
 	}()
 
-	for _, name := range approval2FIServiceStabilityOrder {
+    order:=append([]string(nil),approval2FIServiceStabilityOrder...)
+    installed,_,err:=config.LoadDefault()
+    if err!=nil{return err}
+    independent:=installed.Storage.Layout==config.IndependentStorageLayout
+    if independent{order=append(order,"FIUSNEngine")}
+    writers:=installed.Storage.IndependentWriters
+    requiredSIDs:=map[string]string{"FICollector":writers.Server,"FIGovernedRootCollector":writers.Governed,"FIUSNEngine":writers.USN,"FISender":writers.Sender}
+	for _, name := range order {
 		service, err := manager.OpenService(
 			name,
 		)
@@ -170,6 +179,12 @@ func waitForFIServiceStability(
             if err := validateFinalFIServiceRuntimeSample(current.name,status,configuration,image,verifiedPIDs[current.name]);err!=nil {
                 return err
             }
+            if independent{
+                if want,ok:=requiredSIDs[current.name];ok{
+                    if err:=verifyFinalIndependentProcessSID(status.ProcessId,want);err!=nil{return fmt.Errorf("FI service %s: %w",current.name,err)}
+                }
+                for name,pid:=range verifiedPIDs{if name!=current.name&&pid==status.ProcessId{return fmt.Errorf("FI services %s and %s share PID %d",name,current.name,pid)}}
+            }
             verifiedPIDs[current.name]=status.ProcessId
 		}
 		return nil
@@ -204,4 +219,18 @@ func waitForFIServiceStability(
 func approval2ManualStagingPermitted(name string,state svc.State,startType uint32)bool{
     // Unreleased FI has no staged/manual runtime: offline services fail.
     return false
+}
+
+func verifyFinalIndependentProcessSID(pid uint32,want string)error{
+ if want==""{return fmt.Errorf("missing installed independent writer SID")}
+ process,err:=windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION,false,pid)
+ if err!=nil{return err}
+ defer windows.CloseHandle(process)
+ var token windows.Token
+ if err:=windows.OpenProcessToken(process,windows.TOKEN_QUERY,&token);err!=nil{return err}
+ defer token.Close()
+ user,err:=token.GetTokenUser()
+ if err!=nil{return err}
+ if user.User.Sid.String()!=want{return fmt.Errorf("actual primary token SID differs from installed writer SID")}
+ return nil
 }

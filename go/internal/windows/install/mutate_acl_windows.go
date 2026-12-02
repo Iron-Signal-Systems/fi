@@ -91,12 +91,25 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
 		target              string
 		useRestorePrivilege bool
 	}
-	readOnlyServices := desiredProtectedDirectorySDDL([]sddlACE{
+    var independentReaders []sddlACE
+    var senderSID string
+    if identities.Independent{
+        if report.Config.StorageLayout!="independent-v1"{return nil,errors.New("FI independent ACL mutation requires installed independent layout")}
+        for _,id:=range []DesiredFIIdentity{identities.Governed,identities.Source,identities.Sender}{
+            sid,err:=authoritativeDesiredFIIdentitySID(id)
+            if err!=nil{return nil,err}
+            independentReaders=append(independentReaders,sddlACE{Mask:fileReadExecuteMask,SID:sid.String()})
+            if id.Role=="FISender"{senderSID=sid.String()}
+        }
+        if senderSID==""{return nil,errors.New("FI independent sender SID unavailable")}
+        if err:=verifyIndependentConfigCustody(report.Config);err!=nil{return nil,err}
+    }
+	readOnlyServices := desiredProtectedDirectorySDDL(append([]sddlACE{
 		{Mask: fileReadExecuteMask, SID: collectorSID.String()},
 		{Mask: fileReadExecuteMask, SID: crlSID.String()},
 		{Mask: fileReadExecuteMask, SID: usnSID.String()},
 		{Mask: fileReadExecuteMask, SID: objSID.String()},
-	})
+	},independentReaders...))
 	writableCollector := desiredProtectedDirectorySDDL([]sddlACE{
 		{Mask: fileModifyMask, SID: collectorSID.String()},
 	})
@@ -133,12 +146,12 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
 		{Mask: crlRefresherJournalMask, SID: crlSID.String()},
 	})
 
-	trustConfigFile := desiredProtectedObjectSDDL([]sddlACE{
+	trustConfigFile := desiredProtectedObjectSDDL(append([]sddlACE{
 		{Mask: fileReadExecuteMask, SID: collectorSID.String()},
 		{Mask: fileReadExecuteMask, SID: usnSID.String()},
 		{Mask: fileReadExecuteMask, SID: objSID.String()},
 		{Mask: fileReadExecuteMask, SID: crlSID.String()},
-	})
+	},independentReaders...))
 
 	crlExecutable := desiredProtectedObjectSDDL([]sddlACE{
 		{Mask: fileReadExecuteMask, SID: crlSID.String()},
@@ -182,7 +195,15 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
 		},
 		{path: report.Config.StageDir, sddl: writableCollector, target: valueOrNotKnown(report.Config.StageDir)},
 	}
-    if report.Config.USNMode=="volume-source-v1"{
+    if identities.Independent{
+        contracts=contracts[:2]
+        readOnlyCollector=desiredProtectedDirectorySDDL([]sddlACE{{Mask:fileReadExecuteMask,SID:senderSID}})
+        pkiCRL=desiredProtectedDirectorySDDL([]sddlACE{{Mask:fileReadExecuteMask,SID:senderSID},{Mask:fileModifyMask,SID:crlSID.String()}})
+        activeCRL=desiredProtectedObjectSDDL([]sddlACE{{Mask:fileReadExecuteMask,SID:senderSID},{Mask:fileModifyMask,SID:crlSID.String()}})
+        auditPath:=privilegedAuditDirectoryTarget()
+        if auditPath==""{return nil,errors.New("FI independent helper audit path unavailable")}
+        contracts=append(contracts,contract{path:auditPath,target:auditPath,sddl:desiredFirstReleaseNativeCustodySDDL(usnSID.String()),useRestorePrivilege:true})
+    }else if report.Config.USNMode=="volume-source-v1"{
         if strings.TrimSpace(report.Config.USNCaptureDir)==""||
             strings.TrimSpace(report.Config.CustodyRoot)==""{
             return nil,errors.New("FI v1 original native custody ACL requires the root and original queue child")

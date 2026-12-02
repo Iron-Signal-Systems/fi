@@ -1738,37 +1738,38 @@ func evaluateDesiredACLContracts(report *Report) {
 }
 
 func evaluateDesiredACLContractsForAccounts(
-	report *Report,
-	collector string,
-	crlRefresher string,
-	usnReader string,
-	objReader string,
+ report *Report,collector,crlRefresher,usnReader,objReader string,
 ) {
+ readers:=[]string{collector,crlRefresher,usnReader,objReader}
+ sender:=collector
+ if report.Config.StorageLayout=="independent-v1"{
+  ids,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,true)
+  if err!=nil{report.addCheck(checkFail,"FI independent ACL identities",err.Error());return}
+  readers=append(readers,ids.Governed.Account,ids.Source.Account,ids.Sender.Account)
+  sender=ids.Sender.Account
+ }
 	evaluateReadOnlyRoot(
 		report,
 		"FI config directory",
 		true,
-		[]string{
-			collector,
-			crlRefresher,
-			usnReader,
-			objReader,
-		},
+        readers,
 	)
 
 	evaluateReadOnlyRoot(
 		report,
 		"FI program directory",
 		true,
-		[]string{
-			collector,
-			crlRefresher,
-			usnReader,
-			objReader,
-		},
+        readers,
 	)
 
-    if report.Config.USNMode=="volume-source-v1"{
+    if report.Config.StorageLayout=="independent-v1"{
+        evaluateFirstReleaseNativeCustodyACL(report,privilegedAuditDirectoryACLLabel,usnReader)
+        if report.Config.Presence==presencePresent{
+            if err:=verifyIndependentConfigCustody(report.Config);err!=nil{
+                report.addCheck(checkFail,"FI independent custody native contract",err.Error())
+            }else{report.addCheck(checkPass,"FI independent custody native contract","all 29 installed native object identities and exact protected ACLs verified")}
+        }
+    }else if report.Config.USNMode=="volume-source-v1"{
         // FIUSNReader writes only its separate, installer-protected audit
         // directory, never the original collector custody subtree.
         evaluateFirstReleaseNativeCustodyACL(report,privilegedAuditDirectoryACLLabel,usnReader)
@@ -1843,7 +1844,7 @@ func evaluateDesiredACLContractsForAccounts(
 
 	evaluatePKITrustRoot(
 		report,
-		collector,
+		sender,
 	)
 
 	evaluateReleaseTrustRoot(

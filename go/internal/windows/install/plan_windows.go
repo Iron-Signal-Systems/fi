@@ -1457,6 +1457,22 @@ func planACLs(
             target:privilegedAuditDirectoryTarget(),
         })
     }
+    if report.Config.StorageLayout=="independent-v1"{
+        kept:=contracts[:0]
+        root:=strings.ToLower(filepath.Clean(report.Config.CustodyRoot))
+        for _,c:=range contracts{
+            target:=strings.ToLower(filepath.Clean(c.target))
+            if target==root||strings.HasPrefix(target,root+string(filepath.Separator)){continue}
+            kept=append(kept,c)
+        }
+        contracts=kept
+        if report.Config.Presence==presencePresent{
+            check,ok:=findCheck(report,"FI independent custody native contract")
+            if !ok||check.Status!=checkPass{
+                plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"ACL",Target:report.Config.CustodyRoot,Detail:"independent native custody drift; do not repair or adopt live evidence"})
+            }
+        }
+    }
 	for _, contract := range contracts {
 		if contract.check ==
 			"FI PKI trust directory desired ACL contract" &&

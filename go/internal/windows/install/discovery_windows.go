@@ -71,6 +71,7 @@ type ConfigState struct {
 	StageDir        string
 	StateDir        string
     StorageLayout string
+    IndependentWriters config.IndependentWriterSettings
     CustodyRoot string
     USNMode string
     USNCaptureDir string
@@ -327,6 +328,7 @@ func discoverConfig(report *Report) {
 		StateDir:        value.Storage.StateDir,
         CustodyRoot: value.Storage.CustodyRoot,
         StorageLayout:value.Storage.Layout,
+        IndependentWriters:value.Storage.IndependentWriters,
         USNMode: value.Collector.USNMode,
         USNCaptureDir: value.Storage.USNCaptureDir,
         USNCaptureEvery: value.Collector.USNCaptureEvery,
@@ -1762,10 +1764,8 @@ func discoverServices(report *Report) {
 func discoverDesiredIdentitySecurityBoundary(
 	report *Report,
 ) {
-	identities, err := DeriveDesiredFIIdentities(
-		report.Host.Computer,
-		report.Join.Name,
-	)
+	identities,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,
+        report.Config.StorageLayout==config.IndependentStorageLayout||report.Config.Presence==presenceAbsent)
 	if err != nil {
 		report.addCheck(
 			checkFail,
@@ -1849,6 +1849,12 @@ func discoverDesiredIdentitySecurityBoundary(
 		},
 	}
 
+    if identities.Independent{
+        states["FIGovernedRootCollector"]=ServiceState{Account:identities.Governed.Account}
+        states["FIUSNEngine"]=ServiceState{Account:identities.Source.Account}
+        states["FISender"]=ServiceState{Account:identities.Sender.Account}
+        discoverIndependentRoleRightsAndGroups(report,identities)
+    }
 	discoverIdentityBoundary(
 		report,
 		states,
@@ -2763,4 +2769,23 @@ func (report Report) WriteText(writer io.Writer) error {
 	)
 
 	return nil
+}
+
+func discoverIndependentRoleRightsAndGroups(report *Report,ids DesiredFIIdentities){
+ for _,id:=range []DesiredFIIdentity{ids.Governed,ids.Source,ids.Sender}{
+  rights,err:=enumerateDirectAccountRights(id.Account)
+  if err!=nil{report.addCheck(checkFail,id.Role+" direct account rights",err.Error())}else{
+   report.AccountRights=append(report.AccountRights,AccountRightsState{Account:id.Account,Role:id.Role,Rights:rights})
+   status:=checkPass
+   if !exactRights(rights,[]string{"SeServiceLogonRight"}){status=checkFail}
+   report.addCheck(status,id.Role+" direct account rights",fmt.Sprintf("account=%s rights=%v",id.Account,rights))
+  }
+  for _,group:=range []string{"Administrators","Backup Operators","Event Log Readers","Performance Monitor Users"}{
+   want:=id.Role=="FIGovernedRootCollector"&&group=="Performance Monitor Users"
+   member,err:=accountIsDirectLocalGroupMember(group,id.Account)
+   status:=checkPass
+   if err!=nil||member!=want{status=checkFail}
+   report.addCheck(status,id.Role+" direct "+group+" membership",fmt.Sprintf("account=%s direct_member=%t expected=%t error=%v",id.Account,member,want,err))
+  }
+ }
 }

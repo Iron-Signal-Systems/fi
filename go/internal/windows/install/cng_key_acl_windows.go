@@ -334,10 +334,7 @@ func discoverCNGKeyACLs(
 		return
 	}
 
-	identities, err := DeriveDesiredFIIdentities(
-		report.Host.Computer,
-		report.Join.Name,
-	)
+	identities,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,report.Config.StorageLayout=="independent-v1")
 	if err != nil {
 		for _, name := range []string{
 			"FI batch-signing CNG key desired ACL contract",
@@ -352,7 +349,7 @@ func discoverCNGKeyACLs(
 		return
 	}
 
-	account := identities.CollectorSender.Account
+	account := identities.senderIdentity().Account
 
 	discoverCNGKeyACL(
 		report,
@@ -449,7 +446,7 @@ func planApproval1CNGKeyACLs(
 	}
 
 	account := strings.TrimSpace(
-		plan.Identities.CollectorSender.Account,
+		plan.Identities.senderIdentity().Account,
 	)
 	if account == "" {
 		// BuildPlan owns desired-identity derivation and emits the authoritative
@@ -755,7 +752,7 @@ func reconcileServer2016CNGKeyACLs(
 	}
 
 	account := strings.TrimSpace(
-		plan.Identities.CollectorSender.Account,
+		plan.Identities.senderIdentity().Account,
 	)
 	if account == "" {
 		return nil, errors.New(
@@ -765,7 +762,7 @@ func reconcileServer2016CNGKeyACLs(
 
 	accountSID, err :=
 		authoritativeDesiredFIIdentitySID(
-			plan.Identities.CollectorSender,
+			plan.Identities.senderIdentity(),
 		)
 	if err != nil {
 		return nil, fmt.Errorf(

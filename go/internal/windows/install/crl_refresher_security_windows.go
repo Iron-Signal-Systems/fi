@@ -101,6 +101,13 @@ func evaluateCRLRefresherACLContracts(
 			"FIObjReader",
 		)
 
+    trustReaders:=map[string]uint32{collector:fileReadExecuteMask,usnReader:fileReadExecuteMask,objReader:fileReadExecuteMask,refresher:fileReadExecuteMask}
+    if report.Config.StorageLayout=="independent-v1"{
+        ids,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,true)
+        if err!=nil{report.addCheck(checkFail,"FI CRL independent reader authority",err.Error());return}
+        for _,id:=range []DesiredFIIdentity{ids.Governed,ids.Source,ids.Sender}{trustReaders[id.Account]=fileReadExecuteMask}
+        collector=ids.Sender.Account
+    }
 	evaluateExactProtectedACL(
 		report,
 		"FI CRL activation directory",
@@ -129,12 +136,7 @@ func evaluateCRLRefresherACLContracts(
 	evaluateExactProtectedACL(
 		report,
 		"FI CRL refresher trust config file",
-		map[string]uint32{
-			collector: fileReadExecuteMask,
-			usnReader: fileReadExecuteMask,
-			objReader: fileReadExecuteMask,
-			refresher: fileReadExecuteMask,
-		},
+        trustReaders,
 	)
 
 	evaluateExactProtectedACL(

@@ -566,6 +566,7 @@ func stopApproval2FIServicesForBinaryReplacement() (
 
 	order := []string{
         "FIGovernedRootCollector",
+        "FIUSNEngine",
 		"FICollector",
 		"FIUSNReader",
 		"FIObjReader",
@@ -678,6 +679,7 @@ func restoreApproval2FIServicesFromSnapshot(
 
 	for _, name := range []string{
         "FIGovernedRootCollector",
+        "FIUSNEngine",
 		"FICollector",
 		"FIUSNReader",
 		"FIObjReader",
@@ -769,6 +771,7 @@ func restoreApproval2FIServicesFromSnapshot(
 		"FIObjReader",
 		"FICollector",
         "FIGovernedRootCollector",
+        "FIUSNEngine",
 		"FICRLRefresher",
         "FIRootConfigUpdater",
 		"FISender",
@@ -891,6 +894,7 @@ func stopApproval2ExistingFIServicesBestEffort() error {
 	var found []error
 	for _, name := range []string{
         "FIGovernedRootCollector",
+        "FIUSNEngine",
 		"FICollector",
 		"FIUSNReader",
 		"FIObjReader",

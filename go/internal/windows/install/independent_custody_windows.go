@@ -102,3 +102,12 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 	if err!=nil{return fail(err)}
 	return witnesses,rollback,nil
 }
+
+func verifyIndependentConfigCustody(c ConfigState)error{
+ if c.StorageLayout!="independent-v1"{return errors.New("FI independent layout missing")}
+ l,err:=ficustody.NewIndependentWindowsLayout(c.CustodyRoot)
+ if err!=nil{return err}
+ w:=c.IndependentWriters
+ _,err=ficustody.VerifyIndependentInstalledLayout(l,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender})
+ return err
+}
