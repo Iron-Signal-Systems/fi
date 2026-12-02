@@ -1253,6 +1253,7 @@ func planLocalGroups(
 		detail  string
 		group   string
 		want    bool
+        stableMutationDetail bool
 	}
 
 	contracts := []groupContract{
@@ -1325,7 +1326,7 @@ func planLocalGroups(
         for _,id:=range identities.additionalIndependentIdentities(){
             for _,group:=range []string{"Administrators","Backup Operators","Event Log Readers","Performance Monitor Users"}{
                 want:=independentRoleGroupMembership(id,group)
-                contracts=append(contracts,groupContract{account:id.Account,check:id.Role+" direct "+group+" membership",detail:"independent role exact direct membership contract",group:group,want:want})
+                contracts=append(contracts,groupContract{account:id.Account,check:id.Role+" direct "+group+" membership",detail:"independent role exact direct membership contract",group:group,want:want,stableMutationDetail:true})
             }
         }
     }
@@ -1354,7 +1355,12 @@ func planLocalGroups(
 		}
 
 		detail := contract.detail
-		if found && strings.TrimSpace(check.Detail) != "" {
+        // New gMSAs cannot be queried locally before AD creation. The
+        // authoritative rediscovery may supply the missing observation,
+        // but must not change the sealed account/group/desired operation.
+        // Raw observations remain available in discovery, not the mutation
+        // intent compared across the single operator approval.
+		if !contract.stableMutationDetail && found && strings.TrimSpace(check.Detail) != "" {
 			detail += "; observed: " + check.Detail
 		}
 		if contract.want {
