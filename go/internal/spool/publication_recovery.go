@@ -32,6 +32,7 @@ func RecoverAbandonedPublications(
 	recovered int,
 	returnErr error,
 ) {
+    if CheckpointReleaseEnabled(){return recoverIndependentPreparedPairs(spoolDir)}
 	guard, err :=
 		AcquirePublishBoundary(spoolDir)
 	if err != nil {

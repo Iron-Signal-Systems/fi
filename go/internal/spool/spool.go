@@ -539,6 +539,12 @@ func (w *Writer) publishPreparedBatch(
 	manifestPath string,
 	returnErr error,
 ) {
+    if CheckpointReleaseEnabled(){
+        data,manifest,digest,err:=publishIndependentPreparedPair(w.dir,workDataPath,workManifestPath,expected)
+        if err!=nil{return "","",err}
+        w.pending.manifestSHA256=digest
+        return data,manifest,nil
+    }
 	boundary, err :=
 		AcquirePublishBoundary(w.dir)
 	if err != nil {
