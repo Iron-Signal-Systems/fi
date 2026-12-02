@@ -46,9 +46,17 @@ func producerCPUControl(percent int) (jobCPUControl, error) {
 // is rejected for capped operation because its parent-relative CPU rate
 // cannot be claimed to be a verified percentage of the host.
 func ApplyCurrentCPUHardCap(percent int) error {
+	if percent==100{return nil} // legacy no-additional-cap contract
+	return InstallProducerCPUJob(percent)
+}
+
+// InstallProducerCPUJob establishes the producer-wide accounting domain,
+// including when configured at 100 percent (no effective FI CPU restriction).
+// Descendants must verify the inherited job rather than install another job.
+// Call exactly once in the admitted service process before starting work.
+func InstallProducerCPUJob(percent int) error {
 	control,err:=producerCPUControl(percent)
 	if err!=nil{return err}
-	if percent==100{return nil} // no additional FI throttling requested
 	current,err:=syscall.GetCurrentProcess()
 	if err!=nil{return fmt.Errorf("get producer process: %w",err)}
 	var inJob int32
