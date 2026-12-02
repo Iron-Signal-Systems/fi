@@ -114,7 +114,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if err!=nil{return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
  releaseCPUCap,err:=joinSharedBaselineCPUHardCap(current.Baseline.MaxCPUPercent)
- if err!=nil{return fmt.Errorf("server baseline must join shared 50%% CPU hard cap: %w",err)}
+ if err!=nil{return fmt.Errorf("server baseline must join configured shared CPU hard cap: %w",err)}
  defer releaseCPUCap()
  runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
  if err!=nil{return err}
@@ -144,7 +144,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  // USN source capture remains unfiltered and records these native writes.
  excluded:=[]string{current.Storage.CustodyRoot,current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
  progress,scanErr:=runServerPartitionedEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
-  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition,current.Baseline.Workers)
+  journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition,current.Baseline.ServerWorkers)
  if scanErr!=nil{
   _=appendRootEvaluationEvent(stateDir,map[string]any{
    "version":"fi-server-baseline-event/1","run_id":attempt.RunID,

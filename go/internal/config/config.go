@@ -48,7 +48,9 @@ const MaxBaselineWorkers = 32
 
 type BaselineSettings struct {
     MaxCPUPercent int
-    Workers int
+    Workers int // Common default when a lane override is omitted.
+    GovernedWorkers int
+    ServerWorkers int
 }
 
 type Config struct {
@@ -331,12 +333,19 @@ func assignSetting(value *Config, key string, rawValue string) error {
             return fmt.Errorf("%s must be an integer from 1 to 100",key)
         }
         value.Baseline.MaxCPUPercent=int(percent)
-    case "baseline.workers":
+    case "baseline.workers", "baseline.governed_workers", "baseline.server_workers":
         count,err:=strconv.ParseUint(rawValue,10,32)
         if err!=nil || count<1 || count>MaxBaselineWorkers {
             return fmt.Errorf("%s must be an integer from 1 to %d",key,MaxBaselineWorkers)
         }
-        value.Baseline.Workers=int(count)
+        switch key {
+        case "baseline.workers":
+            value.Baseline.Workers=int(count)
+        case "baseline.governed_workers":
+            value.Baseline.GovernedWorkers=int(count)
+        case "baseline.server_workers":
+            value.Baseline.ServerWorkers=int(count)
+        }
 	case "collector.collection_every":
 		duration, err := parsePositiveDuration(key, rawValue)
 		if err != nil {
@@ -608,6 +617,12 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
     }
     if _,ok:=seen["baseline.workers"];!ok{
         value.Baseline.Workers=DefaultBaselineWorkers
+    }
+    if _,ok:=seen["baseline.governed_workers"];!ok{
+        value.Baseline.GovernedWorkers=value.Baseline.Workers
+    }
+    if _,ok:=seen["baseline.server_workers"];!ok{
+        value.Baseline.ServerWorkers=value.Baseline.Workers
     }
 	required := []string{
 		"collector.collection_every",

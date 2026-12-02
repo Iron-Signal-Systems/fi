@@ -83,3 +83,17 @@ Under load, preserve captured evidence and report buffering/delayed processing w
 - **Development next:** stabilize signed distinct-binary contract; implement volume inventory/discovery; implement `fi-server-baseline.exe` and independent state; expand source capture to all local NTFS volumes; define backend projection/receipt schema; stress and physical acceptance. Preserve the current Windows and backend branches separately and do not change `main`, live C220 or 22B until tests are ready.
 
 **Design rule:** The baseline adds evidence as it sees it. It never gates or owns live USN capture. The professional operator receives both original observations and subsequent changes, including what FI does not know.
+
+
+## 9. Development resource allocation amendment (2026-12-02)
+
+The approved dedicated governed-root collector and ordinary server collector separation supersedes the earlier intentional dual-baseline observation of governed subtrees. Server baseline scope excludes the governed namespace; raw volume-wide USN capture remains independent. The earlier November 29 evidence is historical and does not establish current acceptance. The explicit distinction between delegated namespace coverage and actual collection failure still requires cross-branch receipt verification.
+
+Optional v1.1 configuration settings:
+
+- `baseline.workers`: common per-process default, 8 when omitted.
+- `baseline.governed_workers`: governed-root observe/hash/verify worker concurrency, 1–32; inherits the common default when omitted.
+- `baseline.server_workers`: ordinary server baseline observe/hash/verify worker concurrency, 1–32; inherits the common default when omitted.
+- `baseline.max_cpu_percent`: unchanged aggregate CPU hard cap for both baseline processes, 50% when omitted. Separate worker counts do not grant separate additive CPU budgets.
+
+Worker counts are read when a baseline process starts, not hot-reloaded into an active durable scan. Example: set governed workers to 16 and server workers to 4 while retaining the existing aggregate CPU ceiling. These values are tuning examples, not measured recommendations. Raw journal capture, source processing, sender and verification custody policy are unchanged. Physical 22B throughput and service isolation still require acceptance.

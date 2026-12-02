@@ -229,7 +229,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  }else if !errors.Is(err,os.ErrNotExist){return err}
  if err:=lowerRootEvaluationPriority();err!=nil{return err}
  releaseCPUCap,err:=joinSharedBaselineCPUHardCap(value.Baseline.MaxCPUPercent)
- if err!=nil{return fmt.Errorf("governed-root baseline must join shared 50%% CPU hard cap: %w",err)}
+ if err!=nil{return fmt.Errorf("governed-root baseline must join configured shared CPU hard cap: %w",err)}
  defer releaseCPUCap()
  if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}
  runDir:=filepath.Join(stateDir,"runs",attempt.RunID)
@@ -248,7 +248,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "explicit_reevaluation":explicit,
  });err!=nil{return err}
  progress,scanErr:=runRootEvaluationQueue(ctx,root,scope,j,baselineCPUOnlyGate,
-    value.Collector.USNCaptureMinFreeBytes,value.Baseline.Workers)
+    value.Collector.USNCaptureMinFreeBytes,value.Baseline.GovernedWorkers)
  if scanErr!=nil{
   // An interruption is not a completed evaluation and does not get a
   // completion receipt. The next service start resumes its exact run.

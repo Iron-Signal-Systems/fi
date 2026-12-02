@@ -178,3 +178,39 @@ func TestBaselineWorkersConfiguration(t *testing.T){
         t.Fatal("duplicate baseline worker directive accepted")
     }
 }
+
+
+func TestIndependentBaselineWorkerConfiguration(t *testing.T) {
+    base := validVersion11OperationalConfiguration()
+    for _, tt := range []struct {
+        name, directives string
+        governed, server int
+    }{
+        {"defaults", "", DefaultBaselineWorkers, DefaultBaselineWorkers},
+        {"common", "baseline.workers = 4\n", 4, 4},
+        {"governed only", "baseline.governed_workers = 16\n", 16, DefaultBaselineWorkers},
+        {"server only", "baseline.workers = 4\nbaseline.server_workers = 2\n", 4, 2},
+        {"both override common", "baseline.governed_workers = 32\nbaseline.server_workers = 1\nbaseline.workers = 4\n", 32, 1},
+    } {
+        t.Run(tt.name, func(t *testing.T) {
+            cfg, err := Parse(strings.NewReader(base + tt.directives))
+            if err != nil { t.Fatal(err) }
+            if cfg.Baseline.GovernedWorkers != tt.governed || cfg.Baseline.ServerWorkers != tt.server {
+                t.Fatalf("governed=%d server=%d want %d/%d", cfg.Baseline.GovernedWorkers, cfg.Baseline.ServerWorkers, tt.governed, tt.server)
+            }
+            if cfg.Baseline.MaxCPUPercent != DefaultBaselineCPUMaxPercent {
+                t.Fatal("worker override changed aggregate CPU ceiling")
+            }
+        })
+    }
+    for _, key := range []string{"baseline.governed_workers", "baseline.server_workers"} {
+        for _, raw := range []string{"0", "33", "-1", "1.5", "unlimited", ""} {
+            if _, err := Parse(strings.NewReader(base + key + " = " + raw + "\n")); err == nil {
+                t.Fatalf("invalid %s=%q accepted", key, raw)
+            }
+        }
+        if _, err := Parse(strings.NewReader(base + key + " = 4\n" + key + " = 8\n")); err == nil {
+            t.Fatalf("duplicate %s accepted", key)
+        }
+    }
+}
