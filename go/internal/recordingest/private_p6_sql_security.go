@@ -47,8 +47,9 @@ func(w *privateP6SQLCoordinator) security(ctx context.Context,
         pending[i].sourceBatchID=r.sourceBatchID
         pending[i].sourceRecordID=ids[i]
     }
-    // The helper verifies returned SQL IDs by original (batch,ordinal).
-    if err=copySecurityBulk(ctx,w.tx,pending[0].sourceBatchID,pending,w.profile);err!=nil{
+    // The coordinator already resolved exact signed (batch, ordinal) IDs.
+    // Reuse those IDs in the same transaction instead of querying twice.
+    if err=copySecurityBulkWithParents(ctx,w.tx,pending[0].sourceBatchID,pending,w.profile,ids);err!=nil{
         return err
     }
     for i:=range pending{

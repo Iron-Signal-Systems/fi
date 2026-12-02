@@ -53,6 +53,7 @@ func (w *privateC1FiveSQL) generationPerformance() *c1GenerationPerformance {
                 "events":s.Events,"scopes":s.Scopes,"fields":s.Fields,"batches":s.Batches,
                 "event_copy_ns":int64(s.EventCopy),"scope_copy_ns":int64(s.ScopeCopy),"field_copy_ns":int64(s.FieldCopy),
                 "child_prepare_ns":int64(s.ChildPrepare),"id_lookup_ns":int64(s.IDLookup),
+                "source_ids_reused":s.SourceIDsReused,"field_max_rows":int64(s.FieldMaxRows),"field_max_bytes":s.FieldMaxBytes,
                 "event_calls":int64(s.EventLatency.Calls),"scope_calls":int64(s.ScopeLatency.Calls),
                 "field_calls":int64(s.FieldLatency.Calls),"field_call_max_ns":int64(s.FieldLatency.Max),
             }

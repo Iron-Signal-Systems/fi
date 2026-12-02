@@ -709,6 +709,9 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
         s.Prepare+=counters.Prepare
         s.SourceCopy+=counters.SourceCopy
         s.IDLookup+=counters.IDLookup
+        s.SourceIDsReused+=counters.SourceIDsReused
+        s.FieldMaxRows=counters.FieldMaxRows
+        s.FieldMaxBytes=counters.FieldMaxBytes
         s.EventCopy+=counters.EventCopy
         s.ChildPrepare+=counters.ChildPrepare
         s.ScopeCopy+=counters.ScopeCopy
@@ -1090,10 +1093,8 @@ func(w *privateC1FiveSQL) Stats()(int64,int64,[privateP6FamilyCount]int64){
     if s.FieldLatency.Calls>0{
         avgFieldRows=float64(s.Fields)/float64(s.FieldLatency.Calls)
     }
-    fieldMaxRows,fieldMaxBytes:=32768,8<<20
-    if os.Getenv("FI_C1_SECURITY_8G_EXPERIMENT")=="1" {
-        fieldMaxRows,fieldMaxBytes=65536,16<<20
-    }
+    fieldMaxRows,fieldMaxBytes:=s.FieldMaxRows,s.FieldMaxBytes
+    fmt.Printf("FI C1 SECURITY PARENT ID REUSE rows=%d duplicate_lookup_ns=%d field_profile_observed=%t\n",s.SourceIDsReused,int64(s.IDLookup),s.Batches>0)
     fmt.Printf("FI C1 SECURITY COPY CALL PROFILE event_calls=%d event_max=%s event_ge_1s=%d scope_calls=%d scope_max=%s scope_ge_1s=%d field_calls=%d field_rows=%d field_rows_per_call=%.2f field_max_rows=%d field_max_bytes=%d field_call_min=%s field_call_max=%s field_ge_1s=%d field_ge_5s=%d field_total=%s concurrent_time_sum=true\n",
         s.EventLatency.Calls,s.EventLatency.Max,s.EventLatency.AtLeastOneSecond,
         s.ScopeLatency.Calls,s.ScopeLatency.Max,s.ScopeLatency.AtLeastOneSecond,

@@ -33,6 +33,9 @@ type securityBulkTimingCounters struct {
 	Prepare      time.Duration
 	SourceCopy   time.Duration
 	IDLookup     time.Duration
+	SourceIDsReused int64
+	FieldMaxRows int
+	FieldMaxBytes int64
 	EventCopy    time.Duration
 	ChildPrepare time.Duration
 	ScopeCopy    time.Duration
@@ -103,10 +106,21 @@ func privateP6SourceAlreadyInserted(ctx context.Context) bool {
 }
 
 func copySecurityBulk(ctx context.Context, tx pgx.Tx, sourceBatchID int64, pending []securityBulkRecord, profile *ingestStageProfile) error {
+	return copySecurityBulkWithParents(ctx, tx, sourceBatchID, pending, profile, nil)
+}
+
+// Only the trusted P6 coordinator supplies already resolved parent IDs.
+// All ordinary callers still perform the original database lookup.
+func copySecurityBulkWithParents(ctx context.Context, tx pgx.Tx, sourceBatchID int64, pending []securityBulkRecord, profile *ingestStageProfile, resolved []int64) error {
 	if len(pending) == 0 {
 		return nil
 	}
 	limits := securityBulkLimitsFromContext(ctx)
+	profile.SecurityBulk.FieldMaxRows = securityFieldCopyRowsForContext(ctx)
+	profile.SecurityBulk.FieldMaxBytes = securityFieldCopyBytesForContext(ctx)
+	if resolved != nil {
+		if err := validateSecurityResolvedParents(ctx,pending,resolved); err != nil { return err }
+	}
 	if len(pending) > limits.MaxRecords {
 		return fmt.Errorf("FI Security bulk chunk exceeds %s record limit (%d)", limits.Name, limits.MaxRecords)
 	}
@@ -137,21 +151,22 @@ func copySecurityBulk(ctx context.Context, tx pgx.Tx, sourceBatchID int64, pendi
 		}
 	}
 
-	idLookupStarted := time.Now()
-	batchIDs := make([]int64, len(pending))
-	ordinals := make([]int64, len(pending))
-	for i, p := range pending {
-		batchIDs[i] = bulkSourceBatchID(p.sourceBatchID, sourceBatchID)
-		ordinals[i] = p.ordinal
+	var err error
+	if resolved != nil {
+		profile.SecurityBulk.SourceIDsReused += int64(len(resolved))
+	} else {
+		idLookupStarted := time.Now()
+		batchIDs := make([]int64, len(pending))
+		ordinals := make([]int64, len(pending))
+		for i, p := range pending {
+			batchIDs[i] = bulkSourceBatchID(p.sourceBatchID, sourceBatchID)
+			ordinals[i] = p.ordinal
+		}
+		ids, lookupErr := lookupBulkSourceRecordIDs(ctx, tx, batchIDs, ordinals)
+		if lookupErr != nil { return fmt.Errorf("FI Security bulk source ID lookup: %w", lookupErr) }
+		for i, id := range ids { pending[i].sourceRecordID = id }
+		profile.SecurityBulk.IDLookup += time.Since(idLookupStarted)
 	}
-	ids, err := lookupBulkSourceRecordIDs(ctx, tx, batchIDs, ordinals)
-	if err != nil {
-		return fmt.Errorf("FI Security bulk source ID lookup: %w", err)
-	}
-	for i, id := range ids {
-		pending[i].sourceRecordID = id
-	}
-	profile.SecurityBulk.IDLookup += time.Since(idLookupStarted)
 	profile.SourceSQL += time.Since(sqlStarted)
 
 	projectionStarted := time.Now()
@@ -285,4 +300,18 @@ func securitySourceRecordCopyRows(ctx context.Context, pending []securityBulkRec
 		})
 	}
 	return sourceRows
+}
+
+// The source IDs were resolved once by the original (signed batch, ordinal)
+// lookup in the same transaction. Fail closed on any changed association.
+func validateSecurityResolvedParents(ctx context.Context, pending []securityBulkRecord, resolved []int64) error {
+	if !privateP6SourceAlreadyInserted(ctx) || len(pending) != len(resolved) || len(resolved)==0 {
+		return errors.New("FI Security bulk: missing committed source parent proof")
+	}
+	for i, id := range resolved {
+		if id <= 0 || pending[i].sourceRecordID != id || pending[i].sourceBatchID <= 0 || pending[i].ordinal <= 0 {
+			return fmt.Errorf("FI Security bulk: resolved parent mismatch at row %d", i)
+		}
+	}
+	return nil
 }
