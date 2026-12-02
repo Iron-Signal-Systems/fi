@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+    "fmt"
 	"os"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
@@ -15,9 +16,22 @@ import (
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
 	"golang.org/x/sys/windows/svc"
+    "golang.org/x/sys/windows/svc/eventlog"
 )
 
 type fiUSNReaderService struct{}
+
+// Preserve native startup causes in the Windows Application log even if
+// installer rollback removes the FI-owned runtime directories. Logging
+// failure cannot override the original service exit status.
+func readerFailure(stage string,err error)(bool,uint32){
+ if err==nil{err=fmt.Errorf("unexpected FIUSNReader failure")}
+ if logger,e:=eventlog.Open(usnbroker.HelperServiceName);e==nil{
+  _=logger.Error(1,fmt.Sprintf("FIUSNReader %s: %v",stage,err))
+  _=logger.Close()
+ }
+ return true,1
+}
 
 func main() {
 	if err := svc.Run(usnbroker.HelperServiceName, &fiUSNReaderService{}); err != nil {
@@ -33,9 +47,8 @@ func (service *fiUSNReaderService) Execute(
 	statuses <- svc.Status{State: svc.StartPending}
 
 	value, _, err := config.LoadDefault()
-	if err != nil || value.VersionID != config.Version11 {
-		return false, 1
-	}
+	if err != nil{return readerFailure("load configuration",err)}
+    if value.VersionID!=config.Version11{return readerFailure("configuration version",fmt.Errorf("unexpected version %s",value.VersionID))}
 	governedRoots := append([]string(nil), value.GovernedRoots...)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -46,17 +59,25 @@ func (service *fiUSNReaderService) Execute(
 	// even where no governed root exists. Configured roots remain the separate
 	// strict authority for object operations.
 	inventory, err := volumeinventory.Discover(ctx)
-	if err != nil {return false,1}
+	if err != nil {return readerFailure("native volume discovery",err)}
 	plan, err := volumecoverage.Build(inventory)
-	if err != nil {return false,1}
+	if err != nil {return readerFailure("volume coverage",err)}
 	if err := usnbroker.ValidateNativeSourceAuthority(governedRoots,plan.Sources);err != nil {
-		return false,1
+		return readerFailure("native source authority",err)
 	}
 
 	done := make(chan error, 1)
+    admitted:=make(chan struct{})
 	go func() {
-		done <- usnbroker.Serve(ctx, governedRoots,plan.Sources,value.Storage.StateDir,value.Storage.Layout==config.IndependentStorageLayout,value.ProducerResources.Configured())
+		done <- usnbroker.ServeReady(ctx, governedRoots,plan.Sources,value.Storage.StateDir,func(){close(admitted)},value.Storage.Layout==config.IndependentStorageLayout,value.ProducerResources.Configured())
 	}()
+    // A registered service is not ready merely because its broker
+    // goroutine was launched. Never report Running before pipe admission.
+    select{
+    case err:=<-done:
+        return readerFailure("initial pipe admission",err)
+    case <-admitted:
+    }
 
 	running := svc.Status{
 		State:   svc.Running,
@@ -69,7 +90,7 @@ func (service *fiUSNReaderService) Execute(
 		case err := <-done:
 			statuses <- svc.Status{State: svc.StopPending}
 			if err != nil {
-				return false, 1
+				return readerFailure("broker runtime",err)
 			}
 			return false, 0
 

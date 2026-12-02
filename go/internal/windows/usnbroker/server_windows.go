@@ -163,6 +163,12 @@ func (value authoritySnapshot) allowsVolume(governedRoot string) (bool, error) {
 // account do not satisfy that check. Governed-root authority is captured once
 // at FIUSNReader startup and is not reloaded while the service is running.
 func Serve(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string, independent ...bool) error {
+ return ServeReady(ctx,governedRoots,hostSources,stateRoot,nil,independent...)
+}
+
+// ServeReady signals native listener admission only after the exact role
+// descriptor has been constructed and the exclusive first pipe exists.
+func ServeReady(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string, ready func(), independent ...bool) error {
  if len(independent)>2{return errors.New("FI broker ambiguous mode")}
  separate:=len(independent)>=1&&independent[0]
  four:=len(independent)==2&&independent[1]
@@ -219,6 +225,7 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 	defer active.Wait()
 	listener, err := createServerPipeWithFirstInstance(securityAttributes, true)
 	if err != nil { return err }
+    if ready!=nil{ready()}
 	for {
 		select {
 		case <-ctx.Done():
@@ -608,7 +615,9 @@ func pipeSecurityAttributesForRoles(collectorSID,helperSID *windows.SID,clients 
 		"(A;;GA;;;BA)" +
 		"(A;;GRGW;;;" + collectorSID.String() + ")" +
 		"(A;;GRGW;;;" + helperSID.String() + ")"
- if len(clients)>2{return nil,errors.New("too many FI broker role identities")}
+ // Governed, USN source, and Security are distinct optional clients.
+ // No additional or duplicate role may enter the pipe.
+ if len(clients)>3{return nil,errors.New("too many FI broker role identities")}
  seen:=map[string]bool{collectorSID.String():true,helperSID.String():true}
  for _,sid:=range clients{
   if sid==nil{continue}
