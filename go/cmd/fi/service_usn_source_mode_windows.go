@@ -85,6 +85,13 @@ func runUSNSourceRuntime(ctx context.Context,snapshot serviceOperationalSnapshot
     if err:=startupStage("configuration-and-volume-discovery","");err!=nil{return err}
     value,_,err:=config.LoadDefault()
     if err!=nil{return fmt.Errorf("FI native first-release source config unavailable: %w",err)}
+    if !legacyCollectionLanes{
+        if value.Storage.Layout!=config.IndependentStorageLayout{return errors.New("FI independent source runtime requires independent storage")}
+        producer,err:=deriveIndependentProducerConfig(value,ficustody.USNProducer)
+        if err!=nil{return err}
+        value=producer.operational
+        if !strings.EqualFold(value.Storage.StateDir,snapshot.StateDir)||!spool.CheckpointReleaseEnabled(){return errors.New("FI independent source runtime missing private state or release policy")}
+    }
     if value.Collector.USNMode!="volume-source-v1"||
         !strings.EqualFold(value.Storage.USNCaptureDir,snapshot.USNCaptureDir)||
         value.Collector.USNCaptureMaxBytes!=snapshot.USNCaptureMaxBytes{
@@ -167,7 +174,7 @@ func runUSNSourceRuntime(ctx context.Context,snapshot serviceOperationalSnapshot
         // it does not create a fictitious governed-root projection.
         for _,root:=range group.GovernedRoots{
             scope:=configuredScopeID(root)
-            observation,err:=ntfs.CollectPath(ctx,scope,root,root)
+            observation,err:=ntfs.CollectPathStructural(ctx,scope,root,root)
             if err!=nil{return fmt.Errorf("resolve actual NTFS root identity %q: %w",root,err)}
             if !reflect.DeepEqual(observation.GovernedRoot.VolumeIdentity,group.VolumeIdentity){
                 return fmt.Errorf("%w: governed root %q changed NTFS volume",usncapture.ErrConflict,root)

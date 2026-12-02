@@ -13,6 +13,9 @@ import (
  "time"
 
  "golang.org/x/sys/windows/svc"
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 )
 
 const independentUSNServiceName="FIUSNEngine"
@@ -80,4 +83,27 @@ func (s *fiIndependentUSNService) Execute(_ []string,requests <-chan svc.ChangeR
    }
   }
  }
+}
+
+// The SCM entry point owns only source state and producer-local spool. Neither
+// collector needs to be Running for source bootstrap, recovery or capture.
+func runIndependentUSNEngineService()error{
+ base,path,err:=config.LoadDefault()
+ if err!=nil{return err}
+ p,err:=prepareIndependentProducerRuntime(base,ficustody.USNProducer)
+ if err!=nil{return err}
+ owner,err:=runtimeowner.Acquire()
+ if err!=nil{return err}
+ defer owner.Close()
+ if err:=journalExecutableStart();err!=nil{return err}
+ snapshot:=serviceSnapshot(p.operational,path)
+ appendRecord:=func(r serviceRuntimeRecord)error{return appendServiceRuntimeRecordAt(snapshot.StateDir,r)}
+ return svc.Run(independentUSNServiceName,&fiIndependentUSNService{
+  appendRecord:appendRecord,
+  run:func(ctx context.Context,ready func())error{
+   if err:=recoverServiceSpoolPublications();err!=nil{return err}
+   if err:=ensureServiceUSNVolumeSourceBootstrap(ctx,snapshot,initializeFreshUSNVolumeSources);err!=nil{return err}
+   return runIndependentUSNSourceRuntime(ctx,snapshot,appendRecord,ready)
+  },
+ })
 }

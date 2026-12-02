@@ -89,7 +89,11 @@ func resolveServiceConfiguration(
 		return serviceOperationalSnapshot{}, 0, 0, err
 	}
 
-	snapshot := serviceOperationalSnapshot{
+	return serviceSnapshot(value,configPath),collection,supporting,nil
+}
+
+func serviceSnapshot(value config.Config,configPath string)serviceOperationalSnapshot{
+ return serviceOperationalSnapshot{
         USNMode: value.Collector.USNMode,
         USNCaptureDir: value.Storage.USNCaptureDir,
         USNCaptureMaxBytes: value.Collector.USNCaptureMaxBytes,
@@ -106,7 +110,6 @@ func resolveServiceConfiguration(
 		WindowsSecurityInterval: value.Collector.WindowsSecurityEvery,
 	}
 
-	return snapshot, collection, supporting, nil
 }
 
 func resolveCollectorIntervals(

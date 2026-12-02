@@ -50,6 +50,7 @@ func main() {
 
 	runMode := flag.Bool("run", false, "run one configured FI collection cycle")
 	serviceMode := flag.Bool("service", false, "run FI under the Windows Service Control Manager")
+    independentUSNMode:=flag.Bool("usn-engine-service",false,"run independent native USN engine under SCM")
     governedServiceMode:=flag.Bool("governed-root-service",false,"run independent governed-root collector under SCM")
     rootConfigPublisherMode:=flag.Bool("root-config-updater-service",false,"run privileged FI root completion metadata publisher under SCM")
 	serviceCollectionEvery := flag.String("service-collection-every", "", "configured collection interval for -service, for example 1m")
@@ -96,6 +97,7 @@ func main() {
 		*runMode,
 		*serviceMode,
         *governedServiceMode,
+        *independentUSNMode,
         *rootConfigPublisherMode,
 		*supportingRefreshMode,
 		*configMode,
@@ -140,6 +142,15 @@ func main() {
 		printUsage()
 		os.Exit(2)
 	}
+
+    if *independentUSNMode {
+        if flag.NArg()!=0{printUsage();os.Exit(2)}
+        if err:=runIndependentUSNEngineService();err!=nil{
+            fmt.Fprintln(os.Stderr,"ERROR: independent USN engine:",err)
+            os.Exit(1)
+        }
+        return
+    }
 
 	// Commands that can write FI-owned spool, checkpoint, supporting state, or
 	// operation-journal data must not overlap on one collector host. Read-only

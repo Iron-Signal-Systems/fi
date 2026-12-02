@@ -15,6 +15,7 @@ import (
     "strconv"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
@@ -43,6 +44,11 @@ func initializeNativeFirstReleaseUSNVolumeSources(
     if ctx==nil{return rejected,errors.New("FI v1 native first-start requires a context")}
     value,_,err:=config.LoadDefault()
     if err!=nil{return rejected,err}
+    if value.Storage.Layout==config.IndependentStorageLayout{
+        producer,err:=deriveIndependentProducerConfig(value,ficustody.USNProducer)
+        if err!=nil{return rejected,err}
+        value=producer.operational
+    }
     if err:=preflightFreshUSNVolumeBootstrap(value);err!=nil{return rejected,err}
     // This is read-only kernel volume identity proof, not the separately
     // locked installer/service admission boundary.
@@ -51,7 +57,9 @@ func initializeNativeFirstReleaseUSNVolumeSources(
     free,err:=volumeSourceAvailableFreeBytes(value.Storage.USNCaptureDir)
     if err!=nil{return rejected,err}
     if err:=verifyFreshSourceReserve(free,value.Collector.USNCaptureMinFreeBytes);err!=nil{return rejected,err}
-    if err:=applyConfiguredSpoolPolicy(value);err!=nil{return rejected,err}
+    if value.Storage.Layout!=config.IndependentStorageLayout{
+        if err:=applyConfiguredSpoolPolicy(value);err!=nil{return rejected,err}
+    }
     groups,gaps,err:=discoverLiveHostUSNSourceGroups(ctx,value.GovernedRoots)
     if err!=nil{return rejected,err}
     // Unsupported/unmounted host volumes are NOT silently upgraded to
