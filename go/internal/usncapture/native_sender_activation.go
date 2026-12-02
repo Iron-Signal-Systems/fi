@@ -45,7 +45,11 @@ func VerifyFirstReleaseNativeSenderReady(queueRoot,custodyVolumeGUID string)erro
     if !filepath.IsAbs(queueRoot)||custodyVolumeGUID==""{
         return errors.New("FI sender v1 requires explicit original capture root and native custody volume GUID")
     }
-    volumes,err:=VerifiedVolumeBootstrapIdentities(queueRoot)
+    return verifyNativeSenderProof(queueRoot,custodyVolumeGUID,"fi-native-source-seed/1","",readNativeProofFile)
+}
+
+func verifyNativeSenderProof(queueRoot,custodyVolumeGUID,version,anchorHash string,read nativeProofReader)error{
+    volumes,err:=verifiedBootstrapIdentities(queueRoot,read)
     if err!=nil{return err}
     matched:=0
     for _,volume:=range volumes{
@@ -54,22 +58,17 @@ func VerifyFirstReleaseNativeSenderReady(queueRoot,custodyVolumeGUID string)erro
         dir:=filepath.Join(queueRoot,scope)
         marker:=filepath.Join(dir,firstReleaseNativeSeedFile)
         if !strings.EqualFold(volume.VolumeGUID,custodyVolumeGUID){
-            if _,err:=os.Lstat(marker);err==nil{
+            if _,err:=read(marker,4<<20);err==nil{
                 return fmt.Errorf("%w: ordinary unfiltered NTFS volume has an FI exclusion seed",ErrConflict)
             }else if !errors.Is(err,os.ErrNotExist){return err}
-            if _,err:=os.Lstat(filepath.Join(dir,custodyAnchorFile));err==nil{
+            if _,err:=read(filepath.Join(dir,custodyAnchorFile),8<<20);err==nil{
                 return fmt.Errorf("%w: ordinary NTFS source has protected custody anchor",ErrConflict)
             }else if !errors.Is(err,os.ErrNotExist){return err}
             continue
         }
         matched++
-        info,err:=os.Lstat(marker)
+        raw,err:=read(marker,4<<20)
         if err!=nil{return fmt.Errorf("FI sender native original custody marker missing: %w",err)}
-        if !info.Mode().IsRegular()||info.Size()<=0||info.Size()>4<<20{
-            return errors.New("FI sender protected native seed must be a bounded, regular original file")
-        }
-        raw,err:=os.ReadFile(marker)
-        if err!=nil{return err}
         decoder:=json.NewDecoder(bytes.NewReader(raw))
         decoder.DisallowUnknownFields()
         var seed firstReleaseSenderNativeSeed
@@ -78,19 +77,24 @@ func VerifyFirstReleaseNativeSenderReady(queueRoot,custodyVolumeGUID string)erro
         if err:=decoder.Decode(&tail);err!=io.EOF{
             return errors.New("FI sender native original seed contains trailing JSON")
         }
-        if seed.Version!="fi-native-source-seed/1"||
+        count:=5
+        if version==IndependentNativeSeedVersion{count=29}
+        if seed.Version!=version||
             seed.CaptureScopeID!=scope||
             seed.VolumeIdentity!=volume||
             !canonicalDecimal(seed.JournalID)||
             !canonicalDecimal(seed.NextUSN)||
             !validCaptureSHA256(seed.WitnessSHA256)||
-            len(seed.ProtectedDACLHashes)!=5{
+            len(seed.ProtectedDACLHashes)!=count{
             return fmt.Errorf("%w: FI native original seed has mismatched source/custody identity",ErrConflict)
         }
         for _,digest:=range seed.ProtectedDACLHashes{
             if !validCaptureSHA256(digest){
                 return errors.New("FI native protected ACL witness missing or malformed")
             }
+        }
+        if anchorHash!=""&&seed.ProtectedDACLHashes[0]!=anchorHash{
+            return fmt.Errorf("%w: sender native installed anchor differs from original source proof",ErrConflict)
         }
         var native struct{
             Volume records.VolumeIdentity
@@ -110,7 +114,9 @@ func VerifyFirstReleaseNativeSenderReady(queueRoot,custodyVolumeGUID string)erro
         if hex.EncodeToString(hash[:])!=savedWitness{
             return fmt.Errorf("%w: FI signed native seed original envelope changed",ErrCorrupt)
         }
-        anchor,err:=loadCustodyAnchor(dir)
+        anchorBytes,err:=read(filepath.Join(dir,custodyAnchorFile),8<<20)
+        if err!=nil{return err}
+        anchor,err:=decodeCustodyAnchor(anchorBytes)
         if err!=nil{return err}
         if anchor.Source.ScopeID!=scope||
             anchor.Source.JournalID!=seed.JournalID||

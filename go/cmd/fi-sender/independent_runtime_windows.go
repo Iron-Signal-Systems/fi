@@ -7,6 +7,12 @@ package main
 
 import (
  "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "time"
  "errors"
  "fmt"
  "strings"
@@ -62,13 +68,26 @@ func runIndependentSenderRuntimeOwned(ctx context.Context,cfg senderConfig)error
   anchor,err:=ficustody.AdmitIndependentRuntimeLane(l,s,ficustody.IndependentRuntimeRole{Producer:id,Sender:true})
   if err!=nil{return err}
   if id==ficustody.USNProducer{
-   // Preserve the independent original-native-seed verification gate
-   // on USN alone. The new seed/read-only attestation contract must be
-   // completed before this lane can pass on a fresh independent install.
    n:=strings.Index(anchor.FinalPath,"}\\")
    if n<0{return errors.New("FI sender native anchor has no volume GUID")}
-   if err:=usncapture.VerifyFirstReleaseNativeSenderReady(cfg.USNCaptureDir,anchor.FinalPath[:n+2]);err!=nil{
-    return fmt.Errorf("FI USN lane native attestation: %w",err)
+   raw,err:=json.Marshal(anchor)
+   if err!=nil{return err}
+   digest:=sha256.Sum256(raw)
+   paths,err:=l.Producer(id)
+   if err!=nil{return err}
+   // A fresh USN producer may not have finished original-source admission.
+   // Wait only for the absent proof, in this lane alone. Invalid evidence
+   // fails closed; the other two producer lanes are never held.
+   for {
+    err:=usncapture.VerifyIndependentSenderReady(
+     filepath.Join(paths.Release,usncapture.IndependentSenderProofName),
+     paths.Capture,anchor.FinalPath[:n+2],hex.EncodeToString(digest[:]))
+    if err==nil{break}
+    if !errors.Is(err,os.ErrNotExist){return fmt.Errorf("FI USN lane native attestation: %w",err)}
+    delay:=cfg.PollInterval
+    if delay<=0{delay=time.Second}
+    timer:=time.NewTimer(delay)
+    select{case <-ctx.Done():timer.Stop();return ctx.Err();case <-timer.C:}
    }
   }
   return runIndependentSenderLane(ctx,lane)

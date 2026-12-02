@@ -132,6 +132,9 @@ func ReadCheckpointReleases(dir string)(map[string]ReleasedBatch,error){
   entries,readErr:=f.ReadDir(256)
   for _,entry:=range entries{
    if strings.HasPrefix(entry.Name(),".release-open-"){continue}
+   // The USN lane separately validates this producer-owned native
+   // attestation. It is not batch membership and never releases a batch.
+   if entry.Name()=="native-source-attestation.json"{continue}
    if !strings.HasPrefix(entry.Name(),"release-")||!strings.HasSuffix(entry.Name(),".json"){
     return nil,fmt.Errorf("unexpected FI release artifact %q",entry.Name())
    }

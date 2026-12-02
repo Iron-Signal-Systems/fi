@@ -71,6 +71,9 @@ func validCaptureSHA256(value string)bool{
 func loadCustodyAnchor(dir string)(CustodyAnchor,error){
     raw,err:=os.ReadFile(filepath.Join(dir,custodyAnchorFile))
     if err!=nil{return CustodyAnchor{},err}
+    return decodeCustodyAnchor(raw)
+}
+func decodeCustodyAnchor(raw []byte)(CustodyAnchor,error){
     var a CustodyAnchor
     if err:=json.Unmarshal(raw,&a);err!=nil{return CustodyAnchor{},err}
     if a.Version!=custodyAnchorVersion{return CustodyAnchor{},errors.New("FI custody initial anchor version mismatch")}

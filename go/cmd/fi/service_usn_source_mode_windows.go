@@ -224,6 +224,18 @@ func runUSNSourceRuntime(ctx context.Context,snapshot serviceOperationalSnapshot
         }
     }
 
+    if !legacyCollectionLanes{
+        layout,err:=ficustody.NewIndependentWindowsLayout(value.Storage.CustodyRoot)
+        if err!=nil{return err}
+        lane,err:=layout.Producer(ficustody.USNProducer)
+        if err!=nil{return err}
+        _,hashes,err:=inspectNativeSeedCustody(value)
+        if err!=nil{return err}
+        if len(hashes)!=29{return errors.New("FI independent native anchor incomplete")}
+        if err:=usncapture.PublishIndependentSenderProof(
+            filepath.Join(lane.Release,usncapture.IndependentSenderProofName),
+            lane.Capture,custodyGUID,hashes[0]);err!=nil{return err}
+    }
     if err:=startupStage("source-workers-launch","");err!=nil{return err}
     workers,stop:=context.WithCancel(ctx)
     defer stop()

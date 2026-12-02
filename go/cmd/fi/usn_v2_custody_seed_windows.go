@@ -19,6 +19,7 @@ import(
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 )
 
@@ -159,7 +160,7 @@ func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)
 // Independent seed witnesses bind the exact native identity as well as the
 // ACL of each fixed installed boundary; replacing a directory with another
 // carrying the same ACL cannot silently authorize a restart.
-const independentNativeSeedVersion="fi-native-source-seed/independent-1"
+const independentNativeSeedVersion=usncapture.IndependentNativeSeedVersion
 
 func inspectNativeSeedCustody(value config.Config)(string,[]string,error){
  if value.Storage.Layout==config.IndependentStorageLayout{

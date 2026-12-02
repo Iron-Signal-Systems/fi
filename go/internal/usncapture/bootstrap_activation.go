@@ -40,13 +40,11 @@ func VerifiedVolumeBootstrapIdentities(custodyRoot string) ([]records.VolumeIden
     if !filepath.IsAbs(custodyRoot){
         return nil, errors.New("FI volume source sender requires absolute owned capture root")
     }
-    path:=filepath.Join(custodyRoot,VerifiedVolumeBootstrapFile)
-    info,err:=os.Lstat(path)
-    if err!=nil{return nil, fmt.Errorf("FI sender awaiting completed original USN baseline: %w",err)}
-    if !info.Mode().IsRegular()||info.Size()<1||info.Size()>1<<20{
-        return nil, errors.New("FI sender original volume bootstrap witness must be bounded regular file")
-    }
-    raw,err:=os.ReadFile(path)
+    return verifiedBootstrapIdentities(custodyRoot,readNativeProofFile)
+}
+
+func verifiedBootstrapIdentities(custodyRoot string,read nativeProofReader)([]records.VolumeIdentity,error){
+    raw,err:=read(filepath.Join(custodyRoot,VerifiedVolumeBootstrapFile),1<<20)
     if err!=nil{return nil,err}
     dec:=json.NewDecoder(bytes.NewReader(raw))
     dec.DisallowUnknownFields()
@@ -109,17 +107,17 @@ func VerifiedVolumeBootstrapIdentities(custodyRoot string) ([]records.VolumeIden
             }
             roots[root.ScopeID]=struct{}{}
         }
-        cursor,err:=readCursor(filepath.Join(custodyRoot,derived,captureName))
+        cursor,err:=readProofCursor(read,filepath.Join(custodyRoot,derived,captureName))
         if err!=nil{return nil, fmt.Errorf("FI sender requires captured volume cursor after successful baseline: %w",err)}
         if cursor.ScopeID!=derived||cursor.JournalID!=v.JournalID||
             cursor.VolumeIdentity!=v.VolumeIdentity{
             return nil, fmt.Errorf("%w: captured source differs from immutable bootstrap witness",ErrConflict)
         }
-        processed,err:=readCursor(filepath.Join(custodyRoot,derived,processedName))
+        processed,err:=readProofCursor(read,filepath.Join(custodyRoot,derived,processedName))
         if err!=nil{
             return nil, fmt.Errorf("FI sender original volume has no durable processing cursor: %w",err)
         }
-        observed,err:=readCursor(filepath.Join(custodyRoot,derived,observationCursorName))
+        observed,err:=readProofCursor(read,filepath.Join(custodyRoot,derived,observationCursorName))
         if err!=nil{
             return nil, fmt.Errorf("FI sender original volume has no separate NTFS observation cursor: %w",err)
         }
