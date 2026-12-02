@@ -33,7 +33,7 @@ func independentLeafPath(p ProducerLayout,role IndependentACLRole)(string,bool,e
  case ACLProducerSpool:return p.Spool,true,nil
  case ACLProducerRelease:return p.Release,true,nil
  case ACLProducerCapture:
-  if p.ID==USNProducer&&p.Capture!=""{return p.Capture,true,nil}
+  if (p.ID==USNProducer||p.ID==SecurityProducer)&&p.Capture!=""{return p.Capture,true,nil}
  case ACLSenderFrozen:return p.FrozenRaw,true,nil
  case ACLSenderStage:return p.SenderStage,true,nil
  case ACLPublicationLock:return p.PublicationLock,false,nil
@@ -130,6 +130,7 @@ func inspectIndependentPath(root,path string,directory bool)(IndependentObjectWi
 // against a native file/directory handle. It cannot authorize rotated spool
 // replacement, rebase a source cursor or turn an unverified layout live.
 func InspectIndependentLeaf(l IndependentLayout,s IndependentWriterSIDs,id ProducerID,role IndependentACLRole)(IndependentObjectWitness,error){
+ if err:=s.validateForLayout(l);err!=nil{return IndependentObjectWitness{},err}
  p,err:=l.Producer(id)
  if err!=nil{return IndependentObjectWitness{},err}
  path,dir,err:=independentLeafPath(p,role)

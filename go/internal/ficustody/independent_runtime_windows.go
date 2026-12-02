@@ -34,7 +34,7 @@ func AdmitIndependentRuntimeLane(l IndependentLayout,s IndependentWriterSIDs,rol
 }
 
 func admitIndependentRuntimeLane(l IndependentLayout,s IndependentWriterSIDs,role IndependentRuntimeRole,c independentRuntimeChecks)(IndependentObjectWitness,error){
-	if err:=s.validate();err!=nil{return IndependentObjectWitness{},err}
+	if err:=s.validateForLayout(l);err!=nil{return IndependentObjectWitness{},err}
 	if _,err:=l.Producer(role.Producer);err!=nil{return IndependentObjectWitness{},err}
 	if c.identity==nil||c.parent==nil||c.leaf==nil{return IndependentObjectWitness{},errors.New("FI runtime native checks absent")}
 	tokenRole:=role.Producer
@@ -63,7 +63,7 @@ func admitIndependentRuntimeLane(l IndependentLayout,s IndependentWriterSIDs,rol
 		leaves=[]IndependentACLRole{ACLProducerSpool,ACLProducerRelease,ACLPublicationLock,ACLSenderStage,ACLSenderFrozen}
 	}else{
 		leaves=[]IndependentACLRole{ACLProducerState,ACLProducerWork,ACLProducerSpool,ACLProducerRelease,ACLPublicationLock}
-		if role.Producer==USNProducer{leaves=append(leaves,ACLProducerCapture)}
+		if role.Producer==USNProducer||role.Producer==SecurityProducer{leaves=append(leaves,ACLProducerCapture)}
 	}
 	for _,leaf:=range leaves{
 		if err:=accept(c.leaf(l,s,role.Producer,leaf));err!=nil{

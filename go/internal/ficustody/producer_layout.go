@@ -15,6 +15,7 @@ const (
  ServerProducer ProducerID = "collector"
  GovernedProducer ProducerID = "governed-collector"
  USNProducer ProducerID = "usn"
+ SecurityProducer ProducerID = "security"
 )
 
 func ProducerIDs() [3]ProducerID {
@@ -29,13 +30,32 @@ type ProducerLayout struct {
 // IndependentLayout keeps all producer namespaces beneath ONE native
 // custody anchor without granting any producer another producer's path.
 // Structural layout is not native identity, ACL or exclusion authority.
-type IndependentLayout struct { root string }
+type IndependentLayout struct {
+ root string
+ fourProducers bool
+}
 
 func NewIndependentWindowsLayout(root string)(IndependentLayout,error){
  normalized,err:=normalizeWindowsDirectory(root)
  if err!=nil{return IndependentLayout{},err}
  return IndependentLayout{root:normalized},nil
 }
+// NewFourProducerWindowsLayout selects the new explicit custody inventory.
+// The existing constructor intentionally remains the installed three-lane
+// contract until the fresh installer and runtime select all four together.
+func NewFourProducerWindowsLayout(root string)(IndependentLayout,error){
+ l,err:=NewIndependentWindowsLayout(root)
+ if err!=nil{return IndependentLayout{},err}
+ l.fourProducers=true
+ return l,nil
+}
+func (l IndependentLayout) ProducerIDs()[]ProducerID{
+ ids:=ProducerIDs()
+ out:=append([]ProducerID(nil),ids[:]...)
+ if l.fourProducers{out=append(out,SecurityProducer)}
+ return out
+}
+func (l IndependentLayout) FourProducers()bool{return l.fourProducers}
 func (l IndependentLayout) Root()string{return l.root}
 func (l IndependentLayout) SenderState()string{
  if l.root==""{return ""}
@@ -45,6 +65,8 @@ func (l IndependentLayout) Producer(id ProducerID)(ProducerLayout,error){
  if l.root==""{return ProducerLayout{},errors.New("missing verified FI structural custody root")}
  switch id {
  case ServerProducer,GovernedProducer,USNProducer:
+ case SecurityProducer:
+  if !l.fourProducers{return ProducerLayout{},errors.New("Security producer requires explicit four-producer custody")}
  default:return ProducerLayout{},fmt.Errorf("unknown FI producer %q",id)
  }
  root:=l.root+`\`+string(id)
@@ -56,7 +78,7 @@ func (l IndependentLayout) Producer(id ProducerID)(ProducerLayout,error){
   FrozenRaw:root+`\generation-raw`,
   SenderStage:l.root+`\sender\stage\`+string(id),
  }
- if id==USNProducer{p.Capture=root+`\capture`}
+ if id==USNProducer||id==SecurityProducer{p.Capture=root+`\capture`}
  return p,nil
 }
 

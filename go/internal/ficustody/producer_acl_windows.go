@@ -13,23 +13,34 @@ import (
  "golang.org/x/sys/windows"
 )
 
-// IndependentWriterSIDs binds the four non-admin runtime accounts to their
+// IndependentWriterSIDs binds the non-admin runtime accounts to their
 // actual native primary SIDs. Shared accounts cannot satisfy this contract.
 // Privileged raw journal and object helpers are not custody writers.
 type IndependentWriterSIDs struct {
  Server, Governed, USN, Sender string
+ Security string // Required only for the explicit four-producer inventory.
 }
 
 func (s IndependentWriterSIDs) validate()error{
  seen:=map[string]bool{localAdminSID:true,localSystemSID:true,rotatingOwnerRightsSID:true}
- for _,v:=range []string{s.Server,s.Governed,s.USN,s.Sender}{
+ writers:=[]string{s.Server,s.Governed,s.USN,s.Sender}
+ if s.Security!=""{writers=append(writers,s.Security)}
+ for _,v:=range writers{
   sid,err:=windows.StringToSid(v)
   // Per-host domain gMSAs have domain account SIDs, not well-known
   // aliases, builtin groups, service SID aliases or local system accounts.
   if err!=nil||sid==nil||sid.String()!=v||!strings.HasPrefix(v,"S-1-5-21-")||seen[v]{
-   return errors.New("FI independent custody requires four distinct canonical domain account SIDs")
+   return errors.New("FI independent custody requires distinct canonical domain account SIDs")
   }
   seen[v]=true
+ }
+ return nil
+}
+
+func (s IndependentWriterSIDs) validateForLayout(l IndependentLayout)error{
+ if err:=s.validate();err!=nil{return err}
+ if l.FourProducers()!=(s.Security!=""){
+  return errors.New("FI custody layout and Security writer identity must select the same producer inventory")
  }
  return nil
 }
@@ -40,6 +51,9 @@ func (s IndependentWriterSIDs) forProducer(id ProducerID)(string,error){
  case ServerProducer:return s.Server,nil
  case GovernedProducer:return s.Governed,nil
  case USNProducer:return s.USN,nil
+ case SecurityProducer:
+  if s.Security!=""{return s.Security,nil}
+  return "",errors.New("FI independent Security writer SID missing")
  default:return "",fmt.Errorf("unknown FI producer %q",id)
  }
 }
@@ -86,12 +100,12 @@ func IndependentLeafACL(s IndependentWriterSIDs,id ProducerID,role IndependentAC
  case ACLProducerState,ACLProducerWork:
   add(writer,producerModifyMask)
  case ACLProducerCapture:
-  if id!=USNProducer{return CustodyACLWitness{},errors.New("only USN owns original capture custody")}
+  if id!=USNProducer&&id!=SecurityProducer{return CustodyACLWitness{},errors.New("producer has no original capture custody")}
   add(writer,producerModifyMask)
-  // Governed observation may verify the retained original source
-  // asynchronously. It receives no mutation, ownership or ACL authority.
-  // No access to the USN producer's private state/work/spool is implied.
-  add(s.Governed,producerReadMask)
+  // Only the governed observation reader may inspect retained USN
+  // source bytes. No governed, collector or sender ACE is added to
+  // Security raw capture; the USN exclusion metadata contract remains.
+  if id==USNProducer{add(s.Governed,producerReadMask)}
  case ACLProducerRelease:
   add(writer,producerModifyMask)
   add(s.Sender,producerReadMask)

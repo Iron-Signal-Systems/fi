@@ -25,7 +25,7 @@ type IndependentInstallObject struct {
 // IndependentInstallPlan is also the native readback inventory. No
 // caller-supplied path or security descriptor is accepted by this planner.
 func IndependentInstallPlan(l IndependentLayout,s IndependentWriterSIDs)([]IndependentInstallObject,error){
-	if err:=s.validate();err!=nil{return nil,err}
+	if err:=s.validateForLayout(l);err!=nil{return nil,err}
 	var objects []IndependentInstallObject
 	parent:=func(id ProducerID,role IndependentParentRole)error{
 		path,err:=independentParentPath(l,id,role)
@@ -46,14 +46,14 @@ func IndependentInstallPlan(l IndependentLayout,s IndependentWriterSIDs)([]Indep
 	for _,role:=range []IndependentParentRole{ACLAnchorParent,ACLSenderParent,ACLSenderState,ACLSenderStageParent}{
 		if err:=parent("",role);err!=nil{return nil,err}
 	}
-	for _,id:=range ProducerIDs(){
+	for _,id:=range l.ProducerIDs(){
 		p,err:=l.Producer(id)
 		if err!=nil{return nil,err}
 		if err:=parent(id,ACLProducerParent);err!=nil{return nil,err}
 		for _,role:=range []IndependentACLRole{ACLProducerState,ACLProducerWork,ACLProducerSpool,ACLProducerRelease,ACLSenderFrozen,ACLSenderStage,ACLPublicationLock}{
 			if err:=leaf(p,role);err!=nil{return nil,err}
 		}
-		if id==USNProducer{
+		if id==USNProducer||id==SecurityProducer{
 			if err:=leaf(p,ACLProducerCapture);err!=nil{return nil,err}
 		}
 	}

@@ -61,6 +61,7 @@ func IndependentParentACL(s IndependentWriterSIDs,id ProducerID,role Independent
 	case ACLAnchorParent:
 		if id!=""{return CustodyACLWitness{},errors.New("anchor role does not accept producer ID")}
 		for _,sid:=range []string{s.Server,s.Governed,s.USN,s.Sender}{add(sid,producerReadMask)}
+		if s.Security!=""{add(s.Security,producerReadMask)}
 	case ACLProducerParent:
 		writer,err:=s.forProducer(id)
 		if err!=nil{return CustodyACLWitness{},err}
@@ -118,6 +119,7 @@ func ValidateIndependentParentACL(actual CustodyACLWitness,s IndependentWriterSI
 // InspectIndependentParent reads the anchor itself or an exact descendant
 // through native non-reparse handles. It never mutates the installed DACL.
 func InspectIndependentParent(l IndependentLayout,s IndependentWriterSIDs,id ProducerID,role IndependentParentRole)(IndependentObjectWitness,error){
+	if err:=s.validateForLayout(l);err!=nil{return IndependentObjectWitness{},err}
 	path,err:=independentParentPath(l,id,role)
 	if err!=nil{return IndependentObjectWitness{},err}
 	var w IndependentObjectWitness
