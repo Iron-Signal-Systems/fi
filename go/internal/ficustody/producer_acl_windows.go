@@ -49,6 +49,7 @@ const (
  ACLProducerState IndependentACLRole = "producer-state"
  ACLProducerWork IndependentACLRole = "producer-work"
  ACLProducerSpool IndependentACLRole = "producer-spool"
+ ACLProducerRelease IndependentACLRole = "producer-release"
  ACLProducerCapture IndependentACLRole = "producer-capture"
  ACLSenderFrozen IndependentACLRole = "sender-frozen"
  ACLSenderStage IndependentACLRole = "sender-stage"
@@ -87,6 +88,9 @@ func IndependentLeafACL(s IndependentWriterSIDs,id ProducerID,role IndependentAC
  case ACLProducerCapture:
   if id!=USNProducer{return CustodyACLWitness{},errors.New("only USN owns original capture custody")}
   add(writer,producerModifyMask)
+ case ACLProducerRelease:
+  add(writer,producerModifyMask)
+  add(s.Sender,producerReadMask)
  case ACLProducerSpool:
   add(writer,producerModifyMask)
   add(s.Sender,producerModifyMask)

@@ -48,6 +48,7 @@ var (
 
 type Policy struct {
 	Directory        string
+	ReleaseDirectory string // Optional independent producer checkpoint handoff.
 	MaxBatchRecords  int
 	MaxRecordBytes   int64
 	TargetBatchBytes int64
@@ -57,6 +58,13 @@ func ConfigurePolicy(value Policy) error {
 	if value.Directory == "" {
 		return errors.New("FI spool policy directory is required")
 	}
+	if value.ReleaseDirectory!="" {
+        if !filepath.IsAbs(value.Directory)||!filepath.IsAbs(value.ReleaseDirectory)||
+            !strings.EqualFold(filepath.Clean(value.ReleaseDirectory),filepath.Join(filepath.Dir(filepath.Clean(value.Directory)),"release")){
+            return errors.New("FI release directory must be the exact producer-local spool sibling")
+        }
+        if err:=verifyReleaseDirectory(value.ReleaseDirectory);err!=nil{return err}
+    }
 	if value.MaxBatchRecords <= 0 {
 		return errors.New("FI spool policy max batch records must be greater than zero")
 	}

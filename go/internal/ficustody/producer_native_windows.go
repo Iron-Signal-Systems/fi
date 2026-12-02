@@ -31,6 +31,7 @@ func independentLeafPath(p ProducerLayout,role IndependentACLRole)(string,bool,e
  case ACLProducerState:return p.State,true,nil
  case ACLProducerWork:return p.Work,true,nil
  case ACLProducerSpool:return p.Spool,true,nil
+ case ACLProducerRelease:return p.Release,true,nil
  case ACLProducerCapture:
   if p.ID==USNProducer&&p.Capture!=""{return p.Capture,true,nil}
  case ACLSenderFrozen:return p.FrozenRaw,true,nil

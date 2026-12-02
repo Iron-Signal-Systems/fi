@@ -121,6 +121,22 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
   ExecutablePath:exe.Path,ExecutableSHA256:exe.SHA256,
  })
  if err!=nil{return nil,nil,err}
+ // A crash after checkpoint commit and before release is recovered from
+ // the committed catalog, never from uncommitted writer artifacts.
+ if spool.CheckpointReleaseEnabled(){
+  var recovered []spool.ReleasedBatch
+  if err:=j.ForEachBatch(func(b rooteval.Batch)error{
+   r,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.DataSHA256,b.RecordCount)
+   if err!=nil{return err}
+   recovered=append(recovered,r)
+   if len(recovered)==spool.MaxCheckpointReleaseMembers{
+    if err:=spool.ConfiguredCheckpointRelease(recovered);err!=nil{return err}
+    recovered=nil
+   }
+   return nil
+  });err!=nil{return nil,nil,err}
+  if err:=spool.ConfiguredCheckpointRelease(recovered);err!=nil{return nil,nil,err}
+ }
  lastPublished:=0
  // Commit completed tasks, including sparse ranges beyond slow tasks, only
  // after full manifest verification and queue synchronization.
@@ -143,6 +159,15 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
    })
   }
   if err:=j.CommitCompleted(counts,batches);err!=nil{return err}
+  if spool.CheckpointReleaseEnabled(){
+   released:=make([]spool.ReleasedBatch,0,len(batches))
+   for _,b:=range batches{
+    r,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.DataSHA256,b.RecordCount)
+    if err!=nil{return err}
+    released=append(released,r)
+   }
+   if err:=spool.ConfiguredCheckpointRelease(released);err!=nil{return err}
+  }
   lastPublished=len(all)
   return nil
  }

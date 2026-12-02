@@ -16,7 +16,7 @@ func TestIndependentProducerLayoutExactOwnership(t *testing.T){
   p,err:=l.Producer(id)
   if err!=nil{t.Fatal(err)}
   if err:=l.VerifyProducer(p);err!=nil{t.Fatal(err)}
-  for _,path:=range []string{p.Root,p.State,p.Work,p.Spool,p.PublicationLock,p.FrozenRaw,p.SenderStage}{
+  for _,path:=range []string{p.Root,p.State,p.Work,p.Spool,p.Release,p.PublicationLock,p.FrozenRaw,p.SenderStage}{
    key:=strings.ToLower(path)
    if !strings.HasPrefix(key,strings.ToLower(l.Root())+`\`)||seen[key]{t.Fatalf("shared or foreign namespace %s",path)}
    seen[key]=true
@@ -27,6 +27,7 @@ func TestIndependentProducerLayoutExactOwnership(t *testing.T){
  g,_:=l.Producer(GovernedProducer)
  for _,mutate:=range []func(*ProducerLayout){
   func(p *ProducerLayout){p.Spool=g.Spool},
+  func(p *ProducerLayout){p.Release=g.Release},
   func(p *ProducerLayout){p.State=g.State},
   func(p *ProducerLayout){p.Work=g.Work},
   func(p *ProducerLayout){p.PublicationLock=g.PublicationLock},

@@ -23,7 +23,7 @@ func ProducerIDs() [3]ProducerID {
 
 type ProducerLayout struct {
  ID ProducerID
- Root, State, Work, Spool, PublicationLock, FrozenRaw, SenderStage, Capture string
+ Root, State, Work, Spool, Release, PublicationLock, FrozenRaw, SenderStage, Capture string
 }
 
 // IndependentLayout keeps all producer namespaces beneath ONE native
@@ -49,7 +49,7 @@ func (l IndependentLayout) Producer(id ProducerID)(ProducerLayout,error){
  }
  root:=l.root+`\`+string(id)
  p:=ProducerLayout{
-  ID:id,Root:root,State:root+`\state`,Spool:root+`\spool`,
+  ID:id,Root:root,State:root+`\state`,Spool:root+`\spool`,Release:root+`\release`,
   // Match the existing native spool/work and rollover derivations exactly.
   Work:root+`\.fi-spool-collector-work`,
   PublicationLock:root+`\state\spool-publish-boundary.lock`,

@@ -22,7 +22,7 @@ func independentACLFixture()IndependentWriterSIDs{
 func TestIndependentLeafACLExactAuthority(t *testing.T){
  s:=independentACLFixture()
  for _,id:=range ProducerIDs(){
-  for _,role:=range []IndependentACLRole{ACLProducerState,ACLProducerWork,ACLProducerSpool,ACLSenderFrozen,ACLSenderStage,ACLPublicationLock}{
+  for _,role:=range []IndependentACLRole{ACLProducerState,ACLProducerWork,ACLProducerSpool,ACLProducerRelease,ACLSenderFrozen,ACLSenderStage,ACLPublicationLock}{
    w,err:=IndependentLeafACL(s,id,role)
    if err!=nil{t.Fatal(err)}
    if err:=ValidateIndependentLeafACL(w,s,id,role);err!=nil{t.Fatal(err)}
@@ -35,7 +35,7 @@ func TestIndependentLeafACLExactAuthority(t *testing.T){
     if ace.Mask&custodyMutationMask==0{continue}
     allowed:=false
     switch role{
-    case ACLProducerState,ACLProducerWork:allowed=ace.SID==owner
+    case ACLProducerState,ACLProducerWork,ACLProducerRelease:allowed=ace.SID==owner
     case ACLProducerSpool,ACLPublicationLock:allowed=ace.SID==owner||ace.SID==s.Sender
     case ACLSenderFrozen,ACLSenderStage:allowed=ace.SID==s.Sender
     }
