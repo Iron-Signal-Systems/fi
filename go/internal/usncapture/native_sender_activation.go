@@ -79,6 +79,7 @@ func verifyNativeSenderProof(queueRoot,custodyVolumeGUID,version,anchorHash stri
         }
         count:=5
         if version==IndependentNativeSeedVersion{count=29}
+        if version==FourProducerNativeSeedVersion{count=38}
         if seed.Version!=version||
             seed.CaptureScopeID!=scope||
             seed.VolumeIdentity!=volume||

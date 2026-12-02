@@ -79,10 +79,12 @@ func runIndependentSenderRuntimeOwned(ctx context.Context,cfg senderConfig)error
    // A fresh USN producer may not have finished original-source admission.
    // Wait only for the absent proof, in this lane alone. Invalid evidence
    // fails closed; the other two producer lanes are never held.
+   version:=usncapture.IndependentNativeSeedVersion
+   if l.FourProducers(){version=usncapture.FourProducerNativeSeedVersion}
    for {
     err:=usncapture.VerifyIndependentSenderReady(
      filepath.Join(paths.Release,usncapture.IndependentSenderProofName),
-     paths.Capture,anchor.FinalPath[:n+2],hex.EncodeToString(digest[:]))
+     paths.Capture,anchor.FinalPath[:n+2],hex.EncodeToString(digest[:]),version)
     if err==nil{break}
     if !errors.Is(err,os.ErrNotExist){return fmt.Errorf("FI USN lane native attestation: %w",err)}
     delay:=cfg.PollInterval

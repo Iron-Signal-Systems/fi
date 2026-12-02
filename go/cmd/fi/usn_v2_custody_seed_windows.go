@@ -118,7 +118,7 @@ func validateV2NativeSourceJournal(group serviceUSNVolumeCapture,
 // A stored bootstrap seed cannot authorize FI custody omission merely
 // because its JSON parses and the protected directory still exists.
 func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)error{
- if (seed.Version!="fi-native-source-seed/1"&&seed.Version!=independentNativeSeedVersion)||
+ if (seed.Version!="fi-native-source-seed/1"&&seed.Version!=independentNativeSeedVersion&&seed.Version!=usncapture.FourProducerNativeSeedVersion)||
     seed.CaptureScopeID!=group.CaptureScopeID||
     seed.JournalID!=group.JournalID||
     seed.VolumeIdentity!=group.VolumeIdentity||
@@ -137,6 +137,7 @@ func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)
  }
  want:=5
  if seed.Version==independentNativeSeedVersion{want=29}
+ if seed.Version==usncapture.FourProducerNativeSeedVersion{want=38}
  if len(seed.ProtectedDACLHashes)!=want{
   return fmt.Errorf("FI native source seed requires %d protected boundary witnesses",want)
  }
@@ -164,10 +165,10 @@ const independentNativeSeedVersion=usncapture.IndependentNativeSeedVersion
 
 func inspectNativeSeedCustody(value config.Config)(string,[]string,error){
  if value.Storage.Layout==config.IndependentStorageLayout{
-  layout,err:=ficustody.NewIndependentWindowsLayout(value.Storage.CustodyRoot)
+  layout,err:=value.IndependentProducerLayout()
   if err!=nil{return "",nil,err}
   ids:=value.Storage.IndependentWriters
-  writers:=ficustody.IndependentWriterSIDs{Server:ids.Server,Governed:ids.Governed,USN:ids.USN,Sender:ids.Sender}
+  writers:=ficustody.IndependentWriterSIDs{Server:ids.Server,Governed:ids.Governed,USN:ids.USN,Sender:ids.Sender,Security:ids.Security}
   if err:=ficustody.VerifyIndependentWriterIdentity(writers,ficustody.USNProducer,false);err!=nil{return "",nil,err}
   witnesses,err:=ficustody.VerifyIndependentInstalledLayout(layout,writers)
   if err!=nil{return "",nil,err}
@@ -178,6 +179,7 @@ func inspectNativeSeedCustody(value config.Config)(string,[]string,error){
    digest:=sha256.Sum256(raw)
    hashes=append(hashes,hex.EncodeToString(digest[:]))
   }
+  if layout.FourProducers(){return usncapture.FourProducerNativeSeedVersion,hashes,nil}
   return independentNativeSeedVersion,hashes,nil
  }
  sid,err:=ficustody.CurrentWriterTokenSID()

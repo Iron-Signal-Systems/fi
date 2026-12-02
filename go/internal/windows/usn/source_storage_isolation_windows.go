@@ -72,7 +72,7 @@ func verifyFirstReleaseCustodyWriterVolume(value config.Config,resolve sourceVol
         return "",errors.New("FI first-release source v1 native custody-root volume GUID invalid")
     }
     if value.Storage.Layout==config.IndependentStorageLayout {
-        layout,err:=ficustody.NewIndependentWindowsLayout(value.Storage.CustodyRoot)
+        layout,err:=value.IndependentProducerLayout()
         if err!=nil{return "",err}
         source,err:=layout.Producer(ficustody.USNProducer)
         if err!=nil{return "",err}
