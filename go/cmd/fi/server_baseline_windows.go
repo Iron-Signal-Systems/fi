@@ -112,10 +112,10 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   return nil
  }
  if err!=nil{return err}
- if err:=lowerRootEvaluationPriority();err!=nil{return err}
- releaseCPUCap,err:=joinSharedBaselineCPUHardCap(current.Baseline.MaxCPUPercent)
- if err!=nil{return fmt.Errorf("server baseline must join configured shared CPU hard cap: %w",err)}
- defer releaseCPUCap()
+ // Development measurement contract: normal OS scheduling, no FI CPU
+ // quota, shared Job Object or background-priority demotion. Existing
+ // baseline.max_cpu_percent is legacy configuration, not enforced here.
+ fmt.Fprintf(os.Stdout,"FI BASELINE RESOURCE POLICY: uncapped=true background_priority=false legacy_cpu_percent=%d\n",current.Baseline.MaxCPUPercent)
  runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
  if err!=nil{return err}
  if err:=verifyServerBaselinePartition(runDir,partition);err!=nil{return err}

@@ -1,5 +1,7 @@
 # FI single-root NTFS custody and explicit FI-owned USN exclusion
 
+> **2026-12-02 superseding development decision:** [Independent source ownership and uncapped measurement](fi-windows-independent-custody-20261202.md) replaces the shared collector/spool/startup and CPU-control architecture described here. Preserve all original evidence, native exclusion, privilege, publication and acknowledgement contracts. The integrated redesign remains unimplemented until its acceptance gates pass.
+
 **Design decision (2026-11-29). Development only. Not yet an installable acceptance candidate.**
 
 ## Operator intent

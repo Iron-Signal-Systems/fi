@@ -1,5 +1,7 @@
 # FI Windows Three-Lane Coverage Architecture (approved design, development only)
 
+> **2026-12-02 superseding development decision:** [Independent source ownership and uncapped measurement](fi-windows-independent-custody-20261202.md) replaces the shared collector/spool/startup and CPU-control architecture described here. Preserve all original evidence, native exclusion, privilege, publication and acknowledgement contracts. The integrated redesign remains unimplemented until its acceptance gates pass.
+
 **Status:** Design accepted on 2026-11-29. **Not an acceptance-tested implementation.**
 **Branches:** Windows changes on `windows-usn`; receiver/SoR changes only on `backend-usn`. No live 22B or C220 mutation by this document.
 **Source of authority:** the operator retains control of policy, interpretation, and recovery. FI reports observed evidence, uncertainty, and missing coverage; it does not assert that data or a restoration is safe.

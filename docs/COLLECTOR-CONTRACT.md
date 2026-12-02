@@ -1,5 +1,7 @@
 # FI Windows Collector Contract
 
+> **2026-12-02 superseding development decision:** [Independent source ownership and uncapped measurement](architecture/fi-windows-independent-custody-20261202.md) replaces the shared collector/spool/startup and CPU-control architecture described here. Preserve all original evidence, native exclusion, privilege, publication and acknowledgement contracts. The integrated redesign remains unimplemented until its acceptance gates pass.
+
 The Windows collector is a source-observation component.
 
 It collects and preserves source facts from explicitly governed Windows/NTFS

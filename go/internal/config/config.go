@@ -38,16 +38,16 @@ type CollectorSettings struct {
 	WindowsSecurityEvery   time.Duration
 }
 
-// DefaultBaselineCPUMaxPercent limits combined server-wide and governed
-// baseline CPU consumption when the operator omits the optional directive.
+// DefaultBaselineCPUMaxPercent is retained for legacy configuration round trips.
+// It is NOT an active CPU limit during the uncapped development measurement phase.
 const DefaultBaselineCPUMaxPercent = 50
 // DefaultBaselineWorkers is the per-process observe/hash/verify concurrency.
-// Both independent baseline processes still share the configured Windows CPU cap.
+// No FI-enforced CPU quota applies during development characterization.
 const DefaultBaselineWorkers = 8
 const MaxBaselineWorkers = 32
 
 type BaselineSettings struct {
-    MaxCPUPercent int
+    MaxCPUPercent int // Legacy parsed value; not enforced in uncapped development.
     Workers int // Common default when a lane override is omitted.
     GovernedWorkers int
     ServerWorkers int

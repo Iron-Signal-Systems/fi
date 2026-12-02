@@ -227,10 +227,10 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   // exact receipt. The gMSA evaluator NEVER gets write rights to fi.conf.
   return nil
  }else if !errors.Is(err,os.ErrNotExist){return err}
- if err:=lowerRootEvaluationPriority();err!=nil{return err}
- releaseCPUCap,err:=joinSharedBaselineCPUHardCap(value.Baseline.MaxCPUPercent)
- if err!=nil{return fmt.Errorf("governed-root baseline must join configured shared CPU hard cap: %w",err)}
- defer releaseCPUCap()
+ // Development measurement contract: normal OS scheduling, no FI CPU
+ // quota, shared Job Object or background-priority demotion. Existing
+ // baseline.max_cpu_percent is legacy configuration, not enforced here.
+ fmt.Fprintf(os.Stdout,"FI BASELINE RESOURCE POLICY: uncapped=true background_priority=false legacy_cpu_percent=%d\n",value.Baseline.MaxCPUPercent)
  if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}
  runDir:=filepath.Join(stateDir,"runs",attempt.RunID)
  j,err:=rooteval.Open(runDir,root,attempt.RunID,attempt.StartedUTC)

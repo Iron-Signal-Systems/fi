@@ -1,0 +1,40 @@
+# FI v1 independent Windows source ownership — 2026-12-02
+
+**Operator-approved target architecture. Unreleased development; not yet a test-ready integrated implementation.** This supersedes the shared CPU/spool/startup and synchronous observation-handoff portions of earlier Windows design documents. It does not change the current C220 backend, signed wire contracts, native exclusion semantics or immutable original evidence.
+
+## Ownership and service boundaries
+
+- FICollector: ordinary server namespaces excluding configured governed roots; supporting host, identity, share and Windows Security facts. Own scheduler, checkpoint, work, verified spool, recovery and publication lock.
+- FIGovernedRootCollector: configured governed namespaces and governed current-state observation, metadata, descriptors and content hashes. Own scheduler, checkpoint, work, verified spool, recovery and publication lock. It neither starts nor waits for FICollector.
+- Independent USN engine: volume-wide journal capture, durable native interval retention, source processing and its own publication and cursor recovery. No baseline completion, collector health, object observation or sender prerequisite. Preserve separate capture/processing cursors and original native source records, exclusion receipts and identity conservation. A missing current object never delays original source publication.
+- FISender: sole common transport consumer. Independently discovers verified batches from each producer; owns staging, signing, retry, acknowledgement and retirement. No cross-producer readiness barrier, no shared producer lock, no global spool rotation. Common backend and signed wire identity remain unchanged unless a separately reviewed contract change is necessary.
+
+Narrow privileged helper services remain security boundaries, not collection coordinators. Existing native gMSA and service-SID privilege limits must not be weakened. A helper outage is explicit for the operation needing it; it does not imply a dependency on either collector service. Independent governed current-state refresh remains possible without USN. If asynchronous USN-derived governed work is retained, design a durable read-only handoff with independently owned observation checkpoint and idempotent work identity; no synchronous collector RPC in the USN publication path. No second writable owner of the original USN store.
+
+## Layout and protection
+
+Retain one configurable NTFS custody root (no mandatory additional disk), anchored by the existing native verified root identity. Under that root establish exclusive writer namespaces:
+
+```text
+custody/
+  collector/{state,work,spool}
+  governed-collector/{state,work,spool}
+  usn/{state,capture,work,spool}
+  sender/{state,stage}
+```
+
+Names are design targets, not deployed paths. Installer must explicitly provision/verify owner, DACL and service SID rights for each subtree; sender gets only exact publication discovery and custody transfer rights. No collector may modify another collector's state or publish to its spool. Common configuration is protected and read-only to ordinary collectors. Native exclusion must account for all FI-owned custody subtrees and privileged audit locations as appropriate; path strings alone are not authority. Do not import legacy shared state or delete evidence.
+
+## No FI resource throttling during development measurement
+
+No shared or private CPU Job Object rate cap, priority-class demotion, background disk-priority demotion, artificial per-file sleeps or throughput governor in baseline collection. Use normal OS scheduling. Existing worker counts and bounded in-flight work, storage capacity and free-space protection remain: concurrency and durability bounds are not CPU throttles. The legacy baseline.max_cpu_percent field is parsed and round-tripped for now but not enforced. Report this explicitly. Do not add throttling again without operator approval and measured need. This is an isolated lab characterization, not a production resource policy.
+
+## Implementation gates
+
+1. Establish an explicit per-producer path/identity contract and native ACL checks; remove process-global spool path selection from production ownership. Each producer verifies its private pair, publishes manifest last under only its own boundary, persists exact proof without depending on active spool paths that sender may move.
+2. Independently recover each producer's private work and journal; only then remove the old shared startup recovery gate. Retire legacy governed fallback and shared runtime-owner assumptions. Provision independent SCM service ownership of the USN engine, with exact bounded broker authority and no elevation of normal collectors.
+3. Sender independently claims immutable verified batches with producer-local lock and durable handoff/replay identity; no all-spool barrier. Preserve existing signed generation and downstream receipt validation. One unavailable or corrupt spool must be reported and isolated; other verified spools remain eligible. Never retire on socket/TLS success alone.
+4. Implement bounded multi-segment USN publication with exact per-interval proof and crash replay. Do not merge original source intervals, change native capture identities, invent source history or weaken verification. Validate backend compatibility before package acceptance.
+5. Fresh signed installer integrates layout, ACL, service identity, configuration and separate recovery. Retain old development evidence under an explicitly approved archive. Test stop/restart each producer and sender independently, blocked/corrupt spool isolation, lost acknowledgement, partial publication, source gap, native exclusion feedback, and exact source-to-C220 reconciliation. Measure baseline observations/sec per lane, USN cursor lag, actual batch utilization, CPU, I/O and storage without FI throttling.
+
+All gates must pass before describing the integrated design as ready for a new 22B test. No live 22B/C220 changes or main promotion are authorized by this document.
