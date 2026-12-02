@@ -84,6 +84,13 @@ func projectServerBaselineObservation(ctx context.Context,tx pgx.Tx,sourceID str
  if err!=nil{return err}
  ntfsJSON,err:=json.Marshal(evidence);if err!=nil{return err}
  hashesJSON,err:=json.Marshal(p.Evidence.ContentHashes);if err!=nil{return err}
+ // The C1 Other handoff opts into bounded COPY only after the original
+ // validation, identity lookup and evidence encoding above have succeeded.
+ // All other callers retain the independent single-row projector.
+ if state,ok:=ctx.Value(serverBaselineObservationCopyKey{}).(*serverBaselineObservationCopyState);ok {
+  return state.add(ctx,tx,[]any{sourceRecordID,p.RunID,scope,p.Root,volumeID,objectID,
+   at,evidence.ObservationStatus,string(ntfsJSON),string(hashesJSON)},len(ntfsJSON)+len(hashesJSON)+len(p.RunID)+len(scope)+len(p.Root)+128)
+ }
  _,err=tx.Exec(ctx,`
 INSERT INTO fi.server_baseline_observation
  (source_record_id,run_id,source_volume_scope_id,root_path,ntfs_volume_id,

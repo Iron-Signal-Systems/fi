@@ -81,6 +81,11 @@ func(w *privateP6SQLCoordinator) other(ctx context.Context,
     rows []privateP6Record,ids []int64)error{
     if len(rows)!=len(ids){return errors.New("FI P6 Other: source IDs mismatch")}
     if err:=w.prefetchServerBaselineNTFSObjectIdentities(ctx,rows);err!=nil{return err}
+    // Keep the existing bounded Other transaction, source-parent binding and
+    // lock-ordered identity prefetch. Only immutable observation INSERTs
+    // are collected; other kinds keep their original projector behavior.
+    state:=&serverBaselineObservationCopyState{}
+    rowCtx:=context.WithValue(ctx,serverBaselineObservationCopyKey{},state)
     for i,r:=range rows{
         if ids[i]<=0{return errors.New("FI P6 Other: missing signed source FK")}
         kind:=r.prepared.Record.RecordKind
@@ -91,11 +96,23 @@ func(w *privateP6SQLCoordinator) other(ctx context.Context,
             return errors.New("FI P6 Other: unreviewed relational kind")
         }
         started:=time.Now()
-        err:=ProjectSourceRecord(ctx,w.tx,w.sourceID,ids[i],r.prepared)
+        if kind!="ServerBaselineObservation" {
+            if err:=state.flush(ctx,w.tx);err!=nil{return err}
+        }
+        err:=ProjectSourceRecord(rowCtx,w.tx,w.sourceID,ids[i],r.prepared)
         elapsed:=time.Since(started)
         w.profile.Projection+=elapsed
         w.profile.OtherProjection+=elapsed
         if err!=nil{return err}
+    }
+    started:=time.Now()
+    if err:=state.flush(ctx,w.tx);err!=nil{return err}
+    elapsed:=time.Since(started)
+    w.profile.Projection+=elapsed
+    w.profile.OtherProjection+=elapsed
+    if state.copied>0 {
+        fmt.Printf("FI C1 SERVER BASELINE COPY rows=%d calls=%d wall=%s source_parent_preserved=true same_sql_transaction=true\n",
+            state.copied,state.calls,state.wall)
     }
     return nil
 }
