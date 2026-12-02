@@ -123,9 +123,12 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 
 func verifyIndependentConfigCustody(c ConfigState)error{
  if c.StorageLayout!="independent-v1"{return errors.New("FI independent layout missing")}
- l,err:=ficustody.NewIndependentWindowsLayout(c.CustodyRoot)
- if err!=nil{return err}
  w:=c.IndependentWriters
- _,err=ficustody.VerifyIndependentInstalledLayout(l,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender})
+ if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
+ var l ficustody.IndependentLayout
+ var err error
+ if c.ProducerResources.Configured(){l,err=ficustody.NewFourProducerWindowsLayout(c.CustodyRoot)}else{l,err=ficustody.NewIndependentWindowsLayout(c.CustodyRoot)}
+ if err!=nil{return err}
+ _,err=ficustody.VerifyIndependentInstalledLayout(l,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security})
  return err
 }

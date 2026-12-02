@@ -35,9 +35,12 @@ var approval2FIServiceStabilityOrder = []string{
 
 // The legacy contract remains available only for its existing installed
 // configuration; independent installation verifies every dedicated service.
-func requiredFIServiceStabilityOrder(independent bool)[]string{
+func requiredFIServiceStabilityOrder(independent bool,four ...bool)[]string{
  order:=append([]string(nil),approval2FIServiceStabilityOrder...)
- if independent{order=append(order,"FIUSNEngine")}
+ if independent{
+  order=append(order,"FIUSNEngine")
+  if len(four)==1&&four[0]{order=append(order,"FISecurityEngine")}
+ }
  return order
 }
 
@@ -74,6 +77,7 @@ var finalFIServiceImage = map[string]string{
     "FIObjReader": `C:\Program Files\FI\fi-obj-reader.exe`,
     "FICollector": `C:\Program Files\FI\fi-collector.exe`,
     "FIUSNEngine": `C:\Program Files\FI\fi-collector.exe`,
+    "FISecurityEngine": `C:\Program Files\FI\fi-collector.exe`,
     "FIGovernedRootCollector": `C:\Program Files\FI\fi-governed-root-collector.exe`,
     "FICRLRefresher": `C:\Program Files\FI\fi-crl-refresher.exe`,
     "FIRootConfigUpdater": `C:\Program Files\FI\fi-root-config-updater.exe`,
@@ -141,9 +145,9 @@ func waitForFIServiceStability(
     installed,_,err:=config.LoadDefault()
     if err!=nil{return err}
     independent:=installed.Storage.Layout==config.IndependentStorageLayout
-    order:=requiredFIServiceStabilityOrder(independent)
+    order:=requiredFIServiceStabilityOrder(independent,installed.ProducerResources.Configured())
     writers:=installed.Storage.IndependentWriters
-    requiredSIDs:=map[string]string{"FICollector":writers.Server,"FIGovernedRootCollector":writers.Governed,"FIUSNEngine":writers.USN,"FISender":writers.Sender}
+    requiredSIDs:=map[string]string{"FICollector":writers.Server,"FIGovernedRootCollector":writers.Governed,"FIUSNEngine":writers.USN,"FISender":writers.Sender,"FISecurityEngine":writers.Security}
 	for _, name := range order {
 		service, err := manager.OpenService(
 			name,

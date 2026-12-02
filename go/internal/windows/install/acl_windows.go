@@ -1743,9 +1743,9 @@ func evaluateDesiredACLContractsForAccounts(
  readers:=[]string{collector,crlRefresher,usnReader,objReader}
  sender:=collector
  if report.Config.StorageLayout=="independent-v1"{
-  ids,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,true)
+  ids,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,true,report.Config.ProducerResources.Configured())
   if err!=nil{report.addCheck(checkFail,"FI independent ACL identities",err.Error());return}
-  readers=append(readers,ids.Governed.Account,ids.Source.Account,ids.Sender.Account)
+  for _,id:=range ids.additionalIndependentIdentities(){readers=append(readers,id.Account)}
   sender=ids.Sender.Account
  }
 	evaluateReadOnlyRoot(
@@ -1767,7 +1767,7 @@ func evaluateDesiredACLContractsForAccounts(
         if report.Config.Presence==presencePresent{
             if err:=verifyIndependentConfigCustody(report.Config);err!=nil{
                 report.addCheck(checkFail,"FI independent custody native contract",err.Error())
-            }else{report.addCheck(checkPass,"FI independent custody native contract","all 29 installed native object identities and exact protected ACLs verified")}
+            }else{report.addCheck(checkPass,"FI independent custody native contract","all configured native object identities and exact protected ACLs verified")}
         }
     }else if report.Config.USNMode=="volume-source-v1"{
         // FIUSNReader writes only its separate, installer-protected audit

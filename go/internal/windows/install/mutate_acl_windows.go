@@ -95,7 +95,7 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
     var senderSID string
     if identities.Independent{
         if report.Config.StorageLayout!="independent-v1"{return nil,errors.New("FI independent ACL mutation requires installed independent layout")}
-        for _,id:=range []DesiredFIIdentity{identities.Governed,identities.Source,identities.Sender}{
+        for _,id:=range identities.additionalIndependentIdentities(){
             sid,err:=authoritativeDesiredFIIdentitySID(id)
             if err!=nil{return nil,err}
             independentReaders=append(independentReaders,sddlACE{Mask:fileReadExecuteMask,SID:sid.String()})

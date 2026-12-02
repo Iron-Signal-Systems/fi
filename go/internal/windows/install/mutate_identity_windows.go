@@ -143,7 +143,7 @@ func reconcileServer2016RightsWithBackend(
 	}
 
     if identities.Independent{
-        for _,id:=range []DesiredFIIdentity{identities.Governed,identities.Source,identities.Sender}{
+        for _,id:=range identities.additionalIndependentIdentities(){
             contracts=append(contracts,contract{account:id.Account,rights:[]string{"SeServiceLogonRight"}})
         }
     }
@@ -429,9 +429,9 @@ func reconcileServer2016GroupsWithBackend(
 	}
 
     if identities.Independent{
-        for _,id:=range []DesiredFIIdentity{identities.Governed,identities.Source,identities.Sender}{
+        for _,id:=range identities.additionalIndependentIdentities(){
             for _,group:=range []string{"Administrators","Backup Operators","Event Log Readers","Performance Monitor Users"}{
-                contracts=append(contracts,contract{account:id.Account,group:group,want:id.Role=="FIGovernedRootCollector"&&group=="Performance Monitor Users"})
+                contracts=append(contracts,contract{account:id.Account,group:group,want:independentRoleGroupMembership(id,group)})
             }
         }
     }

@@ -1771,7 +1771,7 @@ func discoverDesiredIdentitySecurityBoundary(
 ) {
 	identities,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,
         report.Config.StorageLayout==config.IndependentStorageLayout||report.Config.Presence==presenceAbsent,
-        report.Config.ProducerResources.Configured())
+        report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured())
 	if err != nil {
 		report.addCheck(
 			checkFail,
@@ -1902,12 +1902,14 @@ func discoverServiceIdentityRelationships(
 
     if report.Config.StorageLayout=="independent-v1"{
         seen:=map[string]bool{}
-        for _,name:=range []string{"FICollector","FIGovernedRootCollector","FIUSNEngine","FISender","FIUSNReader","FIObjReader","FICRLRefresher"}{
+        roles:=[]string{"FICollector","FIGovernedRootCollector","FIUSNEngine","FISender","FIUSNReader","FIObjReader","FICRLRefresher"}
+        if report.Config.ProducerResources.Configured(){roles=append(roles,"FISecurityEngine")}
+        for _,name:=range roles{
             account:=strings.ToUpper(strings.TrimSpace(states[name].Account))
             if account==""||seen[account]{report.addCheck(checkFail,"service identity separation","missing or shared independent role account: "+name);return}
             seen[account]=true
         }
-        report.addCheck(checkPass,"service identity separation","seven distinct independent FI managed identities")
+        report.addCheck(checkPass,"service identity separation",fmt.Sprintf("%d distinct independent FI managed identities",len(roles)))
         return
     }
     if !strings.EqualFold(collector,governed) || governed=="" {

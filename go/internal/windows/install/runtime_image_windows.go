@@ -16,7 +16,7 @@ func expectedFIServiceExecutablePath(
 	name string,
 ) (string, bool) {
 	switch name {
-	case "FICollector","FIUSNEngine":
+	case "FICollector","FIUSNEngine","FISecurityEngine":
         return `C:\Program Files\FI\fi-collector.exe`, true
     case "FIGovernedRootCollector":
         return `C:\Program Files\FI\fi-governed-root-collector.exe`,true
@@ -56,6 +56,8 @@ func fiServiceBinaryPathForExecutable(
         return `"` + executable + `" -service`, nil
     case "FIUSNEngine":
         return `"`+executable+`" -usn-engine-service`,nil
+    case "FISecurityEngine":
+        return `"`+executable+`" -security-engine-service`,nil
     case "FIGovernedRootCollector":
         return `"`+executable+`" -governed-root-service`,nil
     case "FIRootConfigUpdater":
