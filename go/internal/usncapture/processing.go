@@ -11,6 +11,7 @@ import (
     "sync"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
 )
 
 // GovernedProcessingPlan is one consumer of an already-captured NTFS volume
@@ -84,4 +85,22 @@ func BuildPublicationIntervals(ctx context.Context,segments []Segment,
     if err:=ctx.Err();err!=nil{return nil,err}
     for _,err:=range failures{if err!=nil{return nil,err}}
     return result,nil
+}
+
+
+// BuildAdaptivePublicationIntervals shares the producer-owned controller
+// across physical volumes. The caller must have durably indexed original
+// history in chronological order before invoking read-only projections.
+// The ordered result is evidence membership, never a scheduling barrier
+// between distinct volume capture/processing lanes.
+func BuildAdaptivePublicationIntervals(ctx context.Context,segments []Segment,
+    roots []GovernedProcessingPlan,controller *adaptivework.Controller,
+    sample adaptivework.Sample)([]PublicationInterval,error){
+    return adaptivework.MapOrdered(ctx,controller,sample,segments,
+        func(ctx context.Context,seg Segment)(PublicationInterval,error){
+            if err:=ctx.Err();err!=nil{return PublicationInterval{},err}
+            projections,err:=BuildVolumeProjections(seg,roots)
+            if err!=nil{return PublicationInterval{},err}
+            return PublicationInterval{Segment:seg,Projections:projections},nil
+        })
 }

@@ -298,7 +298,12 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
    }
    workers=4
   }
-  prepared,err:=usncapture.BuildPublicationIntervals(ctx,added,roots,workers)
+  var prepared []usncapture.PublicationInterval
+  if admission:=usnAdmissionFromContext(ctx);admission!=nil&&history!=nil{
+   prepared,err=usncapture.BuildAdaptivePublicationIntervals(ctx,added,roots,admission.controller,admission.sample)
+  }else{
+   prepared,err=usncapture.BuildPublicationIntervals(ctx,added,roots,workers)
+  }
   if err!=nil{return false,err}
   segments=append(segments,added...)
   intervals=append(intervals,prepared...)

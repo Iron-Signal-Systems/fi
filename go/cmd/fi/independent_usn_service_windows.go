@@ -14,6 +14,8 @@ import (
 
  "golang.org/x/sys/windows/svc"
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 )
@@ -98,6 +100,17 @@ func runIndependentUSNEngineService()error{
  owner,err:=runtimeowner.Acquire()
  if err!=nil{return err}
  defer owner.Close()
+ var admission *usnAdaptiveAdmission
+ if base.ProducerResources.Configured(){
+  settings:=base.ProducerResources.USN
+  if err:=settings.Validate();err!=nil{return err}
+  if err:=process.InstallProducerCPUJob(settings.MaxCPUPercent);err!=nil{return err}
+  sampler,err:=process.NewProducerCPUSampler(settings.MaxCPUPercent)
+  if err!=nil{return err}
+  controller,err:=adaptivework.New(settings)
+  if err!=nil{return err}
+  admission=&usnAdaptiveAdmission{controller:controller,sample:sampler.Sample}
+ }
  if err:=journalExecutableStart();err!=nil{return err}
  snapshot:=serviceSnapshot(p.operational,path)
  appendRecord:=func(r serviceRuntimeRecord)error{return appendServiceRuntimeRecordAt(snapshot.StateDir,r)}
@@ -106,6 +119,7 @@ func runIndependentUSNEngineService()error{
   run:func(ctx context.Context,ready func())error{
    if err:=recoverServiceSpoolPublications();err!=nil{return err}
    if err:=ensureServiceUSNVolumeSourceBootstrap(ctx,snapshot,initializeFreshUSNVolumeSources);err!=nil{return err}
+   if admission!=nil{ctx=context.WithValue(ctx,usnAdaptiveKey{},admission)}
    return runIndependentUSNSourceRuntime(ctx,snapshot,appendRecord,ready)
   },
  })
