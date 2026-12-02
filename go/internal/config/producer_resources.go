@@ -57,9 +57,9 @@ func assignProducerResourceSetting(p *ProducerResourceSettings,key,raw string)(b
 
 // Explicit configuration may override any subset of the approved defaults,
 // but all four producer settings are resolved and validated together.
-// Runtime activation is deliberately blocked until the four-service installer
-// and all enforcement paths are implemented. Never silently accept a setting
-// that has no effect in the currently deployable three-producer runtime.
+// Runtime activation requires an exact installed five-writer inventory.
+// Deployment proposals cannot supply SIDs; the fresh installer binds them
+// from authoritative AD before any service activation.
 func validateProducerResources(value *Config,seen map[string]struct{},deployment bool)error{
 	p:=&value.ProducerResources
 	if !p.Configured(){return nil}
@@ -75,6 +75,8 @@ func validateProducerResources(value *Config,seen map[string]struct{},deployment
 		lane.IdleCooldown=defaults.IdleCooldown
 		if err:=lane.Validate();err!=nil{return fmt.Errorf("%s: %w",prefix,err)}
 	}
-	if !deployment{return errors.New("four-producer adaptive runtime is not yet authorized for activation")}
+	if !deployment{
+        if err:=value.Storage.IndependentWriters.ValidateForProducers(true);err!=nil{return err}
+    }
 	return nil
 }

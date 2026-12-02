@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
     "time"
 )
 
@@ -307,4 +308,53 @@ func TestDeploymentConfigPreservesIndependentBaselineWorkers(t *testing.T) {
             t.Fatalf("invalid server workers %d accepted", bad)
         }
     }
+}
+
+
+func TestFreshFourProducerProposalAndInstalledConfigRoundTrip(t *testing.T){
+ report:=deploymentConfigTestReport()
+ inputs:=deploymentConfigTestInputs()
+ inputs.IndependentCustody=true
+ inputs.BaselineMaxCPUPercent=100 // legacy baseline setting; actual adaptive jobs use per-role settings.
+ inputs.USNMode="volume-source-v1"
+ inputs.CustodyRoot=`C:\ProgramData\FI\custody`
+ inputs.USNCaptureDir=inputs.CustodyRoot+`\usn\capture`
+ inputs.SpoolDir=inputs.CustodyRoot+`\collector\spool`
+ inputs.StateDir=inputs.CustodyRoot+`\collector\state`
+ inputs.StageDir=inputs.CustodyRoot+`\sender\stage`
+ inputs.USNCaptureEvery=250*time.Millisecond
+ inputs.USNProcessingEvery=time.Second
+ inputs.USNCaptureMaxBytes=64<<30
+ inputs.USNCaptureMinFreeBytes=8<<30
+ inputs.USNObservationEvery=2*time.Second
+ inputs.USNObservationMaxObjectsPerSegment=2048
+ d:=adaptivework.DefaultSettings()
+ collector:=d;collector.MaxWorkers=8
+ governed:=d;governed.MaxWorkers=12
+ usn:=d;usn.MaxCPUPercent=40
+ security:=d;security.MaxCPUPercent=55
+ inputs.ProducerResources=config.ProducerResourceSettings{Collector:collector,Governed:governed,USN:usn,Security:security}
+ contractOnly:=func(config.Config)error{return nil}
+ proposal,err:=buildDeploymentConfigProposalWithIsolation(report,inputs,deploymentConfigSourceManual,"","",contractOnly)
+ if err!=nil{t.Fatal(err)}
+ path:=filepath.Join(t.TempDir(),"four-producer.conf")
+ if err:=os.WriteFile(path,proposal.Normalized,0600);err!=nil{t.Fatal(err)}
+ loaded,err:=loadDeploymentConfigProposalWithIsolation(report,path,contractOnly)
+ if err!=nil{t.Fatal(err)}
+ if loaded.Inputs.ProducerResources!=inputs.ProducerResources||loaded.NormalizedSHA256!=proposal.NormalizedSHA256{
+  t.Fatal("adaptive settings changed across approval")
+ }
+ value,err:=config.ParseDeploymentProposal(strings.NewReader(string(loaded.Normalized)))
+ if err!=nil{t.Fatal(err)}
+ if value.Sender.GenerationInterval!=5*time.Minute{t.Fatal("sender interval regressed")}
+ value.Storage.IndependentWriters=config.IndependentWriterSettings{
+  Server:"S-1-5-21-111-222-333-1001",Governed:"S-1-5-21-111-222-333-1002",
+  USN:"S-1-5-21-111-222-333-1003",Sender:"S-1-5-21-111-222-333-1004",Security:"S-1-5-21-111-222-333-1005",
+ }
+ raw,err:=renderApproval2OperationalConfig(value)
+ if err!=nil{t.Fatal(err)}
+ installed,err:=config.Parse(strings.NewReader(string(raw)))
+ if err!=nil||!sameApproval2OperationalConfig(installed,value){t.Fatalf("installed resource contract: %v",err)}
+ value.Storage.IndependentWriters.Security=""
+ if _,err:=renderApproval2OperationalConfig(value);err==nil{t.Fatal("installed config without Security SID accepted")}
 }

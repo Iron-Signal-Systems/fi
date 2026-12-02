@@ -528,7 +528,9 @@ func planConfiguration(
 	}
 
     if proposal.StorageLayout=="independent-v1"{
-        plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"independent native custody layout",Detail:"three independent producers; canonical paths and role accounts are approved here; AD-verified distinct SIDs bound during local config creation"})
+        count:=3
+        if proposal.ProducerResources.Configured(){count=4}
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"independent native custody layout",Detail:fmt.Sprintf("%d independent producers; canonical paths and role accounts approved here; AD-verified distinct SIDs bound during local config creation",count)})
     }
 	*report = reportWithProposedConfig(
 		*report,

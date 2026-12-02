@@ -130,9 +130,6 @@ func loadDeploymentConfigProposalWithIsolation(
 	if err := validateIsolation(parsed); err != nil {
 		return DeploymentConfigProposal{}, fmt.Errorf("FI new-install storage isolation: %w", err)
 	}
-	if parsed.ProducerResources.Configured() {
-		return DeploymentConfigProposal{}, errors.New("four-producer adaptive service installation is not yet enabled; refusing to discard reviewed resource settings")
-	}
 	if parsed.VersionID != config.Version11 {
 		return DeploymentConfigProposal{}, fmt.Errorf(
 			"FI deployment configuration %s must use version_id %s; observed=%s",

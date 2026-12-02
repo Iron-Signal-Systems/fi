@@ -33,5 +33,10 @@ func TestFourProducerConfigurationInventory(t *testing.T){
  sid:="storage.security_writer_sid = S-1-5-21-111-222-333-1005\n"
  if _,err:=ParseDeploymentProposal(strings.NewReader(proposal+sid));err==nil{t.Fatal("operator-supplied Security SID")}
  if _,err:=Parse(strings.NewReader(independentStorageFixture()+sid));err==nil{t.Fatal("extra writer implicitly activated")}
- if _,err:=Parse(strings.NewReader(independentStorageFixture()+sid+"security.workers_max = 12\n"));err==nil{t.Fatal("runtime gate opened prematurely")}
+ installed,err:=Parse(strings.NewReader(independentStorageFixture()+sid+"security.workers_max = 12\n"))
+ if err!=nil{t.Fatal(err)}
+ if installed.ProducerResources!=cfg.ProducerResources{t.Fatal("installed producer resource authority changed")}
+ l,err=installed.IndependentProducerLayout()
+ if err!=nil||!l.FourProducers(){t.Fatal("installed fourth producer not admitted")}
+ if _,err:=Parse(strings.NewReader(independentStorageFixture()+"storage.security_writer_sid = S-1-5-21-111-222-333-1003\nsecurity.workers_max = 12\n"));err==nil{t.Fatal("shared Security writer admitted")}
 }
