@@ -10,7 +10,6 @@ import (
     "errors"
     "fmt"
     "io"
-    "os"
     "path/filepath"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
