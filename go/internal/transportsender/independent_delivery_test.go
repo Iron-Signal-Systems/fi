@@ -44,6 +44,7 @@ func TestIndependentClaimSignedDeliveryRetainsSourceAndRecoversAcknowledgement(t
  if err!=nil{t.Fatal(err)}
  if _,err:=DeliverIndependentClaim(ctx,claims,g,newScriptedGenerationStream(t,decision,nil));err==nil{t.Fatal("missing acknowledgement accepted")}
  if _,err:=os.Stat(filepath.Join(independentClaimDir(claims),"acknowledgement.json"));!os.IsNotExist(err){t.Fatal("receipt without acknowledgement")}
+ if _,err:=CompleteIndependentClaim(ctx,source,claims,sourceID);err==nil{t.Fatal("retirement without acknowledgement authorized")}
  result,err:=DeliverIndependentClaim(ctx,claims,g,newScriptedGenerationStream(t,decision,&ack))
  if err!=nil{t.Fatal(err)}
  if result.Transfer!=transfer{t.Fatal("wrong exact transfer")}
@@ -52,4 +53,15 @@ func TestIndependentClaimSignedDeliveryRetainsSourceAndRecoversAcknowledgement(t
  if err!=nil||recovered.Transfer!=transfer{t.Fatalf("acknowledgement recovery: %v",err)}
  if _,err:=spool.VerifyManifest(batch.ManifestPath);err!=nil{t.Fatal("source retired prematurely")}
  if _,err:=os.Stat(g.GenerationDir);err!=nil{t.Fatal("sealed custody retired prematurely")}
+ // Simulate a crash after retiring the exact manifest but before moving data.
+ // Replay must finish the original claim, not construct a new generation.
+ retired:=filepath.Join(independentClaimDir(claims),"retired-source")
+ if err:=os.Mkdir(retired,0700);err!=nil{t.Fatal(err)}
+ if err:=publishGenerationDirectory(batch.ManifestPath,filepath.Join(retired,filepath.Base(batch.ManifestPath)));err!=nil{t.Fatal(err)}
+ completed,err:=CompleteIndependentClaim(ctx,source,claims,sourceID)
+ if err!=nil{t.Fatal(err)}
+ if _,err:=os.Stat(batch.DataPath);!os.IsNotExist(err){t.Fatal("producer data still visible after verified retirement")}
+ if _,err:=os.Stat(independentClaimDir(claims));!os.IsNotExist(err){t.Fatal("completed claim still active")}
+ if _,err:=os.Stat(filepath.Join(completed,"retired-source",batch.Manifest.DataFile));err!=nil{t.Fatal("retired original not preserved")}
+ if _,err:=readIndependentDelivery(completed,c);err!=nil{t.Fatal("completed acknowledgement missing")}
 }

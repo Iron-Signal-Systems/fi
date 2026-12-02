@@ -28,6 +28,7 @@ const independentClaimMaxJSON=4*1024*1024
 type IndependentClaim struct{
  Version string
  SourceID string
+ ProducerSpool string
  GenerationID string
  Members []IndependentSnapshotProof
 }
@@ -44,7 +45,7 @@ func independentClaimSafeID(s string)bool{
  return s!="."&&s!=".."&&strings.TrimRight(s,".")==s
 }
 func (c IndependentClaim) validate()error{
- if c.Version!=independentClaimVersion||c.SourceID==""||!independentClaimSafeID(c.GenerationID)||
+ if c.Version!=independentClaimVersion||c.SourceID==""||!filepath.IsAbs(c.ProducerSpool)||!independentClaimSafeID(c.GenerationID)||
   len(c.Members)==0||len(c.Members)>independentClaimMaxMembers{
   return errors.New("invalid FI independent claim identity or member count")
  }
@@ -78,6 +79,12 @@ func readIndependentClaimMember(path string)(IndependentSnapshotProof,error){
 }
 
 func independentClaimDir(root string)string{return filepath.Join(root,"active-claim")}
+func verifyIndependentClaimSource(c IndependentClaim,source string)error{
+ physical,err:=spool.PhysicalSpoolDir(source)
+ if err!=nil{return err}
+ if physical!=c.ProducerSpool{return errors.New("FI claim producer spool identity conflict")}
+ return nil
+}
 func verifyIndependentClaimRoots(source,root string)error{
  if !filepath.IsAbs(source)||!filepath.IsAbs(root){return errors.New("FI claim requires absolute roots")}
  for _,p:=range []string{source,root}{
@@ -130,12 +137,15 @@ func BeginIndependentClaim(ctx context.Context,source,root,sourceID string,manif
  if _,err:=os.Lstat(active);err==nil{
   c,err:=loadIndependentClaimIntent(active)
   if err==nil&&c.SourceID!=sourceID{err=errors.New("FI claim source identity conflict")}
+  if err==nil{err=verifyIndependentClaimSource(c,source)}
   return c,err
  }else if !errors.Is(err,os.ErrNotExist){return IndependentClaim{},err}
  if len(manifests)==0||len(manifests)>independentClaimMaxMembers{return IndependentClaim{},errors.New("FI claim member count outside bound")}
  id,err:=transportgeneration.NewGenerationID()
  if err!=nil{return IndependentClaim{},err}
- c:=IndependentClaim{Version:independentClaimVersion,SourceID:sourceID,GenerationID:id}
+ physical,err:=spool.PhysicalSpoolDir(source)
+ if err!=nil{return IndependentClaim{},err}
+ c:=IndependentClaim{Version:independentClaimVersion,SourceID:sourceID,ProducerSpool:physical,GenerationID:id}
  // The sender has read-only access to this producer-owned catalog.
  // A finalized manifest is not by itself eligible for delivery.
  released,err:=spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(source),"release"))
@@ -200,6 +210,7 @@ func RecoverIndependentClaimSnapshot(ctx context.Context,source,root,sourceID st
  c,err:=loadIndependentClaimIntent(active)
  if err!=nil{return c,"",err}
  if c.SourceID!=sourceID{return c,"",errors.New("FI claim source identity conflict")}
+ if err:=verifyIndependentClaimSource(c,source);err!=nil{return c,"",err}
  snapshot:=filepath.Join(active,"snapshot")
  if info,err:=os.Lstat(snapshot);err==nil{
   if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return c,"",errors.New("FI claim snapshot is not a real directory")}
