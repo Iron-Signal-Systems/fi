@@ -28,7 +28,6 @@ import (
 	"sync"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
-    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 const (
