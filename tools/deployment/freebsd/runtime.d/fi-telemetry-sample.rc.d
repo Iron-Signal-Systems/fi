@@ -35,7 +35,8 @@ fi_telemetry_sample_start(){
     -spool "$fi_telemetry_sample_spool" \
     -source "$fi_telemetry_sample_source" \
     -revision "$fi_telemetry_sample_revision" \
-    -gap-since "$fi_telemetry_sample_gap_since"
+    -gap-since "$fi_telemetry_sample_gap_since" \
+    -c1-performance-log "${fi_telemetry_sample_c1_performance_log:-}"
 }
 fi_telemetry_sample_stop(){
  fi_telemetry_sample_status || return 1

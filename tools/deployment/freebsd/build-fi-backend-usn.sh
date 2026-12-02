@@ -42,7 +42,7 @@ stage=$(mktemp -d "$destination.tmp.XXXXXXXX") ||
 cleanup(){ [ -z "${stage:-}" ] || rm -rf "$stage"; }
 trap cleanup EXIT HUP INT TERM
 cd "$root/go"
-for component in fi-receiver fi-c1-sor-local fi-c1-private-schema; do
+for component in fi-receiver fi-c1-sor-local fi-c1-private-schema fi-telemetry-backend; do
     echo "FI BACKEND-USN BUILD component=$component commit=$commit"
     CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 \
         go build -trimpath -tags fi_c1_sor_dev -o "$stage/$component" "./cmd/$component" ||
@@ -60,7 +60,7 @@ done
     printf 'FI_BACKEND_BRANCH=backend-usn\n'
     printf 'FI_BACKEND_COMMIT=%s\n' "$commit"
     printf 'FI_BACKEND_TOOLCHAIN=%s\n' "$version"
-    for component in fi-receiver fi-c1-sor-local fi-c1-private-schema; do
+    for component in fi-receiver fi-c1-sor-local fi-c1-private-schema fi-telemetry-backend; do
         printf 'SHA256_%s=%s\n' "$component" "$(sha256 -q "$stage/$component")"
     done
     printf 'BUILD_ONLY=true\nSERVICES_STARTED=false\nC220_SO_R_UNCHANGED=true\n'

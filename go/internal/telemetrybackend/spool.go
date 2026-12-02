@@ -70,18 +70,33 @@ func queuedNames(dir string)([]string,error){
 }
 // Put commits each sample to disk before it becomes eligible for upload.
 func Put(dir string,e Entry)(string,error){
+ return put(dir,e,false)
+}
+
+// PutIdempotent is for replay of an identical independently observed event.
+// Its deterministic content address also deduplicates after SQL retirement.
+func PutIdempotent(dir string,e Entry)(string,error){
+ return put(dir,e,true)
+}
+func put(dir string,e Entry,idempotent bool)(string,error){
  if err:=IsSafeSpool(dir);err!=nil{return "",err}
  if err:=ValidateEntry(e);err!=nil{return "",err}
- names,err:=queuedNames(dir);if err!=nil{return "",err}
- if len(names)>=MaxQueuedEntries{
-  return "",errors.New("FI telemetry: bounded spool full; coverage gap, do not discard")
- }
  b,err:=json.Marshal(e);if err!=nil{return "",err}
  if len(b)>MaxEntryBytes{return "",errors.New("FI telemetry: sample exceeds custody bound")}
  digest:=sha256.Sum256(b); hash:=hex.EncodeToString(digest[:])
  name:=fmt.Sprintf("%020d_%s.json",e.ObservedAt.UTC().UnixNano(),hash)
  path:=filepath.Join(dir,name)
- if _,err:=os.Lstat(path);err==nil{return "",errors.New("FI telemetry: duplicate entry file")}
+ if _,err:=os.Lstat(path);err==nil{
+  if !idempotent{return "",errors.New("FI telemetry: duplicate entry file")}
+  f,e:=os.OpenFile(path,os.O_RDONLY|syscall.O_NOFOLLOW,0)
+  if e!=nil{return "",e}
+  old,e:=io.ReadAll(io.LimitReader(f,MaxEntryBytes+1));f.Close()
+  if e!=nil{return "",e}
+  if sha256.Sum256(old)!=digest{return "",errors.New("FI telemetry: existing entry content changed")}
+  return path,nil
+ }else if !os.IsNotExist(err){return "",err}
+ names,err:=queuedNames(dir);if err!=nil{return "",err}
+ if len(names)>=MaxQueuedEntries{return "",errors.New("FI telemetry: bounded spool full; coverage gap, do not discard")}
  tmp,err:=os.CreateTemp(dir,".tmp-");if err!=nil{return "",err}
  defer os.Remove(tmp.Name())
  if err:=tmp.Chmod(0640);err!=nil{tmp.Close();return "",err}

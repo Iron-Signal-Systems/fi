@@ -129,7 +129,7 @@ func addGap(spool,host,run,source,revision,since string)error{
  })
  return err
 }
-func collect(ctx context.Context,spool,source,revision,pgDSN,gapSince string,interval time.Duration,one bool)error {
+func collect(ctx context.Context,spool,source,revision,pgDSN,gapSince,c1Log string,interval time.Duration,one bool)error {
  if err:=telemetrybackend.IsSafeSpool(spool);err!=nil{return err}
  if interval!=15*time.Second{return errors.New("FI telemetry: source cadence must be 15 seconds")}
  host,err:=os.Hostname();if err!=nil{return err}
@@ -145,6 +145,10 @@ func collect(ctx context.Context,spool,source,revision,pgDSN,gapSince string,int
   seq++
   if err:=onceSample(ctx,spool,host,run,source,revision,pgDSN,seq,prior);err!=nil{return err}
   prior=now
+  if c1Log!=""{
+   n,e:=telemetrybackend.ImportC1Performance(spool,c1Log,host)
+   if e!=nil{log.Printf("FI TELEMETRY C1 COVERAGE GAP: %v",e)}else if n>0{log.Printf("FI TELEMETRY C1 EVENTS durable=true count=%d",n)}
+  }
   if one{return nil}
   select{
    case <-ctx.Done():return nil
@@ -229,6 +233,7 @@ func main(){
  source:=flag.String("source","c220-host","host or fi-sor")
  revision:=flag.String("revision","","exact audited FI Git commit SHA")
  gapSince:=flag.String("gap-since","","optional observed UTC gap beginning")
+ c1Log:=flag.String("c1-performance-log","","fi-sor only: readable structured C1 runtime log")
  once:=flag.Bool("once",false,"single sample or one upload flush")
  flag.Parse()
  if flag.NArg()!=0{log.Fatal("FI telemetry: positional arguments forbidden")}
@@ -241,9 +246,10 @@ func main(){
  case "collect":
   if len(*revision)!=40||strings.ContainsAny(*revision," \n\r\t"){log.Fatal("FI telemetry: 40 character SHA required")}
   if _,e:=hex.DecodeString(*revision);e!=nil{log.Fatal("FI telemetry: invalid SHA hex")}
-  err=collect(ctx,*spool,*source,*revision,os.Getenv("FI_TELEMETRY_MONITOR_DSN"),*gapSince,15*time.Second,*once)
+  if *c1Log!=""&&*source!="fi-sor"{log.Fatal("FI telemetry: C1 application import requires fi-sor scope")}
+  err=collect(ctx,*spool,*source,*revision,os.Getenv("FI_TELEMETRY_MONITOR_DSN"),*gapSince,*c1Log,15*time.Second,*once)
  case "upload":
-  if *gapSince!=""{log.Fatal("FI telemetry: gap-since only applies to collectors")}
+  if *gapSince!=""||*c1Log!=""{log.Fatal("FI telemetry: gap-since and C1 log only apply to collectors")}
   err=upload(ctx,*spool,os.Getenv("FI_TELEMETRY_RECORDER_DSN"),5*time.Minute,*once)
  default:
   err=errors.New("FI telemetry: choose -mode collect or upload")
