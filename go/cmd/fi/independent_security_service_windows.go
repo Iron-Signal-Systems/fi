@@ -134,7 +134,7 @@ func runIndependentSecurityProcessing(ctx context.Context,p *securityevent.Captu
   return coverage,nil
  }
  for ctx.Err()==nil{
-  ok,err:=p.ProcessNextVerified(ctx,controller,sample,scopes,configuredSecurityScopeID,collector,observe)
+  ok,err:=p.ProcessNextVerifiedGroup(ctx,controller,sample,scopes,configuredSecurityScopeID,collector,observe)
   if err!=nil{return err}
   if ok{continue}
   cpu,valid:=sample()

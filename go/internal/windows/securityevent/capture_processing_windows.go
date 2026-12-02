@@ -34,6 +34,7 @@ type captureProcessingTransaction struct {
 	Before, After captureProcessingCheckpoint
 	Members []spool.ReleasedBatch
 	Selected int
+	GroupSegments int `json:",omitempty"`
 }
 
 // CaptureProcessor is owned by ONE processing lane. Capture may continue
@@ -70,6 +71,9 @@ func openCaptureProcessor(store *securitycapture.Store,path string,bootstrap boo
 		}
 		if _,stageErr:=os.Lstat(p.stagePath());!errors.Is(stageErr,os.ErrNotExist){
 			return nil,errors.New("Security processing checkpoint missing with frozen preparation")
+		}
+		if _,groupErr:=os.Lstat(p.groupStagePath());!errors.Is(groupErr,os.ErrNotExist){
+			return nil,errors.New("Security processing checkpoint missing with frozen group")
 		}
 		if !bootstrap {
 			return nil, errors.New("Security processing checkpoint missing; explicit bootstrap required")
@@ -144,10 +148,22 @@ func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) e
 		t.After.AnchorSHA256 != t.Before.AnchorSHA256 {
 		return errors.New("Security processing transaction authority differs")
 	}
-	seg, next, ok, err := p.store.ReadNext(t.Before.Cursor)
-	if err != nil { return err }
-	if !ok || next != t.After.Cursor || t.Selected < 0 || t.Selected > len(seg.Batch.Events) {
-		return errors.New("Security processing transaction is not the next raw segment")
+	n:=t.GroupSegments
+	if n==0{n=1}
+	if n<1||n>maxCapturedGroupSegments||(t.GroupSegments!=0&&!p.verified){
+		return errors.New("invalid Security transaction group authority")
+	}
+	cursor:=t.Before.Cursor
+	count:=0
+	for i:=0;i<n;i++{
+		seg,next,ok,err:=p.store.ReadNext(cursor)
+		if err!=nil{return err}
+		if !ok{return errors.New("Security processing transaction exceeds raw source")}
+		count+=len(seg.Batch.Events)
+		cursor=next
+	}
+	if cursor!=t.After.Cursor||t.Selected<0||t.Selected>count{
+		return errors.New("Security processing transaction differs from exact raw group")
 	}
 	if len(t.Members) == 0 || len(t.Members) > spool.MaxCheckpointReleaseMembers {
 		return errors.New("Security processing transaction missing verified membership")
@@ -182,7 +198,9 @@ func (p *CaptureProcessor) recover() error {
 	if err != nil { return err }
 	if err := p.validateTransaction(t); err != nil { return err }
 	if p.verified {
-		if err:=p.verifyFrozenRelease(t);err!=nil{return err}
+		if t.GroupSegments!=0{
+			if err:=p.verifyFrozenGroupRelease(t);err!=nil{return err}
+		}else if err:=p.verifyFrozenRelease(t);err!=nil{return err}
 	}
 	switch p.current {
 	case t.Before:
@@ -214,6 +232,9 @@ func (p *CaptureProcessor) ProcessNext(ctx context.Context, controller *adaptive
 	if err := readCaptureProcessing(p.path, &p.current); err != nil { return false, err }
 	if err := p.validateCheckpoint(p.current); err != nil { return false, err }
 	if err := p.recover(); err != nil { return false, err }
+	if _,err:=os.Lstat(p.groupStagePath());!errors.Is(err,os.ErrNotExist){
+		return false,errors.New("Security single-segment processing cannot adopt frozen group")
+	}
 	seg, next, ok, err := p.store.ReadNext(p.current.Cursor)
 	if err != nil || !ok { return false, err }
 	prepared, err := PrepareCapturedSecuritySegment(ctx, controller, sample, seg, scopes)

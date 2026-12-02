@@ -1,0 +1,204 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+//
+//go:build windows
+
+package securityevent
+
+import (
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "os"
+ "reflect"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+const maxCapturedGroupSegments=96
+const maxCapturedGroupEvents=3072
+const maxCapturedGroupRawBytes=64<<20
+const capturedGroupDelay=2*time.Second
+const capturedGroupVersion="fi-security-captured-group/1"
+
+type capturedGroupStage struct{
+ Version string
+ Before,After securitycapture.Cursor
+ Segments []PreparedSecuritySegment
+ Coverage records.WindowsSecurityCoverageObservation
+ ScopeID,WrittenAt string
+ Collector spool.CollectorIdentity
+ Limits spool.ReplayLimits
+}
+
+func(p *CaptureProcessor)groupStagePath()string{return p.path+".group"}
+func(p *CaptureProcessor)loadGroupStage()(capturedGroupStage,error){
+ var v capturedGroupStage
+ err:=readCaptureProcessingBounded(p.groupStagePath(),&v,capturedStageLimit)
+ return v,err
+}
+
+func(v capturedGroupStage)replay()(spool.ReplayGroup,int,error){
+ if v.Version!=capturedGroupVersion||len(v.Segments)<1||len(v.Segments)>maxCapturedGroupSegments||
+  v.After.Sequence<=v.Before.Sequence||v.After.Sequence-v.Before.Sequence!=uint64(len(v.Segments))||
+  v.ScopeID==""{return spool.ReplayGroup{},0,errors.New("invalid frozen Security group boundary")}
+ if err:=records.ValidateWindowsSecurityCoverageObservation(v.Coverage);err!=nil{return spool.ReplayGroup{},0,err}
+ // The final raw segment hash commits the entire immutable raw prefix.
+ // Domain-separate this group from the old single-segment publication,
+ // and bind both ends so later group sizes cannot change an old identity.
+ key:=sha256.Sum256([]byte(capturedGroupVersion+":"+v.Before.SHA256+":"+v.After.SHA256))
+ g:=spool.ReplayGroup{Key:hex.EncodeToString(key[:]),WrittenAt:v.WrittenAt,Collector:v.Collector,Limits:v.Limits}
+ appendRecord:=func(kind string,payload any)error{
+  raw,err:=json.Marshal(payload)
+  if err!=nil{return err}
+  g.Records=append(g.Records,spool.ReplayRecord{Kind:kind,ScopeID:v.ScopeID,Payload:raw})
+  return nil
+ }
+ if err:=appendRecord("WindowsSecurityCoverage",v.Coverage);err!=nil{return g,0,err}
+ total,selected:=0,0
+ for i,p:=range v.Segments{
+  if p.Sequence!=v.Before.Sequence+uint64(i)+1||len(p.RawSHA256)!=64||p.BookmarkXML==""||
+   p.SourceMatchingEvents<1||p.SourceMatchingEvents>securitycapture.MaxEvents||
+   p.IgnoredEvents<0||p.SourceMatchingEvents!=len(p.Selected)+p.IgnoredEvents{
+   return g,0,errors.New("invalid frozen Security segment membership")
+  }
+  total+=p.SourceMatchingEvents
+  for _,e:=range p.Selected{
+   if err:=records.ValidateWindowsSecurityEventObservation(e);err!=nil{return g,0,err}
+   if err:=appendRecord("WindowsSecurityEvent",e);err!=nil{return g,0,err}
+   selected++
+  }
+ }
+ last:=v.Segments[len(v.Segments)-1]
+ if total>maxCapturedGroupEvents||last.RawSHA256!=v.After.SHA256||last.BookmarkXML!=v.After.BookmarkXML{
+  return g,0,errors.New("Security frozen group end or count differs")
+ }
+ return g,selected,nil
+}
+
+// Check every original segment against the frozen identity, including
+// source-matching counts. No derived observation can extend the checkpoint.
+func(p *CaptureProcessor)verifyGroupSource(v capturedGroupStage)error{
+ cursor:=v.Before
+ for _,prepared:=range v.Segments{
+  seg,next,ok,err:=p.store.ReadNext(cursor)
+  if err!=nil{return err}
+  if !ok||seg.Sequence!=prepared.Sequence||seg.SHA256!=prepared.RawSHA256||
+   seg.Batch.BookmarkXML!=prepared.BookmarkXML||len(seg.Batch.Events)!=prepared.SourceMatchingEvents{
+   return errors.New("Security frozen group original source differs")
+  }
+  cursor=next
+ }
+ if cursor!=v.After{return errors.New("Security frozen group cursor differs")}
+ return nil
+}
+
+func(p *CaptureProcessor)verifyFrozenGroupRelease(t captureProcessingTransaction)error{
+ v,err:=p.loadGroupStage()
+ if err!=nil{return err}
+ if v.Before!=t.Before.Cursor||v.After!=t.After.Cursor||len(v.Segments)!=t.GroupSegments{
+  return errors.New("Security pending group differs from frozen boundaries")
+ }
+ if err:=p.verifyGroupSource(v);err!=nil{return err}
+ g,count,err:=v.replay()
+ if err!=nil{return err}
+ expected,err:=spool.ReplayGroupMembership(g)
+ if err!=nil{return err}
+ if count!=t.Selected||!reflect.DeepEqual(expected,t.Members){
+  return errors.New("Security pending group release differs from frozen exact membership")
+ }
+ return nil
+}
+
+func(p *CaptureProcessor)clearCompletedGroup()error{
+ v,err:=p.loadGroupStage()
+ if errors.Is(err,os.ErrNotExist){return nil}
+ if err!=nil{return err}
+ if v.After.Sequence>p.current.Cursor.Sequence{return nil}
+ if v.After!=p.current.Cursor{return errors.New("Security frozen group differs from completed cursor")}
+ if _,err:=os.Lstat(p.pending());!errors.Is(err,os.ErrNotExist){return errors.New("Security group release still pending")}
+ return os.Remove(p.groupStagePath())
+}
+
+// ProcessNextVerifiedGroup collects a bounded window while the independent
+// native subscription keeps capturing. Once a group is frozen, its coverage,
+// raw boundaries, exact evidence and spool limits cannot change on retry.
+// The single processing owner never admits another group ahead of release.
+func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller *adaptivework.Controller,
+ sample adaptivework.Sample,scopes []GovernedScope,scope string,collector spool.CollectorIdentity,
+ coverage func(context.Context)(records.WindowsSecurityCoverageObservation,error))(bool,error){
+ if p==nil||!p.verified||ctx==nil||coverage==nil||controller==nil||sample==nil{
+  return false,errors.New("Security grouped processing authority missing")
+ }
+ if err:=ctx.Err();err!=nil{return false,err}
+ if err:=readCaptureProcessing(p.path,&p.current);err!=nil{return false,err}
+ if err:=p.validateCheckpoint(p.current);err!=nil{return false,err}
+ if err:=p.recover();err!=nil{return false,err}
+ if err:=p.clearCompletedStage();err!=nil{return false,err}
+ if _,err:=os.Lstat(p.stagePath());!errors.Is(err,os.ErrNotExist){
+  // Unreleased older preparation cannot be replaced by a new group.
+  return p.ProcessNextVerified(ctx,controller,sample,scopes,scope,collector,coverage)
+ }
+ if err:=p.clearCompletedGroup();err!=nil{return false,err}
+ limits,err:=spool.ConfiguredReplayLimits()
+ if err!=nil{return false,err}
+ v,err:=p.loadGroupStage()
+ if errors.Is(err,os.ErrNotExist){
+  v=capturedGroupStage{Version:capturedGroupVersion,Before:p.current.Cursor,After:p.current.Cursor,
+   ScopeID:scope,Collector:collector,Limits:limits}
+  var deadline time.Time
+  total:=0
+  for len(v.Segments)<maxCapturedGroupSegments&&total<maxCapturedGroupEvents{
+   if err:=ctx.Err();err!=nil{return false,err}
+   seg,next,ok,err:=p.store.ReadNext(v.After)
+   if err!=nil{return false,err}
+   if !ok{
+    if len(v.Segments)==0{return false,nil}
+    if !time.Now().Before(deadline){break}
+    timer:=time.NewTimer(100*time.Millisecond)
+    select{case <-ctx.Done():timer.Stop();return false,ctx.Err();case <-timer.C:}
+    continue
+   }
+   if len(v.Segments)>0&&(next.Bytes-v.Before.Bytes>maxCapturedGroupRawBytes||
+    total+len(seg.Batch.Events)>maxCapturedGroupEvents){break}
+   if deadline.IsZero(){deadline=time.Now().Add(capturedGroupDelay)}
+   prepared,err:=PrepareCapturedSecuritySegment(ctx,controller,sample,seg,scopes)
+   if err!=nil{return false,err}
+   v.Segments=append(v.Segments,prepared)
+   v.After=next
+   total+=prepared.SourceMatchingEvents
+   if !time.Now().Before(deadline){break}
+  }
+  v.Coverage,err=coverage(ctx)
+  if err!=nil{return false,err}
+  v.WrittenAt=formatCanonicalTime(time.Now())
+  g,_,err:=v.replay()
+  if err!=nil{return false,err}
+  if _,err:=spool.ReplayGroupMembership(g);err!=nil{return false,err}
+  if err:=ctx.Err();err!=nil{return false,err}
+  if err:=writeCaptureProcessingBounded(p.groupStagePath(),v,capturedStageLimit);err!=nil{return false,err}
+ }else if err!=nil{return false,err}
+ if v.Before!=p.current.Cursor||v.ScopeID!=scope||v.Collector!=collector||v.Limits!=limits{
+  return false,errors.New("Security group frozen source or publication policy differs")
+ }
+ if err:=p.verifyGroupSource(v);err!=nil{return false,err}
+ g,selected,err:=v.replay()
+ if err!=nil{return false,err}
+ members,err:=spool.PublishReplayGroup(ctx,g)
+ if err!=nil{return false,err}
+ if err:=ctx.Err();err!=nil{return false,err}
+ t:=captureProcessingTransaction{Version:captureProcessingVersion,Before:p.current,
+  After:captureProcessingCheckpoint{captureProcessingVersion,p.current.AnchorSHA256,v.After},
+  Members:members,Selected:selected,GroupSegments:len(v.Segments)}
+ if err:=p.validateTransaction(t);err!=nil{return false,err}
+ if err:=writeCaptureProcessing(p.pending(),t);err!=nil{return false,err}
+ if err:=p.recover();err!=nil{return false,err}
+ if err:=p.clearCompletedGroup();err!=nil{return false,err}
+ return true,nil
+}
