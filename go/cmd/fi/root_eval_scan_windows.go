@@ -219,11 +219,16 @@ func runServerOnlyEvaluationQueue(ctx context.Context,root,scope string,
    if task.Excluded {
     exact,encErr:=pathUTF16LEBase64URL(path)
     if encErr!=nil{return counts,encErr}
-    counts.CollectionErrors++
     reason:="FIInternalNamespaceExplicitlyExcludedFromServerBaselineToPreventFeedback"
-    if delegatedGovernedNamespace(path,delegatedPaths){reason="GovernedNamespaceDelegatedToIndependentRootCollector; server baseline makes no coverage claim for this subtree"}
+    version:="fi-server-baseline-error/1"
+    // Custody exclusion remains a gap even if a configured path overlaps it.
+    if !baselineInternalNamespace(path,excludedPaths)&&delegatedGovernedNamespace(path,delegatedPaths){
+     counts.DelegatedNamespaces++
+     version="fi-server-baseline-error/2"
+     reason="GovernedNamespaceDelegatedToIndependentRootCollector"
+    }else{counts.CollectionErrors++}
     if err:=writer.Append("ServerBaselineCollectionError",scope,serverBaselineErrorEnvelope{
-      Version:"fi-server-baseline-error/1",RunID:runID,
+      Version:version,RunID:runID,
       SourceVolumeScopeID:scope,Root:root,ObservedAt:serviceNow(),
       Error:spooledCollectionError{
         PathDisplay:path,PathUTF16LEBase64URL:exact,

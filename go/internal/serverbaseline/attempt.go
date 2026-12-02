@@ -27,6 +27,7 @@ import (
 
 const AttemptVersion="fi-server-baseline-attempt/1"
 const ReceiptVersion="fi-server-baseline-receipt/1"
+const DelegatedReceiptVersion="fi-server-baseline-receipt/2"
 
 var ErrAlreadySealed=errors.New("initial server baseline already has immutable completion/partial receipt; explicit reevaluation required")
 
@@ -50,6 +51,7 @@ type Receipt struct{
     NotPointInTimeSnapshot bool `json:"not_point_in_time_snapshot"`
     FileObservations int64 `json:"file_observations"`
     CollectionErrors int64 `json:"collection_errors"`
+    DelegatedNamespaces int64 `json:"delegated_namespaces,omitempty"`
     IncompleteObservations int64 `json:"incomplete_observations"`
     HashErrors int64 `json:"hash_errors"`
     TasksProcessed int64 `json:"tasks_processed"`
@@ -196,11 +198,14 @@ func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,er
     if err!=nil{return Receipt{},err}
     if len(digest)!=64{return Receipt{},errors.New("invalid server baseline catalog digest")}
     outcome:=rooteval.TraversalOutcome(progress)
-    receipt:=Receipt{Version:ReceiptVersion,Attempt:attempt,
+    version:=ReceiptVersion
+    if progress.DelegatedNamespaces>0{version=DelegatedReceiptVersion}
+    receipt:=Receipt{Version:version,Attempt:attempt,
         FinishedUTC:time.Now().UTC().Format(time.RFC3339Nano),
         Outcome:outcome,NotPointInTimeSnapshot:true,
         FileObservations:progress.FileObservations,
         CollectionErrors:progress.CollectionErrors,HashErrors:progress.HashErrors,
+        DelegatedNamespaces:progress.DelegatedNamespaces,
         IncompleteObservations:progress.IncompleteObservations,
         TasksProcessed:progress.Entries,VerifiedBatches:progress.BatchCount,
         ManifestCatalogSHA256:digest,ManifestCatalogPath:journal.ManifestPath(),
@@ -220,7 +225,7 @@ func ReceiptSHA256(stateRoot string,attempt Attempt)(string,error){
     if err!=nil{return "",err}
     var receipt Receipt
     if err:=json.Unmarshal(raw,&receipt);err!=nil{return "",err}
-    if receipt.Version!=ReceiptVersion||receipt.Attempt!=attempt{
+    if !validReceiptDelegation(receipt)||receipt.Attempt!=attempt{
         return "",errors.New("server baseline receipt does not match original identity")
     }
     sum:=sha256.Sum256(raw)
@@ -240,7 +245,7 @@ func VerifySealedReceipt(stateRoot string,attempt Attempt)(Receipt,string,error)
  raw,err:=os.ReadFile(filepath.Join(dir,"run-"+attempt.RunID+".json"))
  if err!=nil{return receipt,"",err}
  if err:=json.Unmarshal(raw,&receipt);err!=nil{return receipt,"",err}
- if receipt.Version!=ReceiptVersion||receipt.Attempt!=attempt||
+ if !validReceiptDelegation(receipt)||receipt.Attempt!=attempt||
     !receipt.NotPointInTimeSnapshot ||
     receipt.FinishedUTC==""||
     (receipt.Outcome!="Partial"&&receipt.Outcome!="TraversalCompleted")||
@@ -257,6 +262,7 @@ func VerifySealedReceipt(stateRoot string,attempt Attempt)(Receipt,string,error)
     p.FileObservations!=receipt.FileObservations||
     p.IncompleteObservations!=receipt.IncompleteObservations||
     p.CollectionErrors!=receipt.CollectionErrors||
+    p.DelegatedNamespaces!=receipt.DelegatedNamespaces||
     p.HashErrors!=receipt.HashErrors||
     p.BatchCount!=receipt.VerifiedBatches||
     rooteval.TraversalOutcome(p)!=receipt.Outcome{
@@ -270,4 +276,11 @@ func VerifySealedReceipt(stateRoot string,attempt Attempt)(Receipt,string,error)
  }
  sum:=sha256.Sum256(raw)
  return receipt,"sha256:"+hex.EncodeToString(sum[:]),nil
+}
+
+// v1 bytes and outcome semantics are immutable. v2 explicitly qualifies
+// completion as traversal of the assigned server namespace only.
+func validReceiptDelegation(r Receipt)bool{
+ if r.DelegatedNamespaces<0||r.DelegatedNamespaces>r.TasksProcessed{return false}
+ return r.Version==ReceiptVersion&&r.DelegatedNamespaces==0||r.Version==DelegatedReceiptVersion&&r.DelegatedNamespaces>0
 }

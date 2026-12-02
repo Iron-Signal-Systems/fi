@@ -41,6 +41,7 @@ func addBaselineCounters(to *rooteval.Counters, from rooteval.Counters) {
     to.FileObservations += from.FileObservations
     to.IncompleteObservations += from.IncompleteObservations
     to.CollectionErrors += from.CollectionErrors
+    to.DelegatedNamespaces += from.DelegatedNamespaces
     to.HashErrors += from.HashErrors
 }
 

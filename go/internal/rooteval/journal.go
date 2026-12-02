@@ -39,12 +39,13 @@ type Progress struct {
  FileObservations int64 `json:"file_observations"`
  IncompleteObservations int64 `json:"incomplete_observations"`
  CollectionErrors int64 `json:"collection_errors"`
+ DelegatedNamespaces int64 `json:"delegated_namespaces,omitempty"`
  HashErrors int64 `json:"hash_errors"`
  ManifestTail int64 `json:"manifest_tail"`
  BatchCount int64 `json:"batch_count"`
  CompletionRanges string `json:"completion_ranges,omitempty"`
 }
-type Counters struct{ Entries,FileObservations,IncompleteObservations,CollectionErrors,HashErrors int64 }
+type Counters struct{ Entries,FileObservations,IncompleteObservations,CollectionErrors,HashErrors,DelegatedNamespaces int64 }
 type Journal struct{
  dir string
  queue *os.File
@@ -103,7 +104,7 @@ func Open(dir,root,runID,started string)(*Journal,error){
  if p.Version!=Version||p.Root!=root||p.RunID!=runID||p.StartedUTC!=started||
   p.Head<0||p.Tail<=0||p.Head>p.Tail||p.Entries<0||
   p.ManifestTail<0||p.BatchCount<0||p.FileObservations<0||
-  p.CollectionErrors<0||p.HashErrors<0||p.IncompleteObservations<0{
+  p.CollectionErrors<0||p.HashErrors<0||p.IncompleteObservations<0||p.DelegatedNamespaces<0||p.DelegatedNamespaces>p.Entries{
   return nil,errors.New("root-evaluation checkpoint version, identity or offsets invalid")
  }
  f,err:=os.OpenFile(filepath.Join(dir,"tasks.jsonl"),os.O_RDWR,0600)
@@ -282,7 +283,7 @@ func (j *Journal) commitThroughRanges(nextHead,allowedTail int64,counts Counters
   return errors.New("invalid root-evaluation durable cursor movement")
  }
  if counts.Entries<0||counts.FileObservations<0||
-  counts.CollectionErrors<0||counts.HashErrors<0||counts.IncompleteObservations<0{
+  counts.CollectionErrors<0||counts.HashErrors<0||counts.IncompleteObservations<0||counts.DelegatedNamespaces<0||counts.DelegatedNamespaces>counts.Entries{
   return errors.New("negative root-evaluation evidence counts")
  }
  for _,b:=range newBatches{
@@ -308,6 +309,7 @@ func (j *Journal) commitThroughRanges(nextHead,allowedTail int64,counts Counters
  next.FileObservations+=counts.FileObservations
  next.IncompleteObservations+=counts.IncompleteObservations
  next.CollectionErrors+=counts.CollectionErrors
+ next.DelegatedNamespaces+=counts.DelegatedNamespaces
  next.HashErrors+=counts.HashErrors
  next.ManifestTail=j.pendingManifestTail
  next.BatchCount+=int64(len(newBatches))

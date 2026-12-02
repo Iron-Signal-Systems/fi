@@ -133,3 +133,24 @@ func TestServerBaselineCompleteRequiresVerifiedCatalogAndMatchedMarker(t *testin
         t.Fatalf("committed proof was not retained: %+v",receipt)
     }
 }
+
+
+func TestServerBaselineDelegationIsNotCollectionFailure(t *testing.T){
+ state:=t.TempDir()
+ source:=testSource(t,filepath.Join(t.TempDir(),"data"))
+ attempt,_,err:=OpenInitial(state,source)
+ if err!=nil{t.Fatal(err)}
+ dir,err:=RunDir(state,attempt)
+ if err!=nil{t.Fatal(err)}
+ journal,err:=rooteval.Open(dir,source.Root,attempt.RunID,attempt.StartedUTC)
+ if err!=nil{t.Fatal(err)}
+ defer journal.Close()
+ finishOne(t,journal,rooteval.Counters{Entries:2,FileObservations:1,DelegatedNamespaces:1})
+ receipt,err:=Seal(state,attempt,journal)
+ if err!=nil{t.Fatal(err)}
+ if receipt.Version!=DelegatedReceiptVersion||receipt.DelegatedNamespaces!=1||receipt.CollectionErrors!=0||receipt.Outcome!="TraversalCompleted"{
+  t.Fatalf("delegation conflated with a collection failure: %+v",receipt)
+ }
+ verified,_,err:=VerifySealedReceipt(state,attempt)
+ if err!=nil||verified!=receipt{t.Fatalf("delegated receipt lost durable count: %+v %v",verified,err)}
+}

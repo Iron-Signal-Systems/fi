@@ -49,7 +49,7 @@ type PublicationProof struct{
  Status string `json:"status"`
 }
 func (p Publication) Validate(scope string)error{
- if p.Version!=PublicationVersion||p.Receipt.Version!=ReceiptVersion||
+ if p.Version!=PublicationVersion||!validReceiptDelegation(p.Receipt)||
     p.Receipt.Attempt.Source.CaptureScopeID!=scope||
     p.Receipt.Attempt.RunID=="" ||
     p.Receipt.Outcome!="Partial"&&p.Receipt.Outcome!="TraversalCompleted"||
