@@ -75,3 +75,23 @@ func TestGovernedCollectorSupervisorDoesNotIgnoreTelemetryFailure(t *testing.T){
         func(serviceRuntimeRecord)error{return expected})
     if !errors.Is(err,expected){t.Fatalf("lost durable diagnostic failure: %v",err)}
 }
+
+func TestGovernedBaselineRoutingNeverFallsBackWhenRegisteredOrUnproven(t *testing.T){
+    for _,tc:=range []struct{name string;registered bool;err error;wantLegacy bool;wantOutcome string}{
+        {"legacy only",false,nil,true,""},
+        {"dedicated owner",true,nil,false,"DelegatedToIndependentService"},
+        {"SCM unknown",false,errors.New("fixture access denied"),false,serviceOutcomePartial},
+    }{
+        t.Run(tc.name,func(t *testing.T){
+            called:=false
+            outcome:=""
+            routeGovernedBaselineScheduler(context.Background(),
+                func()(bool,error){return tc.registered,tc.err},
+                func(){called=true},
+                func(r serviceRuntimeRecord)error{outcome=r.Outcome;return nil})
+            if called!=tc.wantLegacy||outcome!=tc.wantOutcome{
+                t.Fatalf("legacy=%v outcome=%q; expected %v %q",called,outcome,tc.wantLegacy,tc.wantOutcome)
+            }
+        })
+    }
+}
