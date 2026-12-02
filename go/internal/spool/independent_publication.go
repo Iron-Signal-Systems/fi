@@ -66,9 +66,13 @@ func independentCopyPrepared(src,dst string,size int64,digest string)(os.FileInf
  if copyErr!=nil||n!=size||hex.EncodeToString(h.Sum(nil))!=digest{
   return nil,errors.Join(copyErr,out.Close(),errors.New("independent publication copy did not conserve bytes"))
  }
- info,statErr:=out.Stat()
+ created,statErr:=out.Stat()
  if err:=errors.Join(statErr,out.Sync(),out.Close());err!=nil{return nil,err}
- if info.Size()!=size{return nil,errors.New("independent publication copy size differs")}
+ // NTFS can defer last-write metadata until the last writer closes.
+ // Capture the post-close identity for the later namespace promotion.
+ info,err:=os.Lstat(tmp)
+ if err!=nil{return nil,err}
+ if !info.Mode().IsRegular()||!os.SameFile(created,info)||info.Size()!=size{return nil,errors.New("independent publication copy changed after close")}
  return info,nil
 }
 

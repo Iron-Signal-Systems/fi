@@ -51,6 +51,17 @@ func publishBoundaryStateDirFromSpool(spoolDir string) (string, error) {
 	spoolDir = filepath.Clean(spoolDir)
 	if policy, ok := currentPolicy(); ok &&
 		!strings.EqualFold(filepath.Clean(policy.Directory), spoolDir) {
+        // The writer's physical path may normalize a DOS short name.
+        // Independent mode has an installed real spool; accept only the
+        // same native directory, not another producer or a path alias to it.
+        if policy.ReleaseDirectory!=""{
+            actual,e:=os.Lstat(spoolDir)
+            expected,f:=os.Lstat(policy.Directory)
+            if e==nil&&f==nil&&actual.IsDir()&&expected.IsDir()&&
+                actual.Mode()&os.ModeSymlink==0&&expected.Mode()&os.ModeSymlink==0&&os.SameFile(actual,expected){
+                return filepath.Join(filepath.Dir(policy.Directory),"state"),nil
+            }
+        }
 		return "", fmt.Errorf("FI publication spool %q conflicts with configured spool policy %q",
 			spoolDir, policy.Directory)
 	}

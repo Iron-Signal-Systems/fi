@@ -166,6 +166,11 @@ func defaultRuntimePath(lockFileName string) (string, error) {
 		}
 		return "", fmt.Errorf("load installed FI custody state authority for runtime ownership: %w", err)
 	}
+    if lockFileName==DefaultLockFileName && installed.Storage.Layout==config.IndependentStorageLayout{
+        state,err:=independentBoundState(installed,override)
+        if err!=nil{return "",err}
+        return filepath.Join(state,lockFileName),nil
+    }
     if lockFileName==SenderLockFileName && installed.Storage.Layout==config.IndependentStorageLayout{
         layout,err:=ficustody.NewIndependentWindowsLayout(installed.Storage.CustodyRoot)
         if err!=nil{return "",err}

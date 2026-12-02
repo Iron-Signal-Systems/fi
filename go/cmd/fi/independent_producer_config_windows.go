@@ -12,6 +12,7 @@ import (
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
 )
 
 // independentProducerConfig derives exact per-process writer paths from the
@@ -88,4 +89,17 @@ func activateIndependentProducerSpoolPolicy(p independentProducerConfig) error {
 		return errors.New("FI independent producer runtime policy escaped exact ownership")
 	}
 	return spool.ConfigurePolicy(p.policy)
+}
+
+// Admit the installed role before binding its spool and private state.
+// Legacy configurations are not implicitly upgraded by a process.
+func prepareIndependentProducerRuntime(base config.Config,id ficustody.ProducerID)(independentProducerConfig,error){
+ if base.Storage.Layout!=config.IndependentStorageLayout{
+  return independentProducerConfig{},errors.New("FI independent runtime requires explicit independent-v1 configuration")
+ }
+ p,err:=deriveIndependentProducerConfig(base,id)
+ if err!=nil{return p,err}
+ if err:=runtimeowner.BindIndependentProducerState(base,id);err!=nil{return p,err}
+ if err:=activateIndependentProducerSpoolPolicy(p);err!=nil{return p,err}
+ return p,nil
 }
