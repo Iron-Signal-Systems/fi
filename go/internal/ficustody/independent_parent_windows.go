@@ -67,6 +67,10 @@ func IndependentParentACL(s IndependentWriterSIDs,id ProducerID,role Independent
 		add(writer,producerReadMask)
 		add(s.USN,producerReadMask)
 		add(s.Sender,producerReadMask)
+		if id==USNProducer{
+			// Non-inheriting access to reach the original capture leaf.
+			add(s.Governed,producerReadMask)
+		}
 	case ACLSenderParent,ACLSenderStageParent:
 		if id!=""{return CustodyACLWitness{},errors.New("sender parent does not accept producer ID")}
 		add(s.Sender,producerReadMask)

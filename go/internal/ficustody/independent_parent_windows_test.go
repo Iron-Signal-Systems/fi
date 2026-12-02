@@ -48,3 +48,17 @@ func TestIndependentParentPaths(t *testing.T){
 		if err!=nil||p!=want.Root{t.Fatal("wrong producer parent")}
 	}
 }
+
+func TestGovernedObservationSourceParentDoesNotInherit(t *testing.T){
+ s:=independentACLFixture()
+ w,err:=IndependentParentACL(s,USNProducer,ACLProducerParent)
+ if err!=nil{t.Fatal(err)}
+ found:=false
+ for _,a:=range w.Entries{
+  if a.SID==s.Governed{
+   found=true
+   if a.Flags!=0||a.Mask!=producerReadMask||a.Mask&custodyMutationMask!=0{t.Fatal("governed reader gained inheritable or mutable parent access")}
+  }
+ }
+ if !found{t.Fatal("missing read-only governed traversal")}
+}

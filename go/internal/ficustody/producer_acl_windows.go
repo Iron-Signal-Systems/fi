@@ -88,6 +88,10 @@ func IndependentLeafACL(s IndependentWriterSIDs,id ProducerID,role IndependentAC
  case ACLProducerCapture:
   if id!=USNProducer{return CustodyACLWitness{},errors.New("only USN owns original capture custody")}
   add(writer,producerModifyMask)
+  // Governed observation may verify the retained original source
+  // asynchronously. It receives no mutation, ownership or ACL authority.
+  // No access to the USN producer's private state/work/spool is implied.
+  add(s.Governed,producerReadMask)
  case ACLProducerRelease:
   add(writer,producerModifyMask)
   add(s.Sender,producerReadMask)

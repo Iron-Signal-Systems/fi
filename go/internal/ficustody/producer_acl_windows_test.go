@@ -85,3 +85,21 @@ func TestIndependentSenderStateTraversalDoesNotInherit(t *testing.T){
   if !found{t.Fatal("sender cannot traverse to publication lock")}
  }
 }
+
+func TestGovernedObservationOnlyReadsOriginalCapture(t *testing.T){
+ s:=independentACLFixture()
+ for _,role:=range []IndependentACLRole{ACLProducerState,ACLProducerWork,ACLProducerSpool,ACLProducerRelease,ACLProducerCapture,ACLSenderFrozen,ACLSenderStage,ACLPublicationLock}{
+  w,err:=IndependentLeafACL(s,USNProducer,role)
+  if err!=nil{t.Fatal(err)}
+  found:=false
+  for _,a:=range w.Entries{
+   if a.SID==s.Governed{
+    found=true
+    if role!=ACLProducerCapture||a.Mask!=producerReadMask||a.Flags!=producerInheritFlags||a.Mask&custodyMutationMask!=0{
+     t.Fatal("governed reader has unrelated USN authority")
+    }
+   }
+  }
+  if found!=(role==ACLProducerCapture){t.Fatal("incorrect governed source read admission")}
+ }
+}
