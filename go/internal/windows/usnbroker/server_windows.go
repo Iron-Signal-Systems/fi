@@ -30,6 +30,7 @@ const (
 	CollectorServiceName = "FICollector"
 	GovernedCollectorServiceName = "FIGovernedRootCollector"
 	HelperServiceName    = "FIUSNReader"
+ IndependentUSNEngineServiceName = "FIUSNEngine"
 
 	pipeAccessDuplex          = 0x00000003
 	fileFlagFirstPipeInstance = 0x00080000
@@ -160,7 +161,9 @@ func (value authoritySnapshot) allowsVolume(governedRoot string) (bool, error) {
 // must carry the FICollector service SID; ordinary processes using the same
 // account do not satisfy that check. Governed-root authority is captured once
 // at FIUSNReader startup and is not reloaded while the service is running.
-func Serve(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string) error {
+func Serve(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string, independent ...bool) error {
+ if len(independent)>1{return errors.New("FI broker ambiguous mode")}
+ separate:=len(independent)==1&&independent[0]
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -185,11 +188,13 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 
 	governedSID, err := installedGovernedCollectorSID()
 	if err != nil { return err }
-	securityAttributes, err := pipeSecurityAttributes(
-		collectorSID,
-		helperSID,
-		governedSID,
-	)
+ var sourceSID *windows.SID
+ if separate{
+  sourceSID,err=installedClientServiceSID(IndependentUSNEngineServiceName)
+  if err!=nil{return err}
+  if sourceSID==nil||governedSID==nil{return errors.New("FI independent broker requires registered USN engine and governed collector")}
+ }
+ securityAttributes,err:=pipeSecurityAttributesForRoles(collectorSID,helperSID,governedSID,sourceSID)
 	if err != nil {
 		return err
 	}
@@ -246,7 +251,7 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 		go func(client windows.Handle) {
 			defer active.Done()
 			defer func() { <-activeSlots }()
-			connectionErr := handleConnection(client, collectorSID, authority, stateRoot, governedSID)
+			connectionErr := handleConnectionWithRoles(client, collectorSID, authority, stateRoot, governedSID, sourceSID, separate)
 			if connectionErr == nil {
 				_ = syscall.FlushFileBuffers(syscall.Handle(client))
 			}
@@ -260,16 +265,19 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 // service is expected during the staged transition; all other failures
 // leave startup closed rather than guessing that a service is absent.
 func installedGovernedCollectorSID() (*windows.SID,error) {
+ return installedClientServiceSID(GovernedCollectorServiceName)
+}
+func installedClientServiceSID(serviceName string) (*windows.SID,error) {
     manager,err:=windows.OpenSCManager(nil,nil,windows.SC_MANAGER_CONNECT)
     if err!=nil{return nil,fmt.Errorf("open SCM for governed collector authority: %w",err)}
     defer windows.CloseServiceHandle(manager)
-    name,err:=windows.UTF16PtrFromString(GovernedCollectorServiceName)
+    name,err:=windows.UTF16PtrFromString(serviceName)
     if err!=nil{return nil,err}
     service,err:=windows.OpenService(manager,name,windows.SERVICE_QUERY_STATUS)
     if errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){return nil,nil}
     if err!=nil{return nil,fmt.Errorf("discover governed collector service authority: %w",err)}
     defer windows.CloseServiceHandle(service)
-    sid,_,_,err:=windows.LookupSID("",`NT SERVICE\`+GovernedCollectorServiceName)
+    sid,_,_,err:=windows.LookupSID("",`NT SERVICE\`+serviceName)
     if err!=nil{return nil,fmt.Errorf("resolve registered governed collector service SID: %w",err)}
     if sid==nil||!sid.IsValid(){return nil,errors.New("registered governed collector has invalid service SID")}
     return sid,nil
@@ -403,6 +411,13 @@ func handleConnection(
 	stateRoot string,
 	governedSID ...*windows.SID,
 ) error {
+ var governed *windows.SID
+ if len(governedSID)>1{return errors.New("FI broker ambiguous governed identity")}
+ if len(governedSID)==1{governed=governedSID[0]}
+ return handleConnectionWithRoles(handle,collectorSID,authority,stateRoot,governed,nil,false)
+}
+
+func handleConnectionWithRoles(handle windows.Handle,collectorSID *windows.SID,authority authoritySnapshot,stateRoot string,governedSID,sourceSID *windows.SID,separate bool)error{
 	stream := handleIO{handle: handle}
 
 	// ImpersonateNamedPipeClient uses the security context of the last message
@@ -413,9 +428,8 @@ func handleConnection(
 		return writeFailure(stream, err)
 	}
 
-	var scopedSIDs []*windows.SID
-	if governedCollectorOperationAllowed(value.Operation) { scopedSIDs = governedSID }
-	authorized, err := authorizeClient(handle, collectorSID, scopedSIDs...)
+ permitted:=brokerOperationSIDs(value.Operation,collectorSID,governedSID,sourceSID,separate)
+ authorized, err := authorizeClient(handle,nil,permitted...)
 	if err != nil {
 		return writeFailure(stream, fmt.Errorf("authenticate FICollector pipe client: %w", err))
 	}
@@ -518,6 +532,22 @@ func handleConnection(
 	}
 }
 
+// Raw journal access is exclusively the independent source service's
+// authority; server auditing and governed object work never confer it.
+func brokerOperationSIDs(op uint16,server,governed,source *windows.SID,separate bool)[]*windows.SID{
+ if !separate{
+  if governedCollectorOperationAllowed(op){return []*windows.SID{server,governed}}
+  return []*windows.SID{server}
+ }
+ switch op{
+ case operationQuery,operationRead:return []*windows.SID{source}
+ case operationAuditPolicy,operationServerBaselineSACL:return []*windows.SID{server}
+ case operationSACL:return []*windows.SID{governed,server}
+ case operationContainment:return []*windows.SID{governed,source}
+ default:return nil
+ }
+}
+
 // The dedicated governed collector may only obtain scoped object SACL and
 // containment facts. It cannot read raw journals, query host audit policy,
 // or exercise server-baseline privileged authority.
@@ -538,6 +568,10 @@ func pipeSecurityAttributes(
 	helperSID *windows.SID,
 	governedSID ...*windows.SID,
 ) (*windows.SecurityAttributes, error) {
+ if len(governedSID)>1{return nil,errors.New("multiple governed collector identities")}
+ return pipeSecurityAttributesForRoles(collectorSID,helperSID,governedSID...)
+}
+func pipeSecurityAttributesForRoles(collectorSID,helperSID *windows.SID,clients ...*windows.SID)(*windows.SecurityAttributes,error){
 	if collectorSID == nil || !collectorSID.IsValid() {
 		return nil, errors.New("valid FICollector service SID is required")
 	}
@@ -553,13 +587,14 @@ func pipeSecurityAttributes(
 		"(A;;GA;;;BA)" +
 		"(A;;GRGW;;;" + collectorSID.String() + ")" +
 		"(A;;GRGW;;;" + helperSID.String() + ")"
-	if len(governedSID) > 1 { return nil, errors.New("multiple governed collector identities") }
-	if len(governedSID) == 1 && governedSID[0] != nil {
-		if !governedSID[0].IsValid() || governedSID[0].Equals(collectorSID) || governedSID[0].Equals(helperSID) {
-			return nil, errors.New("distinct valid governed collector service SID required")
-		}
-		sddl += "(A;;GRGW;;;" + governedSID[0].String() + ")"
-	}
+ if len(clients)>2{return nil,errors.New("too many FI broker role identities")}
+ seen:=map[string]bool{collectorSID.String():true,helperSID.String():true}
+ for _,sid:=range clients{
+  if sid==nil{continue}
+  if !sid.IsValid()||seen[sid.String()]{return nil,errors.New("FI broker requires distinct valid service SIDs")}
+  seen[sid.String()]=true
+  sddl+="(A;;GRGW;;;"+sid.String()+")"
+ }
 	descriptor, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, fmt.Errorf("build FI USN pipe security descriptor: %w", err)
