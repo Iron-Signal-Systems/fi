@@ -18,7 +18,7 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
     "golang.org/x/sys/windows/svc"
-    "golang.org/x/sys/windows/svc/mgr"
+    "golang.org/x/sys/windows"
 )
 
 const governedRootCollectorServiceName = usnbroker.GovernedCollectorServiceName
@@ -106,7 +106,9 @@ func runGovernedRootSupervisor(ctx context.Context,retry time.Duration,
     }
     for{
         if ctx.Err()!=nil{return nil}
-        if err:=pass(ctx);err!=nil&&ctx.Err()==nil{
+        err:=pass(ctx)
+        if err==nil{<-ctx.Done();return nil}
+        if ctx.Err()==nil{
             if logErr:=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
                 RecordKind:"GovernedCollectorPassFailed",ObservedAt:serviceNow(),
                 Outcome:serviceOutcomePartial,Error:err.Error()});logErr!=nil{return errors.Join(err,logErr)}
@@ -124,15 +126,17 @@ func governedRootServicePass(ctx context.Context,stateDir string)error{
     // Do not start new baseline writers before FICollector has recovered
     // spool publication custody. This is a start gate, not a dependency
     // that can cancel an already-running independent governed child.
-    manager,err:=mgr.Connect()
+    manager,err:=windows.OpenSCManager(nil,nil,windows.SC_MANAGER_CONNECT)
     if err!=nil{return err}
-    collector,err:=manager.OpenService(windowsServiceName)
-    if err!=nil{manager.Disconnect();return err}
-    status,err:=collector.Query()
-    collector.Close()
-    manager.Disconnect()
+    defer windows.CloseServiceHandle(manager)
+    name,err:=windows.UTF16PtrFromString(windowsServiceName)
     if err!=nil{return err}
-    if status.State!=svc.Running{return errors.New("FI source startup/spool recovery not yet ready")}
+    collector,err:=windows.OpenService(manager,name,windows.SERVICE_QUERY_STATUS)
+    if err!=nil{return err}
+    defer windows.CloseServiceHandle(collector)
+    var status windows.SERVICE_STATUS
+    if err:=windows.QueryServiceStatus(collector,&status);err!=nil{return err}
+    if status.CurrentState!=uint32(svc.Running){return errors.New("FI source startup/spool recovery not yet ready")}
     value,_,err:=config.LoadDefault()
     if err!=nil{return err}
     if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"||
