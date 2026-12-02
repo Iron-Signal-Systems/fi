@@ -49,7 +49,7 @@ func TestRootEvaluationChildConsoleIsBounded(t *testing.T){
 
 func TestRootEvaluationUsesDistinctSignedProcessImage(t *testing.T){
     collector:=filepath.Join(`C:\Program Files\FI`,"fi-collector.exe")
-    want:=filepath.Join(`C:\Program Files\FI`,"fi-root-evaluation.exe")
+    want:=filepath.Join(`C:\Program Files\FI`,"fi-governed-root-collector.exe")
     got:=rootEvaluationWorkerImage(collector)
     if got!=want{t.Fatalf("worker image=%q expected=%q",got,want)}
     if filepath.Base(got)==filepath.Base(collector){t.Fatal("root evaluation spawned under collector image identity")}

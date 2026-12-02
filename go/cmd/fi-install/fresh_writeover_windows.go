@@ -374,7 +374,7 @@ func isFIReplacementRuntimeProcess(name string)bool{
  switch strings.ToLower(strings.TrimSpace(name)){
  case "fi-collector.exe","fi-sender.exe","fi-usn-reader.exe",
   "fi-obj-reader.exe","fi-crl-refresher.exe","fi-root-config-updater.exe",
-  "fi-root-evaluation.exe","fi-server-baseline.exe",
+  "fi-root-evaluation.exe","fi-governed-root-collector.exe","fi-server-baseline.exe",
   "fi-volume-inventory.exe":
   return true
  default:return false

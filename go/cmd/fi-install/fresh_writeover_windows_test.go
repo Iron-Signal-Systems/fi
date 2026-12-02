@@ -324,7 +324,7 @@ func TestFIReplacementRejectsDetachedRuntimeWorkers(t *testing.T){
  active:=[]string{
   "fi-collector.exe","fi-usn-reader.exe","fi-obj-reader.exe",
   "fi-sender.exe","fi-crl-refresher.exe","fi-root-config-updater.exe",
-  "fi-root-evaluation.exe","fi-server-baseline.exe","fi-volume-inventory.exe",
+  "fi-root-evaluation.exe","fi-governed-root-collector.exe","fi-server-baseline.exe","fi-volume-inventory.exe",
   "FI-SERVER-BASELINE.EXE",
  }
  for _,name:=range active{

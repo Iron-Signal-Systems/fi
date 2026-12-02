@@ -181,8 +181,8 @@ func validTestPackageManifest() PackageManifest {
 				SHA256: hash,
 			},
             {
-                Name:   "fi-root-evaluation.exe",
-                Role:   "FIRootEvaluation",
+                Name:   "fi-governed-root-collector.exe",
+                Role:   "FIGovernedRootCollector",
                 SHA256: hash,
             },
             {Name:"fi-server-baseline.exe",Role:"FIServerBaseline",SHA256:hash},

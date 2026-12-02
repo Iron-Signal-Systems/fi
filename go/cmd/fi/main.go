@@ -602,7 +602,7 @@ func pathUTF16LEBase64URL(path string) (string, error) {
 func printUsage() {
 	fmt.Println("usage:")
 	fmt.Println(`  fi-collector.exe -run`)
-    fmt.Println(`  fi-root-evaluation.exe -governed-root-service # SCM only; independent governed collector`)
+    fmt.Println(`  fi-governed-root-collector.exe -governed-root-service # SCM only; independent governed collector`)
 	fmt.Println(`  fi-collector.exe -service -service-collection-every <duration> -service-supporting-refresh-every <duration>`)
 	fmt.Println(`  fi-collector.exe -supporting-refresh`)
 	fmt.Println(`  fi-collector.exe -config`)

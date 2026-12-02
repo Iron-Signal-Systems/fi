@@ -67,7 +67,7 @@ func rootEvaluationStateDir(stateDir,root string)string{
 // The evaluator is built and signed separately even though it shares source
 // with FICollector, and MUST never launch as a second fi-collector.exe.
 func rootEvaluationWorkerImage(collectorImage string)string{
-    return filepath.Join(filepath.Dir(collectorImage),"fi-root-evaluation.exe")
+    return filepath.Join(filepath.Dir(collectorImage),"fi-governed-root-collector.exe")
 }
 func durableRootEvalJSON(path string,value any)error{
     raw,err:=json.Marshal(value)

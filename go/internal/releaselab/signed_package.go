@@ -137,8 +137,8 @@ func BuildSignedPackage(
 			Role: "FICollector",
 		},
 		{
-			Name: "fi-root-evaluation.exe",
-			Role: "FIRootEvaluation",
+			Name: "fi-governed-root-collector.exe",
+			Role: "FIGovernedRootCollector",
 		},
         {Name:"fi-server-baseline.exe",Role:"FIServerBaseline"},
         {Name:"fi-volume-inventory.exe",Role:"FIHostVolumeInventory"},

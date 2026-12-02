@@ -172,7 +172,7 @@ jobs:
           $transfer = [IO.File]::ReadAllText((Join-Path $PWD 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'))
           $images = @(
             'fi-collector.exe',
-            'fi-root-evaluation.exe',
+            'fi-governed-root-collector.exe',
             'fi-server-baseline.exe',
             'fi-root-config-updater.exe',
             'fi-volume-inventory.exe',

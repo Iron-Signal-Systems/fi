@@ -16,7 +16,7 @@ $required = @(
     'fi-install.exe', 'manifest.json', 'manifest.p7s',
     'release-trust.json', 'release-trust.p7s',
     'iss-lab-code-signing-root.cer', 'iss-lab-code-signing-root.crl',
-    'bin\fi-collector.exe', 'bin\fi-root-evaluation.exe',
+    'bin\fi-collector.exe', 'bin\fi-governed-root-collector.exe',
     'bin\fi-server-baseline.exe', 'bin\fi-volume-inventory.exe',
     'bin\fi-root-config-updater.exe', 'bin\fi-usn-reader.exe',
     'bin\fi-obj-reader.exe', 'bin\fi-crl-refresher.exe',
@@ -72,7 +72,7 @@ try {
     $verifiedSignatures = @(Invoke-Command -Session $session -ArgumentList $Destination -ScriptBlock {
         param($dir)
         @('fi-install.exe', 'bin\fi-collector.exe',
-          'bin\fi-root-evaluation.exe', 'bin\fi-server-baseline.exe',
+          'bin\fi-governed-root-collector.exe', 'bin\fi-server-baseline.exe',
           'bin\fi-volume-inventory.exe', 'bin\fi-root-config-updater.exe',
           'bin\fi-usn-reader.exe', 'bin\fi-obj-reader.exe',
           'bin\fi-crl-refresher.exe', 'bin\fi-sender.exe') | ForEach-Object {
