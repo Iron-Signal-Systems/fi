@@ -35,10 +35,16 @@ type ScopedPublicationProof struct {
 	startUSN           string
 	nextUSN            string
     volumeRawVerified bool
+    releaseMembers []spool.ReleasedBatch
 }
 
 // Receipt is the immutable publication witness persisted in the source queue.
 func (p ScopedPublicationProof) Receipt() string { return p.receipt }
+
+// ReleaseMembers returns a copy of the exact independently verified batch references.
+func (p ScopedPublicationProof) ReleaseMembers() []spool.ReleasedBatch {
+    return append([]spool.ReleasedBatch(nil),p.releaseMembers...)
+}
 
 // VerifyScopedPublication independently inspects immutable FI spool
 // publications and proves that exactly one original source-bound projection
@@ -107,6 +113,7 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
     var rawChanges []VolumeSourceChange
     var excludedReceipt *records.USNCustodyExclusionReceipt
     receipts:=make([]string,0,len(batches))
+    releaseMembers:=make([]spool.ReleasedBatch,0,len(batches))
     for _,batch:=range batches{
         if batch.ManifestPath==""{
             return ScopedPublicationProof{},errors.New("missing finalized FI batch manifest path")
@@ -211,6 +218,9 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
             DataBytes:dataBytes,DataSHA256:hex.EncodeToString(hash.Sum(nil)),RecordCount:count,
         });err!=nil{return ScopedPublicationProof{},fmt.Errorf("FI spool source changed during verification: %w",err)}
         receipts=append(receipts,manifest.BatchID+":"+manifest.DataSHA256)
+        member,err:=spool.ReleasedBatchReference(batch.ManifestPath,hex.EncodeToString(manifestHash.Sum(nil)),manifest.DataSHA256,manifest.RecordCount)
+        if err!=nil{return ScopedPublicationProof{},err}
+        releaseMembers=append(releaseMembers,member)
     }
     if len(got)!=len(want){
         return ScopedPublicationProof{},fmt.Errorf("verified source publication covers %d of %d governed roots",len(got),len(want))
@@ -236,5 +246,6 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
         sourceBatchSHA256:anchor.SourceBatchSHA256,
         startUSN:anchor.StartUSN,nextUSN:anchor.NextUSN,
         volumeRawVerified:original!=nil,
+        releaseMembers:releaseMembers,
     },nil
 }

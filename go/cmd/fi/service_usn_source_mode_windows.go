@@ -143,6 +143,10 @@ func runUSNSourceRuntime(ctx context.Context,snapshot serviceOperationalSnapshot
         if err:=startupStage("directory-history-replay",group.CaptureScopeID);err!=nil{return err}
         index,err:=usncapture.OpenDirectoryHistoryIndex(queueDir,store.CaptureCursor())
         if err!=nil{return fmt.Errorf("open durable native-USN directory ancestry: %w",err)}
+        if !legacyCollectionLanes&&spool.CheckpointReleaseEnabled(){
+            if err:=startupStage("committed-source-release-recovery",group.CaptureScopeID);err!=nil{return err}
+            if err:=store.ReplayCommittedCheckpointReleases(spool.ConfiguredCheckpointRelease);err!=nil{return err}
+        }
         item.store=store
         item.history=index
         if legacyCollectionLanes{
@@ -312,7 +316,7 @@ func runServiceUSNSourceProcessingLoop(
             // Source corruption or a missing segment is not a recoverable
             // processing delay. The service fails closed, never rebases.
             if errors.Is(err,usncapture.ErrCorrupt)||
-                errors.Is(err,usncapture.ErrGap){
+                errors.Is(err,usncapture.ErrGap)||errors.Is(err,usncapture.ErrReleasePending){
                 return err
             }
             now:=time.Now()

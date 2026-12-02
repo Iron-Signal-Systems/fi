@@ -28,6 +28,7 @@ import (
 	"sync"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 const (
@@ -443,6 +444,17 @@ func (s *Store) PendingAmbiguousPublication() (Segment, bool, error) {
 // publication, or a separately recorded no-governed-object scope decision.
 // After a crash before cursor advancement, reprocessing must be idempotent.
 func (s *Store) CommitProcessed(seg Segment, publishedProof ScopedPublicationProof) error {
+    return s.commitProcessed(seg,publishedProof,false)
+}
+
+// CommitProcessedForIndependentRelease persists exact release members in the
+// same durable processing receipt. It does not perform sender release I/O
+// under the capture store mutex.
+func (s *Store) CommitProcessedForIndependentRelease(seg Segment,proof ScopedPublicationProof)error{
+    return s.commitProcessed(seg,proof,true)
+}
+
+func (s *Store) commitProcessed(seg Segment,publishedProof ScopedPublicationProof,independentRelease bool)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !publishedProof.volumeRawVerified || !validVolumeSpoolProof(publishedProof.receipt) ||
@@ -472,13 +484,14 @@ func (s *Store) CommitProcessed(seg Segment, publishedProof ScopedPublicationPro
 	next.NextUSN = current.Batch.NextUSN
 	// Persist receipt first. This is for attribution/recovery, not the FI
 	// spool's authoritative verified-publication boundary.
-	receipt := struct {
-		Version           string `json:"version"`
-		SourceBatchSHA256 string `json:"source_batch_sha256"`
-		SpoolProof        string `json:"spool_proof"`
-		StartUSN          string `json:"start_usn"`
-		NextUSN           string `json:"next_usn"`
-	}{SchemaVersion, seg.SHA256, publishedProof.receipt, seg.Batch.StartUSN, seg.Batch.NextUSN}
+    receipt:=processingReceipt{
+        Version:SchemaVersion,SourceBatchSHA256:seg.SHA256,
+        SpoolProof:publishedProof.receipt,StartUSN:seg.Batch.StartUSN,NextUSN:seg.Batch.NextUSN,
+    }
+    if independentRelease{
+        receipt.ReleaseMembers=publishedProof.ReleaseMembers()
+        if err:=validateProcessingRelease(receipt);err!=nil{return err}
+    }
 	if err := atomicWrite(filepath.Join(s.dir, "receipt-"+seg.Name), mustJSON(receipt)); err != nil {
 		return err
 	}
@@ -682,13 +695,7 @@ func (s *Store) recoverProcessedReceiptsLocked() error {
         raw,err:=os.ReadFile(receiptPath)
         if errors.Is(err,os.ErrNotExist){return nil}
         if err!=nil{return err}
-        var receipt struct{
-            Version string `json:"version"`
-            SourceBatchSHA256 string `json:"source_batch_sha256"`
-            SpoolProof string `json:"spool_proof"`
-            StartUSN string `json:"start_usn"`
-            NextUSN string `json:"next_usn"`
-        }
+        var receipt processingReceipt
         decoder:=json.NewDecoder(strings.NewReader(string(raw)))
         decoder.DisallowUnknownFields()
         if err:=decoder.Decode(&receipt);err!=nil{
@@ -710,6 +717,9 @@ func (s *Store) recoverProcessedReceiptsLocked() error {
         }
         if err:=s.requirePublicationIntentLocked(seg);err!=nil{
             return fmt.Errorf("%w: recovered processing receipt lacks matching durable intent %s: %v",ErrCorrupt,name,err)
+        }
+        if len(receipt.ReleaseMembers)!=0{
+            if err:=validateProcessingRelease(receipt);err!=nil{return err}
         }
         next:=s.processed
         next.NextUSN=receipt.NextUSN

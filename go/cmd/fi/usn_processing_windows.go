@@ -68,7 +68,7 @@ func processCapturedUSNVolumeOnceWithHistory(
                 usncapture.ErrAmbiguousPublication,proofErr)
         }
         if err:=ctx.Err();err!=nil{return false,err}
-        if err:=store.CommitProcessed(pending,proof);err!=nil{return false,err}
+        if err:=commitUSNProcessedRelease(store,pending,proof);err!=nil{return false,err}
         return true,nil
     }
     if err!=nil||!ok{return false,err}
@@ -130,7 +130,7 @@ func processCapturedUSNVolumeOnceWithHistory(
     proof,err:=usncapture.VerifyVolumeSourcePublication(seg,projections,batches)
     if err!=nil{return false,fmt.Errorf("verify scoped source custody: %w",err)}
     if err:=ctx.Err();err!=nil{return false,err}
-    if err:=store.CommitProcessed(seg,proof);err!=nil{
+    if err:=commitUSNProcessedRelease(store,seg,proof);err!=nil{
         return false,fmt.Errorf("advance processed USN cursor only after verified spool: %w",err)
     }
     return true,nil
@@ -226,4 +226,15 @@ func findPublishedScopedUSNBatches(
             usncapture.ErrAmbiguousPublication)
     }
     return matches,nil
+}
+
+// Release only after the processed cursor and exact membership receipt are
+// durable; the raw capture worker never waits on this filesystem write.
+func commitUSNProcessedRelease(store *usncapture.Store,seg usncapture.Segment,proof usncapture.ScopedPublicationProof)error{
+    if !spool.CheckpointReleaseEnabled(){return store.CommitProcessed(seg,proof)}
+    if err:=store.CommitProcessedForIndependentRelease(seg,proof);err!=nil{return err}
+    if err:=spool.ConfiguredCheckpointRelease(proof.ReleaseMembers());err!=nil{
+        return fmt.Errorf("%w: %v",usncapture.ErrReleasePending,err)
+    }
+    return nil
 }
