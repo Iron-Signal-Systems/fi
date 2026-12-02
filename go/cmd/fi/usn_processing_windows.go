@@ -268,7 +268,7 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
  }
  if err:=ctx.Err();err!=nil{return false,err}
  // Process each newly durable suffix immediately, but retain its original
- // identities and projections until the one-minute publication boundary.
+ // identities and projections until the bounded independent publication deadline.
  // Nothing is released or cursor-committed before the exact group proof.
  poll:=time.Second
  if len(pollEvery)>0{poll=pollEvery[0]}
@@ -284,7 +284,7 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
   added,resume,full,pollErr:=window.Poll(store)
   if pollErr!=nil{return false,pollErr}
   if len(segments)==0&&len(added)==0{return false,nil}
-  if deadline.IsZero(){deadline=time.Now().Add(60*time.Second)}
+  if deadline.IsZero(){deadline=time.Now().Add(spool.IndependentPublicationInterval)}
   recovering=resume
   for _,seg:=range added{
    if err:=ctx.Err();err!=nil{return false,err}

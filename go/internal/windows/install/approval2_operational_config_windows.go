@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
 
@@ -237,6 +238,7 @@ func approval2OperationalConfigValue(
 	}
     if proposal.StorageLayout==config.IndependentStorageLayout{
         value.Sender.GenerationInterval=5*time.Minute
+        value.Spool.MaxBatchRecords=spool.IndependentBatchRecords
     }
     if proposal.USNMode!=""{
         if proposal.USNMode!="volume-source-v1"{

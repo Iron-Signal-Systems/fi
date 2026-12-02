@@ -14,6 +14,7 @@ import (
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 const (
@@ -60,7 +61,9 @@ func streamBaselineJournal(
     commit func(rooteval.Counters)error,
     discover ...baselineDiscover,
 )error {
-    return streamBaselineJournalWithInterval(ctx,journal,workers,open,isExcluded,publish,commit,baselineStreamCommitInterval,discover...)
+    interval:=baselineStreamCommitInterval
+    if spool.CheckpointReleaseEnabled(){interval=spool.IndependentPublicationInterval}
+    return streamBaselineJournalWithInterval(ctx,journal,workers,open,isExcluded,publish,commit,interval,discover...)
 }
 
 func streamBaselineJournalWithInterval(
