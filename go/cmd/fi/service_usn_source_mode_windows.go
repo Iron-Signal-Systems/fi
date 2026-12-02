@@ -310,7 +310,13 @@ func runServiceUSNSourceProcessingLoop(
     lastWarning:=time.Time{}
     for{
         if err:=ctx.Err();err!=nil{return nil}
-        worked,err:=processCapturedUSNVolumeOnceWithHistory(ctx,store,roots,spoolDir,collector,history)
+        var worked bool
+        var err error
+        if spool.CheckpointReleaseEnabled(){
+            worked,err=processCapturedUSNGroup(ctx,store,roots,spoolDir,collector,history)
+        }else{
+            worked,err=processCapturedUSNVolumeOnceWithHistory(ctx,store,roots,spoolDir,collector,history)
+        }
         if err!=nil {
             if ctx.Err()!=nil{return nil}
             // Source corruption or a missing segment is not a recoverable

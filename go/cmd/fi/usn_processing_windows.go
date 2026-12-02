@@ -88,42 +88,9 @@ func processCapturedUSNVolumeOnceWithHistory(
         _ = writer.Abandon()
         return false,fmt.Errorf("begin fail-closed scoped USN publication: %w",err)
     }
-    // The original retained source interval is always published first, even when
-    // a File ID cannot be resolved into ANY governed-root ancestry. Do not
-    // create one oversized batch payload: every USN_RECORD_V2 gets its own
-    // bounded FI transport record with exact order/duplicate preservation.
-    header,err:=usncapture.OriginalVolumeHeader(seg)
-    if err!=nil{_ =writer.Abandon();return false,err}
-    if err:=writer.Append("USNVolumeHeader",seg.Batch.ScopeID,header);err!=nil{
-        _ =writer.Abandon();return false,fmt.Errorf("publish original volume USN interval: %w",err)
-    }
-    if seg.Exclusion!=nil{
-        // The signed exclusion is source ATTESTATION, not backend-recreated
-        // evidence. It is an ordered sibling of the v2 volume header and
-        // must be present for local processed-cursor publication.
-        if err:=writer.Append("USNCustodyExclusion",seg.Batch.ScopeID,*seg.Exclusion);err!=nil{
-            _=writer.Abandon()
-            return false,fmt.Errorf("publish signed NTFS custody exclusion: %w",err)
-        }
-    }
-    for index:=range seg.Batch.Records{
-        if err:=ctx.Err();err!=nil{_ =writer.Abandon();return false,err}
-        event:=usncapture.OriginalVolumeChangeAt(header,index,seg.Batch.Records[index])
-        if err:=writer.Append("USNVolumeChange",seg.Batch.ScopeID,event);err!=nil{
-            _ =writer.Abandon();return false,fmt.Errorf("publish original USN event %d: %w",index,err)
-        }
-    }
-    // No source cursor is touched until ALL original records and every
-    // governed projection are independently verified in immutable FI custody.
-    for _,p:=range projections{
-        if err:=ctx.Err();err!=nil{
-            _ = writer.Abandon() // retain .open work without publishing partial source
-            return false,err
-        }
-        if err:=writer.Append("USNScopedCapture",p.GovernedScopeID,p);err!=nil{
-            _ = writer.Abandon()
-            return false,fmt.Errorf("append scoped USN source: %w",err)
-        }
+    if err:=appendCapturedUSNInterval(ctx,writer,seg,projections);err!=nil{
+        _=writer.Abandon()
+        return false,err
     }
     if err:=writer.Close();err!=nil{return false,fmt.Errorf("finalize scoped USN custody: %w",err)}
     batches:=writer.FinalizedBatches()
@@ -147,8 +114,21 @@ func findPublishedScopedUSNBatches(
     if ctx==nil || spoolDir=="" {
         return nil,errors.New("FI source recovery requires original volume and spool")
     }
-    anchor,err:=usncapture.OriginalVolumeHeader(original)
-    if err!=nil{return nil,fmt.Errorf("invalid original raw volume interval: %w",err)}
+    return findPublishedUSNGroupBatches(ctx,spoolDir,[]usncapture.Segment{original})
+}
+
+type usnPublishedInterval struct{
+ Scope,Journal,Start,Next string
+}
+
+func findPublishedUSNGroupBatches(ctx context.Context,spoolDir string,originals []usncapture.Segment)([]spool.FinalizedBatch,error){
+    if ctx==nil||spoolDir==""||len(originals)==0{return nil,errors.New("FI source recovery requires exact original group")}
+    want:=map[usnPublishedInterval]bool{}
+    for _,original:=range originals{
+        anchor,err:=usncapture.OriginalVolumeHeader(original)
+        if err!=nil{return nil,err}
+        want[usnPublishedInterval{anchor.CaptureScopeID,anchor.JournalID,anchor.StartUSN,anchor.NextUSN}]=true
+    }
     entries,err:=os.ReadDir(spoolDir)
     if err!=nil{
         return nil,fmt.Errorf("%w: cannot inspect original FI spool: %v",
@@ -199,10 +179,7 @@ func findPublishedScopedUSNBatches(
                 return nil,fmt.Errorf("%w: malformed scoped record: %v",
                     usncapture.ErrAmbiguousPublication,err)
             }
-            if v.CaptureScopeID==anchor.CaptureScopeID &&
-                v.JournalID==anchor.JournalID &&
-                v.StartUSN==anchor.StartUSN &&
-                v.NextUSN==anchor.NextUSN {
+            if want[usnPublishedInterval{v.CaptureScopeID,v.JournalID,v.StartUSN,v.NextUSN}] {
                 // Do NOT filter by claimed SHA: the full independent verifier
                 // must detect a changed digest, altered record or missing root.
                 containsOriginal=true
@@ -237,4 +214,92 @@ func commitUSNProcessedRelease(store *usncapture.Store,seg usncapture.Segment,pr
         return fmt.Errorf("%w: %v",usncapture.ErrReleasePending,err)
     }
     return nil
+}
+
+func appendCapturedUSNInterval(ctx context.Context,writer *spool.Writer,seg usncapture.Segment,projections []usncapture.ScopedProjection)error{
+    // The original retained source interval is always published first, even when
+    // a File ID cannot be resolved into ANY governed-root ancestry. Do not
+    // create one oversized batch payload: every USN_RECORD_V2 gets its own
+    // bounded FI transport record with exact order/duplicate preservation.
+    header,err:=usncapture.OriginalVolumeHeader(seg)
+    if err!=nil{return err}
+    if err:=writer.Append("USNVolumeHeader",seg.Batch.ScopeID,header);err!=nil{
+        return fmt.Errorf("publish original volume USN interval: %w",err)
+    }
+    if seg.Exclusion!=nil{
+        // The signed exclusion is source ATTESTATION, not backend-recreated
+        // evidence. It is an ordered sibling of the v2 volume header and
+        // must be present for local processed-cursor publication.
+        if err:=writer.Append("USNCustodyExclusion",seg.Batch.ScopeID,*seg.Exclusion);err!=nil{
+            return fmt.Errorf("publish signed NTFS custody exclusion: %w",err)
+        }
+    }
+    for index:=range seg.Batch.Records{
+        if err:=ctx.Err();err!=nil{return err}
+        event:=usncapture.OriginalVolumeChangeAt(header,index,seg.Batch.Records[index])
+        if err:=writer.Append("USNVolumeChange",seg.Batch.ScopeID,event);err!=nil{
+            return fmt.Errorf("publish original USN event %d: %w",index,err)
+        }
+    }
+    // No source cursor is touched until ALL original records and every
+    // governed projection are independently verified in immutable FI custody.
+    for _,p:=range projections{
+        if err:=ctx.Err();err!=nil{
+            return err
+        }
+        if err:=writer.Append("USNScopedCapture",p.GovernedScopeID,p);err!=nil{
+            _ = writer.Abandon()
+            return fmt.Errorf("append scoped USN source: %w",err)
+        }
+    }
+
+    return nil
+}
+
+// Independent source processing keeps one writer open across a bounded
+// captured interval group. Capture and history retain their original
+// interval identities; only spool packing and cursor fsync frequency change.
+func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
+ roots []usncapture.GovernedProcessingPlan,spoolDir string,
+ collector spool.CollectorIdentity,history *usncapture.DirectoryHistoryIndex)(bool,error){
+ if ctx==nil||store==nil||spoolDir==""||!spool.CheckpointReleaseEnabled(){
+  return false,errors.New("FI grouped source requires independent release-enabled custody")
+ }
+ if err:=ctx.Err();err!=nil{return false,err}
+ segments,recovering,err:=store.NextPublicationGroup()
+ if err!=nil||len(segments)==0{return false,err}
+ intervals:=make([]usncapture.PublicationInterval,0,len(segments))
+ for _,seg:=range segments{
+  if err:=ctx.Err();err!=nil{return false,err}
+  if history!=nil{if err:=history.AddSegment(seg);err!=nil{return false,err}}
+  projections,err:=usncapture.BuildVolumeProjections(seg,roots)
+  if err!=nil{return false,err}
+  intervals=append(intervals,usncapture.PublicationInterval{Segment:seg,Projections:projections})
+ }
+ var batches []spool.FinalizedBatch
+ if recovering{
+  // A durable group intent exists. No fresh writer is authorized; prove
+  // the entire exact group from retained unreleased finalized spool.
+  batches,err=findPublishedUSNGroupBatches(ctx,spoolDir,segments)
+  if err!=nil{return false,err}
+ }else{
+  writer,err:=spool.NewWriter(spoolDir,spool.DefaultBatchSize,collector)
+  if err!=nil{return false,err}
+  if err:=store.BeginPublicationGroup(segments);err!=nil{_ =writer.Abandon();return false,err}
+  for _,interval:=range intervals{
+   if err:=appendCapturedUSNInterval(ctx,writer,interval.Segment,interval.Projections);err!=nil{
+    _=writer.Abandon();return false,err
+   }
+  }
+  if err:=writer.Close();err!=nil{return false,err}
+  batches=writer.FinalizedBatches()
+ }
+ proof,err:=usncapture.VerifyVolumePublicationGroup(ctx,intervals,batches)
+ if err!=nil{return false,fmt.Errorf("%w: grouped publication cannot be proven: %v",usncapture.ErrAmbiguousPublication,err)}
+ if err:=ctx.Err();err!=nil{return false,err}
+ if err:=store.CommitPublicationGroup(proof);err!=nil{return false,err}
+ if err:=spool.ConfiguredCheckpointRelease(proof.ReleaseMembers());err!=nil{
+  return false,fmt.Errorf("%w: %v",usncapture.ErrReleasePending,err)
+ }
+ return true,nil
 }
