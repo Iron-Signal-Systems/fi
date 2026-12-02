@@ -12,6 +12,8 @@ import (
 )
 
 type DesiredFIIdentities struct {
+    Independent bool
+    Governed, Source, Sender DesiredFIIdentity
 	CRLRefresher    DesiredFIIdentity
 	CollectorSender DesiredFIIdentity
 	ObjReader       DesiredFIIdentity
@@ -151,12 +153,28 @@ func desiredFIIdentity(
 }
 
 func desiredFIIdentityList(
-	identities DesiredFIIdentities,
+ identities DesiredFIIdentities,
 ) []DesiredFIIdentity {
-	return []DesiredFIIdentity{
+ if identities.Independent{return []DesiredFIIdentity{identities.CollectorSender,identities.Governed,identities.Source,identities.Sender,identities.CRLRefresher,identities.USNReader,identities.ObjReader}}
+ return []DesiredFIIdentity{
 		identities.CollectorSender,
 		identities.CRLRefresher,
 		identities.USNReader,
 		identities.ObjReader,
 	}
+}
+
+func deriveInstallerIdentities(computer,domain string,independent bool)(DesiredFIIdentities,error){
+ if !independent{return DeriveDesiredFIIdentities(computer,domain)}
+ i,err:=DeriveIndependentFIIdentities(computer,domain)
+ if err!=nil{return DesiredFIIdentities{},err}
+ return DesiredFIIdentities{Independent:true,CollectorSender:i.Server,Governed:i.Governed,Source:i.Source,Sender:i.Sender,CRLRefresher:i.CRLRefresher,USNReader:i.USNReader,ObjReader:i.ObjReader},nil
+}
+func(i DesiredFIIdentities) senderIdentity()DesiredFIIdentity{
+ if i.Independent{return i.Sender}
+ return i.CollectorSender
+}
+func(i DesiredFIIdentities) governedIdentity()DesiredFIIdentity{
+ if i.Independent{return i.Governed}
+ return i.CollectorSender
 }

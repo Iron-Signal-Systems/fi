@@ -548,6 +548,7 @@ func startApproval2CreatedServices(
 
 	if err :=start("FIGovernedRootCollector");err!=nil{return err}
 	if err :=start("FIRootConfigUpdater");err!=nil{return err}
+    if err:=start("FIUSNEngine");err!=nil{return err}
 	if err :=
 		start(
 			"FISender",
@@ -568,7 +569,7 @@ func approval2Server2016ServiceContracts(
     senderStartType:=uint32(mgr.StartAutomatic)
     collectorStartType:=uint32(mgr.StartAutomatic)
 
-	return []approval2ServiceContract{
+	contracts:=[]approval2ServiceContract{
 		{
 			Account:     identities.CollectorSender.Account,
 			Args:        []string{"-service"},
@@ -580,7 +581,7 @@ func approval2Server2016ServiceContracts(
 			StartType:   collectorStartType,
 		},
 		{
-            Account: identities.CollectorSender.Account,
+            Account: identities.governedIdentity().Account,
             Args: []string{"-governed-root-service"},
             DisplayName: "FI Governed Root Collector",
             Executable: `C:\Program Files\FI\fi-governed-root-collector.exe`,
@@ -627,7 +628,7 @@ func approval2Server2016ServiceContracts(
             StartType: mgr.StartAutomatic,
         },
 		{
-			Account:     identities.CollectorSender.Account,
+			Account:     identities.senderIdentity().Account,
 			DisplayName: "FI Sender",
 			Executable:  `C:\Program Files\FI\fi-sender.exe`,
 			Name:        "FISender",
@@ -636,6 +637,10 @@ func approval2Server2016ServiceContracts(
 			StartType:   senderStartType,
 		},
 	}
+ if identities.Independent{
+  contracts=append(contracts,approval2ServiceContract{Account:identities.Source.Account,Args:[]string{"-usn-engine-service"},DisplayName:"FI USN Engine",Executable:`C:\Program Files\FI\fi-collector.exe`,Name:"FIUSNEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -usn-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED,StartType:mgr.StartAutomatic})
+ }
+ return contracts
 }
 
 func approval2ServiceConfigMatches(

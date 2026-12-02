@@ -33,6 +33,7 @@ type InstallPlan struct {
 }
 
 type PlanInputs struct {
+    IndependentCustody bool
 	GovernedRoots   []string
 	ReceiverPending bool
 	PKIChoice       string
@@ -57,7 +58,7 @@ type PlanInputs struct {
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
-	return len(inputs.GovernedRoots) == 0 &&
+	return !inputs.IndependentCustody && len(inputs.GovernedRoots) == 0 &&
 		strings.TrimSpace(inputs.ReceiverAddress) == "" &&
 		strings.TrimSpace(inputs.ReceiverName) == "" &&
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
@@ -106,10 +107,9 @@ func BuildPlanWithInputs(
 		},
 	}
 
-	identities, identityErr := DeriveDesiredFIIdentities(
-		report.Host.Computer,
-		report.Join.Name,
-	)
+	identities, identityErr := deriveInstallerIdentities(
+ report.Host.Computer,report.Join.Name,inputs.IndependentCustody||report.Config.StorageLayout=="independent-v1",
+ )
 	if identityErr == nil {
 		identities, identityErr = bindDesiredFIIdentitySIDs(
 			report,
@@ -147,6 +147,11 @@ func BuildPlanWithInputs(
 		}
 	}
 
+    // Until the entire independent config/ACL/PKI transaction is wired,
+    // do not allow a partially independent plan to mutate the host.
+    if identities.Independent{
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"independent-v1",Detail:"independent installer transaction integration required before activation"})
+    }
 	planHostAndOS(&plan, report)
 	planConfiguration(&plan, &report, inputs)
 	planWindowsAudit(&plan, report)
@@ -1062,6 +1067,13 @@ func planPrivileges(
 		return
 	}
 
+    if identities.Independent{
+        for _,id:=range []DesiredFIIdentity{identities.Governed,identities.Source,identities.Sender}{
+            action:=planActionReconcile
+            if exactRights(directRights(report,id.Account),[]string{"SeServiceLogonRight"}){action=planActionNoChange}
+            plan.Actions=append(plan.Actions,PlanAction{Action:action,Authority:"RIGHTS",Target:id.Account,Detail:"independent runtime requires SeServiceLogonRight only"})
+        }
+    }
 	collectorRights := directRights(
 		report,
 		identities.CollectorSender.Account,
@@ -1282,6 +1294,14 @@ func planLocalGroups(
 		},
 	}
 
+    if identities.Independent{
+        for _,id:=range []DesiredFIIdentity{identities.Governed,identities.Source,identities.Sender}{
+            for _,group:=range []string{"Administrators","Backup Operators","Event Log Readers","Performance Monitor Users"}{
+                want:=id.Role=="FIGovernedRootCollector"&&group=="Performance Monitor Users"
+                contracts=append(contracts,groupContract{account:id.Account,check:id.Role+" direct "+group+" membership",detail:"independent role exact direct membership contract",group:group,want:want})
+            }
+        }
+    }
 	for _, contract := range contracts {
 		check, found := findCheck(
 			report,
@@ -1604,6 +1624,17 @@ func planServices(
 		},
 	}
 
+    if identities.Independent{
+        for i:=range expected{
+            switch expected[i].name{
+            case "FIGovernedRootCollector":expected[i].account=identities.Governed.Account
+            case "FISender":expected[i].account=identities.Sender.Account
+            }
+        }
+        expected=append(expected,struct{account,name,path,runtimeState,sidType,startType string}{
+            account:identities.Source.Account,name:"FIUSNEngine",path:`"C:\Program Files\FI\fi-collector.exe" -usn-engine-service`,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic",
+        })
+    }
     // All FI services are Automatic by the installed runtime contract.
     // USN baseline progress must not switch SCM into Manual startup.
 

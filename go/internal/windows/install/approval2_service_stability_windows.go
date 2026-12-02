@@ -63,6 +63,7 @@ var finalFIServiceImage = map[string]string{
     "FIUSNReader": `C:\Program Files\FI\fi-usn-reader.exe`,
     "FIObjReader": `C:\Program Files\FI\fi-obj-reader.exe`,
     "FICollector": `C:\Program Files\FI\fi-collector.exe`,
+    "FIUSNEngine": `C:\Program Files\FI\fi-collector.exe`,
     "FIGovernedRootCollector": `C:\Program Files\FI\fi-governed-root-collector.exe`,
     "FICRLRefresher": `C:\Program Files\FI\fi-crl-refresher.exe`,
     "FIRootConfigUpdater": `C:\Program Files\FI\fi-root-config-updater.exe`,

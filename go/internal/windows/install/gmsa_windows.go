@@ -109,10 +109,8 @@ func discoverDomainJoin(report *Report) {
 }
 
 func discoverGMSAs(report *Report) {
-	identities, err := DeriveDesiredFIIdentities(
-		report.Host.Computer,
-		report.Join.Name,
-	)
+	identities, err := deriveInstallerIdentities(report.Host.Computer,report.Join.Name,
+        report.Config.Presence==presenceAbsent||report.Config.StorageLayout=="independent-v1")
 	if err != nil {
 		report.addCheck(
 			checkFail,

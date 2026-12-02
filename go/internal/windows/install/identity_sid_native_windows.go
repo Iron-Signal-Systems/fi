@@ -190,12 +190,10 @@ func bindDesiredFIIdentitySIDs(
 	report Report,
 	identities DesiredFIIdentities,
 ) (DesiredFIIdentities, error) {
-	for _, identity := range []*DesiredFIIdentity{
-		&identities.CollectorSender,
-		&identities.CRLRefresher,
-		&identities.USNReader,
-		&identities.ObjReader,
-	} {
+    pointers:=[]*DesiredFIIdentity{&identities.CollectorSender,&identities.CRLRefresher,&identities.USNReader,&identities.ObjReader}
+    if identities.Independent{pointers=append(pointers,&identities.Governed,&identities.Source,&identities.Sender)}
+    seen:=map[string]bool{}
+    for _,identity:=range pointers{
 		state, found :=
 			findADGMSA(
 				report.AD.GMSAs,
@@ -235,6 +233,8 @@ func bindDesiredFIIdentitySIDs(
 			)
 		}
 
+        if seen[value]{return DesiredFIIdentities{},fmt.Errorf("FI role SID collision for %s",identity.Account)}
+        seen[value]=true
 		identity.SID = value
 	}
 

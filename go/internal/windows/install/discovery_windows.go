@@ -70,6 +70,7 @@ type ConfigState struct {
 	SpoolDir        string
 	StageDir        string
 	StateDir        string
+    StorageLayout string
     CustodyRoot string
     USNMode string
     USNCaptureDir string
@@ -325,6 +326,7 @@ func discoverConfig(report *Report) {
 		StageDir:        value.Storage.StageDir,
 		StateDir:        value.Storage.StateDir,
         CustodyRoot: value.Storage.CustodyRoot,
+        StorageLayout:value.Storage.Layout,
         USNMode: value.Collector.USNMode,
         USNCaptureDir: value.Storage.USNCaptureDir,
         USNCaptureEvery: value.Collector.USNCaptureEvery,
@@ -1570,6 +1572,9 @@ func discoverServices(report *Report) {
 		},
 	}
 
+    if report.Config.Presence==presenceAbsent||report.Config.StorageLayout=="independent-v1"{
+        contracts=append(contracts,serviceContract{DisplayName:"FI USN Engine",Name:"FIUSNEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -usn-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED})
+    }
 	manager, err := mgr.Connect()
 	if err != nil {
 		report.addCheck(
@@ -1732,7 +1737,7 @@ func discoverServices(report *Report) {
 		report.addCheck(
 			checkInfo,
 			"FI service-set discovery",
-			"all seven FI services are authoritatively absent; service-dependent runtime checks are deferred to installation",
+			"all reviewed FI services are authoritatively absent; service-dependent runtime checks are deferred to installation",
 		)
 		return
 	}
@@ -1882,6 +1887,16 @@ func discoverServiceIdentityRelationships(
 		return
 	}
 
+    if report.Config.StorageLayout=="independent-v1"{
+        seen:=map[string]bool{}
+        for _,name:=range []string{"FICollector","FIGovernedRootCollector","FIUSNEngine","FISender","FIUSNReader","FIObjReader","FICRLRefresher"}{
+            account:=strings.ToUpper(strings.TrimSpace(states[name].Account))
+            if account==""||seen[account]{report.addCheck(checkFail,"service identity separation","missing or shared independent role account: "+name);return}
+            seen[account]=true
+        }
+        report.addCheck(checkPass,"service identity separation","seven distinct independent FI managed identities")
+        return
+    }
     if !strings.EqualFold(collector,governed) || governed=="" {
         report.addCheck(checkFail,"governed collector identity","governed collector must retain sealed collector gMSA with distinct SCM service SID")
     }else{report.addCheck(checkPass,"governed collector identity",governed)}
