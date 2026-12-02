@@ -1,0 +1,182 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package spool
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// ReplayLimits are frozen with the source preparation intent. A changed
+// policy must never silently repartition previously published evidence.
+type ReplayLimits struct {
+	MaxBatchRecords int
+	MaxRecordBytes int64
+	TargetBatchBytes int64
+}
+
+func ConfiguredReplayLimits() (ReplayLimits, error) {
+	p, ok := currentPolicy()
+	if !ok || p.ReleaseDirectory == "" {
+		return ReplayLimits{}, errors.New("replay publication requires an independent producer policy")
+	}
+	return ReplayLimits{p.MaxBatchRecords,p.MaxRecordBytes,p.TargetBatchBytes},nil
+}
+
+type ReplayRecord struct {
+	Kind string
+	ScopeID string
+	Payload json.RawMessage
+}
+
+// ReplayGroup is a previously frozen, durable source preparation. Its key
+// must identify the immutable source group, not an attempt or wall clock.
+// The caller owns bootstrap, intent persistence and the checkpoint/release
+// transaction. Publishing this group does NOT release it to the sender.
+type ReplayGroup struct {
+	Key string
+	WrittenAt string
+	Collector CollectorIdentity
+	Limits ReplayLimits
+	Records []ReplayRecord
+}
+
+type replayBatch struct {
+	manifest Manifest
+	data []byte
+}
+
+// Security groups are bounded independently of arbitrary spool policy. These
+// limits constrain this new API, not the existing baseline or USN writers.
+const maxReplayGroupBytes = 128 << 20
+const maxReplayGroupRecords = 4096
+
+func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
+	l := g.Limits
+	if !validSHA256(g.Key) || g.Collector.ExecutablePath == "" ||
+		!validSHA256(g.Collector.ExecutableSHA256) ||
+		l.MaxBatchRecords < 1 || l.MaxRecordBytes < 1 || l.TargetBatchBytes < 1 ||
+		len(g.Records) < 1 || len(g.Records) > maxReplayGroupRecords {
+		return nil, errors.New("invalid bounded FI replay group")
+	}
+	at,err:=time.Parse(time.RFC3339Nano,g.WrittenAt)
+	if err!=nil || at.IsZero() || at.UTC().Format("2006-01-02T15:04:05.000000000Z")!=g.WrittenAt {
+		return nil,errors.New("invalid canonical FI replay timestamp")
+	}
+	var batches []replayBatch
+	var data []byte
+	count,total:=0,0
+	flush:=func(){
+		if count==0{return}
+		id:=fmt.Sprintf("replay-%s-%06d",g.Key,len(batches)+1)
+		sum:=sha256.Sum256(data)
+		batches=append(batches,replayBatch{Manifest{
+			Version:ManifestVersion,BatchID:id,TargetBatchSize:l.MaxBatchRecords,
+			RecordCount:count,DataBytes:int64(len(data)),DataSHA256:hex.EncodeToString(sum[:]),
+			DataFile:"batch-"+id+".jsonl",Collector:g.Collector,CreatedAt:g.WrittenAt,CompletedAt:g.WrittenAt,
+		},data})
+		data=nil
+		count=0
+	}
+	for _,r:=range g.Records{
+		if r.Kind==""||r.ScopeID==""||!json.Valid(r.Payload){return nil,errors.New("invalid FI replay record")}
+		line,err:=json.Marshal(Record{Version:RecordVersion,RecordKind:r.Kind,ScopeID:r.ScopeID,WrittenAt:g.WrittenAt,Payload:r.Payload})
+		if err!=nil{return nil,err}
+		line=append(line,'\n')
+		n:=int64(len(line))
+		if n>l.MaxRecordBytes{return nil,ErrRecordTooLarge}
+		if len(line)>maxReplayGroupBytes-total{return nil,errors.New("FI replay group exceeds byte bound")}
+		if count>0&&(count>=l.MaxBatchRecords||int64(len(data))>l.TargetBatchBytes-n){flush()}
+		data=append(data,line...)
+		count++
+		total+=len(line)
+		if count>=l.MaxBatchRecords||int64(len(data))>=l.TargetBatchBytes{flush()}
+	}
+	flush()
+	return batches,nil
+}
+
+// writeReplayArtifact preserves an exact existing private object, never
+// overwriting it. A partially written temporary object is not authoritative.
+func writeReplayArtifact(path string, raw []byte)error{
+	info,err:=os.Lstat(path)
+	if err==nil{
+		if !info.Mode().IsRegular()||info.Size()!=int64(len(raw)){return errors.New("FI replay private artifact differs")}
+		f,err:=os.Open(path)
+		if err!=nil{return err}
+		opened,err:=f.Stat()
+		if err!=nil||!os.SameFile(info,opened){_ =f.Close();return errors.New("FI replay private object changed")}
+		got,err:=io.ReadAll(io.LimitReader(f,int64(len(raw))+1))
+		if err:=errors.Join(err,f.Close());err!=nil{return err}
+		if !bytes.Equal(got,raw){return errors.New("FI replay private bytes differ")}
+		return nil
+	}
+	if !errors.Is(err,os.ErrNotExist){return err}
+	f,err:=os.CreateTemp(filepath.Dir(path),".replay-open-")
+	if err!=nil{return err}
+	defer os.Remove(f.Name())
+	n,err:=f.Write(raw)
+	if err!=nil||n!=len(raw){_ =f.Close();return errors.Join(err,io.ErrShortWrite)}
+	if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
+	return durableRename(f.Name(),path)
+}
+
+// PublishReplayGroup uses the same producer-local independent ACL-preserving
+// copy and verification boundary as ordinary publication. A retry before
+// checkpoint release uses the identical filenames and content; no directory
+// scan or random IDs. The caller must never replay an already released group
+// (sender retirement can legitimately remove its published artifacts).
+func PublishReplayGroup(ctx context.Context,g ReplayGroup)([]ReleasedBatch,error){
+	p,ok:=currentPolicy()
+	if !ok||p.ReleaseDirectory==""{return nil,errors.New("FI replay group has no independent producer policy")}
+	limits,err:=ConfiguredReplayLimits()
+	if err!=nil||limits!=g.Limits{return nil,errors.New("FI replay group policy differs from frozen preparation")}
+	return publishReplayGroup(ctx,p.Directory,g)
+}
+
+func publishReplayGroup(ctx context.Context,dir string,g ReplayGroup)([]ReleasedBatch,error){
+	if ctx==nil{return nil,errors.New("FI replay group context missing")}
+	if err:=ctx.Err();err!=nil{return nil,err}
+	batches,err:=planReplayGroup(g)
+	if err!=nil{return nil,err}
+	physical,err:=PhysicalSpoolDir(dir)
+	if err!=nil{return nil,err}
+	work,err:=CollectorWorkDir(dir)
+	if err!=nil{return nil,err}
+	// Keep replay preparation separate from ordinary startup recovery.
+	// Its owning durable source intent alone authorizes replay.
+	work=filepath.Join(work,"replay")
+	if err:=os.MkdirAll(work,0700);err!=nil{return nil,err}
+	info,err:=os.Lstat(work)
+	if err!=nil||!info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,errors.New("FI replay work directory is not real")}
+	members:=make([]ReleasedBatch,0,len(batches))
+	for _,b:=range batches{
+		if err:=ctx.Err();err!=nil{return nil,err}
+		m:=b.manifest
+		if err:=validateManifest(m);err!=nil{return nil,err}
+		manifestBytes,err:=json.Marshal(m)
+		if err!=nil{return nil,err}
+		dataPath:=filepath.Join(work,m.DataFile)
+		manifestPath:=filepath.Join(work,"batch-"+m.BatchID+".manifest.json")
+		if err:=writeReplayArtifact(dataPath,b.data);err!=nil{return nil,err}
+		if err:=writeReplayArtifact(manifestPath,manifestBytes);err!=nil{return nil,err}
+		_,published,digest,err:=publishIndependentPreparedPair(physical,dataPath,manifestPath,m)
+		if err!=nil{return nil,err}
+		sum:=sha256.Sum256(manifestBytes)
+		if digest!=hex.EncodeToString(sum[:]){return nil,errors.New("FI replay manifest digest differs")}
+		member,err:=ReleasedBatchReference(published,digest,m.DataSHA256,m.RecordCount)
+		if err!=nil{return nil,err}
+		members=append(members,member)
+	}
+	return members,nil
+}
