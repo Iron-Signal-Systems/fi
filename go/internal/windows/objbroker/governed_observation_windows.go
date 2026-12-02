@@ -60,7 +60,10 @@ func governedOverlapped(ctx context.Context,h windows.Handle,issue func(*windows
    if ctx.Err()!=nil{return 0,ctx.Err()}
    return 0,waitErr
   }
-  if status==windows.WAIT_OBJECT_0{return n,windows.GetOverlappedResult(h,&ov,&n,false)}
+  if status==windows.WAIT_OBJECT_0{
+   err=windows.GetOverlappedResult(h,&ov,&n,false)
+   return n,err
+  }
   if status!=uint32(windows.WAIT_TIMEOUT){
    _=windows.CancelIoEx(h,&ov)
    _=windows.GetOverlappedResult(h,&ov,&n,true)
@@ -121,7 +124,13 @@ func ServeGovernedObservation(ctx context.Context,roots []string)error{
   if ctx.Err()==nil&&verifyGovernedPipePeer(h,false,CollectorServiceName)==nil{
    // Keep request framing and source authority independent. Disconnection
    // before response means no original source receipt has been committed.
-   _=handleGovernedObservation(ctx,governedPipeIO{ctx,h},authority)
+   stream:=governedPipeIO{ctx,h}
+   if err:=handleGovernedObservation(ctx,stream,authority);err==nil{
+    // DisconnectNamedPipe discards unread bytes. Wait for the client to
+    // confirm full response consumption, with cancellation on SCM stop.
+    var ack [1]byte
+    _,_=io.ReadFull(stream,ack[:])
+   }
   }
   _=windows.DisconnectNamedPipe(h)
  }
@@ -170,6 +179,7 @@ func ObserveThroughGovernedCollector(ctx context.Context,scope,root string,id re
  stream:=governedPipeIO{ctx,h}
  if err:=writeRequest(stream,request{Operation:operationObserveObject,GovernedRoot:root,FileReferenceNumber:ref,SequenceNumber:uint16(seq)});err!=nil{return zero,governedHandoffError(err)}
  result,err:=readResponse(stream);if err!=nil{return zero,governedHandoffError(err)}
+ if err:=writeAll(stream,[]byte{0xA5});err!=nil{return zero,governedHandoffError(err)}
  if result.Error!=""{
   switch result.ErrorCode{
   case governedOutside:return zero,fmt.Errorf("%w: %s",ntfs.ErrOutsideGovernedRoot,result.Error)
