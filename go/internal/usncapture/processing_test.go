@@ -5,7 +5,9 @@
 package usncapture
 
 import (
+    "context"
     "errors"
+    "reflect"
     "testing"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -53,4 +55,25 @@ func TestMultiRootDuplicateScopeRejected(t *testing.T){
     if _,err:=BuildVolumeProjections(seg,[]GovernedProcessingPlan{r,r});err==nil{
         t.Fatal("duplicate scope would double-send the same source")
     }
+}
+
+
+func TestPublicationIntervalParallelPreparationMatchesSerial(t *testing.T){
+    seg:=exampleScopedSegment(t)
+    root:=scopeTestIdentity("101")
+    plan:=GovernedProcessingPlan{ScopeID:"root-a",RootIdentity:root,
+        Resolve:func(change records.USNChangeObservation)(ScopeEvidence,error){
+            return ScopeEvidence{ScopeID:"root-a",JournalID:seg.Batch.JournalID,RootIdentity:root,
+                FileIdentity:change.FileIdentity,ParentIdentity:change.ParentIdentity,EventUSN:change.USN,
+                Class:ScopeGoverned,HistoricalAncestry:true,Reason:"RecordedRootAncestry"},nil
+        }}
+    segments:=[]Segment{seg,seg,seg,seg}
+    serial,err:=BuildPublicationIntervals(context.Background(),segments,[]GovernedProcessingPlan{plan},1)
+    if err!=nil{t.Fatal(err)}
+    parallel,err:=BuildPublicationIntervals(context.Background(),segments,[]GovernedProcessingPlan{plan},4)
+    if err!=nil||!reflect.DeepEqual(serial,parallel){t.Fatalf("parallel interval projection diverges: %v",err)}
+    marker:=errors.New("resolver failure")
+    plan.Resolve=func(records.USNChangeObservation)(ScopeEvidence,error){return ScopeEvidence{},marker}
+    output,err:=BuildPublicationIntervals(context.Background(),segments,[]GovernedProcessingPlan{plan},4)
+    if !errors.Is(err,marker)||output!=nil{t.Fatalf("partial parallel interval output: %v",err)}
 }

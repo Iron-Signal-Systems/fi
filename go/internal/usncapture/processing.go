@@ -5,8 +5,10 @@
 package usncapture
 
 import (
+    "context"
     "errors"
     "fmt"
+    "sync"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
@@ -48,4 +50,38 @@ func BuildVolumeProjections(seg Segment, roots []GovernedProcessingPlan) ([]Scop
         projections=append(projections,projection)
     }
     return projections,nil
+}
+
+
+// BuildPublicationIntervals prepares independent immutable segments after the
+// caller has durably indexed their directory-history prefix in source order.
+// The native historical resolver is read-only and resolves ancestry at the
+// event USN, not at the current cursor. Callers with non-thread-safe custom
+// resolvers must pass one worker. Result order is the original input order;
+// failure returns no partial publication membership.
+func BuildPublicationIntervals(ctx context.Context,segments []Segment,
+    roots []GovernedProcessingPlan,workers int)([]PublicationInterval,error){
+    if ctx==nil||workers<1||workers>4{return nil,errors.New("FI USN projection worker bound must be 1..4")}
+    if err:=ctx.Err();err!=nil{return nil,err}
+    result:=make([]PublicationInterval,len(segments))
+    if len(segments)==0{return result,nil}
+    if workers>len(segments){workers=len(segments)}
+    failures:=make([]error,workers)
+    var wg sync.WaitGroup
+    for worker:=0;worker<workers;worker++{
+        wg.Add(1)
+        go func(slot int){
+            defer wg.Done()
+            for i:=slot;i<len(segments);i+=workers{
+                if err:=ctx.Err();err!=nil{failures[slot]=err;return}
+                projections,err:=BuildVolumeProjections(segments[i],roots)
+                if err!=nil{failures[slot]=fmt.Errorf("source interval %d: %w",i,err);return}
+                result[i]=PublicationInterval{Segment:segments[i],Projections:projections}
+            }
+        }(worker)
+    }
+    wg.Wait()
+    if err:=ctx.Err();err!=nil{return nil,err}
+    for _,err:=range failures{if err!=nil{return nil,err}}
+    return result,nil
 }

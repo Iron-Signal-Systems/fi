@@ -286,14 +286,22 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
   if len(segments)==0&&len(added)==0{return false,nil}
   if deadline.IsZero(){deadline=time.Now().Add(spool.IndependentPublicationInterval)}
   recovering=resume
-  for _,seg:=range added{
-   if err:=ctx.Err();err!=nil{return false,err}
-   if history!=nil{if err:=history.AddSegment(seg);err!=nil{return false,err}}
-   projections,err:=usncapture.BuildVolumeProjections(seg,roots)
-   if err!=nil{return false,err}
-   segments=append(segments,seg)
-   intervals=append(intervals,usncapture.PublicationInterval{Segment:seg,Projections:projections})
+  // Directory link history is a real chronological dependency. Index
+  // the durable suffix in source order before the independent read-only
+  // projection workers. Later intervals cannot change ancestry as of an
+  // earlier event USN: source intervals are disjoint and end-exclusive.
+  workers:=1
+  if history!=nil{
+   for _,seg:=range added{
+    if err:=ctx.Err();err!=nil{return false,err}
+    if err:=history.AddSegment(seg);err!=nil{return false,err}
+   }
+   workers=4
   }
+  prepared,err:=usncapture.BuildPublicationIntervals(ctx,added,roots,workers)
+  if err!=nil{return false,err}
+  segments=append(segments,added...)
+  intervals=append(intervals,prepared...)
   if recovering||full||!time.Now().Before(deadline){break}
   delay:=poll
   if remaining:=time.Until(deadline);remaining<delay{delay=remaining}
