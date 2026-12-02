@@ -23,7 +23,7 @@ type independentServerLane struct{
 }
 
 func superviseIndependentServerLanes(ctx context.Context,lanes []independentServerLane,appendRecord serviceAppendRecordFunc,ready func())error{
- if ctx==nil||len(lanes)!=3||appendRecord==nil||ready==nil{return errors.New("FI independent server runtime needs three owned lanes")}
+ if ctx==nil||(len(lanes)!=2&&len(lanes)!=3)||appendRecord==nil||ready==nil{return errors.New("FI independent server runtime needs its complete owned lanes")}
  seen:=map[string]bool{}
  for _,l:=range lanes{
   if l.name==""||seen[l.name]||l.run==nil{return errors.New("invalid independent server lane")}
@@ -95,9 +95,13 @@ func runIndependentServerCollectorService()error{
     {"SupportingSources",func(ctx context.Context)error{
       return runIndependentSupportingLoop(ctx,supporting,appendRecord)
     }},
-    {"WindowsSecurity",func(ctx context.Context)error{
+   }
+   // Explicit four-producer mode has exactly one Security owner. Never
+   // take over its source when that service is stopped or degraded.
+   if !base.ProducerResources.Configured(){
+    lanes=append(lanes,independentServerLane{"WindowsSecurity",func(ctx context.Context)error{
       return runServiceWindowsSecurityLoop(ctx,security,liveServiceWindowsSecuritySource{operationalSnapshot:snapshot},appendRecord)
-    }},
+    }})
    }
    err:=superviseIndependentServerLanes(ctx,lanes,appendRecord,ready)
    if ctx.Err()!=nil{return errors.Join(err,appendServiceStopped(appendRecord))}

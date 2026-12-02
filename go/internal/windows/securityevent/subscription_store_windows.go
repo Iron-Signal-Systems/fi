@@ -16,11 +16,17 @@ import (
 // raw custody boundary only. It does not parse/project, prune, release or
 // publish source evidence, or establish an installer/service identity.
 func CaptureSecurityToStore(ctx context.Context, store *securitycapture.Store, explicitOldest bool)error{
-	if ctx==nil||store==nil{return errors.New("Security capture requires context and private store")}
+	return CaptureSecurityToStoreReady(ctx,store,explicitOldest,func(){})
+}
+
+// Ready is signaled only after native strict subscription admission.
+func CaptureSecurityToStoreReady(ctx context.Context,store *securitycapture.Store,explicitOldest bool,ready func())error{
+	if ctx==nil||store==nil||ready==nil{return errors.New("Security capture requires context and private store")}
 	cursor:=store.Cursor()
 	sub,err:=OpenSecuritySubscription(cursor.BookmarkXML,explicitOldest&&cursor.Sequence==0)
 	if err!=nil{return err}
 	defer sub.Close()
+	ready()
 	for{
 		_,err:=sub.CaptureBatch(ctx,func(b CapturedSecurityBatch)error{
 			batch:=securitycapture.Batch{BookmarkXML:b.BookmarkXML,Events:make([]securitycapture.Event,len(b.Events))}

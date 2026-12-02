@@ -50,6 +50,7 @@ func main() {
 
 	runMode := flag.Bool("run", false, "run one configured FI collection cycle")
 	serviceMode := flag.Bool("service", false, "run FI under the Windows Service Control Manager")
+    securityServiceMode:=flag.Bool("security-engine-service",false,"run independent Windows Security producer under SCM")
     independentUSNMode:=flag.Bool("usn-engine-service",false,"run independent native USN engine under SCM")
     governedServiceMode:=flag.Bool("governed-root-service",false,"run independent governed-root collector under SCM")
     rootConfigPublisherMode:=flag.Bool("root-config-updater-service",false,"run privileged FI root completion metadata publisher under SCM")
@@ -98,6 +99,7 @@ func main() {
 		*serviceMode,
         *governedServiceMode,
         *independentUSNMode,
+        *securityServiceMode,
         *rootConfigPublisherMode,
 		*supportingRefreshMode,
 		*configMode,
@@ -160,6 +162,14 @@ func main() {
             fmt.Fprintln(os.Stderr,"ERROR: legacy mutable command is not admitted in independent custody")
             os.Exit(2)
         }
+    }
+    if *securityServiceMode {
+        if flag.NArg()!=0{printUsage();os.Exit(2)}
+        if err:=runIndependentSecurityEngineService();err!=nil{
+            fmt.Fprintln(os.Stderr,"ERROR: independent Security engine:",err)
+            os.Exit(1)
+        }
+        return
     }
     if *independentUSNMode {
         if flag.NArg()!=0{printUsage();os.Exit(2)}
@@ -631,6 +641,7 @@ func pathUTF16LEBase64URL(path string) (string, error) {
 }
 
 func printUsage() {
+    fmt.Println("  fi-security-engine.exe -security-engine-service # SCM only; independent Security producer")
 	fmt.Println("usage:")
 	fmt.Println(`  fi-collector.exe -run`)
     fmt.Println(`  fi-governed-root-collector.exe -governed-root-service # SCM only; independent governed collector`)

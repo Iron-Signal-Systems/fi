@@ -208,12 +208,29 @@ func strictJSON(raw []byte,v any)error{
 // A missing anchor in a nonempty directory is rejected. Existing evidence
 // must match the explicit source anchor; no automatic reset or rebase.
 func Open(dir string, anchor Anchor, maxBytes uint64)(*Store,error){
+	return open(dir,anchor,maxBytes,true)
+}
+
+// OpenExisting never creates a replacement anchor, even if the custody
+// directory is empty. Only the explicitly approved fresh installer can
+// establish the original source boundary.
+func OpenExisting(dir string,anchor Anchor,maxBytes uint64)(*Store,error){
+	return open(dir,anchor,maxBytes,false)
+}
+
+func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap bool)(*Store,error){
 	if dir==""||maxBytes==0{return nil,errors.New("Security capture requires directory and byte capacity")}
 	if err:=validateAnchor(anchor);err!=nil{return nil,err}
-	if err:=os.MkdirAll(dir,0700);err!=nil{return nil,err}
+	if allowBootstrap{
+		if err:=os.MkdirAll(dir,0700);err!=nil{return nil,err}
+	}
+	info,err:=os.Lstat(dir)
+	if err!=nil{return nil,err}
+	if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,ErrCorrupt}
 	anchorPath:=filepath.Join(dir,"anchor.json")
 	raw,err:=readBounded(anchorPath,2*MaxEventBytes)
 	if errors.Is(err,os.ErrNotExist){
+		if !allowBootstrap{return nil,fmt.Errorf("Security original anchor absent: %w",err)}
 		entries,e:=os.ReadDir(dir)
 		if e!=nil{return nil,e}
 		if len(entries)!=0{return nil,fmt.Errorf("%w: missing Security anchor in nonempty queue",ErrCorrupt)}
