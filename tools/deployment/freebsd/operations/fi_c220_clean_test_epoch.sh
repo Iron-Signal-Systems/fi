@@ -20,7 +20,7 @@ sor=/fast/jails/roots/fi-sor
 cluster=7690295447535908318
 pg(){ jexec -U postgres fi-sor /usr/local/bin/psql -X -w -v ON_ERROR_STOP=1 -P pager=off -h /var/db/fi/sor/run -p 5432 "$@"; }
 scalar(){ pg -d postgres -At -c "$1"; }
-fi(){ pg -d fi -At -c "$1"; }
+fi_scalar(){ pg -d fi -At -c "$1"; }
 mount_is(){
  mount -p | awk -v s="$1" -v d="$2" -v a="$3" '
  $2==d { n++; k=split($4,f,","); for(i=1;i<=k;i++) if($1==s&&$3=="nullfs"&&f[i]==a) m++ }
@@ -37,9 +37,9 @@ guard_db(){
  [ "$(scalar "SELECT count(*) FROM pg_database WHERE datname='fi_telemetry' AND pg_get_userbyid(datdba)='postgres'")" = 1 ] || fail 'telemetry identity mismatch'
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_c1_writer' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] || fail 'writer identity mismatch'
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")" = 0 ] || fail 'legacy writer exists'
- [ "$(fi "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE')||':'||(SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE')")" = 59:60 ] || fail 'unexpected FI table graph'
+ [ "$(fi_scalar "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE')||':'||(SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE')")" = 59:60 ] || fail 'unexpected FI table graph'
  for schema in fi fi_c1_pending;do
-  cols=$(fi "SELECT count(*) FROM information_schema.columns WHERE table_schema='$schema' AND table_name='server_baseline_receipt_evidence_counts'")
+  cols=$(fi_scalar "SELECT count(*) FROM information_schema.columns WHERE table_schema='$schema' AND table_name='server_baseline_receipt_evidence_counts'")
   case "$cols" in 11|14) ;; *) fail "unexpected baseline view $schema/$cols";; esac
   echo "BASELINE_VIEW_COLUMNS=$schema:$cols"
  done
