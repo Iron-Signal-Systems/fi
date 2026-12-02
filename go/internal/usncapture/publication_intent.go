@@ -57,6 +57,8 @@ func (s *Store) BeginScopedPublication(seg Segment) error {
 	if current.SHA256 != seg.SHA256 || current.Batch.NextUSN != seg.Batch.NextUSN {
 		return fmt.Errorf("%w: scoped publication source changed", ErrCorrupt)
 	}
+    if _,err:=os.Lstat(groupIntentPath(s.dir,seg.Batch.StartUSN));err==nil{return ErrAmbiguousPublication
+    }else if !errors.Is(err,os.ErrNotExist){return err}
 	path := publicationIntentPath(s.dir, current)
 	already, err := s.readPublicationIntentLocked(current)
 	if err != nil {

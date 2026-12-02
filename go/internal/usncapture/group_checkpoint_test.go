@@ -1,0 +1,46 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package usncapture
+
+import (
+ "context"
+ "path/filepath"
+ "reflect"
+ "testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+func TestGroupCheckpointCommitsAllIntervalsAndRecoversRelease(t *testing.T){
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ dir:=filepath.Join(t.TempDir(),"capture")
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+ store,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ for _,x:=range intervals{if err:=store.Append(x.Segment.Batch);err!=nil{t.Fatal(err)}}
+ selected,recovering,err:=store.NextPublicationGroup()
+ if err!=nil||recovering||len(selected)!=2{t.Fatalf("group selection: %v",err)}
+ if err:=store.BeginPublicationGroup(selected);err!=nil{t.Fatal(err)}
+ resumed,recovering,err:=store.NextPublicationGroup()
+ if err!=nil||!recovering||!reflect.DeepEqual(groupIDs(resumed),groupIDs(selected)){t.Fatalf("group intent recovery: %v",err)}
+ if _,_,err:=store.Next();err==nil{t.Fatal("legacy single interval bypassed group intent")}
+ proof,err:=VerifyVolumePublicationGroup(context.Background(),intervals,writeGroupFixture(t,intervals,false))
+ if err!=nil{t.Fatal(err)}
+ if err:=store.CommitPublicationGroup(proof);err!=nil{t.Fatal(err)}
+ if store.ProcessingCursor().NextUSN!=intervals[1].Segment.Batch.NextUSN{t.Fatal("group cursor not fully committed")}
+ // Model interruption after durable receipt but before cursor replacement.
+ if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(anchor));err!=nil{t.Fatal(err)}
+ recovered,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ if recovered.ProcessingCursor().NextUSN!=intervals[1].Segment.Batch.NextUSN{t.Fatal("group receipt did not recover whole transition")}
+ calls:=0
+ if err:=recovered.ReplayCommittedCheckpointReleases(func(m []spool.ReleasedBatch)error{
+  calls++
+  if !reflect.DeepEqual(m,proof.ReleaseMembers()){t.Fatal("group release membership changed")}
+  return nil
+ });err!=nil{t.Fatal(err)}
+ if calls!=1{t.Fatal("group receipt not released once")}
+}

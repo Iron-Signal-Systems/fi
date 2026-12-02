@@ -62,6 +62,11 @@ func (s *Store) ReplayCommittedCheckpointReleases(publish func([]spool.ReleasedB
  entries,err:=os.ReadDir(s.dir)
  if err!=nil{return err}
  for _,e:=range entries{
+  if strings.HasPrefix(e.Name(),"group-receipt-batch-")&&strings.HasSuffix(e.Name(),".json"){
+   if !e.Type().IsRegular(){return fmt.Errorf("%w: nonregular group receipt",ErrCorrupt)}
+   if err:=s.replayGroupRelease(filepath.Join(s.dir,e.Name()),e.Name(),processed,publish);err!=nil{return err}
+   continue
+  }
   if !strings.HasPrefix(e.Name(),"receipt-batch-")||!strings.HasSuffix(e.Name(),".json"){continue}
   if !e.Type().IsRegular(){return fmt.Errorf("%w: nonregular source receipt",ErrCorrupt)}
   file,err:=os.Open(filepath.Join(s.dir,e.Name()))

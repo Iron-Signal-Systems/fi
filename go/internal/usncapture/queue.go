@@ -394,6 +394,8 @@ func (s *Store) Next() (Segment, bool, error) {
     if s.processed.NextUSN == s.capture.NextUSN {
         return Segment{}, false, nil
     }
+    if _,err:=os.Lstat(groupIntentPath(s.dir,s.processed.NextUSN));err==nil{return Segment{},false,ErrAmbiguousPublication
+    }else if !errors.Is(err,os.ErrNotExist){return Segment{},false,err}
     name := segmentNameMust(s.processed.NextUSN)
     seg, err := s.loadSegmentLocked(name)
     if errors.Is(err, os.ErrNotExist) {
@@ -552,7 +554,13 @@ func (s *Store) listLocked() ([]string, error) {
 }
 
 func (s *Store) loadSegmentLocked(name string) (Segment, error) {
-	path := filepath.Join(s.dir, name)
+    return loadSegmentAt(s.dir,name,s.capture)
+}
+
+// A captured segment is immutable. A caller with a verified cursor snapshot
+// can hash it without blocking the raw capture goroutine.
+func loadSegmentAt(dir,name string,capture Cursor)(Segment,error){
+	path := filepath.Join(dir, name)
 	info, err := os.Lstat(path)
 	if err != nil {
 		return Segment{}, err
@@ -613,7 +621,7 @@ func (s *Store) loadSegmentLocked(name string) (Segment, error) {
     }else if len(entry.CustodyState)!=0||entry.CustodyStateSHA256!=""||entry.CustodyPreviousStateSHA256!=""{
         return Segment{},fmt.Errorf("%w: orphan FI custody state without source exclusion",ErrCorrupt)
     }
-	if name != segmentNameMust(entry.Batch.StartUSN) || !matchesBatch(s.capture, entry.Batch) {
+	if name != segmentNameMust(entry.Batch.StartUSN) || !matchesBatch(capture, entry.Batch) {
 		return Segment{}, fmt.Errorf("%w: segment identity mismatch", ErrCorrupt)
 	}
 	return Segment{Name: name, Batch: entry.Batch, Work: entry.Work, SHA256: entry.SHA256,Exclusion:entry.Exclusion,CustodyState:append(json.RawMessage(nil),entry.CustodyState...),CustodyPreviousStateSHA256:entry.CustodyPreviousStateSHA256}, nil
@@ -689,6 +697,9 @@ func validScopedSpoolProof(proof string) bool {
 // receipt that is malformed, from another source or missing a source segment.
 func (s *Store) recoverProcessedReceiptsLocked() error {
     for s.processed.NextUSN != s.capture.NextUSN {
+        grouped,err:=s.recoverGroupReceiptLocked()
+        if err!=nil{return err}
+        if grouped{continue}
         name:=segmentNameMust(s.processed.NextUSN)
         receiptPath:=filepath.Join(s.dir,"receipt-"+name)
         raw,err:=os.ReadFile(receiptPath)

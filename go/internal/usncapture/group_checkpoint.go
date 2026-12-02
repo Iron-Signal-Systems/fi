@@ -1,0 +1,259 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package usncapture
+
+import (
+ "bytes"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "io"
+ "os"
+ "path/filepath"
+ "reflect"
+ "strconv"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+const groupIntentVersion="fi-usn-group-publication-intent/1"
+const groupReceiptVersion="fi-usn-group-processing-receipt/1"
+const MaxPublicationGroupBytes=64<<20
+const maxGroupCheckpointBytes=8<<20
+
+type groupIntent struct {
+ Version string `json:"version"`
+ Intervals []publicationIntervalIdentity `json:"intervals"`
+}
+type groupReceipt struct {
+ Version string `json:"version"`
+ Intent groupIntent `json:"intent"`
+ Members []spool.ReleasedBatch `json:"members"`
+ SHA256 string `json:"sha256"`
+}
+
+func groupIntentPath(dir,start string)string{return filepath.Join(dir,"group-publishing-"+segmentNameMust(start))}
+func groupReceiptPath(dir,start string)string{return filepath.Join(dir,"group-receipt-"+segmentNameMust(start))}
+
+func readGroupJSON(path string,value any)error{
+ info,err:=os.Lstat(path)
+ if err!=nil{return err}
+ if !info.Mode().IsRegular()||info.Size()<=0||info.Size()>maxGroupCheckpointBytes{return fmt.Errorf("%w: invalid group checkpoint object",ErrCorrupt)}
+ f,err:=os.Open(path)
+ if err!=nil{return err}
+ opened,err:=f.Stat()
+ if err!=nil||!os.SameFile(info,opened){_ =f.Close();return fmt.Errorf("%w: group checkpoint object changed",ErrCorrupt)}
+ raw,readErr:=io.ReadAll(io.LimitReader(f,maxGroupCheckpointBytes+1))
+ if err:=errors.Join(readErr,f.Close());err!=nil{return err}
+ if len(raw)>maxGroupCheckpointBytes{return fmt.Errorf("%w: group checkpoint exceeds bound",ErrCorrupt)}
+ if err:=strictGroupJSON(raw,value);err!=nil{return fmt.Errorf("%w: invalid group checkpoint: %v",ErrCorrupt,err)}
+ return nil
+}
+func writeExactGroupJSON(path string,value any)error{
+ raw,err:=json.Marshal(value)
+ if err!=nil{return err}
+ if len(raw)>maxGroupCheckpointBytes{return errors.New("FI group checkpoint exceeds byte bound")}
+ if _,err:=os.Lstat(path);err==nil{
+  var prior json.RawMessage
+  if err:=readGroupJSON(path,&prior);err!=nil{return err}
+  if !bytes.Equal(bytes.TrimSpace(prior),raw){return fmt.Errorf("%w: group checkpoint identity conflict",ErrConflict)}
+  return nil
+ }else if !errors.Is(err,os.ErrNotExist){return err}
+ return atomicWrite(path,raw)
+}
+
+func groupIDs(segments []Segment)[]publicationIntervalIdentity{
+ ids:=make([]publicationIntervalIdentity,len(segments))
+ for i,s:=range segments{ids[i]=publicationIdentity(s)}
+ return ids
+}
+func validateGroupIntent(intent groupIntent,anchor Cursor)error{
+ if intent.Version!=groupIntentVersion||len(intent.Intervals)==0||len(intent.Intervals)>MaxPublicationGroupSegments{
+  return fmt.Errorf("%w: invalid group intent bound",ErrCorrupt)
+ }
+ next:=anchor.NextUSN
+ for _,id:=range intent.Intervals{
+  if id.Scope!=anchor.ScopeID||id.Journal!=anchor.JournalID||id.Start!=next||
+   !canonicalDecimal(id.Start)||!canonicalDecimal(id.Next)||!validCaptureSHA256(id.Digest){
+   return fmt.Errorf("%w: group interval identity or continuity",ErrCorrupt)
+  }
+  a,_:=strconv.ParseUint(id.Start,10,64);b,_:=strconv.ParseUint(id.Next,10,64)
+  if b<=a{return fmt.Errorf("%w: group interval does not advance",ErrCorrupt)}
+  next=id.Next
+ }
+ return nil
+}
+
+func validateGroupReceipt(r groupReceipt,anchor Cursor)error{
+ if r.Version!=groupReceiptVersion{return fmt.Errorf("%w: group receipt version",ErrCorrupt)}
+ if err:=validateGroupIntent(r.Intent,anchor);err!=nil{return err}
+ if len(r.Members)==0||len(r.Members)>spool.MaxCheckpointReleaseMembers{return fmt.Errorf("%w: group release membership bound",ErrCorrupt)}
+ seen:=map[string]bool{}
+ for _,m:=range r.Members{
+  ref,err:=spool.ReleasedBatchReference("batch-"+m.BatchID+".manifest.json",m.ManifestSHA256,m.DataSHA256,m.RecordCount)
+  k:=strings.ToLower(m.BatchID)
+  if err!=nil||ref!=m||seen[k]{return fmt.Errorf("%w: invalid group release reference",ErrCorrupt)}
+  seen[k]=true
+ }
+ digest:=r.SHA256
+ r.SHA256=""
+ raw,err:=json.Marshal(r)
+ if err!=nil{return err}
+ sum:=sha256.Sum256(raw)
+ if hex.EncodeToString(sum[:])!=digest{return fmt.Errorf("%w: group receipt digest changed",ErrCorrupt)}
+ return nil
+}
+
+func readExactGroupSegments(dir string,anchor,capture Cursor,intent groupIntent)([]Segment,error){
+ if err:=validateGroupIntent(intent,anchor);err!=nil{return nil,err}
+ limit,_:=strconv.ParseUint(capture.NextUSN,10,64)
+ total:=0
+ var size int64
+ out:=make([]Segment,0,len(intent.Intervals))
+ for _,id:=range intent.Intervals{
+  end,_:=strconv.ParseUint(id.Next,10,64)
+  if end>limit{return nil,fmt.Errorf("%w: group exceeds captured boundary",ErrGap)}
+  name:=segmentNameMust(id.Start)
+  info,err:=os.Lstat(filepath.Join(dir,name))
+  if err!=nil{return nil,err}
+  if info.Size()>MaxPublicationGroupBytes-size{return nil,fmt.Errorf("%w: group source byte bound",ErrCorrupt)}
+  size+=info.Size()
+  seg,err:=loadSegmentAt(dir,name,capture)
+  if err!=nil{return nil,err}
+  if publicationIdentity(seg)!=id{return nil,fmt.Errorf("%w: original group source changed",ErrCorrupt)}
+  if len(seg.Batch.Records)>MaxPublicationGroupRecords-total{return nil,fmt.Errorf("%w: group source record bound",ErrCorrupt)}
+  total+=len(seg.Batch.Records)
+  out=append(out,seg)
+ }
+ return out,nil
+}
+
+// NextPublicationGroup takes a short immutable cursor snapshot. All source
+// segment IO/hashing occurs outside the raw-capture lock. The single
+// processing owner either resumes the exact durable group or selects a
+// contiguous bounded prefix of the already captured original segments.
+func (s *Store) NextPublicationGroup()([]Segment,bool,error){
+ if s==nil{return nil,false,errors.New("FI source store missing")}
+ s.mu.Lock()
+ anchor,capture:=s.processed,s.capture
+ s.mu.Unlock()
+ if anchor.NextUSN==capture.NextUSN{return nil,false,nil}
+ var intent groupIntent
+ if err:=readGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),&intent);err==nil{
+  segments,err:=readExactGroupSegments(s.dir,anchor,capture,intent)
+  return segments,true,err
+ }else if !errors.Is(err,os.ErrNotExist){return nil,false,err}
+ pos:=anchor.NextUSN
+ limit,_:=strconv.ParseUint(capture.NextUSN,10,64)
+ total:=0
+ var size int64
+ var segments []Segment
+ for pos!=capture.NextUSN&&len(segments)<MaxPublicationGroupSegments{
+  name:=segmentNameMust(pos)
+  info,err:=os.Lstat(filepath.Join(s.dir,name))
+  if err!=nil{return nil,false,fmt.Errorf("%w: source group interval %s: %v",ErrGap,pos,err)}
+  if info.Size()>MaxPublicationGroupBytes-size{
+   if len(segments)==0{return nil,false,errors.New("single raw source interval exceeds group byte bound")}
+   break
+  }
+  seg,err:=loadSegmentAt(s.dir,name,capture)
+  if err!=nil{return nil,false,err}
+  if seg.Batch.StartUSN!=pos{return nil,false,fmt.Errorf("%w: group source gap",ErrGap)}
+  end,_:=strconv.ParseUint(seg.Batch.NextUSN,10,64)
+  if end>limit{return nil,false,fmt.Errorf("%w: group source exceeds durable capture cursor",ErrCorrupt)}
+  if len(seg.Batch.Records)>MaxPublicationGroupRecords-total{
+   if len(segments)==0{return nil,false,errors.New("single raw source interval exceeds group record bound")}
+   break
+  }
+  if _,err:=os.Lstat(publicationIntentPath(s.dir,seg));err==nil{return nil,false,fmt.Errorf("%w: legacy single interval intent in independent group",ErrAmbiguousPublication)
+  }else if !errors.Is(err,os.ErrNotExist){return nil,false,err}
+  total+=len(seg.Batch.Records);size+=info.Size()
+  segments=append(segments,seg);pos=seg.Batch.NextUSN
+ }
+ return segments,false,nil
+}
+
+// BeginPublicationGroup persists ONE intent for the entire original range,
+// before any spool record is appended. No partial intent set exists.
+func (s *Store) BeginPublicationGroup(segments []Segment)error{
+ if s==nil{return errors.New("FI source store missing")}
+ s.mu.Lock()
+ anchor,capture:=s.processed,s.capture
+ s.mu.Unlock()
+ intent:=groupIntent{Version:groupIntentVersion,Intervals:groupIDs(segments)}
+ if _,err:=readExactGroupSegments(s.dir,anchor,capture,intent);err!=nil{return err}
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ if s.processed!=anchor{return fmt.Errorf("%w: group processing cursor changed",ErrConflict)}
+ if _,err:=os.Lstat(groupIntentPath(s.dir,anchor.NextUSN));err==nil{return ErrAmbiguousPublication
+ }else if !errors.Is(err,os.ErrNotExist){return err}
+ for _,seg:=range segments{
+  if err:=s.blockUnresolvedPublicationLocked(seg);err!=nil{return err}
+ }
+ return writeExactGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),intent)
+}
+
+// CommitPublicationGroup persists the full verified membership, then moves
+// processed.json ONCE. Release is performed by the caller only after this
+// transaction succeeds. No member shared by multiple intervals is released
+// from a partial cursor transition.
+func (s *Store) CommitPublicationGroup(proof GroupPublicationProof)error{
+ if s==nil||len(proof.intervals)==0{return errors.New("FI verified group proof missing")}
+ s.mu.Lock()
+ anchor,capture:=s.processed,s.capture
+ s.mu.Unlock()
+ var intent groupIntent
+ if err:=readGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),&intent);err!=nil{return err}
+ if !reflect.DeepEqual(intent.Intervals,proof.intervals){return fmt.Errorf("%w: proof differs from group intent",ErrConflict)}
+ if _,err:=readExactGroupSegments(s.dir,anchor,capture,intent);err!=nil{return err}
+ r:=groupReceipt{Version:groupReceiptVersion,Intent:intent,Members:proof.ReleaseMembers()}
+ raw,err:=json.Marshal(r)
+ if err!=nil{return err}
+ sum:=sha256.Sum256(raw);r.SHA256=hex.EncodeToString(sum[:])
+ if err:=validateGroupReceipt(r,anchor);err!=nil{return err}
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ if s.processed!=anchor{return fmt.Errorf("%w: group cursor changed before commit",ErrConflict)}
+ if err:=writeExactGroupJSON(groupReceiptPath(s.dir,anchor.NextUSN),r);err!=nil{return err}
+ next:=anchor;next.NextUSN=intent.Intervals[len(intent.Intervals)-1].Next
+ if err:=atomicWrite(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return err}
+ s.processed=next
+ return nil
+}
+
+// Startup only, before capture starts. A complete group receipt recovers
+// exactly one whole cursor transition. Partial spool output has no receipt
+// and stays unreleased for exact reconciliation.
+func(s *Store)recoverGroupReceiptLocked()(bool,error){
+ var r groupReceipt
+ if err:=readGroupJSON(groupReceiptPath(s.dir,s.processed.NextUSN),&r);errors.Is(err,os.ErrNotExist){return false,nil
+ }else if err!=nil{return false,err}
+ if err:=validateGroupReceipt(r,s.processed);err!=nil{return false,err}
+ var intent groupIntent
+ if err:=readGroupJSON(groupIntentPath(s.dir,s.processed.NextUSN),&intent);err!=nil{return false,err}
+ if !reflect.DeepEqual(intent,r.Intent){return false,fmt.Errorf("%w: group receipt intent changed",ErrCorrupt)}
+ if _,err:=readExactGroupSegments(s.dir,s.processed,s.capture,intent);err!=nil{return false,err}
+ next:=s.processed;next.NextUSN=intent.Intervals[len(intent.Intervals)-1].Next
+ if err:=atomicWrite(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return false,err}
+ s.processed=next
+ return true,nil
+}
+
+func(s *Store)replayGroupRelease(path,name string,processed Cursor,publish func([]spool.ReleasedBatch)error)error{
+ var r groupReceipt
+ if err:=readGroupJSON(path,&r);err!=nil{return err}
+ if len(r.Intent.Intervals)==0{return fmt.Errorf("%w: empty group receipt",ErrCorrupt)}
+ anchor:=processed;anchor.NextUSN=r.Intent.Intervals[0].Start
+ if name!="group-receipt-"+segmentNameMust(anchor.NextUSN){return fmt.Errorf("%w: group receipt name differs",ErrCorrupt)}
+ if err:=validateGroupReceipt(r,anchor);err!=nil{return err}
+ var intent groupIntent
+ if err:=readGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),&intent);err!=nil{return err}
+ if !reflect.DeepEqual(intent,r.Intent){return fmt.Errorf("%w: group replay intent changed",ErrCorrupt)}
+ if _,err:=readExactGroupSegments(s.dir,anchor,processed,intent);err!=nil{return err}
+ if err:=publish(r.Members);err!=nil{return fmt.Errorf("%w: %v",ErrReleasePending,err)}
+ return nil
+}
