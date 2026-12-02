@@ -368,6 +368,17 @@ func discoverCNGKeyACLs(
 	)
 }
 
+// Replace earlier legacy checks for retained machine certificates before
+// planning independent sender key grants. These checks are read-only.
+func discoverIndependentSenderKeyACLs(report *Report,account string){
+ names:=map[string]bool{"FI batch-signing CNG key desired ACL contract":true,"FI transport CNG key desired ACL contract":true}
+ kept:=report.Checks[:0]
+ for _,c:=range report.Checks{if !names[c.Name]{kept=append(kept,c)}}
+ report.Checks=kept
+ discoverCNGKeyACL(report,"FI batch-signing CNG key desired ACL contract","FI batch-signing CNG private key",report.Trust.BatchSigningCertificateSHA256,account)
+ discoverCNGKeyACL(report,"FI transport CNG key desired ACL contract","FI transport CNG private key",report.Trust.TransportCertificateSHA256,account)
+}
+
 func machineCNGKeyFilePathForCertificateSHA256(
 	certificateSHA256 string,
 ) (string, error) {

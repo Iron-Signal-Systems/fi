@@ -164,7 +164,7 @@ func retireFailedFIOnlyRollbackEvidence(
     if nestedFIPath(dataRoot, newConfig) {
         return "", false, errors.New("new FI configuration cannot be within the retained rollback tree")
     }
-    _, selected, err := readInstalledWriteoverConfig(newConfig)
+    _, selected, err := readProposedWriteoverConfig(newConfig)
     if err != nil {
         return "", false, fmt.Errorf("validate fresh FI v1 config: %w", err)
     }

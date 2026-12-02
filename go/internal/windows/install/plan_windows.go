@@ -147,10 +147,11 @@ func BuildPlanWithInputs(
 		}
 	}
 
-    // Until the entire independent config/ACL/PKI transaction is wired,
-    // do not allow a partially independent plan to mutate the host.
+    // Independent pre-alpha activation stays fail-closed until the
+    // integrated fresh-install and runtime acceptance contract is proven.
+    // Do not silently fall back to the legacy shared-spool installation.
     if identities.Independent{
-        plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"independent-v1",Detail:"independent installer transaction integration required before activation"})
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"independent-v1",Detail:"independent fresh installer and runtime acceptance not yet approved for activation"})
     }
 	planHostAndOS(&plan, report)
 	planConfiguration(&plan, &report, inputs)
@@ -163,6 +164,11 @@ func BuildPlanWithInputs(
 	planPrivileges(&plan, report, identities, identityErr)
 	planLocalGroups(&plan, report, identities, identityErr)
 	planACLs(&plan, report)
+    if identities.Independent&&report.Trust.Presence==presencePresent{
+        // Re-discover using the actual proposed transport owner, not the
+        // legacy collector that may retain a previous machine key ACE.
+        discoverIndependentSenderKeyACLs(&report,identities.Sender.Account)
+    }
 	planCNGKeyACLs(&plan, report)
 	planServices(&plan, report, identities, identityErr, inputs.ReceiverPending)
 	planReleaseTrust(&plan, report)

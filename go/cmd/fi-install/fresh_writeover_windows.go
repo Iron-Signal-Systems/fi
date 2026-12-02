@@ -29,7 +29,7 @@ import (
  "golang.org/x/sys/windows/svc/mgr"
 )
 
-var overwriteServices=[]string{"FISender","FIGovernedRootCollector","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater"}
+var overwriteServices=[]string{"FISender","FIUSNEngine","FIGovernedRootCollector","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater"}
 
 func nestedFIPath(parent,child string)bool{
  p:=strings.TrimRight(strings.ToLower(filepath.Clean(parent)),"\\")
@@ -80,10 +80,18 @@ func noReparseAncestors(path string)error{
  return nil
 }
 func readInstalledWriteoverConfig(path string)([]byte,config.Config,error){
+ return readWriteoverConfig(path,false)
+}
+func readProposedWriteoverConfig(path string)([]byte,config.Config,error){
+ return readWriteoverConfig(path,true)
+}
+func readWriteoverConfig(path string,proposal bool)([]byte,config.Config,error){
  info,err:=os.Lstat(path);if err!=nil{return nil,config.Config{},err}
  if !info.Mode().IsRegular()||info.Size()<1||info.Size()>1<<20{return nil,config.Config{},errors.New("FI configuration must be bounded regular file")}
  b,err:=os.ReadFile(path);if err!=nil{return nil,config.Config{},err}
- c,err:=config.Parse(bytes.NewReader(b));if err!=nil{return nil,config.Config{},err}
+ var c config.Config
+ if proposal{c,err=config.ParseDeploymentProposal(bytes.NewReader(b))}else{c,err=config.Parse(bytes.NewReader(b))}
+ if err!=nil{return nil,config.Config{},err}
  if c.VersionID!=config.Version11{return nil,config.Config{},errors.New("FI replacement requires version 1.1 config")}
  return b,c,nil
 }
@@ -132,6 +140,17 @@ func readRetiredFIOwnership(path string)(config.Config,error){
   value=strings.TrimSpace(value)
   if paths[key]{return config.Config{},fmt.Errorf("duplicate retired FI storage setting %s",key)}
   paths[key]=true
+  // Only known non-path authority fields may appear in the independent
+  // retired configuration. They do not expand archived directory scope.
+  switch key{
+  case "storage.layout":
+   if value!=config.IndependentStorageLayout{return config.Config{},errors.New("unknown retired FI custody layout")}
+   result.Storage.Layout=value
+   continue
+  case "storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid":
+   if !strings.HasPrefix(value,"S-1-5-21-"){return config.Config{},errors.New("invalid retired FI writer authority")}
+   continue
+  }
   if !filepath.IsAbs(value){return config.Config{},fmt.Errorf("retired FI storage %s must be absolute: %q",key,value)}
   switch key{
   case "storage.custody_root": result.Storage.CustodyRoot=value
@@ -455,7 +474,7 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  }
  old,err:=readRetiredFIOwnership(oldPath)
  if err!=nil{return "",false,fmt.Errorf("cannot locate prior FI persistent storage; replacement refused: %w",err)}
- raw,selected,err:=readInstalledWriteoverConfig(selectedPath)
+ raw,selected,err:=readProposedWriteoverConfig(selectedPath)
  if err!=nil{return "",false,fmt.Errorf("selected FI replacement config %q: %w",selectedPath,err)}
  if err:=usn.VerifyVolumeSourceStorageIsolation(selected);err!=nil{
   return "",false,fmt.Errorf("selected configuration would recreate volume USN capture feedback; supply corrected -config: %w",err)
