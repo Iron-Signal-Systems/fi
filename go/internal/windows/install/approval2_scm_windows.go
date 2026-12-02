@@ -548,7 +548,9 @@ func startApproval2CreatedServices(
 
 	if err :=start("FIGovernedRootCollector");err!=nil{return err}
 	if err :=start("FIRootConfigUpdater");err!=nil{return err}
-    if err:=start("FIUSNEngine");err!=nil{return err}
+    if identities.Independent{
+        if err:=start("FIUSNEngine");err!=nil{return err}
+    }
 	if err :=
 		start(
 			"FISender",

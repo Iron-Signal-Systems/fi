@@ -105,7 +105,12 @@ storage.usn_capture_dir = C:\ProgramData\FI\usn-capture
   }
   if err==nil{t.Errorf("%s: unsafe or incomplete inventory accepted",name)}
  }
- if len(overwriteServices)!=7{t.Fatalf("fresh reset must retire all seven FI services: %v",overwriteServices)}
+ want:=map[string]bool{"FICollector":true,"FIGovernedRootCollector":true,"FIUSNEngine":true,"FISender":true,"FIObjReader":true,"FIUSNReader":true,"FICRLRefresher":true,"FIRootConfigUpdater":true}
+ for _,name:=range overwriteServices{
+  if !want[name]{t.Fatalf("unreviewed or duplicate retirement service: %s",name)}
+  delete(want,name)
+ }
+ if len(want)!=0{t.Fatalf("fresh reset does not retire all reviewed FI services: %v",want)}
 }
 
 func TestFIWriteoverDiagnosticOnlyRollbackIsFresh(t *testing.T){

@@ -115,6 +115,9 @@ func BuildPlanWithInputs(
 			report,
 			identities,
 		)
+        if identityErr==nil && report.Config.Presence==presencePresent && identities.Independent{
+            identityErr=verifyInstalledIndependentWriterBinding(report.Config,identities)
+        }
 	}
 	if identityErr != nil {
 		plan.Actions = append(

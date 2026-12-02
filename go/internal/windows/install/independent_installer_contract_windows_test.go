@@ -5,7 +5,7 @@
 
 package install
 
-import "testing"
+import ("testing";"github.com/Iron-Signal-Systems/fi/go/internal/config")
 
 func TestIndependentInstallerServiceAndIdentityContract(t *testing.T){
  ids,err:=deriveInstallerIdentities("ISS-FS-22B","ISS",true)
@@ -24,4 +24,17 @@ func TestIndependentInstallerServiceAndIdentityContract(t *testing.T){
   if p,ok:=expectedFIServiceExecutablePath(c.Name);!ok||p!=c.Executable{t.Fatalf("service %s image differs",c.Name)}
  }
  if len(want)!=0{t.Fatal("independent service absent")}
+}
+
+func TestInstalledIndependentWritersRejectReassignedADIdentity(t *testing.T){
+ ids,err:=deriveInstallerIdentities("ISS-FS-22B","ISS",true)
+ if err!=nil{t.Fatal(err)}
+ w:=config.IndependentWriterSettings{Server:"S-1-5-21-1-2-3-1001",Governed:"S-1-5-21-1-2-3-1002",USN:"S-1-5-21-1-2-3-1003",Sender:"S-1-5-21-1-2-3-1004"}
+ ids.CollectorSender.SID=w.Server;ids.Governed.SID=w.Governed;ids.Source.SID=w.USN;ids.Sender.SID=w.Sender
+ c:=ConfigState{StorageLayout:config.IndependentStorageLayout,IndependentWriters:w}
+ if err:=verifyInstalledIndependentWriterBinding(c,ids);err!=nil{t.Fatal(err)}
+ ids.Source.SID="S-1-5-21-1-2-3-1005"
+ if err:=verifyInstalledIndependentWriterBinding(c,ids);err==nil{t.Fatal("reassigned source identity accepted")}
+ ids.Source.SID=""
+ if err:=verifyInstalledIndependentWriterBinding(c,ids);err==nil{t.Fatal("unknown AD identity accepted")}
 }

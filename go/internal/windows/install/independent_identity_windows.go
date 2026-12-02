@@ -76,3 +76,18 @@ func BindIndependentFIIdentitySIDs(i IndependentFIIdentities, resolve func(Desir
 func (i IndependentFIIdentities) Writers()ficustody.IndependentWriterSIDs{
  return ficustody.IndependentWriterSIDs{Server:i.Server.SID,Governed:i.Governed.SID,USN:i.Source.SID,Sender:i.Sender.SID}
 }
+
+// Installed writer SIDs must remain identical to the authoritative AD
+// identities. A matching directory DACL alone does not authorize a replaced
+// or reassigned managed service account.
+func verifyInstalledIndependentWriterBinding(c ConfigState,ids DesiredFIIdentities)error{
+ if !ids.Independent||c.StorageLayout!="independent-v1"{return errors.New("FI independent installed identity contract missing")}
+ w:=c.IndependentWriters
+ if err:=w.Validate();err!=nil{return err}
+ for _,x:=range []struct{expected string;role DesiredFIIdentity}{
+  {w.Server,ids.CollectorSender},{w.Governed,ids.Governed},{w.USN,ids.Source},{w.Sender,ids.Sender},
+ }{
+  if x.role.SID==""||x.expected!=x.role.SID{return fmt.Errorf("FI installed writer SID differs from authoritative AD identity for %s",x.role.Role)}
+ }
+ return nil
+}

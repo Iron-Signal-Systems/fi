@@ -33,6 +33,14 @@ var approval2FIServiceStabilityOrder = []string{
 	"FISender",
 }
 
+// The legacy contract remains available only for its existing installed
+// configuration; independent installation verifies every dedicated service.
+func requiredFIServiceStabilityOrder(independent bool)[]string{
+ order:=append([]string(nil),approval2FIServiceStabilityOrder...)
+ if independent{order=append(order,"FIUSNEngine")}
+ return order
+}
+
 func approval2ServiceStabilityRequired(
 	plan InstallPlan,
 ) bool {
@@ -130,11 +138,10 @@ func waitForFIServiceStability(
 		}
 	}()
 
-    order:=append([]string(nil),approval2FIServiceStabilityOrder...)
     installed,_,err:=config.LoadDefault()
     if err!=nil{return err}
     independent:=installed.Storage.Layout==config.IndependentStorageLayout
-    if independent{order=append(order,"FIUSNEngine")}
+    order:=requiredFIServiceStabilityOrder(independent)
     writers:=installed.Storage.IndependentWriters
     requiredSIDs:=map[string]string{"FICollector":writers.Server,"FIGovernedRootCollector":writers.Governed,"FIUSNEngine":writers.USN,"FISender":writers.Sender}
 	for _, name := range order {
