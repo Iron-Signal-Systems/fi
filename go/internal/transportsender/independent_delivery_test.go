@@ -58,8 +58,10 @@ func TestIndependentClaimSignedDeliveryRetainsSourceAndRecoversAcknowledgement(t
  retired:=filepath.Join(independentClaimDir(claims),"retired-source")
  if err:=os.Mkdir(retired,0700);err!=nil{t.Fatal(err)}
  if err:=publishGenerationDirectory(batch.ManifestPath,filepath.Join(retired,filepath.Base(batch.ManifestPath)));err!=nil{t.Fatal(err)}
- completed,err:=CompleteIndependentClaim(ctx,source,claims,sourceID)
- if err!=nil{t.Fatal(err)}
+ resumed,err:=ResumeAcknowledgedIndependentClaim(ctx,source,claims,sourceID)
+ if err!=nil||!resumed{t.Fatalf("resume durable acknowledgement: %t %v",resumed,err)}
+ completed:=filepath.Join(claims,"completed-"+c.GenerationID)
+ if resumed,err:=ResumeAcknowledgedIndependentClaim(ctx,source,claims,sourceID);err!=nil||resumed{t.Fatalf("completed claim resumed twice: %t %v",resumed,err)}
  if _,err:=os.Stat(batch.DataPath);!os.IsNotExist(err){t.Fatal("producer data still visible after verified retirement")}
  if _,err:=os.Stat(independentClaimDir(claims));!os.IsNotExist(err){t.Fatal("completed claim still active")}
  if _,err:=os.Stat(filepath.Join(completed,"retired-source",batch.Manifest.DataFile));err!=nil{t.Fatal("retired original not preserved")}
