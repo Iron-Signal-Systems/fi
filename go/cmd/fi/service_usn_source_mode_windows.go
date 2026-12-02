@@ -245,7 +245,8 @@ func runServiceUSNVolumeSourceLoop(
     }
     // Two separate child-process families, neither a source journal owner.
     // Failures are recorded independently and NEVER cancel live USN workers.
-    go launchGovernedRootEvaluations(workers,snapshot,appendRecord)
+    go routeGovernedBaselineScheduler(workers,governedCollectorRegistered,
+        func(){launchGovernedRootEvaluations(workers,snapshot,appendRecord)},appendRecord)
     go launchServerVolumeBaselines(workers,appendRecord)
     if len(onReady)>1{return errors.New("FI native source supervisor has multiple readiness callbacks")}
     // Every source owner and lane has started. Native seed/journal/root

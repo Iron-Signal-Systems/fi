@@ -181,3 +181,40 @@ func governedRootServicePass(ctx context.Context,stateDir string)error{
 func sameGovernedCollectorStateRoot(left,right string)bool{
     return filepath.Clean(left)==filepath.Clean(right)
 }
+
+// A registered dedicated service is the sole governed baseline scheduler,
+// even when that service is temporarily stopped. FICollector must never
+// silently take over its work. An unknown SCM state is a reported gap.
+func governedCollectorRegistered()(bool,error){
+    manager,err:=windows.OpenSCManager(nil,nil,windows.SC_MANAGER_CONNECT)
+    if err!=nil{return false,err}
+    defer windows.CloseServiceHandle(manager)
+    name,err:=windows.UTF16PtrFromString(governedRootCollectorServiceName)
+    if err!=nil{return false,err}
+    handle,err:=windows.OpenService(manager,name,windows.SERVICE_QUERY_STATUS)
+    if errors.Is(err,windows.ERROR_SERVICE_DOES_NOT_EXIST){return false,nil}
+    if err!=nil{return false,err}
+    defer windows.CloseServiceHandle(handle)
+    return true,nil
+}
+
+func routeGovernedBaselineScheduler(ctx context.Context,
+    registered func()(bool,error),legacy func(),appendRecord serviceAppendRecordFunc){
+    if ctx.Err()!=nil{return}
+    dedicated,err:=registered()
+    if err!=nil{
+        _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+            RecordKind:"GovernedCollectorRouting",ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,
+            Error:"SCM registration unproven; legacy governed scheduler withheld: "+err.Error()})
+        return
+    }
+    if dedicated{
+        _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+            RecordKind:"GovernedCollectorRouting",ObservedAt:serviceNow(),
+            Outcome:"DelegatedToIndependentService"})
+        return
+    }
+    // Existing unreleased installations still use the original child.
+    // Never execute this fallback when the dedicated service is registered.
+    legacy()
+}
