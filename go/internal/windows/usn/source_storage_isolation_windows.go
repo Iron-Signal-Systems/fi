@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
 
 // SourceWriterPath identifies an FI durable writer. The retired dedicated-disk
@@ -69,6 +70,23 @@ func verifyFirstReleaseCustodyWriterVolume(value config.Config,resolve sourceVol
     root=strings.ToLower(root)
     if !strings.HasPrefix(root,`\\?\volume{`)||!strings.HasSuffix(root,`}\`){
         return "",errors.New("FI first-release source v1 native custody-root volume GUID invalid")
+    }
+    if value.Storage.Layout==config.IndependentStorageLayout {
+        layout,err:=ficustody.NewIndependentWindowsLayout(value.Storage.CustodyRoot)
+        if err!=nil{return "",err}
+        source,err:=layout.Producer(ficustody.USNProducer)
+        if err!=nil{return "",err}
+        if !strings.EqualFold(value.Storage.USNCaptureDir,source.Capture){
+            return "",errors.New("FI independent source capture path differs from installed custody")
+        }
+        // The kernel-root volume check is not a grant of exclusion.
+        // The independent seed inspection separately checks every static
+        // installed writer boundary and the native directory ancestry.
+        volume,err:=resolve(source.Capture)
+        if err!=nil||!strings.EqualFold(volume,root){
+            return "",fmt.Errorf("FI independent capture volume differs from custody root: %v",err)
+        }
+        return root,nil
     }
     expected:=[]string{
         filepath.Join(value.Storage.CustodyRoot,"volumes"),

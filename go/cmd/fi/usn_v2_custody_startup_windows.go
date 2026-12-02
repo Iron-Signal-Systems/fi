@@ -10,6 +10,7 @@ import(
  "context"
  "errors"
  "fmt"
+ "reflect"
  "strconv"
  "strings"
 
@@ -92,6 +93,14 @@ func recoverNativeV2SourceAtStartup(
  if witness!=seed.WitnessSHA256||len(state)==0{
   return nil,errors.New("FI recovered custody evidence does not match originally protected seed")
  }
+ if value.Storage.Layout==config.IndependentStorageLayout {
+  version,hashes,err:=inspectNativeSeedCustody(value)
+  if err!=nil{return nil,err}
+  if seed.Version!=version||!reflect.DeepEqual(seed.ProtectedDACLHashes,hashes){
+   return nil,fmt.Errorf("%w: independent native custody identity or ACL differs from original seed",usncapture.ErrConflict)
+  }
+ }else{
+  if seed.Version!="fi-native-source-seed/1"{return nil,errors.New("FI legacy custody cannot adopt an independent source seed")}
  writerSID,err:=ficustody.CurrentWriterTokenSID()
  if err!=nil{return nil,err}
  paths:=[]string{
@@ -119,6 +128,7 @@ func recoverNativeV2SourceAtStartup(
   if err!=nil||actual!=seed.ProtectedDACLHashes[i]{
    return nil,fmt.Errorf("FI native protected custody ACL changed at %q: %v",path,err)
   }
+ }
  }
  current,err:=ntfs.CollectPathStructural(
   ctx,group.CaptureScopeID,value.Storage.CustodyRoot,value.Storage.CustodyRoot)

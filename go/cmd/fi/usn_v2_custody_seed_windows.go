@@ -56,34 +56,20 @@ func inspectNativeV2CustodySourceSeed(
  if group.CaptureScopeID==""||group.JournalID==""||group.RepresentativeRoot==""{
   return nativeV2Seed{},errors.New("FI native source v2 inventory group incomplete")
  }
- writerSID,err:=ficustody.CurrentWriterTokenSID()
- if err!=nil{return nativeV2Seed{},err}
  before,err:=query(ctx,group.CaptureScopeID,group.RepresentativeRoot)
  if err!=nil{return nativeV2Seed{},err}
- if err:=records.ValidateUSNJournalState(before);err!=nil{return nativeV2Seed{},err}
  if err:=validateV2NativeSourceJournal(group,before);err!=nil{return nativeV2Seed{},err}
- paths:=[]string{
-  value.Storage.CustodyRoot,value.Storage.USNCaptureDir,
-  value.Storage.SpoolDir,value.Storage.StageDir,value.Storage.StateDir,
- }
- hashes:=make([]string,0,len(paths))
- for _,path:=range paths{
-  if err:=ctx.Err();err!=nil{return nativeV2Seed{},err}
-  _,digest,err:=ficustody.InspectExclusiveCustodyACL(path,writerSID)
-  if err!=nil{return nativeV2Seed{},fmt.Errorf("FI custody protected native ACL %q: %w",path,err)}
-  hashes=append(hashes,digest)
- }
+ version,hashes,err:=inspectNativeSeedCustody(value)
+ if err!=nil{return nativeV2Seed{},err}
  scan,err:=ficustody.InspectNativeCustodyDirectories(ctx,value.Storage.CustodyRoot,1024)
  if err!=nil{return nativeV2Seed{},err}
  if scan.Snapshot.Volume!=group.VolumeIdentity{
   return nativeV2Seed{},errors.New("FI custody native FILE_ID scan switched NTFS volume")
  }
- for i,path:=range paths{
-  if err:=ctx.Err();err!=nil{return nativeV2Seed{},err}
-  _,digest,err:=ficustody.InspectExclusiveCustodyACL(path,writerSID)
-  if err!=nil||digest!=hashes[i]{
-   return nativeV2Seed{},fmt.Errorf("FI custody protected ACL changed during source seed at %q: %v",path,err)
-  }
+ if err:=ctx.Err();err!=nil{return nativeV2Seed{},err}
+ againVersion,again,err:=inspectNativeSeedCustody(value)
+ if err!=nil||againVersion!=version||!reflect.DeepEqual(hashes,again){
+  return nativeV2Seed{},fmt.Errorf("FI custody native writer boundaries changed during seed: %v",err)
  }
  after,err:=query(ctx,group.CaptureScopeID,group.RepresentativeRoot)
  if err!=nil{return nativeV2Seed{},err}
@@ -93,7 +79,7 @@ func inspectNativeV2CustodySourceSeed(
   return nativeV2Seed{},fmt.Errorf("FI native custody inspection lost its journal continuity: %w",err)
  }
  seed:=nativeV2Seed{
-  Version:"fi-native-source-seed/1",
+  Version:version,
   CaptureScopeID:before.ScopeID,JournalID:before.JournalID,
   NextUSN:after.NextUSN,VolumeIdentity:after.VolumeIdentity,
   NativeDirectorySnapshot:scan.Snapshot,
@@ -131,7 +117,7 @@ func validateV2NativeSourceJournal(group serviceUSNVolumeCapture,
 // A stored bootstrap seed cannot authorize FI custody omission merely
 // because its JSON parses and the protected directory still exists.
 func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)error{
- if seed.Version!="fi-native-source-seed/1"||
+ if (seed.Version!="fi-native-source-seed/1"&&seed.Version!=independentNativeSeedVersion)||
     seed.CaptureScopeID!=group.CaptureScopeID||
     seed.JournalID!=group.JournalID||
     seed.VolumeIdentity!=group.VolumeIdentity||
@@ -148,8 +134,10 @@ func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)
  if err!=nil||strconv.FormatUint(cursor,10)!=seed.NextUSN{
   return errors.New("FI native first-release seed original NextUSN not canonical")
  }
- if len(seed.ProtectedDACLHashes)!=5{
-  return errors.New("FI native first-release seed missing one of five protected custody ACL witnesses")
+ want:=5
+ if seed.Version==independentNativeSeedVersion{want=29}
+ if len(seed.ProtectedDACLHashes)!=want{
+  return fmt.Errorf("FI native source seed requires %d protected boundary witnesses",want)
  }
  for i,digest:=range seed.ProtectedDACLHashes{
   raw,e:=hex.DecodeString(digest)
@@ -166,4 +154,39 @@ func verifyNativeV2SeedEnvelope(seed nativeV2Seed,group serviceUSNVolumeCapture)
   return errors.New("FI native first-release source seed has changed since original witness signing")
  }
  return nil
+}
+
+// Independent seed witnesses bind the exact native identity as well as the
+// ACL of each fixed installed boundary; replacing a directory with another
+// carrying the same ACL cannot silently authorize a restart.
+const independentNativeSeedVersion="fi-native-source-seed/independent-1"
+
+func inspectNativeSeedCustody(value config.Config)(string,[]string,error){
+ if value.Storage.Layout==config.IndependentStorageLayout{
+  layout,err:=ficustody.NewIndependentWindowsLayout(value.Storage.CustodyRoot)
+  if err!=nil{return "",nil,err}
+  ids:=value.Storage.IndependentWriters
+  writers:=ficustody.IndependentWriterSIDs{Server:ids.Server,Governed:ids.Governed,USN:ids.USN,Sender:ids.Sender}
+  if err:=ficustody.VerifyIndependentWriterIdentity(writers,ficustody.USNProducer,false);err!=nil{return "",nil,err}
+  witnesses,err:=ficustody.VerifyIndependentInstalledLayout(layout,writers)
+  if err!=nil{return "",nil,err}
+  hashes:=make([]string,0,len(witnesses))
+  for _,w:=range witnesses{
+   raw,err:=json.Marshal(w)
+   if err!=nil{return "",nil,err}
+   digest:=sha256.Sum256(raw)
+   hashes=append(hashes,hex.EncodeToString(digest[:]))
+  }
+  return independentNativeSeedVersion,hashes,nil
+ }
+ sid,err:=ficustody.CurrentWriterTokenSID()
+ if err!=nil{return "",nil,err}
+ paths:=[]string{value.Storage.CustodyRoot,value.Storage.USNCaptureDir,value.Storage.SpoolDir,value.Storage.StageDir,value.Storage.StateDir}
+ hashes:=make([]string,0,len(paths))
+ for _,path:=range paths{
+  _,digest,err:=ficustody.InspectExclusiveCustodyACL(path,sid)
+  if err!=nil{return "",nil,fmt.Errorf("FI custody protected native ACL %q: %w",path,err)}
+  hashes=append(hashes,digest)
+ }
+ return "fi-native-source-seed/1",hashes,nil
 }
