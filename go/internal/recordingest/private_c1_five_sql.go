@@ -75,6 +75,9 @@ type privateC1SQLLane struct {
     backpressureWaits int64 // signed reader only
     backpressureWaitWall time.Duration
     securityCopies securityBulkTimingCounters
+    ntfsStages map[string]int64 // confirmed SQL transactions only
+    baselineCopyRows,baselineCopyCalls int64
+    baselineCopyWall time.Duration
 }
 type privateC1FiveSQL struct {
     // The original private clone keeps its exact socket/PGDATA guard;
@@ -694,9 +697,29 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
     lane.projectionWall+=projectTime
     lane.mu.Unlock()
     if e!=nil{return e}
+    // The same privateProjectionTx rewrites all five family's COPY
+    // targets into fi_recovery_projection. Drain *before* SQL COMMIT:
+    // pending hashes/ACEs/USN changes and reasons are real FK children.
+    projector:=privateProjectionTx{Tx:tx,schema:w.projectionSchema,canonicalDirect:w.projectionSchema=="fi"}
+    if err=usnCopy.flushAll(writeCtx,projector);err!=nil{
+        return fmt.Errorf("FI C1: USN/reason child COPY: %w",err)
+    }
+    if err=hashCopy.flush(writeCtx,projector);err!=nil{
+        return fmt.Errorf("FI C1: content-hash child COPY: %w",err)
+    }
+    if err=aceCopy.flushAll(writeCtx,projector);err!=nil{
+        return fmt.Errorf("FI C1: DACL/SACL child COPY: %w",err)
+    }
+    startedCommit:=time.Now()
+    commitAttempted=true
+    err=tx.Commit(ctx)
+    lane.mu.Lock()
+    lane.commitWall+=time.Since(startedCommit)
+    lane.mu.Unlock()
+    if err!=nil{return err}
     if lane.family==privateP6Security {
-        // The original P6 projector already populated this per-handoff
-        // profile. Accumulate those counters before it goes out of scope.
+        // Aggregate successful committed COPY only; rolled back attempts
+        // must not inflate the authoritative row or identity-reuse counters.
         // No instrumentation is placed inside event or field COPY loops.
         counters:=profile.SecurityBulk
         lane.mu.Lock()
@@ -722,26 +745,21 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
         privateC1MergeCopyCallLatency(&s.FieldLatency,counters.FieldLatency)
         lane.mu.Unlock()
     }
-    // The same privateProjectionTx rewrites all five family's COPY
-    // targets into fi_recovery_projection. Drain *before* SQL COMMIT:
-    // pending hashes/ACEs/USN changes and reasons are real FK children.
-    projector:=privateProjectionTx{Tx:tx,schema:w.projectionSchema,canonicalDirect:w.projectionSchema=="fi"}
-    if err=usnCopy.flushAll(writeCtx,projector);err!=nil{
-        return fmt.Errorf("FI C1: USN/reason child COPY: %w",err)
+    if lane.family==privateP6File {
+        if n,ok:=writeCtx.Value(ntfsStageTimingContextKey{}).(*ntfsStageTimingCounters);ok&&n!=nil{
+            lane.mu.Lock()
+            if lane.ntfsStages==nil{lane.ntfsStages=make(map[string]int64)}
+            for k,v:=range c1NTFSStageSnapshot(n){lane.ntfsStages[k]+=v}
+            lane.mu.Unlock()
+        }
     }
-    if err=hashCopy.flush(writeCtx,projector);err!=nil{
-        return fmt.Errorf("FI C1: content-hash child COPY: %w",err)
+    if lane.family==privateP6Other{
+        lane.mu.Lock()
+        lane.baselineCopyRows+=profile.ServerBaselineCopyRows
+        lane.baselineCopyCalls+=profile.ServerBaselineCopyCalls
+        lane.baselineCopyWall+=profile.ServerBaselineCopyWall
+        lane.mu.Unlock()
     }
-    if err=aceCopy.flushAll(writeCtx,projector);err!=nil{
-        return fmt.Errorf("FI C1: DACL/SACL child COPY: %w",err)
-    }
-    startedCommit:=time.Now()
-    commitAttempted=true
-    err=tx.Commit(ctx)
-    lane.mu.Lock()
-    lane.commitWall+=time.Since(startedCommit)
-    lane.mu.Unlock()
-    if err!=nil{return err}
     // DEVELOPMENT FAILURE INJECTION: the File transaction is deliberately
     // already durable when this error is returned. Finish/MarkTyped must
     // refuse the incomplete generation; the next attempt must fail its

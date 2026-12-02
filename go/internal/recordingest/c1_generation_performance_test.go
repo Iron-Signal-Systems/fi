@@ -36,3 +36,22 @@ func TestC1GenerationPerformanceSnapshot(t *testing.T){
     r.CanonicalAccepted=true;r.PreviouslyAccepted=true
     if _,err=c1GenerationPerformanceJSON(r,0,2*time.Second,time.Now());err==nil{t.Fatal("replayed acceptance advertised as measured")}
 }
+
+func TestC1PerformanceIncludesCommittedBaselineAndNTFS(t *testing.T){
+    w:=&privateC1FiveSQL{}
+    for f:=privateP6Family(0);f<privateP6FamilyCount;f++{
+        w.lanes[f]=&privateC1SQLLane{family:f}
+    }
+    w.lanes[privateP6Other].baselineCopyRows=512
+    w.lanes[privateP6Other].baselineCopyCalls=1
+    w.lanes[privateP6Other].baselineCopyWall=time.Millisecond
+    n:=&ntfsStageTimingCounters{FileSourceValidated:4,FileBulkValidationReused:4,Identity:time.Second}
+    w.lanes[privateP6File].ntfsStages=c1NTFSStageSnapshot(n)
+    p:=w.generationPerformance()
+    if p.ServerBaselineCOPY["rows"]!=512||p.ServerBaselineCOPY["copy_ns"]!=1000000||
+        p.NTFSStages["validation_reused"]!=4||p.NTFSStages["identity_ns"]!=1000000000{
+        t.Fatalf("missing baseline or NTFS counters: %+v",p)
+    }
+    w.lanes[privateP6File].ntfsStages["validation_reused"]=5
+    if p.NTFSStages["validation_reused"]!=4{t.Fatal("snapshot alias")}
+}

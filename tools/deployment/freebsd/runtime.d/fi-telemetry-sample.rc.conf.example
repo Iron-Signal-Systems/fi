@@ -8,3 +8,7 @@ fi_telemetry_sample_gap_since=""
 # In fi-sor only: monitoring DSN must have read-only pg_read_all_stats,
 # peer authentication via Unix socket. NEVER source canonical insert roles.
 # fi_telemetry_sample_monitor_dsn="host=/var/db/fi/sor/run dbname=fi user=fi-telemetry-monitor"
+
+# fi-sor only, after verifying the monitor can read the runtime log without
+# write privileges. A rotation/truncation gap requires explicit reconciliation.
+# fi_telemetry_sample_c1_performance_log="/var/log/fi/fi-c1-sor-live.log"

@@ -110,6 +110,9 @@ func(w *privateP6SQLCoordinator) other(ctx context.Context,
     elapsed:=time.Since(started)
     w.profile.Projection+=elapsed
     w.profile.OtherProjection+=elapsed
+    w.profile.ServerBaselineCopyRows+=state.copied
+    w.profile.ServerBaselineCopyCalls+=state.calls
+    w.profile.ServerBaselineCopyWall+=state.wall
     if state.copied>0 {
         fmt.Printf("FI C1 SERVER BASELINE COPY rows=%d calls=%d wall=%s source_parent_preserved=true same_sql_transaction=true\n",
             state.copied,state.calls,state.wall)

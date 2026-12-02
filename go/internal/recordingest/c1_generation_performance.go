@@ -23,6 +23,8 @@ type c1GenerationPerformance struct {
     SQLPool map[string]int64 `json:"sql_pool"`
     SecurityCOPY map[string]int64 `json:"security_copy"`
     USNDispatch map[string]int64 `json:"usn_dispatch"`
+    NTFSStages map[string]int64 `json:"ntfs_stages"`
+    ServerBaselineCOPY map[string]int64 `json:"server_baseline_copy"`
     BFinalizeNS int64 `json:"b_finalize_ns"`
     PublicationNS int64 `json:"publication_ns"`
 }
@@ -46,6 +48,20 @@ func (w *privateC1FiveSQL) generationPerformance() *c1GenerationPerformance {
             "projector_ns":int64(lane.projectionWall),"commit_ns":int64(lane.commitWall),
             "backpressure_waits":lane.backpressureWaits,"backpressure_ns":int64(lane.backpressureWaitWall),
             "remaining_ack":int64(len(lane.outstanding)),
+        }
+        if lane.family==privateP6File{
+            p.NTFSStages=make(map[string]int64,len(lane.ntfsStages))
+            for k,v:=range lane.ntfsStages{p.NTFSStages[k]=v}
+            if !w.cloneOnly{
+                p.NTFSStages["sql_job_max_rows"]=privateC1NativeFileJobRows
+                p.NTFSStages["sql_job_max_bytes"]=privateC1NativeFileJobBytes
+            }
+        }
+        if lane.family==privateP6Other{
+            p.ServerBaselineCOPY=map[string]int64{
+                "rows":lane.baselineCopyRows,"calls":lane.baselineCopyCalls,"copy_ns":int64(lane.baselineCopyWall),
+                "max_rows":serverBaselineCopyMaxRows,"max_bytes":serverBaselineCopyMaxBytes,
+            }
         }
         if lane.family==privateP6Security{
             s:=lane.securityCopies
@@ -118,4 +134,16 @@ func emitC1GenerationPerformance(r C1SoRLocalResult,extract,complete time.Durati
         return
     }
     fmt.Printf("FI C1 TELEMETRY GENERATION %s\n",b)
+}
+
+func c1NTFSStageSnapshot(n *ntfsStageTimingCounters)map[string]int64{
+    return map[string]int64{
+        "source_validated":n.FileSourceValidated,"validation_reused":n.FileBulkValidationReused,
+        "observations":n.Observations,"total_ns":int64(n.Total),"identity_ns":int64(n.Identity),
+        "file_ns":int64(n.File),"metadata_ns":int64(n.Metadata),"hashes_ns":int64(n.Hashes),
+        "prefix_ns":int64(n.Prefix),"reparse_ns":int64(n.Reparse),"streams_ns":int64(n.Streams),
+        "security_ns":int64(n.Security),"sacl_ns":int64(n.SACL),"warnings_ns":int64(n.Warnings),
+        "file_copy_calls":int64(n.FileCopyLatency.Calls),"file_copy_ns":int64(n.FileCopyLatency.Total),
+        "metadata_copy_calls":int64(n.MetadataCopyLatency.Calls),"metadata_copy_ns":int64(n.MetadataCopyLatency.Total),
+    }
 }

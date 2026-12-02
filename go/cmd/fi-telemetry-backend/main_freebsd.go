@@ -86,13 +86,14 @@ func postgresObservation(ctx context.Context,dsn string)map[string]interface{}{
  return map[string]interface{}{"status":"OK","data":stats}
 }
 func onceSample(ctx context.Context,spool,host,run,source,revision,pgDSN string,
- sequence uint64,prior time.Time)error{
+ sequence uint64,prior time.Time,c1Status map[string]interface{})error{
  observed:=time.Now().UTC()
  fields:=map[string]interface{}{"scope":source,"revision":revision}
  for _,command:=range nativeCommands{
   fields[command.label]=fixedOSObservation(ctx,command)
  }
  fields["postgresql"]=postgresObservation(ctx,pgDSN)
+ if c1Status!=nil{fields["c1_application_collection"]=c1Status}
  if !prior.IsZero()&&observed.Sub(prior)>25*time.Second {
   fields["sampling_continuity"]=map[string]interface{}{
    "status":"GAP","since":prior.UTC().Format(time.RFC3339Nano),
@@ -143,12 +144,22 @@ func collect(ctx context.Context,spool,source,revision,pgDSN,gapSince,c1Log stri
   if err:=ctx.Err();err!=nil{return nil}
   now:=time.Now().UTC()
   seq++
-  if err:=onceSample(ctx,spool,host,run,source,revision,pgDSN,seq,prior);err!=nil{return err}
-  prior=now
-  if c1Log!=""{
-   n,e:=telemetrybackend.ImportC1Performance(spool,c1Log,host)
-   if e!=nil{log.Printf("FI TELEMETRY C1 COVERAGE GAP: %v",e)}else if n>0{log.Printf("FI TELEMETRY C1 EVENTS durable=true count=%d",n)}
+  var c1Status map[string]interface{}
+  if source=="fi-sor"{
+   c1Status=map[string]interface{}{"status":"NOT_CONFIGURED"}
+   if c1Log!=""{
+    n,e:=telemetrybackend.ImportC1Performance(spool,c1Log,host)
+    if e!=nil{
+     c1Status=map[string]interface{}{"status":"GAP","reason":e.Error(),"events_read":n}
+     log.Printf("FI TELEMETRY C1 COVERAGE GAP: %v",e)
+    }else{
+     c1Status=map[string]interface{}{"status":"CURSOR_READ_OK","events_read":n}
+     if n>0{log.Printf("FI TELEMETRY C1 EVENTS durable=true count=%d",n)}
+    }
+   }
   }
+  if err:=onceSample(ctx,spool,host,run,source,revision,pgDSN,seq,prior,c1Status);err!=nil{return err}
+  prior=now
   if one{return nil}
   select{
    case <-ctx.Done():return nil

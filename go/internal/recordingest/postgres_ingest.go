@@ -51,6 +51,9 @@ type ingestStageProfile struct {
 	BatchBulk      sourceBatchBulkProfile
 	CoverageBulk   securityCoverageBulkProfile
 	SecurityBulk   securityBulkTimingCounters
+	ServerBaselineCopyRows int64
+	ServerBaselineCopyCalls int64
+	ServerBaselineCopyWall time.Duration
 	SinglePassSecurityRows int64 // private-P3 canonical Security decode only
 	PrivateDependencyFlushes int64 // private-only bounded USN queue flushes
 	PrivateDependencyRows int64 // source-bound USN boundaries and objects written
