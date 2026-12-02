@@ -486,8 +486,14 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  // Existing SACL transaction journals represent unresolved Windows security
  // mutations. Deleting their evidence would make an unsafe rewrite look clean.
  // Check the *old* FI state before any writeover deletes the state directory.
- if err:=install.RecoverPendingWindowsSACLTransactions();err!=nil{
-  return "",false,fmt.Errorf("unresolved FI SACL security journal must be investigated before FI-only replacement: %w",err)
+ var saclErr error
+ if old.Storage.Layout==config.IndependentStorageLayout{
+  saclErr=install.CheckRetiredIndependentSACLTransactions(old)
+ }else{
+  saclErr=install.RecoverPendingWindowsSACLTransactions()
+ }
+ if saclErr!=nil{
+  return "",false,fmt.Errorf("unresolved FI SACL security journal must be investigated before FI-only replacement: %w",saclErr)
  }
  exe,err:=os.Executable();if err!=nil{return "",false,err}
  if nestedFIPath(programRoot,exe){return "",false,errors.New("FI replacement installer cannot run from installed FI program tree")}

@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 	"golang.org/x/sys/windows"
 )
 
@@ -483,4 +485,57 @@ func RecoverPendingWindowsSACLTransactions() error {
 	// Deliberately do not invoke fiSACLRestoreJournal: even a valid journal
 	// cannot guarantee byte-exact restoration of Windows SACL presence state.
 	return fmt.Errorf("legacy SACL rollback journal requires investigation (automatic restoration disabled; original retained): %s", paths[0])
+}
+
+// CheckRetiredIndependentSACLTransactions audits the exact installed custody
+// topology before a fresh replacement. The legacy startup gate is unchanged:
+// an arbitrary FI tree without its state is still not a fresh host. Independent
+// v1 never creates legacy SACL rollback journals, but any surviving marker in
+// a recognized state namespace must block retirement, even if malformed.
+func CheckRetiredIndependentSACLTransactions(old config.Config) error {
+ if old.Storage.Layout!=config.IndependentStorageLayout {
+  return errors.New("FI independent SACL audit requires retired independent layout")
+ }
+ pd:=os.Getenv("ProgramData")
+ if !filepath.IsAbs(pd){return errors.New("ProgramData is not an absolute path")}
+ root:=filepath.Join(pd,"FI")
+ layout,err:=ficustody.NewIndependentWindowsLayout(old.Storage.CustodyRoot)
+ if err!=nil{return err}
+ collector,err:=layout.Producer(ficustody.ServerProducer)
+ if err!=nil{return err}
+ usn,err:=layout.Producer(ficustody.USNProducer)
+ if err!=nil{return err}
+ same:=func(a,b string)bool{return strings.EqualFold(filepath.Clean(a),filepath.Clean(b))}
+ if !same(layout.Root(),filepath.Join(root,"custody"))||
+  !same(old.Storage.StateDir,collector.State)||!same(old.Storage.SpoolDir,collector.Spool)||
+  !same(old.Storage.USNCaptureDir,usn.Capture)||!same(old.Storage.StageDir,filepath.Join(layout.Root(),"sender","stage")){
+  return errors.New("retired FI independent state topology differs from exact installed authority")
+ }
+ // Every parent and state must be a real directory; never traverse a
+ // junction, and never infer an absent independent state is empty.
+ dirs:=[]string{root,layout.Root(),filepath.Join(layout.Root(),"sender"),layout.SenderState()}
+ for _,id:=range ficustody.ProducerIDs(){
+  p,err:=layout.Producer(id)
+  if err!=nil{return err}
+  dirs=append(dirs,p.Root,p.State)
+ }
+ for _,dir:=range dirs{
+  info,err:=os.Lstat(dir)
+  if err!=nil{return fmt.Errorf("inspect retired FI state namespace %s: %w",dir,err)}
+  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("retired FI state namespace is not a real directory: %s",dir)}
+  if err:=fiSACLRejectReparse(dir);err!=nil{return err}
+  entries,err:=os.ReadDir(dir)
+  if err!=nil{return fmt.Errorf("enumerate retired FI state namespace %s: %w",dir,err)}
+  for _,entry:=range entries{
+   if strings.HasPrefix(strings.ToLower(entry.Name()),fiSACLJournalPrefix){
+    return fmt.Errorf("legacy SACL rollback artifact requires investigation (original retained): %s",filepath.Join(dir,entry.Name()))
+   }
+  }
+ }
+ // Older builds used exactly FI/state; its absence is expected in an
+ // independent deployment. If it exists, preserve the entire old audit.
+ legacy:=filepath.Join(root,"state")
+ if _,err:=os.Lstat(legacy);err==nil{return RecoverPendingWindowsSACLTransactions()
+ }else if !errors.Is(err,fs.ErrNotExist){return err}
+ return nil
 }

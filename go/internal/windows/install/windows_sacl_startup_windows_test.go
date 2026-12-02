@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 )
 
 // These tests use fresh temporary directories only. They never read or
@@ -194,4 +196,44 @@ func TestWindowsSACLStartupValidLegacyJournalNotReplayed(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("legacy journal unexpectedly removed: %v", err)
 	}
+}
+
+func TestRetiredIndependentSACLAudit(t *testing.T){
+ for _,scenario:=range []string{"clean","legacy-marker","collector-marker","governed-marker","usn-marker","sender-marker","missing-state","wrong-path"}{
+  t.Run(scenario,func(t *testing.T){
+   pd:=t.TempDir();t.Setenv("ProgramData",pd)
+   root:=filepath.Join(pd,"FI")
+   custody:=filepath.Join(root,"custody")
+   var old config.Config
+   old.Storage.Layout=config.IndependentStorageLayout
+   old.Storage.CustodyRoot=custody
+   old.Storage.StateDir=filepath.Join(custody,"collector","state")
+   old.Storage.SpoolDir=filepath.Join(custody,"collector","spool")
+   old.Storage.StageDir=filepath.Join(custody,"sender","stage")
+   old.Storage.USNCaptureDir=filepath.Join(custody,"usn","capture")
+   for _,name:=range []string{"collector","governed-collector","usn","sender"}{
+    if err:=os.MkdirAll(filepath.Join(custody,name,"state"),0700);err!=nil{t.Fatal(err)}
+   }
+   var marker string
+   switch scenario{
+   case "legacy-marker":
+    dir:=filepath.Join(root,"state")
+    if err:=os.Mkdir(dir,0700);err!=nil{t.Fatal(err)}
+    marker=filepath.Join(dir,fiSACLJournalPrefix+"legacy.incomplete")
+   case "collector-marker","governed-marker","usn-marker","sender-marker":
+    name:=strings.TrimSuffix(scenario,"-marker")
+    if name=="governed"{name="governed-collector"}
+    marker=filepath.Join(custody,name,"state",fiSACLJournalPrefix+"pending.incomplete")
+   case "missing-state":
+    if err:=os.Remove(filepath.Join(custody,"usn","state"));err!=nil{t.Fatal(err)}
+   case "wrong-path":
+    old.Storage.StateDir=filepath.Join(custody,"sender","state")
+   }
+   if marker!=""{if err:=os.WriteFile(marker,[]byte("unresolved"),0600);err!=nil{t.Fatal(err)}}
+   err:=CheckRetiredIndependentSACLTransactions(old)
+   if (err==nil)!=(scenario=="clean"){t.Fatalf("scenario=%s unexpected result: %v",scenario,err)}
+   if marker!=""{if _,err:=os.Stat(marker);err!=nil{t.Fatalf("audit removed evidence: %v",err)}}
+   if scenario=="clean"{if _,err:=os.Lstat(filepath.Join(root,"state"));!os.IsNotExist(err){t.Fatal("audit created legacy state")}}
+  })
+ }
 }
