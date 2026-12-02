@@ -238,6 +238,17 @@ func (l *IndependentObservationCheckpoint) Commit(p IndependentObservationGroupP
 	return l.advance(r)
 }
 
+// CommitAndRelease is the normal live path. The owning collector must retry
+// release recovery before admitting more work if this returns ErrReleasePending.
+// The common sender cannot see a batch until the private cursor is durable.
+func (l *IndependentObservationCheckpoint) CommitAndRelease(p IndependentObservationGroupProof, publish func([]spool.ReleasedBatch)error) error {
+	if publish==nil {return errors.New("FI observation release publisher required")}
+	if err:=l.Commit(p);err!=nil{return err}
+	if len(p.members)==0{return nil}
+	if err:=publish(append([]spool.ReleasedBatch(nil),p.members...));err!=nil{return fmt.Errorf("%w: %v",ErrReleasePending,err)}
+	return nil
+}
+
 func (l *IndependentObservationCheckpoint) advance(r independentObservationReceipt) error {
 	next:=l.cursor;next.NextUSN=r.Intent.Intervals[len(r.Intent.Intervals)-1].Next
 	if err:=atomicWrite(filepath.Join(l.state,observationCursorName),mustJSON(next));err!=nil{return err}
