@@ -76,6 +76,13 @@ func writeSupportingSourceRefresh(
 		return summary, err
 	}
 	summary.OperationJournal = journalPath
+    // Finish any exact already-verified release transaction before generic
+    // interrupted-operation recovery can mark its start as interrupted.
+    if err:=operation.RecoverOperationRelease(journalPath,supportingSourceRefreshScopeID);err!=nil{
+        summary.Status=supportingSourceRefreshFailed
+        summary.Error=err.Error()
+        return summary,err
+    }
 
 	recovered, err := operation.RecoverInterrupted(
 		journalPath,
@@ -126,12 +133,16 @@ func writeSupportingSourceRefresh(
 		summary.Status = supportingSourceRefreshComplete
 	}
 
-	record, finishErr := finishSupportingSourceRefreshOperation(
-		journalPath,
-		started,
-		outcome,
-		reasonCode,
-	)
+    var record *records.OperationRecord
+    var finishErr error
+    if spool.CheckpointReleaseEnabled()&&bodyErr==nil{
+        terminal,err:=started.Finish(outcome,reasonCode)
+        if err==nil{err=operation.CommitOperationRelease(journalPath,terminal,summary.Batches)}
+        if err==nil{record=&terminal}
+        finishErr=err
+    }else{
+        record,finishErr=finishSupportingSourceRefreshOperation(journalPath,started,outcome,reasonCode)
+    }
 	if finishErr == nil {
 		summary.Operation = record
 	}
