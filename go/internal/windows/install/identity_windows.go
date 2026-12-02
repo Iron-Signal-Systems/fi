@@ -199,3 +199,11 @@ func independentRoleGroupMembership(id DesiredFIIdentity,group string)bool{
  return (id.Role=="FIGovernedRootCollector"&&group=="Performance Monitor Users")||
   (id.Role=="FISecurityEngine"&&group=="Event Log Readers")
 }
+
+// Independent transport trust readers are deliberately narrower than the
+// common program and operational configuration readers. The Security
+// engine consumes its own capture and spool, never transport credentials.
+func(i DesiredFIIdentities) independentTransportTrustReaders()[]DesiredFIIdentity{
+ if !i.Independent{return nil}
+ return []DesiredFIIdentity{i.Governed,i.Source,i.Sender}
+}

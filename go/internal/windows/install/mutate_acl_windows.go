@@ -91,14 +91,18 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
 		target              string
 		useRestorePrivilege bool
 	}
-    var independentReaders []sddlACE
+    var independentReaders, independentTrustReaders []sddlACE
     var senderSID string
     if identities.Independent{
         if report.Config.StorageLayout!="independent-v1"{return nil,errors.New("FI independent ACL mutation requires installed independent layout")}
         for _,id:=range identities.additionalIndependentIdentities(){
             sid,err:=authoritativeDesiredFIIdentitySID(id)
             if err!=nil{return nil,err}
-            independentReaders=append(independentReaders,sddlACE{Mask:fileReadExecuteMask,SID:sid.String()})
+            entry:=sddlACE{Mask:fileReadExecuteMask,SID:sid.String()}
+            independentReaders=append(independentReaders,entry)
+            for _,reader:=range identities.independentTransportTrustReaders(){
+                if strings.EqualFold(id.Account,reader.Account){independentTrustReaders=append(independentTrustReaders,entry);break}
+            }
             if id.Role=="FISender"{senderSID=sid.String()}
         }
         if senderSID==""{return nil,errors.New("FI independent sender SID unavailable")}
@@ -151,7 +155,7 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
 		{Mask: fileReadExecuteMask, SID: usnSID.String()},
 		{Mask: fileReadExecuteMask, SID: objSID.String()},
 		{Mask: fileReadExecuteMask, SID: crlSID.String()},
-	},independentReaders...))
+	},independentTrustReaders...))
 
 	crlExecutable := desiredProtectedObjectSDDL([]sddlACE{
 		{Mask: fileReadExecuteMask, SID: crlSID.String()},
