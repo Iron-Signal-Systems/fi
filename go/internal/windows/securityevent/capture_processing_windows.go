@@ -1,0 +1,216 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+//
+//go:build windows
+
+package securityevent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
+	"github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
+	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+const captureProcessingVersion = "fi-security-capture-processing/1"
+const captureProcessingLimit = 8 << 20
+
+type captureProcessingCheckpoint struct {
+	Version string
+	AnchorSHA256 string
+	Cursor securitycapture.Cursor
+}
+
+type captureProcessingTransaction struct {
+	Version string
+	Before, After captureProcessingCheckpoint
+	Members []spool.ReleasedBatch
+	Selected int
+}
+
+// CaptureProcessor is owned by ONE processing lane. Capture may continue
+// concurrently. The caller must establish native private directory ownership
+// and a single processing owner before opening it. Raw capture is never
+// deleted here. A durable processing checkpoint is committed before sender
+// release, and the pending transaction fences admission until release succeeds.
+type CaptureProcessor struct {
+	store *securitycapture.Store
+	path string
+	current captureProcessingCheckpoint
+	release func([]spool.ReleasedBatch) error
+}
+
+// OpenCaptureProcessor requires explicit bootstrap authority if the processing
+// checkpoint is absent. An existing pending transaction is never discarded.
+// release must durably and idempotently publish exact verified membership.
+func OpenCaptureProcessor(store *securitycapture.Store, path string, bootstrap bool,
+	release func([]spool.ReleasedBatch) error) (*CaptureProcessor, error) {
+	if store == nil || !filepath.IsAbs(path) || release == nil {
+		return nil, errors.New("Security processing requires owned checkpoint and release authority")
+	}
+	p := &CaptureProcessor{store: store, path: path, release: release}
+	err := readCaptureProcessing(path, &p.current)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, pendingErr := os.Lstat(p.pending()); !errors.Is(pendingErr, os.ErrNotExist) {
+			return nil, errors.New("Security processing checkpoint missing with pending transaction")
+		}
+		if !bootstrap {
+			return nil, errors.New("Security processing checkpoint missing; explicit bootstrap required")
+		}
+		initial := store.InitialCursor()
+		p.current = captureProcessingCheckpoint{captureProcessingVersion, initial.SHA256, initial}
+		if err := writeCaptureProcessing(path, p.current); err != nil { return nil, err }
+	} else if err != nil { return nil, err }
+	if err := p.validateCheckpoint(p.current); err != nil { return nil, err }
+	if err := p.recover(); err != nil { return nil, err }
+	return p, nil
+}
+
+func (p *CaptureProcessor) pending() string { return p.path + ".pending" }
+
+func (p *CaptureProcessor) Cursor() securitycapture.Cursor { return p.current.Cursor }
+
+func (p *CaptureProcessor) validateCheckpoint(c captureProcessingCheckpoint) error {
+	if c.Version != captureProcessingVersion || c.AnchorSHA256 != p.store.InitialCursor().SHA256 {
+		return errors.New("Security processing anchor differs")
+	}
+	_, _, _, err := p.store.ReadNext(c.Cursor)
+	return err
+}
+
+func readCaptureProcessing(path string, v any) error {
+	info, err := os.Lstat(path)
+	if err != nil { return err }
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > captureProcessingLimit {
+		return errors.New("invalid bounded Security processing object")
+	}
+	f, err := os.Open(path)
+	if err != nil { return err }
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(info, actual) { return errors.New("Security processing object changed") }
+	d := json.NewDecoder(io.LimitReader(f, captureProcessingLimit))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil { return err }
+	if err := d.Decode(new(any)); err != io.EOF { return errors.New("trailing Security processing data") }
+	return nil
+}
+
+func writeCaptureProcessing(path string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil { return err }
+	if len(raw) > captureProcessingLimit { return errors.New("Security processing object too large") }
+	f, err := os.CreateTemp(filepath.Dir(path), ".fi-security-processing-")
+	if err != nil { return err }
+	defer os.Remove(f.Name())
+	n, err := f.Write(raw)
+	if err != nil || n != len(raw) {
+		_ = f.Close()
+		return errors.Join(err, io.ErrShortWrite)
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil { return err }
+	return replaceCheckpoint(f.Name(), path)
+}
+
+func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) error {
+	if t.Version != captureProcessingVersion || t.Before.Version != captureProcessingVersion ||
+		t.After.Version != captureProcessingVersion ||
+		t.Before.AnchorSHA256 != p.store.InitialCursor().SHA256 ||
+		t.After.AnchorSHA256 != t.Before.AnchorSHA256 {
+		return errors.New("Security processing transaction authority differs")
+	}
+	seg, next, ok, err := p.store.ReadNext(t.Before.Cursor)
+	if err != nil { return err }
+	if !ok || next != t.After.Cursor || t.Selected < 0 || t.Selected > len(seg.Batch.Events) {
+		return errors.New("Security processing transaction is not the next raw segment")
+	}
+	if len(t.Members) == 0 || len(t.Members) > spool.MaxCheckpointReleaseMembers {
+		return errors.New("Security processing transaction missing verified membership")
+	}
+	seen := make(map[string]bool, len(t.Members))
+	total := uint64(0)
+	for _, m := range t.Members {
+		ref, err := spool.ReleasedBatchReference("batch-"+m.BatchID+".manifest.json",
+			m.ManifestSHA256, m.DataSHA256, m.RecordCount)
+		key := strings.ToLower(m.BatchID)
+		if err != nil || ref != m || seen[key] {
+			return errors.New("invalid or duplicate Security processing release member")
+		}
+		seen[key] = true
+		if uint64(m.RecordCount) > ^uint64(0)-total {
+			return errors.New("Security processing release count overflow")
+		}
+		total += uint64(m.RecordCount)
+	}
+	// Every captured segment needs coverage evidence, even with no selected
+	// file events. The staging adapter validates the exact record contents.
+	if total < uint64(t.Selected)+1 {
+		return errors.New("Security processing release lacks selected events or coverage")
+	}
+	return nil
+}
+
+func (p *CaptureProcessor) recover() error {
+	var t captureProcessingTransaction
+	err := readCaptureProcessing(p.pending(), &t)
+	if errors.Is(err, os.ErrNotExist) { return nil }
+	if err != nil { return err }
+	if err := p.validateTransaction(t); err != nil { return err }
+	switch p.current {
+	case t.Before:
+		if err := writeCaptureProcessing(p.path, t.After); err != nil { return err }
+		p.current = t.After
+	case t.After:
+	default:
+		return errors.New("Security processing checkpoint differs from pending transaction")
+	}
+	if err := p.release(append([]spool.ReleasedBatch(nil), t.Members...)); err != nil { return err }
+	return os.Remove(p.pending())
+}
+
+// StageCapturedSecurity must prepare or recover the SAME verified spool
+// membership for the raw segment identity. It must include coverage, validate
+// exact contents and never release membership itself. The adapter must be
+// idempotent across a crash between spool finalization and pending persistence.
+// This seam is not a native spool adapter or a service activation.
+type StageCapturedSecurity func(context.Context, PreparedSecuritySegment) ([]spool.ReleasedBatch, error)
+
+// ProcessNext parses one bounded immutable segment with adaptive workers.
+// It never admits a later segment while an earlier release is pending.
+func (p *CaptureProcessor) ProcessNext(ctx context.Context, controller *adaptivework.Controller,
+	sample adaptivework.Sample, scopes []GovernedScope, stage StageCapturedSecurity) (bool, error) {
+	if ctx == nil || stage == nil { return false, errors.New("Security processing requires context and verified staging") }
+	if err := ctx.Err(); err != nil { return false, err }
+	// Recover even when the previous attempt failed after committing the
+	// checkpoint. Re-read disk in case a write returned an ambiguous error.
+	if err := readCaptureProcessing(p.path, &p.current); err != nil { return false, err }
+	if err := p.validateCheckpoint(p.current); err != nil { return false, err }
+	if err := p.recover(); err != nil { return false, err }
+	seg, next, ok, err := p.store.ReadNext(p.current.Cursor)
+	if err != nil || !ok { return false, err }
+	prepared, err := PrepareCapturedSecuritySegment(ctx, controller, sample, seg, scopes)
+	if err != nil { return false, err }
+	members, err := stage(ctx, prepared)
+	if err != nil { return false, err }
+	if err := ctx.Err(); err != nil { return false, err }
+	t := captureProcessingTransaction{
+		Version: captureProcessingVersion, Before: p.current,
+		After: captureProcessingCheckpoint{captureProcessingVersion, p.current.AnchorSHA256, next},
+		Members: append([]spool.ReleasedBatch(nil), members...), Selected: len(prepared.Selected),
+	}
+	if err := p.validateTransaction(t); err != nil { return false, err }
+	if _, err := os.Lstat(p.pending()); !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("Security processing pending path not absent: %v", err)
+	}
+	if err := writeCaptureProcessing(p.pending(), t); err != nil { return false, err }
+	if err := p.recover(); err != nil { return false, err }
+	return true, nil
+}
