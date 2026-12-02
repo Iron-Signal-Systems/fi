@@ -72,7 +72,18 @@ func PublishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
 // replayed after a crash between its commit and checkpoint release.
 func releaseSealedReceipt(p PublicationProof,spoolDir string,release func([]spool.ReleasedBatch)error)error{
  if release==nil{return errors.New("server baseline checkpoint release callback missing")}
- if !filepath.IsAbs(p.ManifestPath)||!strings.EqualFold(filepath.Clean(filepath.Dir(p.ManifestPath)),filepath.Clean(spoolDir)){
+ // The writer returns the kernel-resolved publication directory, which
+ // may differ in spelling (Windows volume GUID, extended path or 8.3 name).
+ // Compare directory objects, not textual aliases. A retired manifest is
+ // allowed, but its original parent must still be the exact spool object.
+ if !filepath.IsAbs(p.ManifestPath)||!filepath.IsAbs(spoolDir){
+  return errors.New("server baseline receipt requires absolute spool authority")
+ }
+ actual,err:=os.Stat(filepath.Dir(p.ManifestPath))
+ if err!=nil{return fmt.Errorf("read receipt publication directory: %w",err)}
+ expected,err:=os.Stat(spoolDir)
+ if err!=nil{return fmt.Errorf("read configured producer spool: %w",err)}
+ if !actual.IsDir()||!expected.IsDir()||!os.SameFile(actual,expected){
   return errors.New("server baseline receipt escaped exact producer spool")
  }
  member,err:=spool.ReleasedBatchReference(p.ManifestPath,p.ManifestSHA256,p.DataSHA256,1)
