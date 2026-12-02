@@ -8,7 +8,12 @@ package main
 import (
     "context"
     "errors"
+    "fmt"
+    "os"
     "testing"
+    "time"
+
+    "golang.org/x/sys/windows"
 )
 
 func TestBaselineCPUHardCapIsSharedAndFiftyPercent(t *testing.T){
@@ -90,4 +95,27 @@ func TestServerBaselineFIInternalNamespaceIsExplicitAndBounded(t *testing.T){
         t.Fatalf("ordinary file %q was mistakenly declared FI-internal",path)
       }
     }
+}
+
+// Real native named Job Object: both opening paths use the same object.
+// The fixture uses the current runner account and a second distinct SID;
+// actual SCM restricted-token proof is performed on the installed 22B.
+func TestBaselineSharedJobExplicitAccessAndNativeOpen(t *testing.T){
+    tokenUser,err:=windows.GetCurrentProcessToken().GetTokenUser()
+    if err!=nil{t.Fatal(err)}
+    second,err:=windows.StringToSid("S-1-5-19")
+    if err!=nil{t.Fatal(err)}
+    if tokenUser.User.Sid.Equals(second){second,err=windows.StringToSid("S-1-5-20");if err!=nil{t.Fatal(err)}}
+    attrs,err:=baselineJobSecurityAttributes(tokenUser.User.Sid,second)
+    if err!=nil{t.Fatal(err)}
+    if _,err:=baselineJobSecurityAttributes(second,second);err==nil{t.Fatal("duplicate service identity accepted")}
+    name,err:=windows.UTF16PtrFromString(fmt.Sprintf("Local\\ISS-FI-Baseline-Test-%d-%d",os.Getpid(),time.Now().UnixNano()))
+    if err!=nil{t.Fatal(err)}
+    first,err:=openSharedBaselineJob(name,attrs)
+    if err!=nil{t.Fatal(err)}
+    defer fiCloseJobHandle.Call(first)
+    secondHandle,err:=openSharedBaselineJob(name,attrs)
+    if err!=nil{t.Fatal(err)}
+    defer fiCloseJobHandle.Call(secondHandle)
+    if first==0||secondHandle==0||first==secondHandle{t.Fatal("expected independent handles to one named job")}
 }
