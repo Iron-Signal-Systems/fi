@@ -38,22 +38,31 @@ func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
     admin,err:=pgx.Connect(ctx,os.Getenv("FI_C1_SCHEMA_CI_ADMIN_DSN"))
     if err!=nil{t.Fatal(err)}
     defer admin.Close(context.Background())
+    // This native test runs after the historical Pending fixtures restored
+    // their original SQL role. Reproduce the direct-mode rename for this
+    // isolated test, preserving the role OID and existing grants.
+    if _,err=admin.Exec(ctx,"ALTER ROLE fi_ingest RENAME TO fi_c1_writer");err!=nil{
+        t.Fatalf("disposable direct repair role transition: %v",err)
+    }
+    defer func(){
+        if _,e:=admin.Exec(context.Background(),"ALTER ROLE fi_c1_writer RENAME TO fi_ingest");e!=nil{t.Errorf("disposable repair role restoration: %v",e)}
+    }()
     // Exactly match production's separated local socket roles and their
     // insert-only/Accepted-only authority; do not allow journal INSERT from
     // the family worker.
     grants:=[]string{
-        `GRANT USAGE ON SCHEMA fi TO fi_ingest,fi_c1_publisher`,
-        `GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA fi TO fi_ingest`,
-        `GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA fi TO fi_ingest`,
-        `REVOKE UPDATE,DELETE,TRUNCATE,MAINTAIN ON ALL TABLES IN SCHEMA fi FROM fi_ingest`,
-        `REVOKE INSERT ON fi.ingest_journal FROM fi_ingest`,
+        `GRANT USAGE ON SCHEMA fi TO fi_c1_writer,fi_c1_publisher`,
+        `GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA fi TO fi_c1_writer`,
+        `GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA fi TO fi_c1_writer`,
+        `REVOKE UPDATE,DELETE,TRUNCATE,MAINTAIN ON ALL TABLES IN SCHEMA fi FROM fi_c1_writer`,
+        `REVOKE INSERT ON fi.ingest_journal FROM fi_c1_writer`,
         `REVOKE INSERT ON ALL TABLES IN SCHEMA fi FROM fi_c1_publisher`,
         `GRANT SELECT,MAINTAIN ON ALL TABLES IN SCHEMA fi TO fi_c1_publisher`,
         `GRANT INSERT ON fi.ingest_journal TO fi_c1_publisher`,
     }
     for _,q:=range grants{if _,err=admin.Exec(ctx,q);err!=nil{t.Fatalf("role preflight %q: %v",q,err)}}
     defer func(){
-        if _,e:=admin.Exec(context.Background(),"REVOKE INSERT ON ALL TABLES IN SCHEMA fi FROM fi_ingest");e!=nil{t.Error(e)}
+        if _,e:=admin.Exec(context.Background(),"REVOKE INSERT ON ALL TABLES IN SCHEMA fi FROM fi_c1_writer");e!=nil{t.Error(e)}
         if _,e:=admin.Exec(context.Background(),"GRANT SELECT,INSERT,MAINTAIN ON ALL TABLES IN SCHEMA fi TO fi_c1_publisher");e!=nil{t.Error(e)}
     }()
     var socketDirs string
@@ -65,8 +74,9 @@ func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
         if _,e:=os.Stat(filepath.Join(candidate,".s.PGSQL.5432"));e==nil{socket=candidate;break}
     }
     if socket==""{t.Fatalf("native local PG socket absent: %s",socketDirs)}
-    workerDSN:=fmt.Sprintf("host=%s port=5432 dbname=fi user=fi_ingest password=isolated-only-test sslmode=disable",socket)
+    workerDSN:=fmt.Sprintf("host=%s port=5432 dbname=fi user=fi_c1_writer password=isolated-only-test sslmode=disable",socket)
     publisherDSN:=fmt.Sprintf("host=%s port=5432 dbname=fi user=fi_c1_publisher password=isolated-only-test sslmode=disable",socket)
+    if err=c1PreflightDirectCanonicalSQL(ctx,workerDSN);err!=nil{t.Fatalf("production direct repair SQL preflight: %v",err)}
     worker,err:=pgx.Connect(ctx,workerDSN)
     if err!=nil{t.Fatal(err)}
     defer worker.Close(context.Background())
