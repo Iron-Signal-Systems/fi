@@ -139,7 +139,16 @@ func BeginIndependentClaim(ctx context.Context,source,root,sourceID string,manif
  var bytes uint64
  for _,path:=range manifests{
   if err:=ctx.Err();err!=nil{return IndependentClaim{},err}
-  if filepath.Clean(filepath.Dir(path))!=filepath.Clean(source){return IndependentClaim{},errors.New("FI claim manifest outside exact producer spool")}
+  // The spool writer returns a kernel-normalized physical path, while
+  // configuration can contain a different casing or a native short name.
+  // Compare directory objects, not lexical spelling. Reject a reparse
+  // final component; full native ancestry admission remains mandatory.
+  sourceInfo,err:=os.Lstat(source)
+  if err!=nil{return IndependentClaim{},err}
+  parentInfo,err:=os.Lstat(filepath.Dir(path))
+  if err!=nil{return IndependentClaim{},err}
+  if !parentInfo.IsDir()||parentInfo.Mode()&os.ModeSymlink!=0||
+   !os.SameFile(sourceInfo,parentInfo){return IndependentClaim{},errors.New("FI claim manifest outside exact producer spool")}
   m,err:=readIndependentClaimMember(path)
   if err!=nil{return IndependentClaim{},err}
   if uint64(m.DataBytes)>maxDataBytes-bytes{return IndependentClaim{},errors.New("FI claim data budget exceeded")}

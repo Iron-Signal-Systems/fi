@@ -58,6 +58,13 @@ func TestIndependentClaimRefusesChangedOriginal(t *testing.T){
  if err:=w.Close();err!=nil{t.Fatal(err)}
  b:=w.FinalizedBatches()[0]
  ctx:=context.Background()
+ foreign:=filepath.Join(root,"foreign")
+ if err:=os.Mkdir(foreign,0700);err!=nil{t.Fatal(err)}
+ manifestBytes,err:=os.ReadFile(b.ManifestPath)
+ if err!=nil{t.Fatal(err)}
+ foreignManifest:=filepath.Join(foreign,filepath.Base(b.ManifestPath))
+ if err:=os.WriteFile(foreignManifest,manifestBytes,0600);err!=nil{t.Fatal(err)}
+ if _,err:=BeginIndependentClaim(ctx,source,claimRoot,"test-source",[]string{foreignManifest},1<<20);err==nil{t.Fatal("foreign physical directory accepted")}
  if _,err:=BeginIndependentClaim(ctx,source,claimRoot,"test-source",[]string{b.ManifestPath,b.ManifestPath},1<<20);err==nil{t.Fatal("duplicate claim member accepted")}
  if _,err:=BeginIndependentClaim(ctx,source,claimRoot,"test-source",[]string{b.ManifestPath},1<<20);err!=nil{t.Fatal(err)}
  f,err:=os.OpenFile(b.ManifestPath,os.O_APPEND|os.O_WRONLY,0600)
