@@ -141,13 +141,3 @@ func ValidateIndependentLeafACL(actual CustodyACLWitness,s IndependentWriterSIDs
  return nil
 }
 
-// InspectIndependentLeafDirectoryACL uses kernel readback, not an installer
-// plan or a string comparison of a requested SDDL. Lock files need separate
-// file-handle readback because the existing inspector is directory-only.
-func InspectIndependentLeafDirectoryACL(path string,s IndependentWriterSIDs,id ProducerID,role IndependentACLRole)(CustodyACLWitness,string,error){
- if role==ACLPublicationLock{return CustodyACLWitness{},"",errors.New("publication lock requires file-specific native readback")}
- w,digest,err:=inspectCustodyACLWitness(path)
- if err!=nil{return CustodyACLWitness{},"",err}
- if err:=ValidateIndependentLeafACL(w,s,id,role);err!=nil{return CustodyACLWitness{},"",err}
- return w,digest,nil
-}

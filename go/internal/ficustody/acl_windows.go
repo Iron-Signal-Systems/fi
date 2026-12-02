@@ -103,6 +103,12 @@ func inspectCustodyACLWitness(path string)(CustodyACLWitness,string,error){
  sd,err:=windows.GetNamedSecurityInfo(path,windows.SE_FILE_OBJECT,
   windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
  if err!=nil{return CustodyACLWitness{},"",fmt.Errorf("FI custody native ACL read failed: %w",err)}
+ return decodeCustodyACLWitness(sd)
+}
+
+// Decode one native security descriptor obtained either by the legacy
+// named-path inspection or by the independent handle-bound verifier.
+func decodeCustodyACLWitness(sd *windows.SECURITY_DESCRIPTOR)(CustodyACLWitness,string,error){
  if sd==nil{return CustodyACLWitness{},"",errors.New("FI custody native security descriptor missing")}
  owner,_,err:=sd.Owner()
  if err!=nil||owner==nil{return CustodyACLWitness{},"",errors.New("FI custody native owner missing")}
