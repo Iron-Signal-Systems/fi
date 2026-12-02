@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
 
 func approval2OperationalConfigProposal(
@@ -230,6 +231,7 @@ func approval2OperationalConfigValue(
 			StageDir: proposal.StageDir,
 			StateDir: proposal.StateDir,
             CustodyRoot:proposal.CustodyRoot,
+            Layout:proposal.StorageLayout,
 		},
 		Troubleshoot: config.TroubleshootSettings{},
 	}
@@ -289,7 +291,7 @@ func approval2OperationalConfigValue(
         value.RootBaselines=append(value.RootBaselines,
             config.GovernedRootBaseline{Root:root,Baseline:false,BaselineDate:"never",BaselineCompletion:"never"})
     }
-	if _, err := renderApproval2OperationalConfig(value); err != nil {
+	if _, err := renderDeploymentOperationalConfig(value); err != nil {
 		return config.Config{}, err
 	}
 
@@ -397,6 +399,24 @@ func createApproval2OperationalConfig(
 		return nil, err
 	}
 
+    var independent IndependentFIIdentities
+    if value.Storage.Layout==config.IndependentStorageLayout{
+        if !plan.Identities.Independent{return nil,errors.New("FI independent config lacks approved role accounts")}
+        i:=plan.Identities
+        independent,err=BindIndependentFIIdentitySIDs(IndependentFIIdentities{
+            Server:i.CollectorSender,Governed:i.Governed,Source:i.Source,Sender:i.Sender,
+            USNReader:i.USNReader,ObjReader:i.ObjReader,CRLRefresher:i.CRLRefresher,
+        },func(id DesiredFIIdentity)(string,error){
+            sid,err:=authoritativeDesiredFIIdentitySID(id)
+            if err!=nil{return "",err}
+            return sid.String(),nil
+        })
+        if err!=nil{return nil,err}
+        value.Storage.IndependentWriters=config.IndependentWriterSettings{
+            Server:independent.Server.SID,Governed:independent.Governed.SID,
+            USN:independent.Source.SID,Sender:independent.Sender.SID,
+        }
+    }
 	encoded, err := renderApproval2OperationalConfig(
 		value,
 	)
@@ -420,10 +440,20 @@ func createApproval2OperationalConfig(
 		return nil, err
 	}
 
+    var rollbackCustody func()error
+    if value.Storage.Layout==config.IndependentStorageLayout{
+        layout,err:=ficustody.NewIndependentWindowsLayout(value.Storage.CustodyRoot)
+        if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
+        _,rollback,err:=provisionIndependentFreshCustody(layout,independent)
+        if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
+        rollbackCustody=rollback
+    }
 	rollbackDirectories := func() error {
-		return rollbackApproval2CreatedDirectories(
+        var custodyErr error
+        if rollbackCustody!=nil{custodyErr=rollbackCustody()}
+		return errors.Join(custodyErr,rollbackApproval2CreatedDirectories(
 			createdDirectories,
-		)
+		))
 	}
 
 	configPath := filepath.Clean(
@@ -835,9 +865,13 @@ func rollbackApproval2CreatedDirectories(created []string) error {
 	return errors.Join(found...)
 }
 
-func renderApproval2OperationalConfig(
-	value config.Config,
-) ([]byte, error) {
+func renderApproval2OperationalConfig(value config.Config)([]byte,error){
+ return renderOperationalConfig(value,false)
+}
+func renderDeploymentOperationalConfig(value config.Config)([]byte,error){
+ return renderOperationalConfig(value,true)
+}
+func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
 	var builder strings.Builder
 
 	fmt.Fprintf(&builder, "version_id: %s\n\n", value.VersionID)
@@ -898,6 +932,13 @@ func renderApproval2OperationalConfig(
 		value.Storage.StageDir,
 		value.Storage.StateDir,
 	)
+    if value.Storage.Layout==config.IndependentStorageLayout{
+        fmt.Fprintf(&builder,"storage.layout = %s\n",value.Storage.Layout)
+        if !deployment{
+            w:=value.Storage.IndependentWriters
+            fmt.Fprintf(&builder,"storage.server_writer_sid = %s\nstorage.governed_writer_sid = %s\nstorage.usn_writer_sid = %s\nstorage.sender_writer_sid = %s\n",w.Server,w.Governed,w.USN,w.Sender)
+        }
+    }
     if value.Storage.CustodyRoot!=""{
         fmt.Fprintf(&builder,"storage.custody_root = %s\n",value.Storage.CustodyRoot)
     }
@@ -934,7 +975,9 @@ func renderApproval2OperationalConfig(
 	)
 
 	encoded := []byte(builder.String())
-	parsed, err := config.Parse(bytes.NewReader(encoded))
+	var parsed config.Config
+    var err error
+    if deployment{parsed,err=config.ParseDeploymentProposal(bytes.NewReader(encoded))}else{parsed,err=config.Parse(bytes.NewReader(encoded))}
 	if err != nil {
 		return nil, fmt.Errorf(
 			"self-validate generated FI operational configuration: %w",

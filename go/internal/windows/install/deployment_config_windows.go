@@ -119,7 +119,7 @@ func loadDeploymentConfigProposalWithIsolation(
 		)
 	}
 
-	parsed, err := config.Parse(bytes.NewReader(raw))
+	parsed, err := config.ParseDeploymentProposal(bytes.NewReader(raw))
 	if err != nil {
 		return DeploymentConfigProposal{}, fmt.Errorf(
 			"validate FI deployment configuration %s: %w",
@@ -140,6 +140,7 @@ func loadDeploymentConfigProposalWithIsolation(
 	}
 
 	inputs := PlanInputs{
+        IndependentCustody:parsed.Storage.Layout==config.IndependentStorageLayout,
 		GovernedRoots: append(
 			[]string(nil),
 			parsed.GovernedRoots...,
@@ -188,6 +189,7 @@ func loadDeploymentConfigProposalWithIsolation(
 			SpoolDir:        inputs.SpoolDir,
 			StageDir:        inputs.StageDir,
 			StateDir:        inputs.StateDir,
+            StorageLayout:parsed.Storage.Layout,
             CustodyRoot:inputs.CustodyRoot,
             USNMode:inputs.USNMode,
             USNCaptureDir:inputs.USNCaptureDir,
@@ -366,7 +368,7 @@ func buildDeploymentConfigProposalWithIsolation(
 	if err := validateIsolation(value); err != nil {
 		return DeploymentConfigProposal{}, fmt.Errorf("FI deployment storage isolation: %w", err)
 	}
-	normalized, err := renderApproval2OperationalConfig(value)
+	normalized, err := renderDeploymentOperationalConfig(value)
 	if err != nil {
 		return DeploymentConfigProposal{}, err
 	}

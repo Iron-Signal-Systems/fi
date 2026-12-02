@@ -432,6 +432,13 @@ func planConfiguration(
         BaselineServerWorkers: inputs.BaselineServerWorkers,
 	}
 
+    if inputs.IndependentCustody{
+        proposal.StorageLayout="independent-v1"
+        if proposal.BaselineMaxCPUPercent!=100{
+            plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"baseline.max_cpu_percent",Detail:"independent pre-alpha acceptance requires explicit 100 percent (no CPU throttling)"})
+            return
+        }
+    }
 	if err := applyFIStorageDefaults(&proposal); err != nil {
 		plan.Actions = append(plan.Actions, PlanAction{
 			Action: planActionBlocked,
@@ -505,6 +512,9 @@ func planConfiguration(
 		return
 	}
 
+    if proposal.StorageLayout=="independent-v1"{
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"independent native custody layout",Detail:"three independent producers; canonical paths and role accounts are approved here; AD-verified distinct SIDs bound during local config creation"})
+    }
 	*report = reportWithProposedConfig(
 		*report,
 		proposal,

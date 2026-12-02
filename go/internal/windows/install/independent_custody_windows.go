@@ -96,7 +96,7 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 		c:=created[i]
 		info,err:=os.Lstat(c.object.Path)
 		if err!=nil||!os.SameFile(c.info,info){return fail(errors.Join(err,fmt.Errorf("FI custody object changed before ACL seal: %s",c.object.Path)))}
-		if err:=setNamedSecurityDescriptorFromSDDL(c.object.Path,c.object.SDDL);err!=nil{return fail(err)}
+		if err:=withEnabledProcessPrivilege("SeRestorePrivilege",func()error{return setNamedSecurityDescriptorFromSDDL(c.object.Path,c.object.SDDL)});err!=nil{return fail(err)}
 	}
 	witnesses,err:=ficustody.VerifyIndependentInstalledLayout(layout,sids)
 	if err!=nil{return fail(err)}

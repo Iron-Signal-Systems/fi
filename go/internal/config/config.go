@@ -171,7 +171,19 @@ func Load(path string) (Config, error) {
 // remains "version_id: <version>". governed_root continues to use ":" so
 // repeated roots remain human-readable. Operational settings use "=".
 // Unknown and duplicate settings fail closed.
-func Parse(reader io.Reader) (Config, error) {
+func Parse(reader io.Reader) (Config,error){
+ return parse(reader,false)
+}
+
+// ParseDeploymentProposal is installer-only. A proposal for a fresh
+// independent installation specifies the canonical layout but MUST NOT
+// contain writer SIDs. Those are derived from AD after the single approval.
+// Load and Parse remain strict runtime admission functions.
+func ParseDeploymentProposal(reader io.Reader)(Config,error){
+ return parse(reader,true)
+}
+
+func parse(reader io.Reader,deployment bool) (Config, error) {
 	if reader == nil {
 		return Config{}, errors.New("reader is required")
 	}
@@ -346,7 +358,7 @@ func Parse(reader io.Reader) (Config, error) {
             if meta.BaselineDate==""{value.RootBaselines[i].BaselineDate="never"}
             if meta.BaselineCompletion==""{value.RootBaselines[i].BaselineCompletion="never"}
         }
-        if err := validateVersion11(&value, seenSettings); err != nil {
+        if err := validateVersion11(&value, seenSettings,deployment); err != nil {
 			return Config{}, err
 		}
 	}
@@ -650,7 +662,7 @@ func stripInlineComment(value string) string {
 	return strings.TrimSpace(value)
 }
 
-func validateVersion11(value *Config, seen map[string]struct{}) error {
+func validateVersion11(value *Config, seen map[string]struct{}, deployment ...bool) error {
     if _,ok:=seen["baseline.max_cpu_percent"];!ok {
         value.Baseline.MaxCPUPercent=DefaultBaselineCPUMaxPercent
     }
@@ -719,7 +731,13 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
             return errors.New("volume-source-v1 requires a declared single FI custody root")
         }
         if value.Storage.Layout==IndependentStorageLayout{
-            if err:=validateIndependentStorage(value.Storage);err!=nil{return err}
+            proposal:=len(deployment)==1&&deployment[0]
+            if proposal{
+                for _,key:=range []string{"storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid"}{
+                    if _,ok:=seen[key];ok{return errors.New("deployment proposal must not supply runtime writer SIDs")}
+                }
+            }
+            if err:=validateIndependentStorage(value.Storage,proposal);err!=nil{return err}
         }else if value.Storage.CustodyRoot!=""{
             layout,err:=ficustody.NewWindowsLayout(value.Storage.CustodyRoot)
             if err!=nil{return fmt.Errorf("storage.custody_root: %w",err)}
@@ -776,8 +794,12 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
 // The common config exposes only canonical defaults; every actual producer
 // derives its complete owned paths from the root. A sender never treats
 // the common server spool as authority for the other two producer queues.
-func validateIndependentStorage(value StorageSettings)error{
-    if err:=value.IndependentWriters.Validate();err!=nil{return err}
+func validateIndependentStorage(value StorageSettings,proposal ...bool)error{
+    if len(proposal)!=1||!proposal[0]{
+        if err:=value.IndependentWriters.Validate();err!=nil{return err}
+    }else if value.IndependentWriters!=(IndependentWriterSettings{}){
+        return errors.New("unbound deployment config must not contain runtime SIDs")
+    }
     l,err:=ficustody.NewIndependentWindowsLayout(value.CustodyRoot)
     if err!=nil{return err}
     server,err:=l.Producer(ficustody.ServerProducer)

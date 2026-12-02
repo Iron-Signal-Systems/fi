@@ -52,6 +52,12 @@ func approval2OperationalDirectoryPaths(
 		proposal.StateDir,
 	}
 
+    if proposal.StorageLayout=="independent-v1"{
+        // The independent fresh transaction exclusively creates its entire
+        // custody namespace. Ordinary directory preparation owns only the
+        // outside config, helper audit and transport trust roots.
+        directories=[]string{filepath.Dir(proposal.Path),filepath.Dir(proposal.CustodyRoot)}
+    }
     if proposal.USNMode=="volume-source-v1"{
         if strings.TrimSpace(proposal.CustodyRoot)==""||
             strings.TrimSpace(proposal.USNCaptureDir)==""{
@@ -60,8 +66,10 @@ func approval2OperationalDirectoryPaths(
         // Root MUST be provisioned explicitly, ahead of all four native
         // protected writer children and their collector work directories.
         // The installer DACL transaction seals each before service startup.
-        directories=append([]string{proposal.CustodyRoot},directories...)
-        directories=append(directories,proposal.USNCaptureDir)
+        if proposal.StorageLayout!="independent-v1"{
+            directories=append([]string{proposal.CustodyRoot},directories...)
+            directories=append(directories,proposal.USNCaptureDir)
+        }
         auditDir,err:=privilegedaudit.Directory()
         if err!=nil{return nil,fmt.Errorf("derive isolated FIUSNReader audit custody: %w",err)}
         // A separate top-level FI tree, never within the protected
