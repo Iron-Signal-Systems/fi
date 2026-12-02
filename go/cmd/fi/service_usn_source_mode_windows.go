@@ -45,6 +45,23 @@ func runServiceUSNVolumeSourceLoop(
     appendRecord serviceAppendRecordFunc,
     onReady ...func(),
 ) error {
+    // Existing single-spool runtime only. The independent engine must not
+    // call this legacy entry point or start either collector.
+    if len(onReady)>1{return errors.New("FI native source supervisor has multiple readiness callbacks")}
+    return runUSNSourceRuntime(ctx,snapshot,appendRecord,true,onReady...)
+}
+
+// Independent worker path for the dedicated service. The caller must
+// complete independent native custody admission, broker authorization and
+// process-local spool selection before invoking it. The legacy bootstrap
+// validator remains in this shared implementation until that integration.
+func runIndependentUSNSourceRuntime(ctx context.Context,snapshot serviceOperationalSnapshot,
+    appendRecord serviceAppendRecordFunc,onReady func())error{
+    return runUSNSourceRuntime(ctx,snapshot,appendRecord,false,onReady)
+}
+
+func runUSNSourceRuntime(ctx context.Context,snapshot serviceOperationalSnapshot,
+    appendRecord serviceAppendRecordFunc,legacyCollectionLanes bool,onReady ...func())error{
     if ctx==nil || appendRecord==nil || snapshot.USNMode!="volume-source-v1" ||
         snapshot.USNCaptureDir=="" || snapshot.USNCaptureMaxBytes==0 ||
         snapshot.USNCaptureMinFreeBytes==0 ||
@@ -126,12 +143,14 @@ func runServiceUSNVolumeSourceLoop(
         if err:=startupStage("directory-history-replay",group.CaptureScopeID);err!=nil{return err}
         index,err:=usncapture.OpenDirectoryHistoryIndex(queueDir,store.CaptureCursor())
         if err!=nil{return fmt.Errorf("open durable native-USN directory ancestry: %w",err)}
-        if err:=startupStage("observation-receipt-recovery",group.CaptureScopeID);err!=nil{return err}
-        observations,err:=usncapture.OpenObservationLedger(store)
-        if err!=nil{return fmt.Errorf("open independent original NTFS observation custody: %w",err)}
         item.store=store
         item.history=index
-        item.observations=observations
+        if legacyCollectionLanes{
+            if err:=startupStage("observation-receipt-recovery",group.CaptureScopeID);err!=nil{return err}
+            observations,err:=usncapture.OpenObservationLedger(store)
+            if err!=nil{return fmt.Errorf("open original NTFS observation custody: %w",err)}
+            item.observations=observations
+        }
         plans:=make([]usncapture.GovernedProcessingPlan,0,len(group.GovernedRoots))
         physical,err:=ntfs.CollectPathStructural(ctx,group.CaptureScopeID,
             group.RepresentativeRoot,group.RepresentativeRoot)
@@ -197,7 +216,8 @@ func runServiceUSNVolumeSourceLoop(
     if err:=startupStage("source-workers-launch","");err!=nil{return err}
     workers,stop:=context.WithCancel(ctx)
     defer stop()
-    count:=len(bundles)*3
+    count:=len(bundles)*2
+    if legacyCollectionLanes{count+=len(bundles)}
     if count==0{return errors.New("volume source service requires one or more proven local NTFS source volumes")}
     exits:=make(chan serviceUSNSourceWorkerExit,count)
     for _,bundle:=range bundles{
@@ -227,6 +247,7 @@ func runServiceUSNVolumeSourceLoop(
                     item.store,item.roots,spoolDir,collector,item.group.CaptureScopeID,
                     appendRecord,item.history)}
         }()
+        if legacyCollectionLanes{
         go func(){
             paths:=make(map[string]string,len(item.group.GovernedRoots))
             for _,root:=range item.group.GovernedRoots{
@@ -242,16 +263,22 @@ func runServiceUSNVolumeSourceLoop(
                         MaxObjectsPerSegment:snapshot.USNObservationMaxObjectsPerSegment,
                     },item.group.CaptureScopeID,appendRecord)}
         }()
+        }
     }
-    // Two separate child-process families, neither a source journal owner.
-    // Failures are recorded independently and NEVER cancel live USN workers.
-    go routeGovernedBaselineScheduler(workers,governedCollectorRegistered,
-        func(){launchGovernedRootEvaluations(workers,snapshot,appendRecord)},appendRecord)
-    go launchServerVolumeBaselines(workers,appendRecord)
-    if len(onReady)>1{return errors.New("FI native source supervisor has multiple readiness callbacks")}
+    if legacyCollectionLanes{
+        // Transitional single-spool service only; independent USN runtime
+        // has NO collector scheduler and opens NO observation ledger.
+        go routeGovernedBaselineScheduler(workers,governedCollectorRegistered,
+            func(){launchGovernedRootEvaluations(workers,snapshot,appendRecord)},appendRecord)
+        go launchServerVolumeBaselines(workers,appendRecord)
+    }
     // Every source owner and lane has started. Native seed/journal/root
     // preflight is complete, and StartPending may now become Running.
-    if err:=startupStage("native-source-ready","");err!=nil{return err}
+    if err:=startupStage("native-source-ready","");err!=nil{
+        stop()
+        for i:=0;i<count;i++{<-exits}
+        return err
+    }
     if len(onReady)==1&&onReady[0]!=nil{onReady[0]()}
     return superviseUSNSourceLanes(workers,count,exits,appendRecord)
 
