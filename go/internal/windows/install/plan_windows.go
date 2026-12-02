@@ -52,6 +52,8 @@ type PlanInputs struct {
     USNObservationMaxObjectsPerSegment int
     BaselineMaxCPUPercent int
     BaselineWorkers int
+    BaselineGovernedWorkers int
+    BaselineServerWorkers int
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
@@ -66,7 +68,7 @@ func (inputs PlanInputs) ConfigEmpty() bool {
         inputs.USNCaptureEvery==0 && inputs.USNProcessingEvery==0 &&
         inputs.USNCaptureMaxBytes==0 && inputs.USNCaptureMinFreeBytes==0 &&
         inputs.USNObservationEvery==0 &&
-        inputs.USNObservationMaxObjectsPerSegment==0 && inputs.BaselineMaxCPUPercent==0 && inputs.BaselineWorkers==0
+        inputs.USNObservationMaxObjectsPerSegment==0 && inputs.BaselineMaxCPUPercent==0 && inputs.BaselineWorkers==0 && inputs.BaselineGovernedWorkers==0 && inputs.BaselineServerWorkers==0
 }
 
 func (inputs PlanInputs) Empty() bool {
@@ -421,6 +423,8 @@ func planConfiguration(
         USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
         BaselineMaxCPUPercent: inputs.BaselineMaxCPUPercent,
         BaselineWorkers: inputs.BaselineWorkers,
+        BaselineGovernedWorkers: inputs.BaselineGovernedWorkers,
+        BaselineServerWorkers: inputs.BaselineServerWorkers,
 	}
 
 	if err := applyFIStorageDefaults(&proposal); err != nil {

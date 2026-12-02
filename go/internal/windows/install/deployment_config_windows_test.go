@@ -273,3 +273,38 @@ func TestDeploymentConfigPreservesNondefaultBaselineWorkers(t *testing.T){
         t.Fatalf("installer changed worker count in signed config: %s",selected.Normalized)
     }
 }
+
+
+func TestDeploymentConfigPreservesIndependentBaselineWorkers(t *testing.T) {
+    report := deploymentConfigTestReport()
+    inputs := deploymentConfigTestInputs()
+    inputs.BaselineWorkers = 8
+    inputs.BaselineGovernedWorkers = 16
+    inputs.BaselineServerWorkers = 4
+    manual, err := BuildManualDeploymentConfigProposal(report, inputs)
+    if err != nil { t.Fatal(err) }
+    path := filepath.Join(t.TempDir(), "fi.conf")
+    if err := os.WriteFile(path, manual.Normalized, 0600); err != nil { t.Fatal(err) }
+    loaded, err := LoadDeploymentConfigProposal(report, path)
+    if err != nil { t.Fatal(err) }
+    if loaded.Inputs.BaselineGovernedWorkers != 16 || loaded.Inputs.BaselineServerWorkers != 4 ||
+        loaded.Inputs.BaselineWorkers != 8 || loaded.NormalizedSHA256 != manual.NormalizedSHA256 {
+        t.Fatalf("independent settings lost through approval: %+v", loaded.Inputs)
+    }
+    if !strings.Contains(string(loaded.Normalized), "baseline.governed_workers = 16") ||
+        !strings.Contains(string(loaded.Normalized), "baseline.server_workers = 4") {
+        t.Fatalf("missing independent overrides: %s", loaded.Normalized)
+    }
+    for _, bad := range []int{-1, 33} {
+        invalid := inputs
+        invalid.BaselineGovernedWorkers = bad
+        if _, err := BuildManualDeploymentConfigProposal(report, invalid); err == nil {
+            t.Fatalf("invalid governed workers %d accepted", bad)
+        }
+        invalid = inputs
+        invalid.BaselineServerWorkers = bad
+        if _, err := BuildManualDeploymentConfigProposal(report, invalid); err == nil {
+            t.Fatalf("invalid server workers %d accepted", bad)
+        }
+    }
+}

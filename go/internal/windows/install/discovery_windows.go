@@ -81,6 +81,8 @@ type ConfigState struct {
     USNObservationMaxObjectsPerSegment int
     BaselineMaxCPUPercent int
     BaselineWorkers int
+    BaselineGovernedWorkers int
+    BaselineServerWorkers int
 	VersionID       string
 }
 
@@ -331,6 +333,10 @@ func discoverConfig(report *Report) {
         USNCaptureMinFreeBytes: value.Collector.USNCaptureMinFreeBytes,
         USNObservationEvery:value.Collector.USNObservationEvery,
         USNObservationMaxObjectsPerSegment:value.Collector.USNObservationMaxObjectsPerSegment,
+        BaselineMaxCPUPercent:value.Baseline.MaxCPUPercent,
+        BaselineWorkers:value.Baseline.Workers,
+        BaselineGovernedWorkers:value.Baseline.GovernedWorkers,
+        BaselineServerWorkers:value.Baseline.ServerWorkers,
 		VersionID:       value.VersionID,
 	}
 

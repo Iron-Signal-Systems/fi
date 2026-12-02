@@ -190,6 +190,8 @@ func approval2OperationalConfigValue(
         Baseline: config.BaselineSettings{
             MaxCPUPercent:proposal.BaselineMaxCPUPercent,
             Workers:proposal.BaselineWorkers,
+            GovernedWorkers:proposal.BaselineGovernedWorkers,
+            ServerWorkers:proposal.BaselineServerWorkers,
         },
 		GovernedRoots: append(
 			[]string(nil),
@@ -270,6 +272,15 @@ func approval2OperationalConfigValue(
     if value.Baseline.Workers<1||value.Baseline.Workers>config.MaxBaselineWorkers{
         return config.Config{},fmt.Errorf("baseline.workers must be 1-%d, got %d",
             config.MaxBaselineWorkers,value.Baseline.Workers)
+    }
+
+    if value.Baseline.GovernedWorkers==0{value.Baseline.GovernedWorkers=value.Baseline.Workers}
+    if value.Baseline.ServerWorkers==0{value.Baseline.ServerWorkers=value.Baseline.Workers}
+    if value.Baseline.GovernedWorkers<1||value.Baseline.GovernedWorkers>config.MaxBaselineWorkers{
+        return config.Config{},fmt.Errorf("baseline.governed_workers must be 1-%d, got %d",config.MaxBaselineWorkers,value.Baseline.GovernedWorkers)
+    }
+    if value.Baseline.ServerWorkers<1||value.Baseline.ServerWorkers>config.MaxBaselineWorkers{
+        return config.Config{},fmt.Errorf("baseline.server_workers must be 1-%d, got %d",config.MaxBaselineWorkers,value.Baseline.ServerWorkers)
     }
 
     // Fresh installation always begins with NO verified inventory completion.
@@ -849,6 +860,13 @@ func renderApproval2OperationalConfig(
 
 	fmt.Fprintf(&builder, "\nbaseline.max_cpu_percent = %d\nbaseline.workers = %d\n",
         value.Baseline.MaxCPUPercent,value.Baseline.Workers)
+    // Omit equal overrides so editing the common default retains its meaning.
+    if value.Baseline.GovernedWorkers!=value.Baseline.Workers{
+        fmt.Fprintf(&builder,"baseline.governed_workers = %d\n",value.Baseline.GovernedWorkers)
+    }
+    if value.Baseline.ServerWorkers!=value.Baseline.Workers{
+        fmt.Fprintf(&builder,"baseline.server_workers = %d\n",value.Baseline.ServerWorkers)
+    }
 	fmt.Fprintf(
 		&builder,
 		"\ncollector.collection_every = %s\ncollector.supporting_refresh_every = %s\ncollector.usn_every = %s\ncollector.windows_security_every = %s\n",

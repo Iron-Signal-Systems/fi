@@ -160,6 +160,8 @@ func loadDeploymentConfigProposalWithIsolation(
         USNObservationMaxObjectsPerSegment:parsed.Collector.USNObservationMaxObjectsPerSegment,
         BaselineMaxCPUPercent:parsed.Baseline.MaxCPUPercent,
         BaselineWorkers:parsed.Baseline.Workers,
+        BaselineGovernedWorkers:parsed.Baseline.GovernedWorkers,
+        BaselineServerWorkers:parsed.Baseline.ServerWorkers,
 	}
 
 	digest := sha256.Sum256(raw)
@@ -197,6 +199,8 @@ func loadDeploymentConfigProposalWithIsolation(
             USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
             BaselineMaxCPUPercent:inputs.BaselineMaxCPUPercent,
             BaselineWorkers:inputs.BaselineWorkers,
+            BaselineGovernedWorkers:inputs.BaselineGovernedWorkers,
+            BaselineServerWorkers:inputs.BaselineServerWorkers,
 		},
 	)
 	if err != nil {
