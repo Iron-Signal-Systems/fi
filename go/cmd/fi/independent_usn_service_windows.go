@@ -26,6 +26,7 @@ const independentUSNServiceName="FIUSNEngine"
 type fiIndependentUSNService struct{
  run func(context.Context,func())error
  appendRecord serviceAppendRecordFunc
+ failureKind string
 }
 
 func (s *fiIndependentUSNService) Execute(_ []string,requests <-chan svc.ChangeRequest,statuses chan<- svc.Status)(bool,uint32){
@@ -51,12 +52,14 @@ func (s *fiIndependentUSNService) Execute(_ []string,requests <-chan svc.ChangeR
   statuses<-current
  }
  fail:=func(err error)(bool,uint32){
-  if err==nil{err=errors.New("independent USN engine exited without shutdown")}
+  if err==nil{err=errors.New("independent producer exited without shutdown")}
   if !stopping{stop()}
+  kind:=s.failureKind
+  if kind==""{kind="IndependentUSNEngineFailed"}
   if logErr:=s.appendRecord(serviceRuntimeRecord{
-   Version:serviceRuntimeVersion,RecordKind:"IndependentUSNEngineFailed",
+   Version:serviceRuntimeVersion,RecordKind:kind,
    ObservedAt:serviceNow(),Outcome:serviceOutcomeFailed,Error:err.Error(),
-  });logErr!=nil{fmt.Printf("FI USN engine failure journal: %v\n",errors.Join(err,logErr))}
+  });logErr!=nil{fmt.Printf("FI independent producer failure journal: %v\n",errors.Join(err,logErr))}
   return false,1
  }
  for{

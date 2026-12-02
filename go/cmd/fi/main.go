@@ -143,6 +143,24 @@ func main() {
 		os.Exit(2)
 	}
 
+    if installed,_,err:=config.LoadDefault();err==nil&&installed.Storage.Layout==config.IndependentStorageLayout{
+        if *serviceMode{
+            if flag.NArg()!=0||*serviceCollectionEvery!=""||*serviceSupportingRefreshEvery!=""{printUsage();os.Exit(2)}
+            if err:=runIndependentServerCollectorService();err!=nil{
+                fmt.Fprintln(os.Stderr,"ERROR: independent server collector:",err)
+                os.Exit(1)
+            }
+            return
+        }
+        // Legacy write modes cannot acquire any independent producer
+        // namespace or invoke a combined collector/source runtime.
+        if *runMode||*supportingRefreshMode||*baselineSpoolRootMode||
+            *freshVolumeSourceMode||*usnCheckpointInitMode||*usnOperationMode||
+            *usnNextMode||*usnSpoolNextMode||*spoolRootMode{
+            fmt.Fprintln(os.Stderr,"ERROR: legacy mutable command is not admitted in independent custody")
+            os.Exit(2)
+        }
+    }
     if *independentUSNMode {
         if flag.NArg()!=0{printUsage();os.Exit(2)}
         if err:=runIndependentUSNEngineService();err!=nil{
