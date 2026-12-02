@@ -77,7 +77,7 @@ func runSenderRuntimeOwned(
 		return errors.New("context is required")
 	}
     if config.IndependentCustody{return runIndependentSenderRuntimeOwned(ctx,config)}
-    if config.USNMode=="volume-source-v1"{
+    if requiresLegacyNativeSenderGate(config){
         if err:=verifyFirstReleaseSenderRuntimeAdmission(config);err!=nil{
             return fmt.Errorf("FI v1 sender startup blocked: %w",err)
         }
@@ -110,6 +110,10 @@ func runSenderRuntimeOwned(
 
 // FISender's second-process read-only authority check is not a replacement
 // for signed spool/receiver/SoR acceptance. All must pass independently.
+func requiresLegacyNativeSenderGate(cfg senderConfig)bool{
+    return cfg.USNMode=="volume-source-v1"&&!cfg.IndependentCustody
+}
+
 func verifyFirstReleaseSenderRuntimeAdmission(cfg senderConfig)error{
     if cfg.USNMode!="volume-source-v1"||cfg.CustodyRoot==""||
         cfg.USNCaptureDir==""||cfg.SpoolDir==""||cfg.StageDir==""{
@@ -193,7 +197,7 @@ func (service *fiSenderService) Execute(
 		context.Background(),
 	)
 	defer cancel()
-    if config.USNMode=="volume-source-v1"{
+    if requiresLegacyNativeSenderGate(config){
         stopped,err:=awaitFirstReleaseSenderNativeReady(
             ctx,config,requests,statuses,
             verifyFirstReleaseSenderRuntimeAdmission,

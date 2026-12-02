@@ -448,3 +448,8 @@ func TestFirstReleaseSenderCannotPublishBeforeNativeCustodyAcceptance(t *testing
         t.Fatalf("FI first-release sender started without native source/signed SoR acceptance: %v",err)
     }
 }
+
+func TestIndependentSenderSCMDoesNotWaitForLegacyUSNSeed(t *testing.T){
+ if requiresLegacyNativeSenderGate(senderConfig{USNMode:"volume-source-v1",IndependentCustody:true}){t.Fatal("independent sender startup still waits for all USN sources")}
+ if !requiresLegacyNativeSenderGate(senderConfig{USNMode:"volume-source-v1"}){t.Fatal("legacy sender native admission weakened")}
+}
