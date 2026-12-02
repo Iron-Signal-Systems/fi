@@ -38,3 +38,7 @@ No shared or private CPU Job Object rate cap, priority-class demotion, backgroun
 5. Fresh signed installer integrates layout, ACL, service identity, configuration and separate recovery. Retain old development evidence under an explicitly approved archive. Test stop/restart each producer and sender independently, blocked/corrupt spool isolation, lost acknowledgement, partial publication, source gap, native exclusion feedback, and exact source-to-C220 reconciliation. Measure baseline observations/sec per lane, USN cursor lag, actual batch utilization, CPU, I/O and storage without FI throttling.
 
 All gates must pass before describing the integrated design as ready for a new 22B test. No live 22B/C220 changes or main promotion are authorized by this document.
+
+## Implementation checkpoint: independent paths and sender supervision
+
+The typed structural layout now reserves exact producer-local state, spool, publication lock, existing native .fi-spool-collector-work and generation-raw siblings; each producer has a distinct sender/stage/<producer> queue. The common sender source ID stays unchanged. The new sender supervisor isolates fail-stopped lanes, reports each error and joins its children on shutdown; it is not yet activated by the single-spool service. Native directory/ACL validation and installer wiring are required before these paths become active. No change to the deployed custody layout follows from this checkpoint.

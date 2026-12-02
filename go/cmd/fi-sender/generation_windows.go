@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
@@ -56,9 +57,16 @@ func runGenerationQueue(ctx context.Context, config senderConfig) error {
 		return fmt.Errorf("recover FI transport-generation build state: %w", err)
 	}
 
+	// A lane failure must join its private builder and rollover workers
+	// before returning to a multi-producer supervisor. Never leave an
+	// orphaned worker holding that producer's publication boundary.
+	ctx, cancel := context.WithCancel(ctx)
+	var localWorkers sync.WaitGroup
+	defer func(){cancel();localWorkers.Wait()}()
 	localErrors := make(chan error, 2)
-	go runGenerationRollover(ctx, config, localErrors)
-	go runGenerationBuilder(ctx, config, rawRoot, stageRoot, localErrors)
+	localWorkers.Add(2)
+	go func(){defer localWorkers.Done();runGenerationRollover(ctx, config, localErrors)}()
+	go func(){defer localWorkers.Done();runGenerationBuilder(ctx, config, rawRoot, stageRoot, localErrors)}()
 
 	for {
 		select {
