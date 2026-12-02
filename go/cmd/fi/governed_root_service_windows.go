@@ -15,6 +15,7 @@ import (
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/objbroker"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
     "golang.org/x/sys/windows/svc"
@@ -30,6 +31,7 @@ const governedRootRetryInterval = 30*time.Second
 type fiGovernedRootCollectorService struct {
     stateDir string
     runPass func(context.Context)error
+    live func(context.Context)error
     appendRecord serviceAppendRecordFunc
 }
 
@@ -46,6 +48,7 @@ func runGovernedRootCollectorService()error{
         runPass:func(ctx context.Context)error{
             return governedRootServicePass(ctx,value.Storage.StateDir)
         },
+        live:func(ctx context.Context)error{return objbroker.ServeGovernedObservation(ctx,value.GovernedRoots)},
         appendRecord:func(record serviceRuntimeRecord)error{
             return appendServiceRuntimeRecordAt(stateDir,record)
         },
@@ -68,7 +71,7 @@ func (s *fiGovernedRootCollectorService) Execute(_ []string,changes <-chan svc.C
     statuses<-running
     done:=make(chan error,1)
     go func(){
-        done<-runGovernedRootSupervisor(ctx,governedRootRetryInterval,s.runPass,s.appendRecord)
+        done<-runGovernedCollectorLanes(ctx,s.runPass,s.live,s.appendRecord)
     }()
     stop:=func()(bool,uint32){
         cancel()
@@ -217,4 +220,19 @@ func routeGovernedBaselineScheduler(ctx context.Context,
     // Existing unreleased installations still use the original child.
     // Never execute this fallback when the dedicated service is registered.
     legacy()
+}
+
+
+// Baseline and live observation are independent lanes. A failure of the
+// native authenticated endpoint stops this service visibly, never FICollector.
+func runGovernedCollectorLanes(ctx context.Context,pass,live func(context.Context)error,appendRecord serviceAppendRecordFunc)error{
+ if live==nil{return runGovernedRootSupervisor(ctx,governedRootRetryInterval,pass,appendRecord)}
+ child,cancel:=context.WithCancel(ctx);defer cancel()
+ exits:=make(chan error,2)
+ go func(){exits<-runGovernedRootSupervisor(child,governedRootRetryInterval,pass,appendRecord)}()
+ go func(){exits<-live(child)}()
+ first:=<-exits
+ if child.Err()==nil&&first==nil{first=errors.New("governed collector lane exited unexpectedly")}
+ cancel()
+ return errors.Join(first,<-exits)
 }

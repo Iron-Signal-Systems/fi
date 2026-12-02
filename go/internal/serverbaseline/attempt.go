@@ -197,7 +197,7 @@ func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,er
     digest,err:=journal.CatalogSHA256()
     if err!=nil{return Receipt{},err}
     if len(digest)!=64{return Receipt{},errors.New("invalid server baseline catalog digest")}
-    outcome:=rooteval.TraversalOutcome(progress)
+    outcome:=rooteval.ServerTraversalOutcome(progress)
     version:=ReceiptVersion
     if progress.DelegatedNamespaces>0{version=DelegatedReceiptVersion}
     receipt:=Receipt{Version:version,Attempt:attempt,
@@ -265,7 +265,7 @@ func VerifySealedReceipt(stateRoot string,attempt Attempt)(Receipt,string,error)
     p.DelegatedNamespaces!=receipt.DelegatedNamespaces||
     p.HashErrors!=receipt.HashErrors||
     p.BatchCount!=receipt.VerifiedBatches||
-    rooteval.TraversalOutcome(p)!=receipt.Outcome{
+    rooteval.ServerTraversalOutcome(p)!=receipt.Outcome{
   return receipt,"",errors.New("server baseline sealed receipt contradicts durable observed evidence")
  }
  if err:=j.ForEachBatch(func(rooteval.Batch)error{return nil});err!=nil{return receipt,"",err}

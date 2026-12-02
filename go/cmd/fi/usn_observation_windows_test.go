@@ -19,6 +19,7 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/objbroker"
 )
 
 func testIndependentObservationPlan(t *testing.T)(
@@ -180,4 +181,20 @@ func testObservationSourceUSNEvent(t *testing.T)records.USNChangeObservation{
     seg,ok,err:=original.Next()
     if err!=nil||!ok||len(seg.Batch.Records)==0{t.Fatalf("no valid original USN test event: %v",err)}
     return seg.Batch.Records[0]
+}
+
+
+func TestGovernedHandoffOutageRetainsOriginalObservationCursor(t *testing.T){
+ store,ledger,plan,paths,_,dir:=testIndependentObservationPlan(t)
+ policy:=usncapture.ObservationPolicy{Version:usncapture.ObservationPolicyVersion,MaxObjectsPerSegment:32}
+ collector:=spool.CollectorIdentity{ExecutablePath:"FICollector-test",ExecutableSHA256:strings.Repeat("a",64)}
+ publishExactScopedSourceBeforeObservation(t,store,plan,dir,collector)
+ for i:=0;i<2;i++{
+  worked,err:=processIndependentNTFSObservationsOnce(context.Background(),store,ledger,plan,paths,dir,collector,policy,
+   func(context.Context,string,string,records.NTFSObjectIdentity)(spooledFileObservation,error){return spooledFileObservation{},objbroker.ErrGovernedObservationHandoff})
+  if worked||!errors.Is(err,objbroker.ErrGovernedObservationHandoff)||ledger.Cursor().NextUSN!="100"||store.ProcessingCursor().NextUSN!="150"{t.Fatalf("handoff outage consumed evidence: %v %v",worked,err)}
+ }
+ worked,err:=processIndependentNTFSObservationsOnce(context.Background(),store,ledger,plan,paths,dir,collector,policy,
+  func(context.Context,string,string,records.NTFSObjectIdentity)(spooledFileObservation,error){return spooledFileObservation{},&ntfs.Error{Stage:ntfs.StageOpen,Op:"OpenFileById",Err:syscall.ERROR_FILE_NOT_FOUND}})
+ if !worked||err!=nil||ledger.Cursor().NextUSN!="150"{t.Fatalf("recovered handoff did not commit exact original segment: %v %v",worked,err)}
 }

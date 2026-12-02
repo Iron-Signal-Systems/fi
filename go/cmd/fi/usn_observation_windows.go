@@ -16,6 +16,7 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/objbroker"
 )
 
 type independentNTFSReader func(
@@ -33,6 +34,18 @@ func observeCurrentSelectedNTFS(
 )(spooledFileObservation,error){
     value,err:=ntfs.CollectFileReference(ctx,scope,governedRoot,identity)
     if err!=nil{return spooledFileObservation{},err}
+    return verifiedSelectedObservation(value)
+}
+
+// The dedicated service executes the actual NTFS observation. The original
+// source owner still verifies identity and publishes/commits its sole cursor.
+func observeThroughGovernedService(ctx context.Context,scope,root string,identity records.NTFSObjectIdentity)(spooledFileObservation,error){
+    value,err:=objbroker.ObserveThroughGovernedCollector(ctx,scope,root,identity)
+    if err!=nil{return spooledFileObservation{},err}
+    return verifiedSelectedObservation(value)
+}
+
+func verifiedSelectedObservation(value ntfs.Observation)(spooledFileObservation,error){
     if value.ContentHashes==nil{
         return spooledFileObservation{},errors.New("FI independent NTFS observation has no file content hash facts")
     }
@@ -102,6 +115,12 @@ func processIndependentNTFSObservationsOnce(
         if ctx.Err()!=nil{
             _=writer.Abandon()
             return false,ctx.Err()
+        }
+        // Endpoint outage is not a file observation. Retain this segment
+        // and retry without creating a publication intent or advancing a cursor.
+        if errors.Is(readErr,objbroker.ErrGovernedObservationHandoff){
+            _=writer.Abandon()
+            return false,readErr
         }
         outcome,err:=makeUSNSelectiveOutcome(request,seg.Batch.VolumeIdentity,actual,readErr)
         if err!=nil{

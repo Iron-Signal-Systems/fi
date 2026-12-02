@@ -40,7 +40,7 @@ func runServiceIndependentNTFSObservationLoop(
         if ctx.Err()!=nil{return nil}
         worked,err:=processIndependentNTFSObservationsOnce(
             ctx,source,observations,roots,paths,spoolDir,collector,policy,
-            observeCurrentSelectedNTFS)
+            observeThroughGovernedService)
         if err!=nil{
             if ctx.Err()!=nil{return nil}
             if errors.Is(err,usncapture.ErrCorrupt)||errors.Is(err,usncapture.ErrGap){

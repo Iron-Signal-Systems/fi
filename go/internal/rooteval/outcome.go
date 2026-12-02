@@ -13,8 +13,16 @@ func TraversalOutcome(progress Progress)string{
         progress.Entries<=0||progress.FileObservations<=0||
         progress.BatchCount<=0||
         progress.CollectionErrors!=0||progress.HashErrors!=0||
-        progress.IncompleteObservations!=0{
+        progress.IncompleteObservations!=0||progress.DelegatedNamespaces!=0{
         return "Partial"
     }
     return "TraversalCompleted"
+}
+
+// ServerTraversalOutcome applies only to the explicitly assigned server
+// namespace. A delegated subtree is not a claim of its own collection.
+func ServerTraversalOutcome(progress Progress)string{
+ if progress.DelegatedNamespaces<0||progress.DelegatedNamespaces>progress.Entries{return "Partial"}
+ progress.DelegatedNamespaces=0
+ return TraversalOutcome(progress)
 }
