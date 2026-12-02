@@ -11,7 +11,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"time"
+	"unsafe"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/auditpolicy"
 	"golang.org/x/sys/windows"
@@ -182,49 +184,63 @@ func ReadSACL(
 	return result.Data, nil
 }
 
+var waitNamedPipe = windows.NewLazySystemDLL("kernel32.dll").NewProc("WaitNamedPipeW")
+
+// A busy listener is not a reason to sleep for an entire retry interval.
+// WaitNamedPipeW wakes when an instance is available, with a bounded wait
+// slice so cancellation and the original connection deadline remain enforced.
+func waitForUSNPipe(name *uint16, timeout time.Duration) error {
+    milliseconds := (timeout + time.Millisecond - 1) / time.Millisecond
+    if milliseconds < 1 { milliseconds = 1 }
+    ok, _, err := waitNamedPipe.Call(uintptr(unsafe.Pointer(name)), uintptr(milliseconds))
+    runtime.KeepAlive(name)
+    if ok == 0 { return err }
+    return nil
+}
+
 func connect(ctx context.Context) (windows.Handle, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	pipeUnits, err := windows.UTF16PtrFromString(PipePath)
-	if err != nil {
-		return windows.InvalidHandle, err
-	}
+    if ctx == nil { ctx = context.Background() }
+    pipeUnits, err := windows.UTF16PtrFromString(PipePath)
+    if err != nil { return windows.InvalidHandle, err }
+    return connectUSNPipe(ctx, pipeUnits, time.Duration(connectAttempts)*connectDelay)
+}
 
-	var lastErr error
-	for attempt := 0; attempt < connectAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return windows.InvalidHandle, err
-		}
-
-		handle, openErr := windows.CreateFile(
-			pipeUnits,
-			windows.GENERIC_READ|windows.GENERIC_WRITE,
-			0,
-			nil,
-			windows.OPEN_EXISTING,
-			windows.FILE_ATTRIBUTE_NORMAL,
-			0,
-		)
-		if openErr == nil {
-			return handle, nil
-		}
-		lastErr = openErr
-		if openErr != windows.ERROR_PIPE_BUSY && openErr != windows.ERROR_FILE_NOT_FOUND {
-			return windows.InvalidHandle, fmt.Errorf("connect FIUSNReader pipe: %w", openErr)
-		}
-
-		timer := time.NewTimer(connectDelay)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return windows.InvalidHandle, ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return windows.InvalidHandle, fmt.Errorf("FIUSNReader pipe unavailable: %w", lastErr)
+func connectUSNPipe(ctx context.Context, pipeUnits *uint16, budget time.Duration) (windows.Handle,error) {
+    deadline := time.Now().Add(budget)
+    var lastErr error
+    for {
+        if err := ctx.Err(); err != nil { return windows.InvalidHandle, err }
+        if lastErr != nil && !time.Now().Before(deadline) { break }
+        handle, openErr := windows.CreateFile(
+            pipeUnits, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil,
+            windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+        if openErr == nil { return handle,nil }
+        lastErr = openErr
+        if openErr != windows.ERROR_PIPE_BUSY && openErr != windows.ERROR_FILE_NOT_FOUND {
+            return windows.InvalidHandle, fmt.Errorf("connect FIUSNReader pipe: %w",openErr)
+        }
+        remaining := time.Until(deadline)
+        if remaining <= 0 { break }
+        delay := connectDelay
+        if remaining < delay { delay = remaining }
+        if openErr == windows.ERROR_PIPE_BUSY {
+            waitErr := waitForUSNPipe(pipeUnits, delay)
+            if waitErr == nil || errors.Is(waitErr,windows.ERROR_SEM_TIMEOUT) {
+                continue
+            }
+            if !errors.Is(waitErr,windows.ERROR_FILE_NOT_FOUND) &&
+               !errors.Is(waitErr,windows.ERROR_PIPE_BUSY) {
+                return windows.InvalidHandle,fmt.Errorf("wait for FIUSNReader pipe: %w",waitErr)
+            }
+        }
+        // Only an absent/vanished endpoint needs a bounded backoff.
+        timer := time.NewTimer(delay)
+        select {
+        case <-ctx.Done(): timer.Stop(); return windows.InvalidHandle,ctx.Err()
+        case <-timer.C:
+        }
+    }
+    return windows.InvalidHandle,fmt.Errorf("FIUSNReader pipe unavailable: %w",lastErr)
 }
 
 func roundTrip(ctx context.Context, value request) (response, error) {
