@@ -26,6 +26,7 @@ func TestVolumeSourceDiscoveryRequiresAutomaticRunningServices(t *testing.T) {
 		{"volume-source-v1", "FIObjReader", "Automatic", "Running"},
 		{"volume-source-v1", "FICRLRefresher", "Automatic", "Running"},
         {"volume-source-v1", "FIRootConfigUpdater", "Automatic", "Running"},
+        {"volume-source-v1", "FIGovernedRootCollector", "Automatic", "Running"},
 		{"", "FICollector", "Automatic", "Running"},
 		{"", "FISender", "Automatic", "Running"},
 		{"legacy", "FISender", "Automatic", "Running"},

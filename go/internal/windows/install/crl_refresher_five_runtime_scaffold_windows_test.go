@@ -63,9 +63,9 @@ func TestCRLRefresherSixRuntimeSecurityContract(
 			identities,
 		)
 
-	if len(contracts) != 6 {
+	if len(contracts) != 7 {
 		t.Fatalf(
-			"service contracts=%d want=6",
+			"service contracts=%d want=7",
 			len(contracts),
 		)
 	}

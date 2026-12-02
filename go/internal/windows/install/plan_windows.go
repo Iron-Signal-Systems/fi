@@ -1553,6 +1553,12 @@ func planServices(
 			startType:    "Automatic",
 		},
 		{
+            account: identities.CollectorSender.Account,
+            name: "FIGovernedRootCollector",
+            path: `"C:\Program Files\FI\fi-governed-root-collector.exe" -governed-root-service`,
+            runtimeState: "Running",sidType:"UNRESTRICTED",startType:"Automatic",
+        },
+		{
 			account:      identities.USNReader.Account,
 			name:         "FIUSNReader",
 			path:         `"C:\Program Files\FI\fi-usn-reader.exe"`,

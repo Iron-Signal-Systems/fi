@@ -1527,6 +1527,12 @@ func discoverServices(report *Report) {
 			SIDType:     windows.SERVICE_SID_TYPE_UNRESTRICTED,
 		},
 		{
+            DisplayName: "FI Governed Root Collector",
+            Name: "FIGovernedRootCollector",
+            Path: `"C:\Program Files\FI\fi-governed-root-collector.exe" -governed-root-service`,
+            SIDType: windows.SERVICE_SID_TYPE_UNRESTRICTED,
+        },
+		{
 			DisplayName: "FIUSNReader",
 			Name:        "FIUSNReader",
 			Path:        `"C:\Program Files\FI\fi-usn-reader.exe"`,
@@ -1720,7 +1726,7 @@ func discoverServices(report *Report) {
 		report.addCheck(
 			checkInfo,
 			"FI service-set discovery",
-			"all five FI services are authoritatively absent; service-dependent runtime checks are deferred to installation",
+			"all seven FI services are authoritatively absent; service-dependent runtime checks are deferred to installation",
 		)
 		return
 	}
@@ -1853,6 +1859,7 @@ func discoverServiceIdentityRelationships(
 	states map[string]ServiceState,
 ) {
 	collector := states["FICollector"].Account
+    governed := states["FIGovernedRootCollector"].Account
 	objReader := states["FIObjReader"].Account
 	sender := states["FISender"].Account
 	usnReader := states["FIUSNReader"].Account
@@ -1869,6 +1876,9 @@ func discoverServiceIdentityRelationships(
 		return
 	}
 
+    if !strings.EqualFold(collector,governed) || governed=="" {
+        report.addCheck(checkFail,"governed collector identity","governed collector must retain sealed collector gMSA with distinct SCM service SID")
+    }else{report.addCheck(checkPass,"governed collector identity",governed)}
 	if !strings.EqualFold(collector, sender) {
 		report.addCheck(
 			checkFail,

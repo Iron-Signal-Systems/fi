@@ -1047,10 +1047,12 @@ func stopFIServicesForBinaryReplacement() (
 	defer manager.Disconnect()
 
 	order := []string{
+        "FIGovernedRootCollector",
 		"FICollector",
 		"FIUSNReader",
 		"FIObjReader",
 		"FICRLRefresher",
+        "FIRootConfigUpdater",
 		"FISender",
 	}
 
@@ -1174,7 +1176,9 @@ func startFIServicesFromSnapshot(
 		"FIUSNReader",
 		"FIObjReader",
 		"FICollector",
+        "FIGovernedRootCollector",
 		"FICRLRefresher",
+        "FIRootConfigUpdater",
 		"FISender",
 	} {
 		if !required[name] {
@@ -1258,10 +1262,12 @@ func stopFIServicesBestEffort() error {
 	var found []error
 
 	for _, name := range []string{
+        "FIGovernedRootCollector",
 		"FICollector",
 		"FIUSNReader",
 		"FIObjReader",
 		"FICRLRefresher",
+        "FIRootConfigUpdater",
 		"FISender",
 	} {
 		service, err := manager.OpenService(

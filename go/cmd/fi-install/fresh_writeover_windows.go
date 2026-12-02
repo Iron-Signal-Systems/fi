@@ -29,7 +29,7 @@ import (
  "golang.org/x/sys/windows/svc/mgr"
 )
 
-var overwriteServices=[]string{"FISender","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater"}
+var overwriteServices=[]string{"FISender","FIGovernedRootCollector","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater"}
 
 func nestedFIPath(parent,child string)bool{
  p:=strings.TrimRight(strings.ToLower(filepath.Clean(parent)),"\\")

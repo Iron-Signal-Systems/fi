@@ -105,7 +105,7 @@ storage.usn_capture_dir = C:\ProgramData\FI\usn-capture
   }
   if err==nil{t.Errorf("%s: unsafe or incomplete inventory accepted",name)}
  }
- if len(overwriteServices)!=6{t.Fatalf("fresh reset must retire all six FI services: %v",overwriteServices)}
+ if len(overwriteServices)!=7{t.Fatalf("fresh reset must retire all seven FI services: %v",overwriteServices)}
 }
 
 func TestFIWriteoverDiagnosticOnlyRollbackIsFresh(t *testing.T){

@@ -546,6 +546,7 @@ func startApproval2CreatedServices(
 		return err
 	}
 
+	if err :=start("FIGovernedRootCollector");err!=nil{return err}
 	if err :=start("FIRootConfigUpdater");err!=nil{return err}
 	if err :=
 		start(
@@ -578,6 +579,16 @@ func approval2Server2016ServiceContracts(
 			SIDType:     windows.SERVICE_SID_TYPE_UNRESTRICTED,
 			StartType:   collectorStartType,
 		},
+		{
+            Account: identities.CollectorSender.Account,
+            Args: []string{"-governed-root-service"},
+            DisplayName: "FI Governed Root Collector",
+            Executable: `C:\Program Files\FI\fi-governed-root-collector.exe`,
+            Name: "FIGovernedRootCollector",
+            Path: `"C:\Program Files\FI\fi-governed-root-collector.exe" -governed-root-service`,
+            SIDType: windows.SERVICE_SID_TYPE_UNRESTRICTED,
+            StartType: mgr.StartAutomatic,
+        },
 		{
 			Account:     identities.USNReader.Account,
 			DisplayName: "FIUSNReader",

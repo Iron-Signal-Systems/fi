@@ -88,7 +88,9 @@ func reconcileFIRuntimeServices(
 		"FIUSNReader",
 		"FIObjReader",
 		"FICollector",
+        "FIGovernedRootCollector",
 		"FICRLRefresher",
+        "FIRootConfigUpdater",
 		"FISender",
 	} {
 

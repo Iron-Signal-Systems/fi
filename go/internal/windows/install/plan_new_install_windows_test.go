@@ -26,6 +26,7 @@ func TestInstallPlanModeAuthoritativeAbsenceIsNewInstall(
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
             {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
+            {Name: "FIGovernedRootCollector", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 		Binaries: []BinaryState{
@@ -34,6 +35,7 @@ func TestInstallPlanModeAuthoritativeAbsenceIsNewInstall(
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
             {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
+            {Name: "FIGovernedRootCollector", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 	}
@@ -61,6 +63,7 @@ func TestInstallPlanModeUnknownDoesNotBecomeNewInstall(
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
             {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
+            {Name: "FIGovernedRootCollector", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 		Binaries: []BinaryState{
@@ -69,6 +72,7 @@ func TestInstallPlanModeUnknownDoesNotBecomeNewInstall(
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
             {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
+            {Name: "FIGovernedRootCollector", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 	}
@@ -236,6 +240,7 @@ func TestPlanServicesAuthoritativeAbsenceCreates(
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
             {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
+            {Name: "FIGovernedRootCollector", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 	}
@@ -290,6 +295,7 @@ func TestPlanServicesUnknownBlocksInsteadOfCreate(
 			{Name: "FIObjReader", Presence: presenceAbsent},
 			{Name: "FICRLRefresher", Presence: presenceAbsent},
             {Name: "FIRootConfigUpdater", Presence: presenceAbsent},
+            {Name: "FIGovernedRootCollector", Presence: presenceAbsent},
 			{Name: "FISender", Presence: presenceAbsent},
 		},
 	}
