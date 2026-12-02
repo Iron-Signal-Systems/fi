@@ -35,10 +35,11 @@ func independentSenderAuthority(cfg senderConfig)(ficustody.IndependentLayout,fi
   !strings.EqualFold(installed.Storage.USNCaptureDir,cfg.USNCaptureDir){
   return l,s,errors.New("FI independent sender authority differs from installed configuration")
  }
- l,err=ficustody.NewIndependentWindowsLayout(installed.Storage.CustodyRoot)
+ l,err=installed.IndependentProducerLayout()
  if err!=nil{return l,s,err}
  w:=installed.Storage.IndependentWriters
- s=ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender}
+ if err:=w.ValidateForProducers(installed.ProducerResources.Configured());err!=nil{return l,s,err}
+ s=ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}
  return l,s,ficustody.VerifyIndependentWriterIdentity(s,"",true)
 }
 

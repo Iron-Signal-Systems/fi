@@ -18,6 +18,7 @@ import (
 
 type independentStateBinding struct{
  storage config.StorageSettings
+ resources config.ProducerResourceSettings
  source string
  role ficustody.ProducerID
  state string
@@ -36,17 +37,18 @@ func BindIndependentProducerState(value config.Config,role ficustody.ProducerID)
  }
  installed,_,err:=config.LoadDefault()
  if err!=nil{return err}
- if installed.Storage!=value.Storage||installed.Source.ID!=value.Source.ID{
+ if installed.Storage!=value.Storage||installed.Source.ID!=value.Source.ID||installed.ProducerResources!=value.ProducerResources{
   return errors.New("FI independent producer storage authority changed")
  }
- layout,err:=ficustody.NewIndependentWindowsLayout(value.Storage.CustodyRoot)
+ layout,err:=value.IndependentProducerLayout()
  if err!=nil{return err}
  lane,err:=layout.Producer(role)
  if err!=nil{return err}
  w:=value.Storage.IndependentWriters
- sids:=ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender}
+ if err:=w.ValidateForProducers(value.ProducerResources.Configured());err!=nil{return err}
+ sids:=ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}
  if _,err:=ficustody.AdmitIndependentRuntimeLane(layout,sids,ficustody.IndependentRuntimeRole{Producer:role});err!=nil{return err}
- proposed:=independentStateBinding{storage:value.Storage,source:value.Source.ID,role:role,state:lane.State}
+ proposed:=independentStateBinding{storage:value.Storage,resources:value.ProducerResources,source:value.Source.ID,role:role,state:lane.State}
  independentStateMu.Lock()
  defer independentStateMu.Unlock()
  if independentState.role!=""&&independentState!=proposed{return errors.New("FI runtime cannot switch independent producer ownership")}
@@ -64,7 +66,7 @@ func independentBoundState(installed config.Config,override string)(string,error
  independentStateMu.Lock()
  defer independentStateMu.Unlock()
  b:=independentState
- if b.role==""||b.storage!=installed.Storage||b.source!=installed.Source.ID{
+ if b.role==""||b.storage!=installed.Storage||b.source!=installed.Source.ID||b.resources!=installed.ProducerResources{
   return "",errors.New("FI independent producer state is not admitted for installed configuration")
  }
  if override!=""&&!strings.EqualFold(filepath.Clean(override),b.state){

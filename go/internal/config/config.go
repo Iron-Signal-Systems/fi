@@ -120,14 +120,17 @@ type StorageSettings struct {
 // published by the privileged installer in the protected operational config.
 type IndependentWriterSettings struct {
     Server, Governed, USN, Sender string
+    Security string
 }
 
 func (s IndependentWriterSettings) Validate() error {
     seen:=map[string]bool{}
-    for _,sid:=range []string{s.Server,s.Governed,s.USN,s.Sender}{
+    writers:=[]string{s.Server,s.Governed,s.USN,s.Sender}
+    if s.Security!=""{writers=append(writers,s.Security)}
+    for _,sid:=range writers{
         parts:=strings.Split(sid,"-")
         if len(parts)!=8||strings.Join(parts[:4],"-")!="S-1-5-21"||seen[sid]{
-            return errors.New("independent custody requires four distinct canonical domain account SIDs")
+            return errors.New("independent custody requires distinct canonical domain account SIDs")
         }
         for _,part:=range parts[4:]{
             n,err:=strconv.ParseUint(part,10,32)
@@ -138,6 +141,25 @@ func (s IndependentWriterSettings) Validate() error {
         seen[sid]=true
     }
     return nil
+}
+
+// ValidateForProducers requires an exact native writer inventory rather than
+// treating an optional Security SID as implicit runtime activation.
+func(s IndependentWriterSettings)ValidateForProducers(four bool)error{
+    if err:=s.Validate();err!=nil{return err}
+    if four!=(s.Security!=""){return errors.New("FI producer inventory and Security writer identity disagree")}
+    return nil
+}
+
+// IndependentProducerLayout is the canonical role projection. The existing
+// three-producer config is unchanged; only explicit four-producer resource
+// authority selects the new inventory. Parse still gates runtime activation.
+func(c Config)IndependentProducerLayout()(ficustody.IndependentLayout,error){
+    if c.ProducerResources.Configured(){
+        if c.Storage.Layout!=IndependentStorageLayout{return ficustody.IndependentLayout{},errors.New("FI adaptive producers require independent custody")}
+        return ficustody.NewFourProducerWindowsLayout(c.Storage.CustodyRoot)
+    }
+    return ficustody.NewIndependentWindowsLayout(c.Storage.CustodyRoot)
 }
 
 type TroubleshootSettings struct {
@@ -364,6 +386,9 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
 		}
 	}
     if err:=validateProducerResources(&value,seenSettings,deployment);err!=nil{return Config{},err}
+    if !deployment&&value.Storage.Layout==IndependentStorageLayout{
+        if err:=value.Storage.IndependentWriters.ValidateForProducers(value.ProducerResources.Configured());err!=nil{return Config{},err}
+    }
 	return value, nil
 }
 
@@ -530,6 +555,8 @@ func assignSetting(value *Config, key string, rawValue string) error {
         value.Storage.IndependentWriters.USN=rawValue
     case "storage.sender_writer_sid":
         value.Storage.IndependentWriters.Sender=rawValue
+    case "storage.security_writer_sid":
+        value.Storage.IndependentWriters.Security=rawValue
     case "storage.custody_root":
         if err:=validateWindowsPath(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
         value.Storage.CustodyRoot=rawValue
@@ -736,7 +763,7 @@ func validateVersion11(value *Config, seen map[string]struct{}, deployment ...bo
         if value.Storage.Layout==IndependentStorageLayout{
             proposal:=len(deployment)==1&&deployment[0]
             if proposal{
-                for _,key:=range []string{"storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid"}{
+                for _,key:=range []string{"storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid","storage.security_writer_sid"}{
                     if _,ok:=seen[key];ok{return errors.New("deployment proposal must not supply runtime writer SIDs")}
                 }
             }

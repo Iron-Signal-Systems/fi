@@ -34,7 +34,7 @@ func deriveIndependentProducerConfig(base config.Config, id ficustody.ProducerID
 	if base.Spool.MaxBatchRecords <= 0 || base.Spool.MaxRecordBytes <= 0 || base.Spool.TargetBatchBytes <= 0 {
 		return independentProducerConfig{}, errors.New("FI independent producer requires configured spool limits")
 	}
-	layout, err := ficustody.NewIndependentWindowsLayout(base.Storage.CustodyRoot)
+	layout, err := base.IndependentProducerLayout()
 	if err != nil {
 		return independentProducerConfig{}, err
 	}
@@ -73,7 +73,7 @@ func deriveIndependentProducerConfig(base config.Config, id ficustody.ProducerID
 // native custody and identity. A legacy policy already bound in this
 // process must fail, rather than silently switching writer directories.
 func activateIndependentProducerSpoolPolicy(p independentProducerConfig) error {
-	layout, err := ficustody.NewIndependentWindowsLayout(p.operational.Storage.CustodyRoot)
+	layout, err := p.operational.IndependentProducerLayout()
 	if err != nil {
 		return err
 	}
