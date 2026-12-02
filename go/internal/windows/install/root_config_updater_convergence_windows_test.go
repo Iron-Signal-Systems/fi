@@ -63,7 +63,7 @@ func TestFIv1RuntimeExecutableMatchesExactInstallerSCMContract(t *testing.T){
         CRLRefresher:DesiredFIIdentity{Account:`ISS\\gFI-CRL-FS22B$`},
     }
     contracts:=approval2Server2016ServiceContracts(identities)
-    if len(contracts)!=6{t.Fatalf("expected six v1 service contracts, got %d",len(contracts))}
+    if len(contracts)!=7{t.Fatalf("expected seven v1 service contracts, got %d",len(contracts))}
     for _,contract:=range contracts{
         expected,ok:=expectedFIServiceExecutablePath(contract.Name)
         if !ok || !sameWindowsExecutablePath(expected,contract.Executable){

@@ -267,9 +267,9 @@ func TestPlanServicesAuthoritativeAbsenceCreates(
 			)
 		}
 	}
-	if creates != 6 {
+	if creates != 7 {
 		t.Fatalf(
-			"SCM CREATE actions=%d, want 6",
+			"SCM CREATE actions=%d, want 7",
 			creates,
 		)
 	}
@@ -624,5 +624,27 @@ func TestPlanPackageUntrustedAuthenticodeSignerDetailIsAccurate(t *testing.T) {
 		t.Fatal(
 			"Authenticode signer identity action not found",
 		)
+	}
+}
+
+
+// Missing discovery is not authoritative absence for the dedicated collector.
+func TestPlanGovernedCollectorMissingDiscoveryBlocks(t *testing.T) {
+	identities, err := DeriveDesiredFIIdentities("ISS-FS-02", "ISS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan InstallPlan
+	planServices(&plan, Report{Services: []ServiceState{
+		{Name: "FICollector", Presence: presenceAbsent},
+		{Name: "FIUSNReader", Presence: presenceAbsent},
+		{Name: "FIObjReader", Presence: presenceAbsent},
+		{Name: "FICRLRefresher", Presence: presenceAbsent},
+		{Name: "FIRootConfigUpdater", Presence: presenceAbsent},
+		{Name: "FISender", Presence: presenceAbsent},
+	}}, identities, nil)
+	action, ok := findPlanActionForTest(plan, "SCM", "FIGovernedRootCollector")
+	if !ok || action.Action != planActionBlocked {
+		t.Fatalf("missing governed collector discovery must block: %+v", plan.Actions)
 	}
 }

@@ -108,6 +108,10 @@ func TestLocalReinstallRetainedTrustRequiresApproval2Only(
 			Presence: presenceAbsent,
 		},
 		{
+			Name:     "FIGovernedRootCollector",
+			Presence: presenceAbsent,
+		},
+		{
 			Name:     "FIUSNReader",
 			Presence: presenceAbsent,
 		},
@@ -133,6 +137,18 @@ func TestLocalReinstallRetainedTrustRequiresApproval2Only(
 		{
 			Name:     "FICollector",
 			Path:     `C:\Program Files\FI\fi-collector.exe`,
+			Presence: presenceAbsent,
+			SHA256:   notKnown,
+		},
+		{
+			Name:     "FIGovernedRootCollector",
+			Path:     `C:\Program Files\FI\fi-governed-root-collector.exe`,
+			Presence: presenceAbsent,
+			SHA256:   notKnown,
+		},
+		{
+			Name:     "FIRootConfigUpdater",
+			Path:     `C:\Program Files\FI\fi-root-config-updater.exe`,
 			Presence: presenceAbsent,
 			SHA256:   notKnown,
 		},
@@ -308,9 +324,9 @@ func TestLocalReinstallRetainedTrustRequiresApproval2Only(
 		}
 	}
 
-	if serviceCreates != 6 {
+	if serviceCreates != 7 {
 		t.Fatalf(
-			"SCM CREATE count=%d want=6 actions=%+v",
+			"SCM CREATE count=%d want=7 actions=%+v",
 			serviceCreates,
 			plan.Actions,
 		)
