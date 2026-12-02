@@ -80,3 +80,33 @@ func TestUncertainServerReceiptIntentNeverResendsAfterCrash(t *testing.T){
   t.Fatal("ambiguous publication created a second spool writer")
  }
 }
+
+func TestServerReceiptCheckpointReleaseRecoversWithoutRepublishing(t *testing.T){
+ state,attempt:=sealedPublicationFixture(t)
+ dir:=filepath.Join(t.TempDir(),"spool")
+ injected:=errors.New("release write interrupted")
+ calls:=0
+ var original []spool.ReleasedBatch
+ release:=func(m []spool.ReleasedBatch)error{
+  calls++
+  if len(m)!=1||m[0].RecordCount!=1{t.Fatal("wrong receipt release")}
+  root,err:=SourceStateDir(state,attempt.Source)
+  if err!=nil{t.Fatal(err)}
+  var durable PublicationProof
+  if err:=readStrictJSON(filepath.Join(root,"publication-"+attempt.RunID+".json"),&durable);err!=nil{
+   t.Fatalf("release preceded durable proof: %v",err)
+  }
+  if durable.ManifestSHA256!=m[0].ManifestSHA256||durable.DataSHA256!=m[0].DataSHA256{t.Fatal("release differs from proof")}
+  if calls==1{original=append([]spool.ReleasedBatch(nil),m...);return injected}
+  if !reflect.DeepEqual(original,m){t.Fatal("recovery changed release membership")}
+  return nil
+ }
+ if _,err:=publishSealedReceipt(context.Background(),state,attempt,dir,testPublisher(),release);!errors.Is(err,injected){t.Fatalf("expected release failure: %v",err)}
+ entries,err:=os.ReadDir(dir)
+ if err!=nil{t.Fatal(err)}
+ proof,err:=publishSealedReceipt(context.Background(),state,attempt,dir,testPublisher(),release)
+ if err!=nil||calls!=2||proof.ManifestSHA256!=original[0].ManifestSHA256{t.Fatalf("release recovery failed: %v",err)}
+ after,err:=os.ReadDir(dir)
+ if err!=nil||len(entries)!=len(after){t.Fatal("receipt was republished")}
+ if err:=releaseSealedReceipt(proof,filepath.Join(t.TempDir(),"peer"),release);err==nil{t.Fatal("peer spool proof accepted")}
+}

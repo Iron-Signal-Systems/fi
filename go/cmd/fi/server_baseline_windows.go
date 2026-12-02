@@ -23,7 +23,18 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
 )
+
+// Baseline discovery never reads USN queue state, queries journal readiness
+// or calls the source exclusion validator. The inventory derives the same
+// stable physical-volume identity, but does not authorize journal capture.
+func discoverServerBaselineVolumePlan(ctx context.Context)(volumecoverage.Plan,error){
+ if ctx==nil{return volumecoverage.Plan{},errors.New("server baseline inventory context required")}
+ inventory,err:=volumeinventory.Discover(ctx)
+ if err!=nil{return volumecoverage.Plan{},err}
+ return volumecoverage.Build(inventory)
+}
 
 func serverBaselineWorkerImage(collectorImage string)string{
  return filepath.Join(filepath.Dir(collectorImage),"fi-server-baseline.exe")
@@ -39,11 +50,11 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if current.VersionID!=config.Version11||current.Collector.USNMode!="volume-source-v1"{
   return errors.New("server baseline requires signed volume-source development configuration")
  }
- // Use the EXACT custody-excluded source plan that owns the live USN
- // journals. Server baseline may never independently scan FI's writer disk
- // and then invent a source anchor that the collector deliberately excludes.
- plan,err:=discoverServiceHostVolumePlan(ctx)
- if err!=nil{return fmt.Errorf("server baseline cannot prove isolated host NTFS sources: %w",err)}
+ // Native inventory establishes the baseline workload, NOT a journal
+ // anchor. A stopped USN engine, missing seed or journal retention gap
+ // must not prevent a separately verified server namespace scan.
+ plan,err:=discoverServerBaselineVolumePlan(ctx)
+ if err!=nil{return fmt.Errorf("server baseline cannot prove host NTFS sources: %w",err)}
  var source *volumecoverage.Source
  for i:=range plan.Sources{
   candidate:=&plan.Sources[i]
@@ -56,25 +67,10 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   if source!=nil{break}
  }
  if source==nil{return fmt.Errorf("server baseline root %q not in current independently discovered local NTFS sources",root)}
- // An inventory is never an authorization to invent a live source epoch.
- // Before scanning prove the collector has an original verified source anchor.
- witness,err:=loadVolumeBootstrapWitness(current.Storage.USNCaptureDir)
- if err!=nil{return fmt.Errorf("server baseline needs already authorized USN source: %w",err)}
- found:=false
- for _,v:=range witness.Volumes{
-  if v.CaptureScopeID==source.CaptureScopeID &&
-    v.VolumeIdentity==source.VolumeIdentity && v.JournalID!=""{
-    found=true
-    break
-  }
- }
- if !found{
-  return fmt.Errorf("server baseline NTFS volume %s has no matching original USN source anchor; no baseline silently activates it",source.CaptureScopeID)
- }
  authoritative:=source.RepresentativeRoot
  partition,err:=resolveServerBaselinePartition(ctx,authoritative,current.GovernedRoots)
  if err!=nil{return fmt.Errorf("server baseline ownership partition: %w",err)}
- if partition.Server.Volume!=source.VolumeIdentity{return errors.New("server baseline partition disagrees with original source volume")}
+ if partition.Server.Volume!=source.VolumeIdentity{return errors.New("server baseline partition disagrees with independently discovered volume")}
  workload:=serverbaseline.Source{CaptureScopeID:source.CaptureScopeID,
   VolumeIdentity:source.VolumeIdentity,Root:authoritative}
  stateDir,err:=serverbaseline.SourceStateDir(current.Storage.StateDir,workload)
@@ -187,11 +183,11 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
 // Errors are operator-visible but must not terminate the live USN source lanes.
 func launchServerVolumeBaselines(ctx context.Context,appendRecord serviceAppendRecordFunc){
  if ctx==nil||appendRecord==nil{return}
- plan,err:=discoverServiceHostVolumePlan(ctx)
+ plan,err:=discoverServerBaselineVolumePlan(ctx)
  if err!=nil{
   _=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
    RecordKind:"ServerBaseline",ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,
-   Error:"isolated host NTFS volume plan invalid: "+err.Error()})
+   Error:"independent host NTFS volume plan invalid: "+err.Error()})
   return
  }
  for _,gap:=range plan.Gaps{

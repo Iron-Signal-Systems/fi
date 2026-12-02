@@ -65,7 +65,25 @@ func (p Publication) Validate(scope string)error{
 // reconciliation. It never claims C220 SoR acceptance from local spool.
 func PublishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
  spoolDir string,collector spool.CollectorIdentity)(PublicationProof,error){
+ return publishSealedReceipt(ctx,stateRoot,attempt,spoolDir,collector,spool.ConfiguredCheckpointRelease)
+}
+
+// Release only after the durable local proof exists. The same proof is
+// replayed after a crash between its commit and checkpoint release.
+func releaseSealedReceipt(p PublicationProof,spoolDir string,release func([]spool.ReleasedBatch)error)error{
+ if release==nil{return errors.New("server baseline checkpoint release callback missing")}
+ if !filepath.IsAbs(p.ManifestPath)||!strings.EqualFold(filepath.Clean(filepath.Dir(p.ManifestPath)),filepath.Clean(spoolDir)){
+  return errors.New("server baseline receipt escaped exact producer spool")
+ }
+ member,err:=spool.ReleasedBatchReference(p.ManifestPath,p.ManifestSHA256,p.DataSHA256,1)
+ if err!=nil{return err}
+ return release([]spool.ReleasedBatch{member})
+}
+
+func publishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
+ spoolDir string,collector spool.CollectorIdentity,release func([]spool.ReleasedBatch)error)(PublicationProof,error){
  var zero PublicationProof
+ if release==nil{return zero,errors.New("server baseline checkpoint release callback missing")}
  if ctx==nil||ctx.Err()!=nil||spoolDir==""{return zero,errors.New("server baseline publication context and verified FI spool required")}
  receipt,digest,err:=VerifySealedReceipt(stateRoot,attempt)
  if err!=nil{return zero,err}
@@ -89,6 +107,7 @@ func PublishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
   }
   // The original spool might now be sender/receiver custody. Never infer SoR
   // receipt or republish merely because transient source files have moved.
+  if err:=releaseSealedReceipt(prior,spoolDir,release);err!=nil{return zero,err}
   return prior,nil
  }else if !errors.Is(err,os.ErrNotExist){return zero,err}
  if _,err:=os.Lstat(intentPath);err==nil{return zero,ErrPublicationUncertain
@@ -133,5 +152,6 @@ func PublishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
   DataSHA256:verified.Manifest.DataSHA256,Status:"LocallyPublishedAwaitingSoR",
  }
  if err:=saveNewJSON(proofPath,proof);err!=nil{return zero,err}
+ if err:=releaseSealedReceipt(proof,spoolDir,release);err!=nil{return zero,err}
  return proof,nil
 }
