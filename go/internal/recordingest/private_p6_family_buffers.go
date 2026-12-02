@@ -303,15 +303,18 @@ func(b *privateP6Buffers) flushFamilyLane(ctx context.Context,f privateP6Family,
     // A relational parent is a prerequisite of every typed child. This is
     // NOT a family flush: insert the single shared SOURCE identity ledger.
     if err:=b.flushSource(ctx);err!=nil{return err}
-    // NTFS identities must exist before USN observations can bind to them.
+    // Raw volume changes have only the signed SourceParent prerequisite.
+    // Preserve File fences for stateful USN without flushing independent
+    // File buffers for volume-only handoffs.
+    needsFile:=f==privateP6USN && !privateC1IndependentVolumeChangeJob(privateC1SQLJob{family:f,rows:lane.pending})
     // No Security, Coverage or Other drain is allowed as a side effect.
-    if f==privateP6USN && len(b.lanes[privateP6File].pending)>0{
+    if needsFile && len(b.lanes[privateP6File].pending)>0{
         if err:=b.flushFamily(ctx,privateP6File,"dependency");err!=nil{return err}
     }
     // Shared SQL workers commit jobs independently. A File handoff must
     // become SQL-visible before dependent USN starts; other families
     // remain queued and are not drained by this dependency.
-    if f==privateP6USN {
+    if needsFile {
         // C1's ordered USN dispatcher snapshots and awaits EVERY earlier
         // File SQL broadcast fence off the main Preparation consumer.
         // Ordinary P6 sinks still enforce their synchronous File barrier.

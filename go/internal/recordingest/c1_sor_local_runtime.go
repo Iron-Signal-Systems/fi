@@ -267,6 +267,9 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     if elapsed<=0{return result,errors.New("FI C1 local: invalid ingest stopwatch")}
     result.IngestElapsed=elapsed
     result.IngestRecordsPerSecond=float64(count)/elapsed.Seconds()
+    // Emit the original drained P6 pool/family telemetry outside the
+    // ingestion stopwatch; live READY processing previously omitted it.
+    service.pool.Stats()
     fmt.Printf("FI C1 SOR LOCAL INGEST THROUGHPUT records=%d source_bytes=%d ingest_seconds=%.3f records_per_second=%.2f verification_excluded=true publication_excluded=true sql_workers_max=%d original_custody_preserved=true\n",
         count,bytes,elapsed.Seconds(),result.IngestRecordsPerSecond,c.SQLWorkersMax)
     drain:=c1handoff.Frame{

@@ -114,7 +114,7 @@ func TestC1IndependentUSNVolumeJobsOverlapButStatefulJobsAreFenced(t *testing.T)
     ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
     defer cancel()
     w:=&privateC1FiveSQL{
-        ctx:ctx,maxWorkers:4,
+        ctx:ctx,maxWorkers:4,workerCount:4,
         jobs:make(chan privateC1SQLJob,8),
         usnPending:make(chan privateC1SQLJob,8),
     }
@@ -189,5 +189,42 @@ func TestC1IndependentUSNVolumeJobsOverlapButStatefulJobsAreFenced(t *testing.T)
         privateC1IndependentVolumeChangeJob(newJob("USNCustodyExclusion")) ||
         privateC1IndependentVolumeChangeJob(newJob("USNObjectObservation")){
         t.Fatal("dependent USN source illegally classified as parallelizable")
+    }
+}
+
+// A volume-only flush must not fragment or wait on a partially populated
+// File lane. A stateful capture must still flush and wait for File.
+type c1VolumeFileFenceProbe struct {
+    families []privateP6Family
+    waits int
+}
+func(p *c1VolumeFileFenceProbe) Source(context.Context,[]privateP6Record)error{return nil}
+func(p *c1VolumeFileFenceProbe) Family(_ context.Context,f privateP6Family,_ []privateP6Record)error{
+    p.families=append(p.families,f)
+    return nil
+}
+func(p *c1VolumeFileFenceProbe) WaitFamily(_ context.Context,f privateP6Family)error{
+    if f!=privateP6File{return errors.New("unexpected family fence")}
+    p.waits++
+    return nil
+}
+func TestC1VolumeFlushDoesNotFragmentIndependentFileBuffer(t *testing.T){
+    ctx:=context.Background()
+    probe:=&c1VolumeFileFenceProbe{}
+    b,err:=newPrivateP6Buffers(1,probe)
+    if err!=nil{t.Fatal(err)}
+    if err=b.Add(ctx,testC1P6USNRow(1,"FileObservation"));err!=nil{t.Fatal(err)}
+    for i:=int64(2);i<=513;i++{
+        if err=b.Add(ctx,testC1P6USNRow(i,"USNVolumeChange"));err!=nil{t.Fatal(err)}
+    }
+    if len(probe.families)!=1||probe.families[0]!=privateP6USN||
+        len(b.lanes[privateP6File].pending)!=1||probe.waits!=0{
+        t.Fatalf("volume handoff drained unrelated File work: families=%v pending=%d waits=%d",probe.families,len(b.lanes[privateP6File].pending),probe.waits)
+    }
+    if err=b.Add(ctx,testC1P6USNRow(514,"USNScopedCapture"));err!=nil{t.Fatal(err)}
+    if err=b.flushFamily(ctx,privateP6USN,"capacity");err!=nil{t.Fatal(err)}
+    if len(probe.families)!=3||probe.families[1]!=privateP6File||
+        probe.families[2]!=privateP6USN||probe.waits!=1{
+        t.Fatalf("stateful File dependency lost: families=%v waits=%d",probe.families,probe.waits)
     }
 }

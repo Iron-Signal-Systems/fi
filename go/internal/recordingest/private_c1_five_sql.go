@@ -111,6 +111,7 @@ type privateC1FiveSQL struct {
     dsn,pgdata string
     maxWorkers int
     mu sync.Mutex
+    scaleMu sync.Mutex // serialize admission-driven connection growth across reader and dispatcher
     workerCount int
     busyWorkers int
     activeSecuritySQL int
@@ -280,7 +281,7 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
     return w,nil
 }
 
-// Called from the signed-reader goroutine to add ONE verified PostgreSQL
+// Called at startup or under scaleMu to add ONE verified PostgreSQL
 // session. Workers are never pinned to Security, File, Coverage, USN or Other.
 func (w *privateC1FiveSQL) startWorker(ctx context.Context)error{
     if w.openSQL==nil{return errors.New("FI C1: unbound SQL connection opener")}
@@ -305,9 +306,18 @@ func (w *privateC1FiveSQL) startWorker(ctx context.Context)error{
 // Scale up if queued buffers exceed the currently idle SQL workers. Idle
 // connections retire after 30 seconds, never below one live worker.
 func (w *privateC1FiveSQL) growWorkers(ctx context.Context)error{
+    return w.growWorkersFor(ctx,0)
+}
+
+// The USN dispatcher calls this immediately before submitting a ready job,
+// not when the reader merely queues a dependency-blocked USN handoff.
+// Serializing scale decisions keeps the existing global 1..32 worker cap.
+func (w *privateC1FiveSQL) growWorkersFor(ctx context.Context,incoming int)error{
+    w.scaleMu.Lock()
+    defer w.scaleMu.Unlock()
     for {
         w.mu.Lock()
-        needed:=len(w.jobs)-(w.workerCount-w.busyWorkers)
+        needed:=len(w.jobs)+incoming-(w.workerCount-w.busyWorkers)
         room:=w.workerCount<w.maxWorkers
         w.mu.Unlock()
         if !room||needed<=0{return nil}
@@ -452,6 +462,11 @@ func (w *privateC1FiveSQL) runUSNDispatcher(){
             w.mu.Lock()
             w.usnFileWaitWall+=time.Since(waitStarted)
             w.mu.Unlock()
+        }
+        if failed==nil{
+            if err:=w.growWorkersFor(w.ctx,1);err!=nil{
+                failed=fmt.Errorf("FI C1: adaptive USN SQL pool could not scale: %w",err)
+            }
         }
         if failed==nil{
             select{
@@ -846,8 +861,10 @@ func(w *privateC1FiveSQL) Family(ctx context.Context,f privateP6Family,rows []pr
         }
         // Snapshot every earlier unresolved File SQL commit, not merely
         // the last File ACK: File handoffs themselves may run concurrently.
-        job.filePrerequisites=append(job.filePrerequisites,
-            w.lanes[privateP6File].fileReceipts...)
+        if !privateC1IndependentVolumeChangeJob(job){
+            job.filePrerequisites=append(job.filePrerequisites,
+                w.lanes[privateP6File].fileReceipts...)
+        }
         select{
         case <-ctx.Done():return ctx.Err()
         case <-w.ctx.Done():return w.ctx.Err()
@@ -858,12 +875,8 @@ func(w *privateC1FiveSQL) Family(ctx context.Context,f privateP6Family,rows []pr
         if len(lane.outstanding)>w.usnPeakOutstanding{
             w.usnPeakOutstanding=len(lane.outstanding)
         }
-        // SQL workers are still shared with the other four families. Grow
-        // only on actual ready-queue pressure, never one worker per record.
-        if err:=w.growWorkers(ctx);err!=nil{
-            w.failed=fmt.Errorf("FI C1: adaptive USN SQL pool could not scale: %w",err)
-            return w.failed
-        }
+        // Dependency-blocked work is not ready. The dispatcher grows the
+        // shared pool at actual SQL admission after the required fences.
         return nil
     }
     select{
