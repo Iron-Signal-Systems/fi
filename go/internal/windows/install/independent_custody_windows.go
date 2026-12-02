@@ -1,0 +1,104 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package install
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+	"golang.org/x/sys/windows"
+)
+
+type independentCreatedCustody struct {
+	object ficustody.IndependentInstallObject
+	info os.FileInfo
+	previousSDDL string
+}
+
+// provisionIndependentFreshCustody is the fresh-install local custody
+// transaction. The caller must already hold the installer transaction,
+// have verified the AD role identities, and have stopped every FI service.
+// The enclosing ProgramData directory must be an installer-controlled
+// native directory. Existing custody, even if empty, is never adopted.
+func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identities IndependentFIIdentities)([]ficustody.IndependentObjectWitness,func()error,error){
+	sids:=identities.Writers()
+	plan,err:=ficustody.IndependentInstallPlan(layout,sids)
+	if err!=nil{return nil,nil,err}
+	if _,err:=os.Lstat(layout.Root());!errors.Is(err,os.ErrNotExist){
+		return nil,nil,errors.New("FI independent custody requires a fresh absent native root")
+	}
+	// Walk every existing ancestor. A symlink/junction cannot redirect
+	// creation to a peer or another physical namespace.
+	for p:=filepath.Dir(layout.Root());;p=filepath.Dir(p){
+		wide,err:=windows.UTF16PtrFromString(p)
+		if err!=nil{return nil,nil,err}
+		attr,err:=windows.GetFileAttributes(wide)
+		if err!=nil{return nil,nil,fmt.Errorf("FI custody ancestor %s: %w",p,err)}
+		if attr&windows.FILE_ATTRIBUTE_DIRECTORY==0||attr&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0{
+			return nil,nil,fmt.Errorf("FI custody ancestor is not a real directory: %s",p)
+		}
+		if filepath.Dir(p)==p{break}
+	}
+	created:=make([]independentCreatedCustody,0,len(plan))
+	// Restore descriptors in parent-first order before deleting any empty
+	// newly-created objects. Never use RemoveAll or remove an object whose
+	// native identity changed, or a publication lock containing bytes.
+	rollback:=func()error{
+		var failures error
+		for _,c:=range created{
+			info,err:=os.Lstat(c.object.Path)
+			if err!=nil{failures=errors.Join(failures,err);continue}
+			if !os.SameFile(c.info,info){failures=errors.Join(failures,fmt.Errorf("FI rollback object changed: %s",c.object.Path));continue}
+			if c.previousSDDL!=""{
+				failures=errors.Join(failures,restoreNamedSecurityDescriptorFromSDDL(c.object.Path,c.previousSDDL))
+			}
+		}
+		if failures!=nil{return failures}
+		for i:=len(created)-1;i>=0;i--{
+			c:=created[i]
+			info,err:=os.Lstat(c.object.Path)
+			if err!=nil||!os.SameFile(c.info,info)||(!c.object.Directory&&info.Size()!=0){
+				return errors.Join(err,fmt.Errorf("FI rollback refuses changed or nonempty object %s",c.object.Path))
+			}
+			if err:=os.Remove(c.object.Path);err!=nil{return fmt.Errorf("FI rollback retains %s: %w",c.object.Path,err)}
+		}
+		return nil
+	}
+	fail:=func(err error)([]ficustody.IndependentObjectWitness,func()error,error){
+		return nil,nil,errors.Join(err,rollback())
+	}
+	// Establish the empty tree before applying restrictive descriptors.
+	// Creation is exclusive at every object; no path is taken over.
+	for _,o:=range plan{
+		if o.Directory{
+			if err:=os.Mkdir(o.Path,0700);err!=nil{return fail(err)}
+		}else{
+			f,err:=os.OpenFile(o.Path,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
+			if err!=nil{return fail(err)}
+			if err:=f.Close();err!=nil{return fail(err)}
+		}
+		info,err:=os.Lstat(o.Path)
+		if err!=nil{return fail(err)}
+		created=append(created,independentCreatedCustody{object:o,info:info})
+		sddl,err:=captureNamedSecurityDescriptorSDDL(o.Path)
+		if err!=nil{return fail(err)}
+		created[len(created)-1].previousSDDL=sddl
+	}
+	// Seal leaves before their enclosing read-only parents. Protected child
+	// descriptors cannot inherit a subsequently applied parent ACE.
+	for i:=len(created)-1;i>=0;i--{
+		c:=created[i]
+		info,err:=os.Lstat(c.object.Path)
+		if err!=nil||!os.SameFile(c.info,info){return fail(errors.Join(err,fmt.Errorf("FI custody object changed before ACL seal: %s",c.object.Path)))}
+		if err:=setNamedSecurityDescriptorFromSDDL(c.object.Path,c.object.SDDL);err!=nil{return fail(err)}
+	}
+	witnesses,err:=ficustody.VerifyIndependentInstalledLayout(layout,sids)
+	if err!=nil{return fail(err)}
+	return witnesses,rollback,nil
+}
