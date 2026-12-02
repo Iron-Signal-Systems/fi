@@ -1,0 +1,179 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package main
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "os"
+    "os/exec"
+    "path/filepath"
+    "time"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
+    "golang.org/x/sys/windows/svc"
+    "golang.org/x/sys/windows/svc/mgr"
+)
+
+const governedRootCollectorServiceName = usnbroker.GovernedCollectorServiceName
+const governedRootRetryInterval = 30*time.Second
+
+// The new SCM owner deliberately owns only governed evaluation work.
+// Do not acquire FICollector's exclusive runtime-owner lock or recover
+// another writer's spool state. FICollector owns source startup recovery.
+type fiGovernedRootCollectorService struct {
+    stateDir string
+    runPass func(context.Context)error
+    appendRecord serviceAppendRecordFunc
+}
+
+func runGovernedRootCollectorService()error{
+    value,_,err:=config.LoadDefault()
+    if err!=nil{return err}
+    if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"{
+        return errors.New("governed collector requires volume-source-v1 config")
+    }
+    if err:=usn.VerifyVolumeSourceStorageIsolation(value);err!=nil{return err}
+    stateDir:=filepath.Join(value.Storage.StateDir,"governed-collector")
+    return svc.Run(governedRootCollectorServiceName,&fiGovernedRootCollectorService{
+        stateDir:stateDir,
+        runPass:func(ctx context.Context)error{
+            return governedRootServicePass(ctx,value.Storage.StateDir)
+        },
+        appendRecord:func(record serviceRuntimeRecord)error{
+            return appendServiceRuntimeRecordAt(stateDir,record)
+        },
+    })
+}
+
+// A separate supervisor is responsive to SCM Stop while a child is scanning
+// or blocked on storage. Cancellation joins that child before SCM reports exit.
+func (s *fiGovernedRootCollectorService) Execute(_ []string,changes <-chan svc.ChangeRequest,
+    statuses chan<- svc.Status)(bool,uint32){
+    statuses<-svc.Status{State:svc.StartPending,CheckPoint:1,WaitHint:30000}
+    if s.runPass==nil||s.appendRecord==nil||s.stateDir==""{return false,1}
+    ctx,cancel:=context.WithCancel(context.Background())
+    defer cancel()
+    if err:=s.appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+        RecordKind:"GovernedCollectorStarted",ObservedAt:serviceNow(),Outcome:serviceOutcomeComplete});err!=nil{
+        return false,1
+    }
+    running:=svc.Status{State:svc.Running,Accepts:svc.AcceptStop|svc.AcceptShutdown}
+    statuses<-running
+    done:=make(chan error,1)
+    go func(){
+        done<-runGovernedRootSupervisor(ctx,governedRootRetryInterval,s.runPass,s.appendRecord)
+    }()
+    stop:=func()(bool,uint32){
+        cancel()
+        statuses<-svc.Status{State:svc.StopPending,CheckPoint:1,WaitHint:30000}
+        tick:=time.NewTicker(5*time.Second)
+        defer tick.Stop()
+        checkpoint:=uint32(1)
+        for{
+            select{
+            case err:=<-done:
+                if err!=nil{return false,1}
+                return false,0
+            case <-tick.C:
+                checkpoint++
+                statuses<-svc.Status{State:svc.StopPending,CheckPoint:checkpoint,WaitHint:30000}
+            }
+        }
+    }
+    for{
+        select{
+        case err:=<-done:
+            if err!=nil{return false,1}
+            return false,0
+        case request,ok:=<-changes:
+            if !ok||request.Cmd==svc.Stop||request.Cmd==svc.Shutdown{return stop()}
+            if request.Cmd==svc.Interrogate{statuses<-running}
+        }
+    }
+}
+
+func runGovernedRootSupervisor(ctx context.Context,retry time.Duration,
+    pass func(context.Context)error,appendRecord serviceAppendRecordFunc)error{
+    if ctx==nil||retry<=0||pass==nil||appendRecord==nil{
+        return errors.New("governed collector supervisor requires bounded retry and durable telemetry")
+    }
+    for{
+        if ctx.Err()!=nil{return nil}
+        if err:=pass(ctx);err!=nil&&ctx.Err()==nil{
+            if logErr:=appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
+                RecordKind:"GovernedCollectorPassFailed",ObservedAt:serviceNow(),
+                Outcome:serviceOutcomePartial,Error:err.Error()});logErr!=nil{return errors.Join(err,logErr)}
+        }
+        if ctx.Err()!=nil{return nil}
+        timer:=time.NewTimer(retry)
+        select{
+        case <-ctx.Done():timer.Stop();return nil
+        case <-timer.C:
+        }
+    }
+}
+
+func governedRootServicePass(ctx context.Context,stateDir string)error{
+    // Do not start new baseline writers before FICollector has recovered
+    // spool publication custody. This is a start gate, not a dependency
+    // that can cancel an already-running independent governed child.
+    manager,err:=mgr.Connect()
+    if err!=nil{return err}
+    collector,err:=manager.OpenService(windowsServiceName)
+    if err!=nil{manager.Disconnect();return err}
+    status,err:=collector.Query()
+    collector.Close()
+    manager.Disconnect()
+    if err!=nil{return err}
+    if status.State!=svc.Running{return errors.New("FI source startup/spool recovery not yet ready")}
+    value,_,err:=config.LoadDefault()
+    if err!=nil{return err}
+    if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"||
+        !sameGovernedCollectorStateRoot(value.Storage.StateDir,stateDir){
+        return errors.New("governed collector configuration authority changed")
+    }
+    if len(value.GovernedRoots)!=len(value.RootBaselines){return errors.New("governed baseline configuration mismatch")}
+    image,err:=os.Executable()
+    if err!=nil{return err}
+    binary:=rootEvaluationWorkerImage(image)
+    var failures error
+    for i,root:=range value.GovernedRoots{
+        if err:=ctx.Err();err!=nil{return err}
+        meta:=value.RootBaselines[i]
+        rootState:=rootEvaluationStateDir(stateDir,root)
+        if meta.Baseline{
+            if err:=verifyRootEvaluationCompletionReference(rootState,root,meta.BaselineDate,meta.BaselineCompletion);err!=nil{
+                failures=errors.Join(failures,fmt.Errorf("root %q verified receipt: %w",root,err))
+            }
+            continue
+        }
+        // A sealed Partial attempt is not a reason to silently rescan.
+        // A complete receipt awaiting the protected config publisher is
+        // also not re-executed. Check the persisted receipt, not child exit.
+        if _,err:=completedGovernedRootEvaluationOutcome(rootState,root);err==nil{continue}
+        command:=exec.CommandContext(ctx,binary,"-root-evaluation",root)
+        logs:=&boundedRootEvalOutput{}
+        command.Stdout=logs
+        command.Stderr=logs
+        if err:=command.Run();err!=nil{
+            if ctx.Err()!=nil{return ctx.Err()}
+            failures=errors.Join(failures,fmt.Errorf("root %q child: %w; output tail: %s",root,err,logs.String()))
+            continue
+        }
+        if _,err:=completedGovernedRootEvaluationOutcome(rootState,root);err!=nil{
+            failures=errors.Join(failures,fmt.Errorf("root %q exited without verified receipt: %w",root,err))
+        }
+    }
+    return failures
+}
+
+func sameGovernedCollectorStateRoot(left,right string)bool{
+    return filepath.Clean(left)==filepath.Clean(right)
+}
