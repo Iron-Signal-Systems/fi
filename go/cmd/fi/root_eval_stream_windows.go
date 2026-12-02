@@ -84,7 +84,8 @@ func streamBaselineJournalWithInterval(
     if err:=ctx.Err();err!=nil{return err}
     view,err:=journal.NewDispatchView()
     if err!=nil{return err}
-    initialHead:=journal.Status().Head
+    initialProgress:=journal.Status()
+    initialHead:=initialProgress.Head
     observers:=make([]baselineTaskObserver,0,workers)
     defer func(){
         for _,observer:=range observers{
@@ -99,6 +100,9 @@ func streamBaselineJournalWithInterval(
         if observer==nil{return errors.New("nil streaming baseline observer")}
         observers=append(observers,observer)
     }
+
+    live:=newBaselineLiveThroughput(journal.Dir(),initialProgress.Root,initialProgress.RunID,workers)
+    defer func(){live.Close(returnErr==nil)}()
 
     workerCtx,cancel:=context.WithCancel(ctx)
     jobs:=make(chan baselineStreamJob,baselineStreamMaxInFlight)
@@ -192,7 +196,11 @@ func streamBaselineJournalWithInterval(
             defer wait.Done()
             for job:=range jobs{
                 if workerCtx.Err()!=nil{return}
+                live.busy.Add(1)
                 value,err:=o.Observe(workerCtx,job.task.Path)
+                live.busy.Add(-1)
+                live.attempts.Add(1)
+                if err==nil{live.observed.Add(1)}else{live.errors.Add(1)}
                 item:=baselineStreamResult{job:job,observation:baselineTaskObservation{
                     Value:value,Err:err,Observed:true,
                 }}
@@ -212,6 +220,7 @@ func streamBaselineJournalWithInterval(
         if uncommitted.Entries==0{return nil}
         if err:=ctx.Err();err!=nil{return err}
         if err:=commit(uncommitted);err!=nil{return err}
+        live.committed.Add(uint64(uncommitted.FileObservations))
         uncommitted=rooteval.Counters{}
         lastCommit=time.Now()
         ticker.Reset(interval)
@@ -252,6 +261,7 @@ func streamBaselineJournalWithInterval(
             if err:=journal.ExposeStagedTasks(view);err!=nil{return err}
             if view.Tail()!=previousTail{select{case discovered<-struct{}{}:default:}}
             addBaselineCounters(&uncommitted,counts)
+            live.prepared.Add(uint64(counts.FileObservations))
             <-slots
         }
     }
