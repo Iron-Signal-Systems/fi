@@ -41,16 +41,10 @@ func OpenBaselineObserver(ctx context.Context,scope,root string,
 // The coordinator, not the worker, owns spool publication and durable cursors.
 func (worker *BaselineObserver) Observe(ctx context.Context,path string)(Observation,error){
     if worker==nil||worker.closed{return Observation{},errors.New("baseline observer is closed")}
-    if err:=validateContext(ctx);err!=nil{return Observation{},err}
-    units,err:=syscall.UTF16FromString(path)
-    if err!=nil{return Observation{},err}
-    target:=units[:len(units)-1]
-    if err:=validateLocalAbsolutePath(target);err!=nil{return Observation{},err}
-    handle,err:=openPath(nulTerminate(target))
-    if err!=nil{return Observation{},&Error{Stage:StageOpen,Op:"CreateFileW",Err:err}}
-    defer syscall.CloseHandle(handle)
-    return collectOpenedTargetWithContentHashesAndSACLReader(
-        ctx,worker.root,CollectionEntryPath,target,handle,nil,worker.readSACL)
+    // Use exactly the original walker's opened-target observation path.
+    // Retain its native identity, content hash, SACL and scope checks rather
+    // than maintaining a second implementation that could drift.
+    return collectWalkPath(ctx,worker.root,path,worker.readSACL)
 }
 
 func (worker *BaselineObserver) Close()error{

@@ -97,3 +97,12 @@ Optional v1.1 configuration settings:
 - `baseline.max_cpu_percent`: unchanged aggregate CPU hard cap for both baseline processes, 50% when omitted. Separate worker counts do not grant separate additive CPU budgets.
 
 Worker counts are read when a baseline process starts, not hot-reloaded into an active durable scan. Example: set governed workers to 16 and server workers to 4 while retaining the existing aggregate CPU ceiling. These values are tuning examples, not measured recommendations. Raw journal capture, source processing, sender and verification custody policy are unchanged. Physical 22B throughput and service isolation still require acceptance.
+
+
+### Native traversal benchmark and remaining custody boundaries (2026-12-02)
+
+The retained-root baseline observer calls the original walker's exact per-object native collection function, retaining all object/scope/SACL/hash validation. Windows CI runs three bounded benchmark samples of root reopen per object, retained-root observation, and the original walker with directory enumeration. The fixture uses the same synthetic SACL provider and files; it does not measure production broker IPC, durable queues, spool publication, concurrent workloads or 22B disk throughput. No performance threshold or production speed claim follows from these samples.
+
+Live governed observation ownership is still held by FICollector: the original source store and independent observation ledger use process-local mutexes and a single exclusive capture owner. A second service must not open the live store or commit the same observation cursor. A subsequent implementation must introduce a bounded authenticated cross-process handoff of immutable work and a single durable publication/receipt authority, with restart and lost-ack tests, before changing live observation scheduling.
+
+Delegated coverage currently uses the error envelope and error counter. Fixing this requires a separate signed delegation disposition, durable checkpoint accounting, a versioned receipt and matching strict backend projection/count reconciliation. Do not treat delegation as an actual collection failure or as proof the delegated root was successfully observed; retain separate genuine failure and internal-custody exclusion evidence. Older signed receipt bytes remain immutable. No new wire contract is activated by this amendment.
