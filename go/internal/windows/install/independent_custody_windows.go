@@ -6,12 +6,16 @@
 package install
 
 import (
+    "bytes"
+    "encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+    "strings"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+    "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
 	"golang.org/x/sys/windows"
 )
 
@@ -19,6 +23,18 @@ type independentCreatedCustody struct {
 	object ficustody.IndependentInstallObject
 	info os.FileInfo
 	previousSDDL string
+    seedBytes []byte
+}
+
+// Only exact installer-created seed bytes may be removed during rollback.
+// Any runtime evidence or changed source anchor retains the sealed tree.
+func(c independentCreatedCustody) rollbackIdentityMatches(info os.FileInfo)bool{
+ if info==nil||!os.SameFile(c.info,info){return false}
+ if c.object.Directory{return info.IsDir()}
+ if !info.Mode().IsRegular()||info.Size()!=int64(len(c.seedBytes)){return false}
+ if len(c.seedBytes)==0{return true}
+ raw,err:=os.ReadFile(c.object.Path)
+ return err==nil&&bytes.Equal(raw,c.seedBytes)
 }
 
 // provisionIndependentFreshCustody is the fresh-install local custody
@@ -26,7 +42,10 @@ type independentCreatedCustody struct {
 // have verified the AD role identities, and have stopped every FI service.
 // The enclosing ProgramData directory must be an installer-controlled
 // native directory. Existing custody, even if empty, is never adopted.
-func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identities IndependentFIIdentities)([]ficustody.IndependentObjectWitness,func()error,error){
+func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identities IndependentFIIdentities,source ...string)([]ficustody.IndependentObjectWitness,func()error,error){
+    if layout.FourProducers(){
+        if len(source)!=1||strings.TrimSpace(source[0])==""||strings.TrimSpace(source[0])!=source[0]{return nil,nil,errors.New("FI Security fresh capture requires approved source identity")}
+    }else if len(source)!=0{return nil,nil,errors.New("legacy FI custody cannot seed Security capture")}
 	sids:=identities.Writers()
 	plan,err:=ficustody.IndependentInstallPlan(layout,sids)
 	if err!=nil{return nil,nil,err}
@@ -55,7 +74,7 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
         for _,c:=range created{owned[filepath.Clean(c.object.Path)]=true}
         for _,c:=range created{
             info,err:=os.Lstat(c.object.Path)
-            if err!=nil||!os.SameFile(c.info,info)||(!c.object.Directory&&info.Size()!=0){
+            if err!=nil||!c.rollbackIdentityMatches(info){
                 return errors.Join(err,fmt.Errorf("FI independent rollback retains changed or nonempty custody: %s",c.object.Path))
             }
             if c.object.Directory{
@@ -81,7 +100,7 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 		for i:=len(created)-1;i>=0;i--{
 			c:=created[i]
 			info,err:=os.Lstat(c.object.Path)
-			if err!=nil||!os.SameFile(c.info,info)||(!c.object.Directory&&info.Size()!=0){
+			if err!=nil||!c.rollbackIdentityMatches(info){
 				return errors.Join(err,fmt.Errorf("FI rollback refuses changed or nonempty object %s",c.object.Path))
 			}
 			if err:=os.Remove(c.object.Path);err!=nil{return fmt.Errorf("FI rollback retains %s: %w",c.object.Path,err)}
@@ -108,6 +127,33 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 		if err!=nil{return fail(err)}
 		created[len(created)-1].previousSDDL=sddl
 	}
+    if layout.FourProducers(){
+        security,err:=layout.Producer(ficustody.SecurityProducer)
+        if err!=nil{return fail(err)}
+        seed:=securitycapture.NewAnchor(source[0],"",true)
+        raw,err:=json.Marshal(seed)
+        if err!=nil{return fail(err)}
+        // Create in the exclusive fresh tree BEFORE restrictive directory
+        // ACLs are sealed. The source identity is part of the same approved
+        // configuration. No service may create a replacement anchor.
+        path:=filepath.Join(security.Capture,"anchor.json")
+        if _,err:=securitycapture.Open(security.Capture,seed,securitycapture.MaxSegmentBytes);err!=nil{return fail(err)}
+        info,err:=os.Lstat(path)
+        if err!=nil{return fail(err)}
+        leaf,err:=ficustody.IndependentLeafSDDL(sids,ficustody.SecurityProducer,ficustody.ACLProducerCapture)
+        if err!=nil{return fail(err)}
+        // Same exact role boundary on this file, with no directory
+        // inheritance flags. Keep it protected from subsequent ACL changes.
+        leaf=strings.ReplaceAll(leaf,"OICI","")
+        created=append(created,independentCreatedCustody{
+            object:ficustody.IndependentInstallObject{Path:path,SDDL:leaf},
+            info:info,seedBytes:raw,
+        })
+        if !created[len(created)-1].rollbackIdentityMatches(info){return fail(errors.New("FI Security anchor bytes differ"))}
+        prior,err:=captureNamedSecurityDescriptorSDDL(path)
+        if err!=nil{return fail(err)}
+        created[len(created)-1].previousSDDL=prior
+    }
 	// Seal leaves before their enclosing read-only parents. Protected child
 	// descriptors cannot inherit a subsequently applied parent ACE.
 	for i:=len(created)-1;i>=0;i--{
@@ -118,6 +164,9 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 	}
 	witnesses,err:=ficustody.VerifyIndependentInstalledLayout(layout,sids)
 	if err!=nil{return fail(err)}
+    if layout.FourProducers(){
+        if err:=verifyFreshSecurityCaptureAnchor(layout,source[0]);err!=nil{return fail(err)}
+    }
 	return witnesses,rollback,nil
 }
 
@@ -131,4 +180,19 @@ func verifyIndependentConfigCustody(c ConfigState)error{
  if err!=nil{return err}
  _,err=ficustody.VerifyIndependentInstalledLayout(l,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security})
  return err
+}
+
+func verifyFreshSecurityCaptureAnchor(layout ficustody.IndependentLayout,source string)error{
+ if !layout.FourProducers()||source==""{return errors.New("FI Security anchor verification requires four-producer source authority")}
+ lane,err:=layout.Producer(ficustody.SecurityProducer)
+ if err!=nil{return err}
+ entries,err:=os.ReadDir(lane.Capture)
+ if err!=nil{return err}
+ if len(entries)!=1||entries[0].Name()!="anchor.json"||!entries[0].Type().IsRegular(){
+  return errors.New("FI Security fresh capture must contain only original anchor")
+ }
+ store,err:=securitycapture.OpenExisting(lane.Capture,securitycapture.NewAnchor(source,"",true),securitycapture.MaxSegmentBytes)
+ if err!=nil{return err}
+ if store.Cursor()!=store.InitialCursor(){return errors.New("FI Security fresh capture has runtime history")}
+ return nil
 }

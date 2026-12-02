@@ -34,9 +34,12 @@ func validateIndependentFreshPlan(report Report,plan InstallPlan)error{
   if account==""||accounts[account]{return errors.New("FI independent role identities missing or shared")}
   accounts[account]=true
  }
- if len(accounts)!=7{return errors.New("FI independent requires seven distinct managed identities")}
+ four:=report.Config.ProducerResources.Configured()
+ want:=7
+ if four{want=8}
+ if four!=(plan.Identities.Security.Account!="")||len(accounts)!=want{return fmt.Errorf("FI independent requires %d distinct managed identities",want)}
  contracts:=approval2Server2016ServiceContracts(plan.Identities)
- if len(contracts)!=8{return errors.New("FI independent requires eight reviewed SCM contracts")}
+ if len(contracts)!=want+1{return fmt.Errorf("FI independent requires %d reviewed SCM contracts",want+1)}
  for _,contract:=range contracts{
   observed,ok:=findService(report.Services,contract.Name)
   if !ok||observed.Presence!=presenceAbsent{return fmt.Errorf("FI fresh independent installation requires authoritative absence of %s",contract.Name)}
@@ -57,13 +60,20 @@ func validateIndependentFreshPlan(report Report,plan InstallPlan)error{
 // check every SCM account/image/argument contract is stopped and exact.
 func verifyIndependentBeforeActivation(ids DesiredFIIdentities,manager *mgr.Mgr,created map[string]approval2ServiceContract)error{
  if !ids.Independent{return errors.New("FI independent activation lacks sealed identities")}
- if manager==nil||len(created)!=8{return errors.New("FI independent activation requires all eight freshly created services")}
+ want:=8
+ if ids.Security.Account!=""{want=9}
+ if manager==nil||len(created)!=want{return fmt.Errorf("FI independent activation requires all %d freshly created services",want)}
  installed,_,err:=config.LoadDefault()
  if err!=nil{return err}
  if installed.Storage.Layout!=config.IndependentStorageLayout||installed.Baseline.MaxCPUPercent!=100{return errors.New("FI independent installed config changed before activation")}
- state:=ConfigState{StorageLayout:installed.Storage.Layout,CustodyRoot:installed.Storage.CustodyRoot,IndependentWriters:installed.Storage.IndependentWriters}
+ state:=ConfigState{StorageLayout:installed.Storage.Layout,CustodyRoot:installed.Storage.CustodyRoot,IndependentWriters:installed.Storage.IndependentWriters,ProducerResources:installed.ProducerResources}
  if err:=verifyInstalledIndependentWriterBinding(state,ids);err!=nil{return err}
  if err:=verifyIndependentConfigCustody(state);err!=nil{return err}
+ if installed.ProducerResources.Configured(){
+  layout,err:=installed.IndependentProducerLayout()
+  if err!=nil{return err}
+  if err:=verifyFreshSecurityCaptureAnchor(layout,installed.Source.ID);err!=nil{return err}
+ }
  for _,contract:=range approval2Server2016ServiceContracts(ids){
   if _,ok:=created[contract.Name];!ok{return fmt.Errorf("FI activation missing %s",contract.Name)}
   service,err:=manager.OpenService(contract.Name)

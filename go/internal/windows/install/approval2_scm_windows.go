@@ -554,6 +554,9 @@ func startApproval2CreatedServices(
 	if err :=start("FIRootConfigUpdater");err!=nil{return err}
     if identities.Independent{
         if err:=start("FIUSNEngine");err!=nil{return err}
+        if identities.Security.Account!=""{
+            if err:=start("FISecurityEngine");err!=nil{return err}
+        }
     }
 	if err :=
 		start(

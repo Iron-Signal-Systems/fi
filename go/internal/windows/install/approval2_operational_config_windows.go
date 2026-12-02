@@ -449,7 +449,9 @@ func createApproval2OperationalConfig(
     if value.Storage.Layout==config.IndependentStorageLayout{
         layout,err:=value.IndependentProducerLayout()
         if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
-        _,rollback,err:=provisionIndependentFreshCustody(layout,independent)
+        var source []string
+        if layout.FourProducers(){source=[]string{value.Source.ID}}
+        _,rollback,err:=provisionIndependentFreshCustody(layout,independent,source...)
         if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
         rollbackCustody=rollback
     }
