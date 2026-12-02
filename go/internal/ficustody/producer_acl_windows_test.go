@@ -68,3 +68,20 @@ func TestIndependentLeafACLRejectsSharedOrForeignAuthorities(t *testing.T){
   if err:=ValidateIndependentLeafACL(v,s,GovernedProducer,ACLProducerState);err==nil{t.Fatal("foreign or broadened leaf ACL accepted")}
  }
 }
+
+func TestIndependentSenderStateTraversalDoesNotInherit(t *testing.T){
+ s:=independentACLFixture()
+ for _,id:=range ProducerIDs(){
+  w,err:=IndependentLeafACL(s,id,ACLProducerState)
+  if err!=nil{t.Fatal(err)}
+  var found bool
+  for _,ace:=range w.Entries{
+   if ace.SID!=s.Sender{continue}
+   found=true
+   if ace.Flags!=0||ace.Mask!=0x001000A0||ace.Mask&custodyMutationMask!=0{
+    t.Fatal("sender can access producer private state beyond directory traversal")
+   }
+  }
+  if !found{t.Fatal("sender cannot traverse to publication lock")}
+ }
+}

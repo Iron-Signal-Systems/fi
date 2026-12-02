@@ -108,6 +108,15 @@ func IndependentLeafACL(s IndependentWriterSIDs,id ProducerID,role IndependentAC
  // Owner Rights limits inherited owner privileges on newly created children.
  // Explicit account rights above remain effective.
  add(rotatingOwnerRightsSID,producerOwnerRightsMask)
+ // The sender needs to traverse/stat the state directory to open the
+ // shared publication lock. This ACE does NOT inherit into private
+ // checkpoint or runtime journal files and grants no listing or write.
+ if role==ACLProducerState{
+  w.Entries=append(w.Entries,CustodyACLEntry{
+   Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:0,
+   Mask:0x001000A0,SID:s.Sender,
+  })
+ }
  return w,nil
 }
 
@@ -120,7 +129,7 @@ func IndependentLeafSDDL(s IndependentWriterSIDs,id ProducerID,role IndependentA
  out.WriteString("O:BAD:P")
  for _,ace:=range w.Entries{
   flags:=""
-  if ace.Flags!=0{flags="OICI"}
+  if ace.Flags==producerInheritFlags{flags="OICI"}
   fmt.Fprintf(&out,"(A;%s;0x%08X;;;%s)",flags,ace.Mask,ace.SID)
  }
  return out.String(),nil
