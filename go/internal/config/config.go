@@ -58,6 +58,7 @@ type Config struct {
 	GovernedRoots []string
     RootBaselines []GovernedRootBaseline
     Baseline      BaselineSettings
+    ProducerResources ProducerResourceSettings
 	Collector     CollectorSettings
 	Receiver      ReceiverSettings
 	Sender        SenderSettings
@@ -362,10 +363,12 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
 			return Config{}, err
 		}
 	}
+    if err:=validateProducerResources(&value,seenSettings,deployment);err!=nil{return Config{},err}
 	return value, nil
 }
 
 func assignSetting(value *Config, key string, rawValue string) error {
+    if handled,err:=assignProducerResourceSetting(&value.ProducerResources,key,rawValue);handled{return err}
 	switch key {
     case "baseline.max_cpu_percent":
         percent,err:=strconv.ParseUint(rawValue,10,32)
