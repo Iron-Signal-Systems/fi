@@ -257,7 +257,7 @@ func runGenerationRollover(
 	errorsOut chan<- error,
 ) {
 	roll := func() bool {
-		raw, found, err := transportsender.RolloverPublishedSpool(config.SpoolDir)
+		raw, found, err := transportsender.RolloverPublishedSpoolContext(ctx,config.SpoolDir)
 		if err != nil {
 			sendGenerationError(
 				ctx,

@@ -7,6 +7,7 @@
 package spool
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,11 +15,13 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 )
 
 const publishBoundaryLockFileExclusive = 0x00000002
+const publishBoundaryLockFileFailImmediately = 0x00000001
 const publishBoundaryLockName = "spool-publish-boundary.lock"
 
 var publishBoundaryKernel32 = syscall.NewLazyDLL("kernel32.dll")
@@ -59,6 +62,15 @@ func publishBoundaryStateDirFromSpool(spoolDir string) (string, error) {
 }
 
 func AcquirePublishBoundary(spoolDir string) (io.Closer, error) {
+    return AcquirePublishBoundaryContext(context.Background(),spoolDir)
+}
+
+// AcquirePublishBoundaryContext waits only for the selected producer lock.
+// Uncontended publication has no delay. A blocked sender can honor Stop
+// without abandoning any in-progress directory rename transaction.
+func AcquirePublishBoundaryContext(ctx context.Context,spoolDir string)(io.Closer,error){
+    if ctx==nil{return nil,errors.New("FI publication context missing")}
+    if err:=ctx.Err();err!=nil{return nil,err}
 	stateDir, err := publishBoundaryStateDirFromSpool(spoolDir)
 	if err != nil {
 		return nil, err
@@ -72,22 +84,25 @@ func AcquirePublishBoundary(spoolDir string) (io.Closer, error) {
 		return nil, fmt.Errorf("open FI spool publish-boundary lock: %w", err)
 	}
 	guard := &windowsPublishBoundaryGuard{file: file}
-	result, _, callErr := publishBoundaryLockFileEx.Call(
-		file.Fd(),
-		uintptr(publishBoundaryLockFileExclusive),
-		0,
-		1,
-		0,
-		uintptr(unsafe.Pointer(&guard.overlapped)),
-	)
-	if result == 0 {
-		_ = file.Close()
-		if callErr != nil && callErr != syscall.Errno(0) {
-			return nil, fmt.Errorf("lock FI spool publish boundary: %w", callErr)
-		}
-		return nil, errors.New("LockFileEx failed for FI spool publish boundary")
-	}
-	return guard, nil
+    for {
+        if err:=ctx.Err();err!=nil{_ = file.Close();return nil,err}
+        result,_,callErr:=publishBoundaryLockFileEx.Call(
+            file.Fd(),
+            uintptr(publishBoundaryLockFileExclusive|publishBoundaryLockFileFailImmediately),
+            0,1,0,uintptr(unsafe.Pointer(&guard.overlapped)),
+        )
+        if result!=0{return guard,nil}
+        if !errors.Is(callErr,syscall.Errno(33)){ // ERROR_LOCK_VIOLATION
+            _=file.Close()
+            if callErr!=nil&&callErr!=syscall.Errno(0){return nil,fmt.Errorf("lock FI spool publish boundary: %w",callErr)}
+            return nil,errors.New("LockFileEx failed for FI spool publish boundary")
+        }
+        timer:=time.NewTimer(10*time.Millisecond)
+        select{
+        case <-ctx.Done():timer.Stop();_ = file.Close();return nil,ctx.Err()
+        case <-timer.C:
+        }
+    }
 }
 
 func (guard *windowsPublishBoundaryGuard) Close() error {

@@ -5,6 +5,7 @@
 package transportsender
 
 import (
+	"context"
 	"crypto"
 	"crypto/x509"
 	"errors"
@@ -149,9 +150,15 @@ func NextRawGeneration(rawRoot string) (RawGeneration, bool, error) {
 // A new empty directory is immediately promoted back to the original spool path
 // before the guard is released. Compression and transport happen later and are
 // not part of this critical section.
-func RolloverPublishedSpool(
-	spoolDir string,
-) (raw RawGeneration, found bool, returnErr error) {
+func RolloverPublishedSpool(spoolDir string)(RawGeneration,bool,error){
+ return RolloverPublishedSpoolContext(context.Background(),spoolDir)
+}
+
+// Cancellation is allowed before acquiring the lock, never between the
+// transaction's two durable renames.
+func RolloverPublishedSpoolContext(ctx context.Context,spoolDir string)(raw RawGeneration,found bool,returnErr error){
+ if ctx==nil{return RawGeneration{},false,errors.New("FI rollover context missing")}
+ if err:=ctx.Err();err!=nil{return RawGeneration{},false,err}
 	physicalSpoolDir, err :=
 		spool.PhysicalSpoolPath(
 			spoolDir,
@@ -164,7 +171,7 @@ func RolloverPublishedSpool(
 	}
 
 	guard, err :=
-		spool.AcquirePublishBoundary(spoolDir)
+		spool.AcquirePublishBoundaryContext(ctx,spoolDir)
 	if err != nil {
 		return RawGeneration{}, false, fmt.Errorf(
 			"acquire FI spool rollover boundary: %w",
