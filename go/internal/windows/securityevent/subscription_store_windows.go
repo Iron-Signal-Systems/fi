@@ -1,0 +1,32 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package securityevent
+
+import (
+	"context"
+	"errors"
+
+	"github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
+)
+
+// CaptureSecurityToStore connects the native subscription to the immutable
+// raw custody boundary only. It does not parse/project, prune, release or
+// publish source evidence, or establish an installer/service identity.
+func CaptureSecurityToStore(ctx context.Context, store *securitycapture.Store, explicitOldest bool)error{
+	if ctx==nil||store==nil{return errors.New("Security capture requires context and private store")}
+	cursor:=store.Cursor()
+	sub,err:=OpenSecuritySubscription(cursor.BookmarkXML,explicitOldest&&cursor.Sequence==0)
+	if err!=nil{return err}
+	defer sub.Close()
+	for{
+		_,err:=sub.CaptureBatch(ctx,func(b CapturedSecurityBatch)error{
+			batch:=securitycapture.Batch{BookmarkXML:b.BookmarkXML,Events:make([]securitycapture.Event,len(b.Events))}
+			for i,e:=range b.Events{batch.Events[i]=securitycapture.Event{RawXML:e.RawXML,CapturedUTC:e.CapturedUTC}}
+			return store.Append(batch)
+		})
+		if err!=nil{return err}
+	}
+}

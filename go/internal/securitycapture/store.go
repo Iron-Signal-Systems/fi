@@ -1,0 +1,299 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package securitycapture
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	version = "fi-security-capture/1"
+	MaxEvents = 32
+	MaxEventBytes = 1024 * 1024
+	// JSON escaping can expand source XML. Bound both the raw record and
+	// the serialized object independently before accepting custody.
+	MaxSegmentBytes = 64 * 1024 * 1024
+)
+
+var ErrCapacity = errors.New("Security capture capacity exhausted; durable bookmark unchanged")
+var ErrCorrupt = errors.New("Security capture custody corrupt")
+
+type Event struct {
+	RawXML string `json:"raw_xml"`
+	CapturedUTC time.Time `json:"captured_utc"`
+}
+
+type Batch struct {
+	Events []Event `json:"events"`
+	BookmarkXML string `json:"bookmark_xml"`
+}
+
+type Anchor struct {
+	Version string `json:"version"`
+	SourceID string `json:"source_id"`
+	BookmarkXML string `json:"bookmark_xml"`
+	ExplicitOldest bool `json:"explicit_oldest"`
+}
+
+type Segment struct {
+	Version string `json:"version"`
+	Sequence uint64 `json:"sequence"`
+	PreviousSHA256 string `json:"previous_sha256"`
+	Batch Batch `json:"batch"`
+	SHA256 string `json:"sha256"`
+}
+
+type Cursor struct {
+	Sequence uint64
+	BookmarkXML string
+	RecordID uint64
+	SHA256 string
+	Bytes uint64
+	Records uint64
+}
+
+// Store is a single-owner raw capture queue, with independent read access
+// for a future processing lane. The immutable segment is the bookmark
+// commit: no separate mutable cursor can get ahead of retained XML.
+// This initial implementation deliberately has no pruning authority.
+type Store struct {
+	mu sync.Mutex
+	dir string
+	anchor Anchor
+	maxBytes uint64
+	cursor Cursor
+	poisoned bool
+}
+
+func NewAnchor(sourceID, bookmark string, explicitOldest bool) Anchor {
+	return Anchor{version,sourceID,bookmark,explicitOldest}
+}
+
+func validateAnchor(a Anchor) error {
+	if a.Version!=version||strings.TrimSpace(a.SourceID)==""||len(a.SourceID)>1024||
+		(a.BookmarkXML=="")!=a.ExplicitOldest {
+		return errors.New("invalid Security capture bootstrap authority")
+	}
+	if a.BookmarkXML!=""{_,err:=bookmarkID(a.BookmarkXML);return err}
+	return nil
+}
+
+func bookmarkID(raw string)(uint64,error){
+	if raw==""||len(raw)>MaxEventBytes{return 0,errors.New("invalid Security bookmark size")}
+	var b struct{
+		XMLName xml.Name `xml:"BookmarkList"`
+		Entries []struct{
+			Channel string `xml:"Channel,attr"`
+			RecordID string `xml:"RecordId,attr"`
+			Current string `xml:"IsCurrent,attr"`
+		} `xml:"Bookmark"`
+	}
+	if err:=xml.Unmarshal([]byte(raw),&b);err!=nil{return 0,err}
+	if len(b.Entries)!=1||b.Entries[0].Channel!="Security"||
+		!strings.EqualFold(b.Entries[0].Current,"true"){
+		return 0,errors.New("bookmark is not exact current Security-channel authority")
+	}
+	return positiveID(b.Entries[0].RecordID)
+}
+
+func positiveID(s string)(uint64,error){
+	n,err:=strconv.ParseUint(s,10,64)
+	if err!=nil||n==0||strconv.FormatUint(n,10)!=s{return 0,errors.New("invalid Security EventRecordID")}
+	return n,nil
+}
+
+func eventID(e Event)(uint64,error){
+	if e.RawXML==""||len(e.RawXML)>MaxEventBytes||e.CapturedUTC.IsZero(){
+		return 0,errors.New("invalid raw Security capture event")
+	}
+	// Read only the System envelope for identity; downstream workers own
+	// complete XML parsing, selection, and evidence validation.
+	d:=xml.NewDecoder(strings.NewReader(e.RawXML))
+	for{
+		token,err:=d.Token()
+		if err!=nil{return 0,err}
+		start,ok:=token.(xml.StartElement)
+		if !ok{continue}
+		if start.Name.Local!="Event"{return 0,errors.New("expected Windows Event XML")}
+		break
+	}
+	for{
+		token,err:=d.Token()
+		if err!=nil{return 0,err}
+		start,ok:=token.(xml.StartElement)
+		if !ok{if _,end:=token.(xml.EndElement);end{return 0,errors.New("missing Security System envelope")};continue}
+		if start.Name.Local!="System"{return 0,errors.New("missing Security System envelope")}
+		var system struct{
+			Channel string `xml:"Channel"`
+			RecordID string `xml:"EventRecordID"`
+		}
+		if err:=d.DecodeElement(&system,&start);err!=nil{return 0,err}
+		if system.Channel!="Security"{return 0,errors.New("non-Security capture event")}
+		return positiveID(system.RecordID)
+	}
+}
+
+func validateBatch(batch Batch, previous uint64)(uint64,error){
+	if len(batch.Events)<1||len(batch.Events)>MaxEvents{return 0,errors.New("invalid Security capture batch count")}
+	last:=previous
+	for _,e:=range batch.Events{
+		id,err:=eventID(e)
+		if err!=nil{return 0,err}
+		if id<=last{return 0,errors.New("Security capture event identity did not advance")}
+		last=id
+	}
+	book,err:=bookmarkID(batch.BookmarkXML)
+	if err!=nil{return 0,err}
+	if book!=last{return 0,errors.New("Security bookmark does not name final captured event")}
+	// Gaps between selected event IDs are allowed here. This is NOT a
+	// continuity attestation; the subscription/coverage layer must preserve
+	// any strict subscription fault or uncertain unselected interval.
+	return last,nil
+}
+
+func digest(raw []byte) string {
+	s:=sha256.Sum256(raw)
+	return hex.EncodeToString(s[:])
+}
+
+func segmentDigest(s Segment)(string,error){
+	s.SHA256=""
+	raw,err:=json.Marshal(s)
+	if err!=nil{return "",err}
+	return digest(raw),nil
+}
+
+func segmentName(seq uint64)string{return fmt.Sprintf("segment-%020d.json",seq)}
+
+func readBounded(path string, limit int64)([]byte,error){
+	info,err:=os.Lstat(path)
+	if err!=nil{return nil,err}
+	if !info.Mode().IsRegular()||info.Size()<=0||info.Size()>limit{return nil,ErrCorrupt}
+	f,err:=os.Open(path)
+	if err!=nil{return nil,err}
+	defer f.Close()
+	actual,err:=f.Stat()
+	if err!=nil||!os.SameFile(info,actual){return nil,ErrCorrupt}
+	raw,err:=io.ReadAll(io.LimitReader(f,limit+1))
+	if err!=nil{return nil,err}
+	if int64(len(raw))!=info.Size()||int64(len(raw))>limit{return nil,ErrCorrupt}
+	return raw,nil
+}
+
+func strictJSON(raw []byte,v any)error{
+	d:=json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err:=d.Decode(v);err!=nil{return err}
+	if err:=d.Decode(new(any));err!=io.EOF{return ErrCorrupt}
+	return nil
+}
+
+// Open requires the caller to have already established native path identity,
+// private ACLs, exclusive service ownership, and bootstrap authorization.
+// A missing anchor in a nonempty directory is rejected. Existing evidence
+// must match the explicit source anchor; no automatic reset or rebase.
+func Open(dir string, anchor Anchor, maxBytes uint64)(*Store,error){
+	if dir==""||maxBytes==0{return nil,errors.New("Security capture requires directory and byte capacity")}
+	if err:=validateAnchor(anchor);err!=nil{return nil,err}
+	if err:=os.MkdirAll(dir,0700);err!=nil{return nil,err}
+	anchorPath:=filepath.Join(dir,"anchor.json")
+	raw,err:=readBounded(anchorPath,2*MaxEventBytes)
+	if errors.Is(err,os.ErrNotExist){
+		entries,e:=os.ReadDir(dir)
+		if e!=nil{return nil,e}
+		if len(entries)!=0{return nil,fmt.Errorf("%w: missing Security anchor in nonempty queue",ErrCorrupt)}
+		raw,err=json.Marshal(anchor)
+		if err!=nil{return nil,err}
+		if uint64(len(raw))>maxBytes{return nil,ErrCapacity}
+		if err:=writeNew(anchorPath,raw);err!=nil{return nil,err}
+	}else if err!=nil{return nil,err}
+	var existing Anchor
+	if err:=strictJSON(raw,&existing);err!=nil||existing!=anchor{return nil,fmt.Errorf("%w: Security anchor mismatch",ErrCorrupt)}
+	c:=Cursor{BookmarkXML:anchor.BookmarkXML,SHA256:digest(raw),Bytes:uint64(len(raw))}
+	if anchor.BookmarkXML!=""{c.RecordID,err=bookmarkID(anchor.BookmarkXML);if err!=nil{return nil,err}}
+	entries,err:=os.ReadDir(dir)
+	if err!=nil{return nil,err}
+	for _,e:=range entries{
+		if e.Name()=="anchor.json"{continue}
+		// A crash before atomic commit can leave an uncommitted temporary
+		// file. Never adopt it or silently remove it; include in capacity.
+		if strings.HasPrefix(e.Name(),".security-capture-")&&strings.HasSuffix(e.Name(),".tmp"){
+			info,err:=e.Info()
+			if err!=nil||!info.Mode().IsRegular(){return nil,ErrCorrupt}
+			c.Bytes+=uint64(info.Size())
+			continue
+		}
+		if e.Name()!=segmentName(c.Sequence+1){return nil,fmt.Errorf("%w: unexpected capture object %q",ErrCorrupt,e.Name())}
+		raw,err:=readBounded(filepath.Join(dir,e.Name()),MaxSegmentBytes)
+		if err!=nil{return nil,err}
+		var seg Segment
+		if err:=strictJSON(raw,&seg);err!=nil{return nil,fmt.Errorf("%w: %v",ErrCorrupt,err)}
+		next,err:=advance(c,seg,uint64(len(raw)))
+		if err!=nil{return nil,err}
+		c=next
+	}
+	if c.Bytes>maxBytes{return nil,ErrCapacity}
+	return &Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c},nil
+}
+
+func advance(c Cursor, s Segment, size uint64)(Cursor,error){
+	if c.Sequence==^uint64(0)||s.Version!=version||s.Sequence!=c.Sequence+1||s.PreviousSHA256!=c.SHA256{
+		return Cursor{},fmt.Errorf("%w: Security segment chain",ErrCorrupt)
+	}
+	want,err:=segmentDigest(s)
+	if err!=nil||want!=s.SHA256{return Cursor{},fmt.Errorf("%w: Security segment digest",ErrCorrupt)}
+	id,err:=validateBatch(s.Batch,c.RecordID)
+	if err!=nil{return Cursor{},fmt.Errorf("%w: %v",ErrCorrupt,err)}
+	return Cursor{s.Sequence,s.Batch.BookmarkXML,id,s.SHA256,c.Bytes+size,c.Records+uint64(len(s.Batch.Events))},nil
+}
+
+func (s *Store) Cursor()Cursor{s.mu.Lock();defer s.mu.Unlock();return s.cursor}
+
+func (s *Store) Append(batch Batch)error{
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.poisoned{return errors.New("Security capture requires restart after ambiguous commit")}
+	if _,err:=validateBatch(batch,s.cursor.RecordID);err!=nil{return err}
+	if s.cursor.Sequence==^uint64(0){return ErrCapacity}
+	seg:=Segment{Version:version,Sequence:s.cursor.Sequence+1,PreviousSHA256:s.cursor.SHA256,Batch:batch}
+	var err error
+	seg.SHA256,err=segmentDigest(seg)
+	if err!=nil{return err}
+	raw,err:=json.Marshal(seg)
+	if err!=nil{return err}
+	size:=uint64(len(raw))
+	if size>MaxSegmentBytes||size>s.maxBytes-s.cursor.Bytes{return ErrCapacity}
+	next,err:=advance(s.cursor,seg,size)
+	if err!=nil{return err}
+	if err:=writeNew(filepath.Join(s.dir,segmentName(seg.Sequence)),raw);err!=nil{
+		s.poisoned=true
+		return err
+	}
+	s.cursor=next
+	return nil
+}
+
+func writeNew(path string, raw []byte)(retErr error){
+	f,err:=os.CreateTemp(filepath.Dir(path),".security-capture-*.tmp")
+	if err!=nil{return err}
+	defer func(){_ =f.Close();_ =os.Remove(f.Name())}()
+	if err:=f.Chmod(0600);err!=nil{return err}
+	if _,err:=f.Write(raw);err!=nil{return err}
+	if err:=f.Sync();err!=nil{return err}
+	if err:=f.Close();err!=nil{return err}
+	return commitNew(f.Name(),path)
+}
