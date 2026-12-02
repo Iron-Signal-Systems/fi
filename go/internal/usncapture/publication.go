@@ -14,6 +14,7 @@ import (
     "fmt"
     "io"
     "os"
+    "path/filepath"
     "reflect"
     "sort"
     "strings"
@@ -110,21 +111,33 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
         if batch.ManifestPath==""{
             return ScopedPublicationProof{},errors.New("missing finalized FI batch manifest path")
         }
-        verified,err:=spool.VerifyManifest(batch.ManifestPath)
-        if err!=nil||!verified.Verified{return ScopedPublicationProof{},fmt.Errorf("verify FI manifest %s: %w",batch.ManifestPath,err)}
-        if batch.Manifest.BatchID!=verified.Manifest.BatchID ||
-            batch.Manifest.DataSHA256!=verified.Manifest.DataSHA256 ||
-            batch.DataPath!=verified.DataPath{
+        // Validate the exact manifest, then hash and count the same data
+        // stream consumed by the semantic verifier. A separate full data
+        // scan adds I/O but proves no additional property of these bytes.
+        manifestFile,err:=os.Open(batch.ManifestPath)
+        if err!=nil{return ScopedPublicationProof{},err}
+        manifestHash:=sha256.New()
+        manifest,decodeErr:=spool.DecodeManifest(io.TeeReader(manifestFile,manifestHash))
+        closeErr:=manifestFile.Close()
+        if err:=errors.Join(decodeErr,closeErr);err!=nil{return ScopedPublicationProof{},fmt.Errorf("verify FI manifest %s: %w",batch.ManifestPath,err)}
+        dataPath:=filepath.Join(filepath.Dir(batch.ManifestPath),manifest.DataFile)
+        if batch.Manifest!=manifest || batch.DataPath!=dataPath ||
+            (batch.ManifestSHA256!=""&&batch.ManifestSHA256!=hex.EncodeToString(manifestHash.Sum(nil))){
             return ScopedPublicationProof{},errors.New("published FI batch metadata changed")
         }
-        file,err:=os.Open(verified.DataPath)
+        file,err:=os.Open(dataPath)
         if err!=nil{return ScopedPublicationProof{},err}
         hash:=sha256.New()
         reader:=bufio.NewReader(io.TeeReader(file,hash))
         count:=0
+        var dataBytes int64
         for{
             line,readErr:=reader.ReadBytes('\n')
             if len(line)>0{
+                if int64(len(line))>manifest.DataBytes-dataBytes||count>=manifest.RecordCount{
+                    file.Close();return ScopedPublicationProof{},errors.New("FI spool source exceeds manifest bounds")
+                }
+                dataBytes+=int64(len(line))
                 if line[len(line)-1]!='\n'{
                     file.Close()
                     return ScopedPublicationProof{},errors.New("spool source record missing final newline")
@@ -194,11 +207,10 @@ func verifySourcePublication(original *Segment,expected []ScopedProjection,
             if readErr!=nil{file.Close();return ScopedPublicationProof{},readErr}
         }
         if err:=file.Close();err!=nil{return ScopedPublicationProof{},err}
-        if hex.EncodeToString(hash.Sum(nil))!=verified.Manifest.DataSHA256 ||
-            count!=verified.Manifest.RecordCount{
-            return ScopedPublicationProof{},errors.New("FI spool source changed during verification")
-        }
-        receipts=append(receipts,verified.Manifest.BatchID+":"+verified.Manifest.DataSHA256)
+        if err:=spool.VerifyManifestData(manifest,spool.DataInspection{
+            DataBytes:dataBytes,DataSHA256:hex.EncodeToString(hash.Sum(nil)),RecordCount:count,
+        });err!=nil{return ScopedPublicationProof{},fmt.Errorf("FI spool source changed during verification: %w",err)}
+        receipts=append(receipts,manifest.BatchID+":"+manifest.DataSHA256)
     }
     if len(got)!=len(want){
         return ScopedPublicationProof{},fmt.Errorf("verified source publication covers %d of %d governed roots",len(got),len(want))

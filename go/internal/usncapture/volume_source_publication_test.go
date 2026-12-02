@@ -5,6 +5,8 @@
 package usncapture
 
 import (
+ "bytes"
+ "os"
  "path/filepath"
  "strings"
  "testing"
@@ -90,4 +92,29 @@ func TestRawSourceHeaderRejectsAnyChangedOriginalSHA256(t *testing.T){
  if _,err:=OriginalVolumeHeader(seg);err==nil{
   t.Fatal("USN source header accepted altered capture digest")
  }
+}
+
+func TestSinglePassSourcePublicationRejectsManifestAndDataDrift(t *testing.T){
+ seg:=exampleScopedSegment(t)
+ batches:=publishedRawSourceTest(t,seg,nil,false,-1,-1,-1)
+ if len(batches)!=1{t.Fatal("expected one fixture batch")}
+ if _,err:=VerifyVolumeSourcePublication(seg,nil,batches);err!=nil{t.Fatal(err)}
+ batch:=batches[0]
+ raw,err:=os.ReadFile(batch.ManifestPath)
+ if err!=nil{t.Fatal(err)}
+ // Even semantically identical manifest JSON must match the live
+ // writer's exact captured manifest digest.
+ if err:=os.WriteFile(batch.ManifestPath,append(append([]byte(nil),raw...), ' '),0600);err!=nil{t.Fatal(err)}
+ if _,err:=VerifyVolumeSourcePublication(seg,nil,batches);err==nil{t.Fatal("changed manifest bytes accepted")}
+ if err:=os.WriteFile(batch.ManifestPath,raw,0600);err!=nil{t.Fatal(err)}
+ data,err:=os.ReadFile(batch.DataPath)
+ if err!=nil{t.Fatal(err)}
+ // Same-size valid JSON, changed only a timestamp byte. Source payload
+ // semantics alone cannot detect it; the data SHA256 must still fail.
+ at:=bytes.Index(data,[]byte(`"written_at":"`))
+ if at<0{t.Fatal("missing fixture timestamp")}
+ at+=len(`"written_at":"`)
+ if data[at]=='9'{data[at]='8'}else{data[at]='9'}
+ if err:=os.WriteFile(batch.DataPath,data,0600);err!=nil{t.Fatal(err)}
+ if _,err:=VerifyVolumeSourcePublication(seg,nil,batches);err==nil{t.Fatal("changed source bytes accepted")}
 }
