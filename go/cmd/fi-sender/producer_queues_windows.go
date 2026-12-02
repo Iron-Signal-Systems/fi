@@ -9,6 +9,8 @@ import (
  "context"
  "errors"
  "fmt"
+ "path/filepath"
+ "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
@@ -20,8 +22,9 @@ type producerQueue struct {
 
 func independentProducerQueues(base senderConfig, layout ficustody.IndependentLayout)([]producerQueue,error){
  if base.SourceID==""||layout.Root()==""{return nil,errors.New("independent sender requires source identity and custody root")}
- out:=make([]producerQueue,0,3)
- for _,id:=range ficustody.ProducerIDs(){
+ ids:=layout.ProducerIDs()
+ out:=make([]producerQueue,0,len(ids))
+ for _,id:=range ids{
   p,err:=layout.Producer(id)
   if err!=nil{return nil,err}
   cfg:=base
@@ -40,18 +43,27 @@ func independentProducerQueues(base senderConfig, layout ficustody.IndependentLa
 func superviseIndependentProducerQueues(ctx context.Context, queues []producerQueue,
  run func(context.Context,senderConfig)error,
  report func(ficustody.ProducerID,error)error)error{
- if ctx==nil||len(queues)!=3||run==nil||report==nil{return errors.New("independent sender requires three exact producer queues and diagnostics")}
+ if ctx==nil||(len(queues)!=3&&len(queues)!=4)||run==nil||report==nil{return errors.New("independent sender requires a complete producer inventory and diagnostics")}
  ids:=map[ficustody.ProducerID]bool{}
  spools:=map[string]bool{}
  stages:=map[string]bool{}
  for _,q:=range queues{
   switch q.id{
-  case ficustody.ServerProducer,ficustody.GovernedProducer,ficustody.USNProducer:
+  case ficustody.ServerProducer,ficustody.GovernedProducer,ficustody.USNProducer,ficustody.SecurityProducer:
   default:return errors.New("unknown sender producer")
   }
-  if ids[q.id]||q.cfg.SpoolDir==""||q.cfg.StageDir==""||spools[q.cfg.SpoolDir]||stages[q.cfg.StageDir]{return errors.New("duplicate or missing sender producer namespace")}
-  ids[q.id]=true;spools[q.cfg.SpoolDir]=true;stages[q.cfg.StageDir]=true
+  spoolKey:=strings.ToLower(filepath.Clean(q.cfg.SpoolDir))
+  stageKey:=strings.ToLower(filepath.Clean(q.cfg.StageDir))
+  if ids[q.id]||!filepath.IsAbs(q.cfg.SpoolDir)||!filepath.IsAbs(q.cfg.StageDir)||
+   spoolKey==stageKey||spools[spoolKey]||stages[stageKey]||spools[stageKey]||stages[spoolKey]{
+   return errors.New("duplicate, aliased or missing sender producer namespace")
+  }
+  ids[q.id]=true;spools[spoolKey]=true;stages[stageKey]=true
  }
+ for _,id:=range ficustody.ProducerIDs(){
+  if !ids[id]{return errors.New("independent sender inventory missing required producer")}
+ }
+ if ids[ficustody.SecurityProducer]!=(len(queues)==4){return errors.New("independent sender Security inventory differs")}
  type result struct{id ficustody.ProducerID;err error}
  done:=make(chan result,len(queues))
  for _,q:=range queues{
