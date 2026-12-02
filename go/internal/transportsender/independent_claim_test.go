@@ -13,6 +13,18 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
+func releaseClaimFixtures(t *testing.T,source string,batches []spool.FinalizedBatch){
+ t.Helper()
+ dir:=filepath.Join(filepath.Dir(source),"release")
+ if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+ members:=make([]spool.ReleasedBatch,0,len(batches))
+ for _,b:=range batches{
+  r,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.Manifest.DataSHA256,b.Manifest.RecordCount)
+  if err!=nil{t.Fatal(err)}
+  members=append(members,r)
+ }
+ if err:=spool.PublishCheckpointRelease(dir,members);err!=nil{t.Fatal(err)}
+}
 func TestIndependentClaimStableAcrossInterruptedCopy(t *testing.T){
  root:=t.TempDir()
  source:=filepath.Join(root,"producer","spool")
@@ -26,6 +38,9 @@ func TestIndependentClaimStableAcrossInterruptedCopy(t *testing.T){
  if len(batches)!=2{t.Fatal("expected two independently finalized batches")}
  ctx:=context.Background()
  paths:=[]string{batches[0].ManifestPath,batches[1].ManifestPath}
+ if err:=os.MkdirAll(filepath.Join(filepath.Dir(source),"release"),0700);err!=nil{t.Fatal(err)}
+ if _,err:=BeginIndependentClaim(ctx,source,claimRoot,"test-source",paths,1<<20);err==nil{t.Fatal("uncommitted spool became sender eligible")}
+ releaseClaimFixtures(t,source,batches)
  c,err:=BeginIndependentClaim(ctx,source,claimRoot,"test-source",paths,1<<20)
  if err!=nil{t.Fatal(err)}
  // Simulate an interruption with untrusted private work; the durable
@@ -57,6 +72,7 @@ func TestIndependentClaimRefusesChangedOriginal(t *testing.T){
  if err:=w.Append("Fixture","scope",map[string]int{"i":1});err!=nil{t.Fatal(err)}
  if err:=w.Close();err!=nil{t.Fatal(err)}
  b:=w.FinalizedBatches()[0]
+ releaseClaimFixtures(t,source,[]spool.FinalizedBatch{b})
  ctx:=context.Background()
  foreign:=filepath.Join(root,"foreign")
  if err:=os.Mkdir(foreign,0700);err!=nil{t.Fatal(err)}

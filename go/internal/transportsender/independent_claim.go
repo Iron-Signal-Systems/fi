@@ -136,6 +136,10 @@ func BeginIndependentClaim(ctx context.Context,source,root,sourceID string,manif
  id,err:=transportgeneration.NewGenerationID()
  if err!=nil{return IndependentClaim{},err}
  c:=IndependentClaim{Version:independentClaimVersion,SourceID:sourceID,GenerationID:id}
+ // The sender has read-only access to this producer-owned catalog.
+ // A finalized manifest is not by itself eligible for delivery.
+ released,err:=spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(source),"release"))
+ if err!=nil{return IndependentClaim{},fmt.Errorf("read exact producer checkpoint releases: %w",err)}
  var bytes uint64
  for _,path:=range manifests{
   if err:=ctx.Err();err!=nil{return IndependentClaim{},err}
@@ -151,6 +155,9 @@ func BeginIndependentClaim(ctx context.Context,source,root,sourceID string,manif
    !os.SameFile(sourceInfo,parentInfo){return IndependentClaim{},errors.New("FI claim manifest outside exact producer spool")}
   m,err:=readIndependentClaimMember(path)
   if err!=nil{return IndependentClaim{},err}
+  expected:=spool.ReleasedBatch{BatchID:m.BatchID,ManifestSHA256:m.ManifestSHA256,DataSHA256:m.DataSHA256,RecordCount:m.RecordCount}
+  committed,ok:=released[strings.ToLower(m.BatchID)]
+  if !ok||committed!=expected{return IndependentClaim{},errors.New("FI sender cannot claim a batch without its exact durable producer checkpoint release")}
   if uint64(m.DataBytes)>maxDataBytes-bytes{return IndependentClaim{},errors.New("FI claim data budget exceeded")}
   bytes+=uint64(m.DataBytes);c.Members=append(c.Members,m)
  }
