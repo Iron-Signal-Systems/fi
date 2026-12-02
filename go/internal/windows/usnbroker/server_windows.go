@@ -31,6 +31,7 @@ const (
 	GovernedCollectorServiceName = "FIGovernedRootCollector"
 	HelperServiceName    = "FIUSNReader"
  IndependentUSNEngineServiceName = "FIUSNEngine"
+ IndependentSecurityEngineServiceName = "FISecurityEngine"
 
 	pipeAccessDuplex          = 0x00000003
 	fileFlagFirstPipeInstance = 0x00080000
@@ -162,8 +163,10 @@ func (value authoritySnapshot) allowsVolume(governedRoot string) (bool, error) {
 // account do not satisfy that check. Governed-root authority is captured once
 // at FIUSNReader startup and is not reloaded while the service is running.
 func Serve(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string, independent ...bool) error {
- if len(independent)>1{return errors.New("FI broker ambiguous mode")}
- separate:=len(independent)==1&&independent[0]
+ if len(independent)>2{return errors.New("FI broker ambiguous mode")}
+ separate:=len(independent)>=1&&independent[0]
+ four:=len(independent)==2&&independent[1]
+ if four&&!separate{return errors.New("FI Security broker requires independent custody")}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -194,7 +197,13 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
   if err!=nil{return err}
   if sourceSID==nil||governedSID==nil{return errors.New("FI independent broker requires registered USN engine and governed collector")}
  }
- securityAttributes,err:=pipeSecurityAttributesForRoles(collectorSID,helperSID,governedSID,sourceSID)
+ var securitySID *windows.SID
+ if four{
+  securitySID,err=installedClientServiceSID(IndependentSecurityEngineServiceName)
+  if err!=nil{return err}
+  if securitySID==nil{return errors.New("FI four-producer broker requires registered Security engine")}
+ }
+ securityAttributes,err:=pipeSecurityAttributesForRoles(collectorSID,helperSID,governedSID,sourceSID,securitySID)
 	if err != nil {
 		return err
 	}
@@ -251,7 +260,7 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 		go func(client windows.Handle) {
 			defer active.Done()
 			defer func() { <-activeSlots }()
-			connectionErr := handleConnectionWithRoles(client, collectorSID, authority, stateRoot, governedSID, sourceSID, separate)
+			connectionErr := handleConnectionWithRoles(client, collectorSID, authority, stateRoot, governedSID, sourceSID, separate,securitySID)
 			if connectionErr == nil {
 				_ = syscall.FlushFileBuffers(syscall.Handle(client))
 			}
@@ -417,7 +426,7 @@ func handleConnection(
  return handleConnectionWithRoles(handle,collectorSID,authority,stateRoot,governed,nil,false)
 }
 
-func handleConnectionWithRoles(handle windows.Handle,collectorSID *windows.SID,authority authoritySnapshot,stateRoot string,governedSID,sourceSID *windows.SID,separate bool)error{
+func handleConnectionWithRoles(handle windows.Handle,collectorSID *windows.SID,authority authoritySnapshot,stateRoot string,governedSID,sourceSID *windows.SID,separate bool,security ...*windows.SID)error{
 	stream := handleIO{handle: handle}
 
 	// ImpersonateNamedPipeClient uses the security context of the last message
@@ -428,7 +437,7 @@ func handleConnectionWithRoles(handle windows.Handle,collectorSID *windows.SID,a
 		return writeFailure(stream, err)
 	}
 
- permitted:=brokerOperationSIDs(value.Operation,collectorSID,governedSID,sourceSID,separate)
+ permitted:=brokerOperationSIDs(value.Operation,collectorSID,governedSID,sourceSID,separate,security...)
  authorized, err := authorizeClient(handle,nil,permitted...)
 	if err != nil {
 		return writeFailure(stream, fmt.Errorf("authenticate FICollector pipe client: %w", err))
@@ -534,7 +543,19 @@ func handleConnectionWithRoles(handle windows.Handle,collectorSID *windows.SID,a
 
 // Raw journal access is exclusively the independent source service's
 // authority; server auditing and governed object work never confer it.
-func brokerOperationSIDs(op uint16,server,governed,source *windows.SID,separate bool)[]*windows.SID{
+func brokerOperationSIDs(op uint16,server,governed,source *windows.SID,separate bool,security ...*windows.SID)[]*windows.SID{
+ if len(security)>1{return nil}
+ var sec *windows.SID
+ if len(security)==1{sec=security[0]}
+ if sec!=nil{
+  if !separate||!sec.IsValid(){return nil}
+  // No privilege is acquired merely because another producer uses the
+  // same executable. Security receives fixed policy and governed SACL
+  // read authority, never raw journal or server baseline mutation.
+  if op==operationAuditPolicy{return []*windows.SID{sec}}
+  if op==operationSACL{return []*windows.SID{governed,server,sec}}
+  if op==operationContainment{return []*windows.SID{governed,source,sec}}
+ }
  if !separate{
   if governedCollectorOperationAllowed(op){return []*windows.SID{server,governed}}
   return []*windows.SID{server}
