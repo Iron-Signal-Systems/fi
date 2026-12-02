@@ -438,6 +438,10 @@ func startApproval2CreatedServices(
 	}
 	defer manager.Disconnect()
 
+    if identities.Independent{
+        if err:=verifyIndependentBeforeActivation(identities,manager,created);err!=nil{return err}
+    }
+
 	start := func(
 		name string,
 	) error {

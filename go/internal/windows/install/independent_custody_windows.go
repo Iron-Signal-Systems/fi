@@ -30,9 +30,7 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 	sids:=identities.Writers()
 	plan,err:=ficustody.IndependentInstallPlan(layout,sids)
 	if err!=nil{return nil,nil,err}
-	if _,err:=os.Lstat(layout.Root());!errors.Is(err,os.ErrNotExist){
-		return nil,nil,errors.New("FI independent custody requires a fresh absent native root")
-	}
+	if err:=verifyIndependentFreshRootAbsent(layout.Root());err!=nil{return nil,nil,err}
 	// Walk every existing ancestor. A symlink/junction cannot redirect
 	// creation to a peer or another physical namespace.
 	for p:=filepath.Dir(layout.Root());;p=filepath.Dir(p){
@@ -50,6 +48,26 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 	// newly-created objects. Never use RemoveAll or remove an object whose
 	// native identity changed, or a publication lock containing bytes.
 	rollback:=func()error{
+        // Once runtime has created any evidence, keep the ENTIRE native
+        // custody tree sealed. Do not restore permissive ACLs on its
+        // ancestors or remove an apparently empty publication lock.
+        owned:=map[string]bool{}
+        for _,c:=range created{owned[filepath.Clean(c.object.Path)]=true}
+        for _,c:=range created{
+            info,err:=os.Lstat(c.object.Path)
+            if err!=nil||!os.SameFile(c.info,info)||(!c.object.Directory&&info.Size()!=0){
+                return errors.Join(err,fmt.Errorf("FI independent rollback retains changed or nonempty custody: %s",c.object.Path))
+            }
+            if c.object.Directory{
+                entries,err:=os.ReadDir(c.object.Path)
+                if err!=nil{return err}
+                for _,entry:=range entries{
+                    if !owned[filepath.Join(c.object.Path,entry.Name())]{
+                        return fmt.Errorf("FI independent rollback retains sealed custody containing runtime evidence: %s",filepath.Join(c.object.Path,entry.Name()))
+                    }
+                }
+            }
+        }
 		var failures error
 		for _,c:=range created{
 			info,err:=os.Lstat(c.object.Path)

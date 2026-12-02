@@ -150,12 +150,9 @@ func BuildPlanWithInputs(
 		}
 	}
 
-    // Independent pre-alpha activation stays fail-closed until the
-    // integrated fresh-install and runtime acceptance contract is proven.
-    // Do not silently fall back to the legacy shared-spool installation.
-    if identities.Independent{
-        plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"independent-v1",Detail:"independent fresh installer and runtime acceptance not yet approved for activation"})
-    }
+    // A fresh independent plan is reviewed against actual config and SCM
+    // discovery below. An existing independent installation is checked by
+    // the installed SID binding and native custody readback instead.
 	planHostAndOS(&plan, report)
 	planConfiguration(&plan, &report, inputs)
 	planWindowsAudit(&plan, report)
@@ -178,6 +175,11 @@ func BuildPlanWithInputs(
 	planReleaseTrustACL(&plan, report)
 	planPackage(&plan, report)
 
+    if identities.Independent&&report.Config.Presence==presenceAbsent{
+        if err:=validateIndependentFreshPlan(report,plan);err!=nil{
+            plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"independent-v1",Detail:err.Error()})
+        }
+    }
 	return plan
 }
 
