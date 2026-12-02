@@ -49,17 +49,27 @@ func TestExportExactWindowsBaselineWireContract(t *testing.T) {
 		ManifestCatalogPath: `H:\FI\state\server-baselines\manifests.jsonl`,
 		JournalTaskHead: 100, JournalTaskTail: 100,
 	}
-	original, err := json.Marshal(receipt)
-	if err != nil { t.Fatal(err) }
-	sealed := append(append([]byte(nil), original...), '\n')
-	sum := sha256.Sum256(sealed)
-	payload := Publication{
-		Version: PublicationVersion,
-		ReceiptSHA256: "sha256:" + hex.EncodeToString(sum[:]),
-		Receipt: receipt,
+	writeReceipt := func(destination string, receipt Receipt) {
+		t.Helper()
+		original, err := json.Marshal(receipt)
+		if err != nil { t.Fatal(err) }
+		sealed := append(append([]byte(nil), original...), '\n')
+		sum := sha256.Sum256(sealed)
+		payload := Publication{
+			Version: PublicationVersion,
+			ReceiptSHA256: "sha256:" + hex.EncodeToString(sum[:]),
+			Receipt: receipt,
+		}
+		if err := payload.Validate(scope); err != nil { t.Fatalf("issuer contract invalid: %v", err) }
+		wire, err := json.Marshal(payload)
+		if err != nil { t.Fatal(err) }
+		if err := os.WriteFile(destination, append(wire, '\n'), 0600); err != nil { t.Fatal(err) }
 	}
-	if err := payload.Validate(scope); err != nil { t.Fatalf("issuer contract invalid: %v", err) }
-	wire, err := json.Marshal(payload)
-	if err != nil { t.Fatal(err) }
-	if err := os.WriteFile(path, append(wire, '\n'), 0600); err != nil { t.Fatal(err) }
+	writeReceipt(path, receipt)
+	// Export the actual changed Windows type alongside immutable v1.
+	if delegatedPath := os.Getenv("FI_WINDOWS_DELEGATED_BASELINE_FIXTURE"); delegatedPath != "" {
+		receipt.Version = DelegatedReceiptVersion
+		receipt.DelegatedNamespaces = 2
+		writeReceipt(delegatedPath, receipt)
+	}
 }
