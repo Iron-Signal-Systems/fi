@@ -57,6 +57,12 @@ func (w *privateC1FiveSQL) generationPerformance() *c1GenerationPerformance {
                 "event_calls":int64(s.EventLatency.Calls),"scope_calls":int64(s.ScopeLatency.Calls),
                 "field_calls":int64(s.FieldLatency.Calls),"field_call_max_ns":int64(s.FieldLatency.Max),
             }
+            // Report the actual SQL admission profile separately from field
+            // COPY limits. Clone replay retains its historical handoffs.
+            if !w.cloneOnly{
+                p.SecurityCOPY["sql_job_max_rows"]=privateC1NativeSecurityJobRows
+                p.SecurityCOPY["sql_job_max_bytes"]=privateC1NativeSecurityJobBytes
+            }
         }
         lane.mu.Unlock()
     }

@@ -871,22 +871,28 @@ func(w *privateC1FiveSQL) WaitSource(ctx context.Context)error{
     return nil
 }
 
-// Native File SQL uses smaller independent transactions, but the P6
-// producer and ordered source COPY retain their original F3 buffer sizes.
-// Both halves of a logical File handoff depend on the SAME source fence.
-// No source flush, Windows batch change, additional worker pool or new
+// Native File and Security SQL use independent bounded transactions. P6
+// producer and ordered SourceParent COPY retain their original buffer sizes.
+// Every fragment depends on the SAME original source fence and receives
+// its own commit acknowledgement. No extra workers, source flush or new
 // family is introduced. Historical isolated clone profiles remain intact.
 const privateC1NativeFileJobRows = 4096
 const privateC1NativeFileJobBytes = 16 << 20
+const privateC1NativeSecurityJobRows = 2048
+const privateC1NativeSecurityJobBytes = 8 << 20
 
 func privateC1NativeFileJobEnd(rows []privateP6Record) int {
+    return privateC1NativeJobEnd(rows,privateC1NativeFileJobRows,privateC1NativeFileJobBytes)
+}
+
+func privateC1NativeJobEnd(rows []privateP6Record,maxRows int,maxBytes int64) int {
     bytes:=int64(0)
     for i,r:=range rows{
         size:=int64(r.prepared.RecordBytes)
         // One original oversize record is always admitted as a singleton.
-        if i>0&&(i>=privateC1NativeFileJobRows||size>privateC1NativeFileJobBytes-bytes){return i}
+        if i>0&&(i>=maxRows||size>maxBytes-bytes){return i}
         bytes+=size
-        if bytes>=privateC1NativeFileJobBytes{return i+1}
+        if bytes>=maxBytes{return i+1}
     }
     return len(rows)
 }
@@ -896,11 +902,14 @@ func(w *privateC1FiveSQL) Family(ctx context.Context,f privateP6Family,rows []pr
         return errors.New("FI C1: invalid shared SQL family handoff")
     }
     if w.failed!=nil{return w.failed}
-    if f!=privateP6File||w.cloneOnly{
+    if w.cloneOnly||(f!=privateP6File&&f!=privateP6Security){
         return w.enqueueFamily(ctx,f,rows)
     }
     for len(rows)>0{
         end:=privateC1NativeFileJobEnd(rows)
+        if f==privateP6Security{
+            end=privateC1NativeJobEnd(rows,privateC1NativeSecurityJobRows,privateC1NativeSecurityJobBytes)
+        }
         if err:=w.enqueueFamily(ctx,f,rows[:end:end]);err!=nil{
             // A previously admitted fragment may already be durable. Fail
             // the whole handoff rather than resubmitting or counting it.
