@@ -15,6 +15,8 @@ import (
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/objbroker"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
@@ -33,6 +35,7 @@ type fiGovernedRootCollectorService struct {
     runPass func(context.Context)error
     live func(context.Context)error
     appendRecord serviceAppendRecordFunc
+    recoverStartup func()error
 }
 
 func runGovernedRootCollectorService()error{
@@ -40,6 +43,22 @@ func runGovernedRootCollectorService()error{
     if err!=nil{return err}
     if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"{
         return errors.New("governed collector requires volume-source-v1 config")
+    }
+    if value.Storage.Layout==config.IndependentStorageLayout{
+        p,err:=prepareIndependentProducerRuntime(value,ficustody.GovernedProducer)
+        if err!=nil{return err}
+        owner,err:=runtimeowner.Acquire()
+        if err!=nil{return err}
+        defer owner.Close()
+        stateDir:=p.paths.State
+        // Each producer recovers its own prepared pairs before any new
+        // child starts. No SCM dependency on FICollector or FIUSNEngine.
+        return svc.Run(governedRootCollectorServiceName,&fiGovernedRootCollectorService{
+            stateDir:stateDir,
+            recoverStartup:recoverServiceSpoolPublications,
+            runPass:func(ctx context.Context)error{return governedRootServicePass(ctx,stateDir)},
+            appendRecord:func(r serviceRuntimeRecord)error{return appendServiceRuntimeRecordAt(stateDir,r)},
+        })
     }
     if err:=usn.VerifyVolumeSourceStorageIsolation(value);err!=nil{return err}
     stateDir:=filepath.Join(value.Storage.StateDir,"governed-collector")
@@ -61,6 +80,12 @@ func (s *fiGovernedRootCollectorService) Execute(_ []string,changes <-chan svc.C
     statuses chan<- svc.Status)(bool,uint32){
     statuses<-svc.Status{State:svc.StartPending,CheckPoint:1,WaitHint:30000}
     if s.runPass==nil||s.appendRecord==nil||s.stateDir==""{return false,1}
+    if s.recoverStartup!=nil{
+        if err:=s.recoverStartup();err!=nil{
+            _=s.appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"GovernedCollectorRecoveryFailed",ObservedAt:serviceNow(),Outcome:serviceOutcomeFailed,Error:err.Error()})
+            return false,1
+        }
+    }
     ctx,cancel:=context.WithCancel(context.Background())
     defer cancel()
     if err:=s.appendRecord(serviceRuntimeRecord{Version:serviceRuntimeVersion,
@@ -126,24 +151,19 @@ func runGovernedRootSupervisor(ctx context.Context,retry time.Duration,
 }
 
 func governedRootServicePass(ctx context.Context,stateDir string)error{
-    // Do not start new baseline writers before FICollector has recovered
-    // spool publication custody. This is a start gate, not a dependency
-    // that can cancel an already-running independent governed child.
-    manager,err:=windows.OpenSCManager(nil,nil,windows.SC_MANAGER_CONNECT)
-    if err!=nil{return err}
-    defer windows.CloseServiceHandle(manager)
-    name,err:=windows.UTF16PtrFromString(windowsServiceName)
-    if err!=nil{return err}
-    collector,err:=windows.OpenService(manager,name,windows.SERVICE_QUERY_STATUS)
-    if err!=nil{return err}
-    defer windows.CloseServiceHandle(collector)
-    var status windows.SERVICE_STATUS
-    if err:=windows.QueryServiceStatus(collector,&status);err!=nil{return err}
-    if status.CurrentState!=uint32(svc.Running){return errors.New("FI source startup/spool recovery not yet ready")}
     value,_,err:=config.LoadDefault()
     if err!=nil{return err}
-    if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"||
-        !sameGovernedCollectorStateRoot(value.Storage.StateDir,stateDir){
+    if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"{
+        return errors.New("governed collector configuration authority changed")
+    }
+    if value.Storage.Layout==config.IndependentStorageLayout{
+        projected,err:=deriveIndependentProducerConfig(value,ficustody.GovernedProducer)
+        if err!=nil{return err}
+        value=projected.operational
+    }else{
+        if err:=awaitLegacyGovernedCollectorGate();err!=nil{return err}
+    }
+    if !sameGovernedCollectorStateRoot(value.Storage.StateDir,stateDir){
         return errors.New("governed collector configuration authority changed")
     }
     if len(value.GovernedRoots)!=len(value.RootBaselines){return errors.New("governed baseline configuration mismatch")}
@@ -235,4 +255,21 @@ func runGovernedCollectorLanes(ctx context.Context,pass,live func(context.Contex
  if child.Err()==nil&&first==nil{first=errors.New("governed collector lane exited unexpectedly")}
  cancel()
  return errors.Join(first,<-exits)
+}
+
+// Only the retained legacy shared-spool service requires this gate.
+func awaitLegacyGovernedCollectorGate()error{
+    manager,err:=windows.OpenSCManager(nil,nil,windows.SC_MANAGER_CONNECT)
+    if err!=nil{return err}
+    defer windows.CloseServiceHandle(manager)
+    name,err:=windows.UTF16PtrFromString(windowsServiceName)
+    if err!=nil{return err}
+    collector,err:=windows.OpenService(manager,name,windows.SERVICE_QUERY_STATUS)
+    if err!=nil{return err}
+    defer windows.CloseServiceHandle(collector)
+    var status windows.SERVICE_STATUS
+    if err:=windows.QueryServiceStatus(collector,&status);err!=nil{return err}
+    if status.CurrentState!=uint32(svc.Running){return errors.New("FI source startup/spool recovery not yet ready")}
+
+    return nil
 }

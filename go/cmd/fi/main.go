@@ -40,11 +40,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "ERROR:", err)
 		os.Exit(1)
 	}
-	if err := journalExecutableStart(); err != nil {
-		// CLI diagnostics should remain available even if the local state
-		// directory is temporarily unwritable. The failure is made explicit.
-		fmt.Fprintln(os.Stderr, "WARNING: FI executable start was not journaled:", err)
-	}
+    // Independent writer modes journal only AFTER native role admission.
+    // No common collector-state write occurs on a governed/USN invocation.
+    if installed,_,err:=config.LoadDefault();err==nil&&installed.Storage.Layout==config.IndependentStorageLayout{
+        // The admitted runtime entry point owns executable-start evidence.
+    }else if err:=journalExecutableStart();err!=nil{
+        fmt.Fprintln(os.Stderr,"WARNING: FI executable start was not journaled:",err)
+    }
 
 	runMode := flag.Bool("run", false, "run one configured FI collection cycle")
 	serviceMode := flag.Bool("service", false, "run FI under the Windows Service Control Manager")

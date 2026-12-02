@@ -17,6 +17,7 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
  "github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
@@ -50,6 +51,13 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if current.VersionID!=config.Version11||current.Collector.USNMode!="volume-source-v1"{
   return errors.New("server baseline requires signed volume-source development configuration")
  }
+ independent:=current.Storage.Layout==config.IndependentStorageLayout
+ if independent{
+  p,err:=prepareIndependentProducerRuntime(current,ficustody.ServerProducer)
+  if err!=nil{return err}
+  current=p.operational
+  if err:=journalExecutableStart();err!=nil{return err}
+ }
  // Native inventory establishes the baseline workload, NOT a journal
  // anchor. A stopped USN engine, missing seed or journal retention gap
  // must not prevent a separately verified server namespace scan.
@@ -78,7 +86,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  unlock,err:=acquireRootEvaluationMutex("server-"+source.CaptureScopeID)
  if err!=nil{return err}
  defer unlock()
- if err:=applyConfiguredSpoolPolicy(current);err!=nil{return err}
+ if !independent{if err:=applyConfiguredSpoolPolicy(current);err!=nil{return err}}
  var attempt serverbaseline.Attempt
  var resumed bool
  if explicit{

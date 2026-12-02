@@ -24,6 +24,7 @@ import (
     "unsafe"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
     "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
@@ -188,6 +189,13 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"{
   return errors.New("root evaluation requires current governed volume-source-v1 config")
  }
+ independent:=value.Storage.Layout==config.IndependentStorageLayout
+ if independent{
+  p,err:=prepareIndependentProducerRuntime(value,ficustody.GovernedProducer)
+  if err!=nil{return err}
+  value=p.operational
+  if err:=journalExecutableStart();err!=nil{return err}
+ }
  index:=-1
  for i,candidate:=range value.GovernedRoots{
   if strings.EqualFold(filepath.Clean(candidate),filepath.Clean(root)){index=i;break}
@@ -231,7 +239,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  // quota, shared Job Object or background-priority demotion. Existing
  // baseline.max_cpu_percent is legacy configuration, not enforced here.
  fmt.Fprintf(os.Stdout,"FI BASELINE RESOURCE POLICY: uncapped=true background_priority=false legacy_cpu_percent=%d\n",value.Baseline.MaxCPUPercent)
- if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}
+ if !independent{if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}}
  runDir:=filepath.Join(stateDir,"runs",attempt.RunID)
  j,err:=rooteval.Open(runDir,root,attempt.RunID,attempt.StartedUTC)
  if err!=nil{return err}
