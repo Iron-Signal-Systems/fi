@@ -10,7 +10,7 @@ mode=reset
 if [ "$#" -eq 1 ];then mode=$1;fi
 case "$mode" in reset|--preflight|--selftest) ;; *) fail 'invalid mode';; esac
 if [ "$mode" = --selftest ];then
- for pattern in '7690295447535908318' '0011_usn_source_attestation_v1.sql' 'fi_c1_pending' 'fi_c1_writer' 'RESET_DEV_FI_DB' 'DROP DATABASE fi';do
+ for pattern in '7690295447535908318' '0011_usn_source_attestation_v1.sql' '0012_server_baseline_delegated_coverage.sql' 'fi_c1_pending' 'fi_c1_writer' 'RESET_DEV_FI_DB' 'DROP DATABASE fi';do
   grep -Fq "$pattern" "$0" || fail "missing development guard $pattern"
  done
  # Offline source contract: the retired SQL role is absent in live preflight.
@@ -34,7 +34,7 @@ fi
 CLUSTER_ID=7690295447535908318
 # Last accepted backend implementation: later docs/reset-script commits are
 # permitted, but any unreviewed Go or schema drift blocks the reset.
-APPROVED_BACKEND=24bb5adde479658ee7db21b24b50ac299a140469
+APPROVED_BACKEND=3d9bc74a96b81c1b348b837162b50773803f22b5
 DEV=/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
 HOST_DEV=/fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-test.ooM1p2Xc/source
 SOR=/fast/jails/roots/fi-sor
@@ -68,7 +68,7 @@ for role in fi_owner fi_c1_publisher;do
  [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='$role' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")" = 1 ] || fail "unsafe/missing $role role"
 done
 # FI v1 is unreleased: there is NO old-role compatibility path. The
-# deployed direct-C1 service uses fi_c1_writer. The 0011 migrations contain
+# deployed direct-C1 service uses fi_c1_writer. The 0012 migration set contain
 # historic fi_ingest grants; only the isolated *offline reset* temporarily
 # renames the existing writer to satisfy those exact pinned SQL files.
 [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")" = 0 ] ||
@@ -77,40 +77,35 @@ new_writer=$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_c1_writer' 
 [ "$new_writer" = 1 ] ||
  fail 'current fi_c1_writer role missing or privileged; do not recreate fi_ingest'
 [ "$(scalar "SELECT count(*) FROM pg_shdepend s WHERE s.refobjid=(SELECT oid FROM pg_roles WHERE rolname='fi_c1_publisher') AND NOT (s.dbid=(SELECT oid FROM pg_database WHERE datname='fi') OR (s.dbid=0 AND s.classid='pg_database'::regclass AND s.objid=(SELECT oid FROM pg_database WHERE datname='fi')))")" = 0 ] || fail 'publisher dependency outside FI'
-# Exact 0011 relational contract: 59 canonical/60 Pending tables and
-# five explicitly named source-attestation/coverage views in EACH schema.
-# Do not weaken an individual view-identity check to a mere count.
-EXPECTED_VIEWS_0011=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage
-EXPECTED_PENDING_0010=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage
+# Exact 0012 relational contract: unchanged table/view identities with
+# the new delegated-coverage column contract in both schemas.
+EXPECTED_VIEWS=server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage
+EXPECTED_COLUMNS=source_record_id,source_id,source_volume_scope_id,run_id,outcome,file_observations,collection_errors,accepted_observations,accepted_collection_errors,accepted_count_match_only,independently_verified_complete,delegated_namespaces,accepted_delegated_namespaces,receipt_scope
 verify_schema_contract(){
  label=$1
  [ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi' AND table_type='BASE TABLE'")" = 59 ] ||
-  fail "$label canonical 0011 table contract differs"
+  fail "$label canonical 0012 table contract differs"
  [ "$(pg -d fi -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='fi_c1_pending' AND table_type='BASE TABLE'")" = 60 ] ||
-  fail "$label Pending table contract differs"
+  fail "$label Pending 0012 table contract differs"
  for schema in fi fi_c1_pending;do
   actual=$(pg -d fi -At -c "SELECT COALESCE(string_agg(c.relname,',' ORDER BY c.relname),'')
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='$schema' AND c.relkind='v'") ||
    fail "$label cannot inspect $schema view identity"
-  # Pending 0010 was installed before the 0011 canonical-only view
-  # correction on the real C220. It is a disposable OLD-epoch input,
-  # not a live compatibility target. After reset BOTH schemas must be 0011.
-  if [ "$label" = pre_reset ] && [ "$schema" = fi_c1_pending ] &&
-     [ "$actual" = "$EXPECTED_PENDING_0010" ];then
-   echo 'OLD_PENDING_EPOCH_VIEW_STAGE=0010 exact_four_view_contract=true'
-  else
-   [ "$actual" = "$EXPECTED_VIEWS_0011" ] ||
-    fail "$label $schema unapproved view contract: $actual"
-  fi
+  [ "$actual" = "$EXPECTED_VIEWS" ] || fail "$label $schema unapproved view contract: $actual"
+  columns=$(pg -d fi -At -c "SELECT string_agg(column_name,',' ORDER BY ordinal_position)
+    FROM information_schema.columns WHERE table_schema='$schema'
+    AND table_name='server_baseline_receipt_evidence_counts'") ||
+   fail "$label cannot inspect $schema coverage columns"
+  [ "$columns" = "$EXPECTED_COLUMNS" ] || fail "$label $schema unapproved 0012 coverage columns: $columns"
  done
- echo "SCHEMA_CONTRACT_PASS=$label canonical_tables=59 pending_tables=60 view_names_verified=true"
+ echo "SCHEMA_CONTRACT_PASS=$label canonical_tables=59 pending_tables=60 view_names_verified=true coverage_columns=14 schema=0012"
 }
 # Preflight must reject an unexpected existing schema; the same check is
 # repeated after rebuilding the fresh schema, before receiver reactivation.
 verify_schema_contract pre_reset
 
-say 'CURRENT CLEAN BACKEND-USN AND 11 EXACT SQL SHA256 HASHES'
+say 'CURRENT CLEAN BACKEND-USN AND 12 EXACT SQL SHA256 HASHES'
 [ -d "$HOST_DEV" ] && [ ! -L "$HOST_DEV" ] || fail 'fi-dev source checkout unavailable'
 [ "$(jexec -U jwood fi-dev git -C "$DEV" branch --show-current)" = backend-usn ] || fail 'wrong backend branch'
 [ -z "$(jexec -U jwood fi-dev git -C "$DEV" status --porcelain)" ] || fail 'backend checkout dirty'
@@ -122,7 +117,7 @@ changed=$(jexec -U jwood fi-dev git -C "$DEV" diff --name-only "$APPROVED_BACKEN
 # Additional *_test.go changes cannot change the installed executable/SQL.
 drift=$(printf '%s\n' "$changed" | grep -v '_test[.]go$' || :)
 [ -z "$drift" ] || fail "Executable/schema changed after approved backend commit: $drift"
-[ "$(find "$SCHEMA" -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l | tr -d ' ')" = 11 ] || fail 'not eleven schema migrations'
+[ "$(find "$SCHEMA" -type f -name '[0-9][0-9][0-9][0-9]_*.sql' | wc -l | tr -d ' ')" = 12 ] || fail 'not twelve schema migrations'
 while read -r name digest;do sha_is "$SCHEMA/$name" "$digest";done <<'MIGRATIONS'
 0001_relational.sql f83ffb7754e22eef6230300b38ff6d1cf039791fd08f356c77efa2e30b462ebf
 0002_source_families.sql 82050818f1424b7870a1b992b182abeb5497fe52c5a6f84d08fdefc76c496439
@@ -135,6 +130,7 @@ while read -r name digest;do sha_is "$SCHEMA/$name" "$digest";done <<'MIGRATIONS
 0009_server_baseline_receipts.sql 855e14be3924bea29cfcb6bb1580241673e42e6e84cc263e86d34770427dff76
 0010_usn_custody_exclusion.sql cbd5fa15eaf06c6fa4bbb52ed5747417a7174c7ce679553f9f2e9609cd93ef8b
 0011_usn_source_attestation_v1.sql bcbaa66e8ed07582846188b18462ddab7aa33d6dfa4c686016f84195aee956d1
+0012_server_baseline_delegated_coverage.sql 96946ed0713d7e6a655b9eb2acb2f79285d637f768c3962287e4d4df724cf473
 MIGRATIONS
 
 # RESET_DB deliberately affects PostgreSQL fi ONLY. Receiver custody,
@@ -186,7 +182,7 @@ say 'BACKUP ONLY FI DATABASE AND VERIFY SQL ARCHIVE'
 [ ! -L "$BACKUPS" ] || fail 'FI backup parent is symlink'
 mkdir -p -m 0700 "$BACKUPS"
 chmod 0700 "$BACKUPS"
-backup=$(mktemp -d "$BACKUPS/fi-before-reset-0011.XXXXXXXX") || fail 'backup directory unavailable'
+backup=$(mktemp -d "$BACKUPS/fi-before-reset-0012.XXXXXXXX") || fail 'backup directory unavailable'
 jexec -U postgres fi-sor /usr/local/bin/pg_dump -Fc -h "$SOCKET" -p 5432 -d fi > "$backup/fi.dump" ||
  fail 'FI pg_dump failed; SQL unchanged'
 [ -s "$backup/fi.dump" ] || fail 'empty FI backup'
@@ -199,7 +195,7 @@ echo "FI_DEV_BACKUP=$backup/fi.dump SHA256=$(sha256 -q "$backup/fi.dump")"
 [ "$(scalar "SELECT count(*) FROM pg_stat_activity WHERE datname='fi'")" = 0 ] ||
  fail 'FI SQL writer reconnected; reset blocked'
 
-say 'STAGE ALL 0011 SQL FILES BEFORE THE DROP'
+say 'STAGE ALL 0012 SQL FILES BEFORE THE DROP'
 sqldir=$(mktemp -d "$SOR/var/tmp/fi-reset-schema.XXXXXXXX") || fail 'schema stage failed'
 chmod 0755 "$sqldir"
 for src in "$SCHEMA"/[0-9][0-9][0-9][0-9]_*.sql;do
@@ -222,7 +218,7 @@ pg -d postgres -c "CREATE DATABASE fi WITH OWNER=fi_owner TEMPLATE=template0 ENC
  fail 'FI database recreate failed; inspect manually'
 pg -d fi -c 'REVOKE ALL ON DATABASE fi FROM PUBLIC'
 
-# Pinned 0001..0011 SQL grants to fi_ingest. Because that role is absent
+# Pinned 0001..0012 SQL grants to fi_ingest. Because that role is absent
 # in current FI v1, rename the existing least-privileged direct-C1 writer
 # ONLY for the offline DDL build. It must be restored before completion.
 # NEVER grant to the retired name before the rename.
@@ -231,7 +227,7 @@ pg -d postgres -c 'ALTER ROLE fi_c1_writer RENAME TO fi_ingest' ||
 [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")" = 1 ] &&
 [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_c1_writer'")" = 0 ] ||
  fail 'temporary SQL writer identity unproven; leave receiver and C1 stopped'
-say 'REBUILD PINNED 0011 CANONICAL AND GOVERNED PENDING'
+say 'REBUILD PINNED 0012 CANONICAL AND GOVERNED PENDING'
 # Migration 0004 executes DROP INDEX CONCURRENTLY, so apply each migration
 # individually, with fi_owner as the schema owner in that session.
 for src in "$sqldir"/[0-9][0-9][0-9][0-9]_*.sql;do
@@ -270,7 +266,7 @@ WRITER_SQL
 [ "$(scalar "SELECT count(*) FROM pg_roles WHERE rolname='fi_ingest'")" = 0 ] ||
  fail 'retired temporary SQL role survived development reset'
 
-say 'VERIFY FI EMPTY AND SCHEMA 0011'
+say 'VERIFY FI EMPTY AND SCHEMA 0012'
 verify_schema_contract post_reset
 [ "$(pg -d fi -At -c "SELECT (SELECT count(*) FROM fi.recorded_generation)+(SELECT count(*) FROM fi.source_batch)+(SELECT count(*) FROM fi.source_record)+(SELECT count(*) FROM fi.ingest_journal)+(SELECT count(*) FROM fi_c1_pending.generation_control)+(SELECT count(*) FROM fi_c1_pending.source_record)")" = 0 ] ||
  fail 'new FI SoR not empty'
@@ -304,6 +300,6 @@ BEGIN
 END $fi_reset_verify$;
 COMMIT;
 FI_RESET_SQL
-echo 'RESET_DB PASS DEV_ONLY=true FI_EMPTY=true 0011=PASS c1_writer=fi_c1_writer receiver_custody_untouched=true'
-echo 'Receiver and C1 remain STOPPED. Old READY/cache still exist; DO NOT restart as a clean epoch without separate receiver isolation.'
+echo 'RESET_DB PASS DEV_ONLY=true FI_EMPTY=true 0012=PASS c1_writer=fi_c1_writer receiver_custody_untouched=true'
+echo 'Receiver and C1 remain STOPPED. Receiver contents were not touched; require separate CLEAR_REC PASS before restarting.'
 echo 'Windows REPLACE is independent and does not reset this PostgreSQL database.'
