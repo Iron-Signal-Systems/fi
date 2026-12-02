@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/securityevent"
 	"strconv"
 	"sync"
@@ -323,10 +324,8 @@ func reconcileServiceWindowsSecurityGap(
 			summary.TargetLogState = &freshTarget
 			summary.TargetEventRecordID = freshTarget.NewestEventRecordID
 
-			reinitialized, err := securityevent.InitializeCheckpoint(
-				summary.StatePath,
-				freshTarget,
-			)
+			members:=append(append([]spool.FinalizedBatch(nil),gapSpool.Batches...),coverageSpool.Batches...)
+            reinitialized,err:=securityevent.CommitCheckpointRelease(summary.StatePath,assessment.Checkpoint.LastEventRecordID,freshTarget.NewestEventRecordID,true,members)
 			if err != nil {
 				return err
 			}

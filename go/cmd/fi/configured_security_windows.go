@@ -82,6 +82,7 @@ func prepareConfiguredSecurity() (configuredSecurityPrepared, error) {
 	if err != nil {
 		return configuredSecurityPrepared{}, err
 	}
+	if err:=securityevent.RecoverCheckpointRelease(statePath);err!=nil{return configuredSecurityPrepared{},err}
 	summary := configuredSecuritySummary{
 		StatePath:           statePath,
 		Batches:             []spool.FinalizedBatch{},
@@ -301,11 +302,9 @@ func finishConfiguredSecurityContinuous(
 			return errors.New("Windows Security bounded window produced no durable spool batch")
 		}
 
-		advanced, err := securityevent.AdvanceCheckpoint(
-			summary.StatePath,
-			current.LastEventRecordID,
-			strconv.FormatUint(windowEnd, 10),
-		)
+		advanced, err := securityevent.CommitCheckpointRelease(
+            summary.StatePath,current.LastEventRecordID,strconv.FormatUint(windowEnd,10),false,windowBatches,
+        )
 		if err != nil {
 			return err
 		}
