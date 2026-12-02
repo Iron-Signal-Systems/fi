@@ -1,0 +1,78 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package install
+
+import (
+ "errors"
+ "fmt"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+)
+
+// IndependentFIIdentities is the fresh-install role contract. The existing
+// shared CollectorSender identity is retained only as the server collector
+// account; it never authorizes a second runtime in the new plan.
+type IndependentFIIdentities struct {
+ Server, Governed, Source, Sender DesiredFIIdentity
+ USNReader, ObjReader, CRLRefresher DesiredFIIdentity
+}
+
+func DeriveIndependentFIIdentities(computer,domain string)(IndependentFIIdentities,error){
+ old,err:=DeriveDesiredFIIdentities(computer,domain)
+ if err!=nil{return IndependentFIIdentities{},err}
+ token:=desiredFIHostToken(computer,domain)
+ domain=strings.TrimSpace(domain)
+ makeRole:=func(role,prefix string)(DesiredFIIdentity,error){
+  return desiredFIIdentity(domain,role,prefix+token+"$")
+ }
+ governed,err:=makeRole("FIGovernedRootCollector","gFI-GOV-")
+ if err!=nil{return IndependentFIIdentities{},err}
+ source,err:=makeRole("FIUSNEngine","gFI-SRC-")
+ if err!=nil{return IndependentFIIdentities{},err}
+ sender,err:=makeRole("FISender","gFI-SND-")
+ if err!=nil{return IndependentFIIdentities{},err}
+ server:=old.CollectorSender
+ server.Role="FICollector"
+ result:=IndependentFIIdentities{
+  Server:server,Governed:governed,Source:source,Sender:sender,
+  USNReader:old.USNReader,ObjReader:old.ObjReader,CRLRefresher:old.CRLRefresher,
+ }
+ seen:=map[string]bool{}
+ for _,id:=range result.List(){
+  key:=strings.ToUpper(id.Account)
+  if key==""||seen[key]{return IndependentFIIdentities{},errors.New("FI independent account collision")}
+  seen[key]=true
+ }
+ return result,nil
+}
+
+func (i IndependentFIIdentities) List()[]DesiredFIIdentity{
+ return []DesiredFIIdentity{i.Server,i.Governed,i.Source,i.Sender,i.USNReader,i.ObjReader,i.CRLRefresher}
+}
+
+// BindIndependentFIIdentitySIDs binds the AD-proven identity of every role.
+// The installer caller must obtain and independently revalidate those SIDs
+// through existing authoritativeDesiredFIIdentitySID before local mutation.
+func BindIndependentFIIdentitySIDs(i IndependentFIIdentities, resolve func(DesiredFIIdentity)(string,error))(IndependentFIIdentities,error){
+ if resolve==nil{return IndependentFIIdentities{},errors.New("missing authoritative FI identity resolver")}
+ seen:=map[string]bool{}
+ for _,p:=range []*DesiredFIIdentity{&i.Server,&i.Governed,&i.Source,&i.Sender,&i.USNReader,&i.ObjReader,&i.CRLRefresher}{
+  if p.Account==""||p.SAMAccountName==""{return IndependentFIIdentities{},errors.New("missing FI role account")}
+  sid,err:=resolve(*p)
+  if err!=nil{return IndependentFIIdentities{},fmt.Errorf("bind %s: %w",p.Role,err)}
+  parsed,err:=sealedDesiredFIIdentitySID(DesiredFIIdentity{Account:p.Account,SID:sid})
+  if err!=nil||parsed==nil||parsed.String()!=sid||!strings.HasPrefix(sid,"S-1-5-21-")||seen[sid]{
+   return IndependentFIIdentities{},fmt.Errorf("noncanonical, duplicate or untrusted SID for %s",p.Role)
+  }
+  seen[sid]=true;p.SID=sid
+ }
+ return i,nil
+}
+
+func (i IndependentFIIdentities) Writers()ficustody.IndependentWriterSIDs{
+ return ficustody.IndependentWriterSIDs{Server:i.Server.SID,Governed:i.Governed.SID,USN:i.Source.SID,Sender:i.Sender.SID}
+}
