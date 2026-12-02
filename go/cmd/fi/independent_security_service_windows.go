@@ -99,7 +99,7 @@ func runIndependentSecurityEngineService()error{
    if err:=recoverServiceSpoolPublications();err!=nil{return err}
    // The original anchor is preseeded by the approved fresh installer.
    // A missing original anchor is never reconstructed at service start.
-   store,err:=securitycapture.OpenExisting(p.paths.Capture,securitycapture.NewAnchor(base.Source.ID,"",true),securityDevelopmentCaptureBytes)
+   store,err:=securitycapture.OpenExistingCompressed(p.paths.Capture,securitycapture.NewAnchor(base.Source.ID,"",true),securityDevelopmentCaptureBytes)
    if err!=nil{return err}
    processor,err:=securityevent.OpenVerifiedCaptureProcessor(store,
     filepath.Join(p.paths.State,"security-processing.json"),store.Cursor().Sequence==0)

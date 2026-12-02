@@ -78,6 +78,8 @@ type Store struct {
 	cursor Cursor
 	initial Cursor
 	poisoned bool
+	compress bool
+	retainedBytes uint64
 }
 
 func NewAnchor(sourceID, bookmark string, explicitOldest bool) Anchor {
@@ -208,17 +210,24 @@ func strictJSON(raw []byte,v any)error{
 // A missing anchor in a nonempty directory is rejected. Existing evidence
 // must match the explicit source anchor; no automatic reset or rebase.
 func Open(dir string, anchor Anchor, maxBytes uint64)(*Store,error){
-	return open(dir,anchor,maxBytes,true)
+	return open(dir,anchor,maxBytes,true,false)
 }
 
 // OpenExisting never creates a replacement anchor, even if the custody
 // directory is empty. Only the explicitly approved fresh installer can
 // establish the original source boundary.
 func OpenExisting(dir string,anchor Anchor,maxBytes uint64)(*Store,error){
-	return open(dir,anchor,maxBytes,false)
+	return open(dir,anchor,maxBytes,false,false)
 }
 
-func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap bool)(*Store,error){
+// OpenExistingCompressed retains exact original JSON bytes in losslessly
+// compressed immutable segments when doing so saves space. It never prunes
+// source material and does not change the bookmark/hash-chain contract.
+func OpenExistingCompressed(dir string,anchor Anchor,maxBytes uint64)(*Store,error){
+	return open(dir,anchor,maxBytes,false,true)
+}
+
+func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap,compress bool)(*Store,error){
 	if dir==""||maxBytes==0{return nil,errors.New("Security capture requires directory and byte capacity")}
 	if err:=validateAnchor(anchor);err!=nil{return nil,err}
 	if allowBootstrap{
@@ -244,6 +253,8 @@ func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap bool)(*Store,e
 	c:=Cursor{BookmarkXML:anchor.BookmarkXML,SHA256:digest(raw),Bytes:uint64(len(raw))}
 	if anchor.BookmarkXML!=""{c.RecordID,err=bookmarkID(anchor.BookmarkXML);if err!=nil{return nil,err}}
 	initial:=c
+	retained:=c.Bytes
+	if retained>maxBytes{return nil,ErrCapacity}
 	entries,err:=os.ReadDir(dir)
 	if err!=nil{return nil,err}
 	for _,e:=range entries{
@@ -253,20 +264,24 @@ func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap bool)(*Store,e
 		if strings.HasPrefix(e.Name(),".security-capture-")&&strings.HasSuffix(e.Name(),".tmp"){
 			info,err:=e.Info()
 			if err!=nil||!info.Mode().IsRegular(){return nil,ErrCorrupt}
-			c.Bytes+=uint64(info.Size())
+			if info.Size()<0||uint64(info.Size())>maxBytes-retained{return nil,ErrCapacity}
+			retained+=uint64(info.Size())
 			continue
 		}
-		if e.Name()!=segmentName(c.Sequence+1){return nil,fmt.Errorf("%w: unexpected capture object %q",ErrCorrupt,e.Name())}
-		raw,err:=readBounded(filepath.Join(dir,e.Name()),MaxSegmentBytes)
+		expected:=segmentName(c.Sequence+1)
+		if e.Name()!=expected&&e.Name()!=expected+".gz"{return nil,fmt.Errorf("%w: unexpected capture object %q",ErrCorrupt,e.Name())}
+		raw,stored,err:=readStoredSegment(dir,c.Sequence+1)
 		if err!=nil{return nil,err}
+		if stored>maxBytes-retained{return nil,ErrCapacity}
+		retained+=stored
 		var seg Segment
 		if err:=strictJSON(raw,&seg);err!=nil{return nil,fmt.Errorf("%w: %v",ErrCorrupt,err)}
 		next,err:=advance(c,seg,uint64(len(raw)))
 		if err!=nil{return nil,err}
 		c=next
 	}
-	if c.Bytes>maxBytes{return nil,ErrCapacity}
-	return &Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c,initial:initial},nil
+	if retained>maxBytes{return nil,ErrCapacity}
+	return &Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c,initial:initial,compress:compress,retainedBytes:retained},nil
 }
 
 func advance(c Cursor, s Segment, size uint64)(Cursor,error){
@@ -282,6 +297,10 @@ func advance(c Cursor, s Segment, size uint64)(Cursor,error){
 
 func (s *Store) Cursor()Cursor{s.mu.Lock();defer s.mu.Unlock();return s.cursor}
 
+// RetainedBytes is the on-disk capacity charge; Cursor.Bytes remains the
+// cumulative original canonical segment bytes, independent of encoding.
+func(s *Store)RetainedBytes()uint64{s.mu.Lock();defer s.mu.Unlock();return s.retainedBytes}
+
 func (s *Store) Append(batch Batch)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -295,14 +314,19 @@ func (s *Store) Append(batch Batch)error{
 	raw,err:=json.Marshal(seg)
 	if err!=nil{return err}
 	size:=uint64(len(raw))
-	if size>MaxSegmentBytes||size>s.maxBytes-s.cursor.Bytes{return ErrCapacity}
+	if size>MaxSegmentBytes{return ErrCapacity}
 	next,err:=advance(s.cursor,seg,size)
 	if err!=nil{return err}
-	if err:=writeNew(filepath.Join(s.dir,segmentName(seg.Sequence)),raw);err!=nil{
+	name,stored,err:=encodeStoredSegment(seg.Sequence,raw,s.compress)
+	if err!=nil{return err}
+	charge:=uint64(len(stored))
+	if charge>s.maxBytes-s.retainedBytes{return ErrCapacity}
+	if err:=writeNew(filepath.Join(s.dir,name),stored);err!=nil{
 		s.poisoned=true
 		return err
 	}
 	s.cursor=next
+	s.retainedBytes+=charge
 	return nil
 }
 
@@ -334,7 +358,7 @@ func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
 	if previous.Sequence==0 {
 		if previous!=s.initial{return Segment{},previous,false,fmt.Errorf("%w: processing anchor differs",ErrCorrupt)}
 	} else {
-		raw,err:=readBounded(filepath.Join(s.dir,segmentName(previous.Sequence)),MaxSegmentBytes)
+		raw,_,err:=readStoredSegment(s.dir,previous.Sequence)
 		if err!=nil{return Segment{},previous,false,err}
 		var p Segment
 		if err:=strictJSON(raw,&p);err!=nil{return Segment{},previous,false,err}
@@ -346,7 +370,7 @@ func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
 		}
 	}
 	if previous.Sequence==high.Sequence{return Segment{},previous,false,nil}
-	raw,err:=readBounded(filepath.Join(s.dir,segmentName(previous.Sequence+1)),MaxSegmentBytes)
+	raw,_,err:=readStoredSegment(s.dir,previous.Sequence+1)
 	if err!=nil{return Segment{},previous,false,err}
 	var segment Segment
 	if err:=strictJSON(raw,&segment);err!=nil{return Segment{},previous,false,err}
