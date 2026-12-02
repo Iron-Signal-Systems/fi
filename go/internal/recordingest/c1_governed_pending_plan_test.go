@@ -31,8 +31,8 @@ func TestC1GovernedPendingPlanContainsOnlyAdditiveIsolatedDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 12 {
-        t.Fatalf("expected eleven checksum-pinned migrations and lifecycle DDL, got %d", len(plan))
+	if len(plan) != 13 {
+        t.Fatalf("expected twelve checksum-pinned migrations and lifecycle DDL, got %d", len(plan))
 	}
 	if plan[0].Name != "0001_relational.sql" ||
 		plan[4].Name != "0005_usn_capture_binding.sql" ||
@@ -42,7 +42,8 @@ func TestC1GovernedPendingPlanContainsOnlyAdditiveIsolatedDDL(t *testing.T) {
         plan[8].Name != "0009_server_baseline_receipts.sql" ||
         plan[9].Name != "0010_usn_custody_exclusion.sql" ||
         plan[10].Name != "0011_usn_source_attestation_v1.sql" ||
-        plan[11].Name != "c1_governed_pending_control" {
+        plan[11].Name != "0012_server_baseline_delegated_coverage.sql" ||
+        plan[12].Name != "c1_governed_pending_control" {
 		t.Fatal("C1 pending: unapproved source migration order")
 	}
 	for _, step := range plan {
@@ -110,10 +111,10 @@ func TestC1GovernedPendingControlCannotClaimAcceptance(t *testing.T) {
 }
 
 
-// The C220 DEV-only RESET_DB must validate the actual 0011 pending view
+// The C220 DEV-only RESET_DB must validate the actual 0012 pending view
 // contract, not a stale 0009 view count. Both namespaces have exactly five
-// named views; the 0011 migration legitimately REPLACES one created by 0010.
-func TestC1GovernedPending0011ExactViewContractForDevReset(t *testing.T) {
+// named views; migrations 0011 and 0012 replace earlier view definitions.
+func TestC1GovernedPending0012ExactViewContractForDevReset(t *testing.T) {
     plan,err:=C1GovernedPendingPlan()
     if err!=nil{t.Fatal(err)}
     viewDDL:=regexp.MustCompile("(?im)^\\s*CREATE (?:OR REPLACE )?VIEW fi_c1_pending\\.([a-z0-9_]+)\\s+AS")
@@ -126,11 +127,11 @@ func TestC1GovernedPending0011ExactViewContractForDevReset(t *testing.T) {
     want:=map[string]int{
         "usn_volume_interval_coverage":1,
         "usn_volume_unmatched_changes":1,
-        "server_baseline_receipt_evidence_counts":1,
+        "server_baseline_receipt_evidence_counts":2, // 0009 definition replaced by 0012
         "usn_volume_v2_attested_coverage":2, // 0010 definition replaced by 0011
         "usn_volume_source_coverage":1,
     }
-    if len(count)!=len(want){t.Fatalf("Pending 0011 expected five views, got %+v",count)}
+    if len(count)!=len(want){t.Fatalf("Pending 0012 expected five views, got %+v",count)}
     names:=make([]string,0,len(count))
     for name,n:=range count {
         if want[name]!=n{t.Errorf("Pending view %s DDL occurrences=%d wanted %d",name,n,want[name])}
