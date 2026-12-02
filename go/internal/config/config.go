@@ -103,12 +103,40 @@ type SpoolSettings struct {
 	TargetBatchBytes int64
 }
 
+const IndependentStorageLayout = "independent-v1"
+
 type StorageSettings struct {
+    Layout string
+    IndependentWriters IndependentWriterSettings
     CustodyRoot string
     USNCaptureDir string
 	SpoolDir string
 	StageDir string
 	StateDir string
+}
+
+// IndependentWriterSettings holds the exact AD-verified primary account SIDs
+// published by the privileged installer in the protected operational config.
+type IndependentWriterSettings struct {
+    Server, Governed, USN, Sender string
+}
+
+func (s IndependentWriterSettings) Validate() error {
+    seen:=map[string]bool{}
+    for _,sid:=range []string{s.Server,s.Governed,s.USN,s.Sender}{
+        parts:=strings.Split(sid,"-")
+        if len(parts)!=8||strings.Join(parts[:4],"-")!="S-1-5-21"||seen[sid]{
+            return errors.New("independent custody requires four distinct canonical domain account SIDs")
+        }
+        for _,part:=range parts[4:]{
+            n,err:=strconv.ParseUint(part,10,32)
+            if err!=nil||strconv.FormatUint(n,10)!=part{
+                return errors.New("independent custody writer SID is not canonical")
+            }
+        }
+        seen[sid]=true
+    }
+    return nil
 }
 
 type TroubleshootSettings struct {
@@ -476,7 +504,18 @@ func assignSetting(value *Config, key string, rawValue string) error {
 			return fmt.Errorf("%s must be a positive base-10 integer", key)
 		}
 		value.Spool.TargetBatchBytes = number
-	case "storage.custody_root":
+	case "storage.layout":
+        if rawValue!=IndependentStorageLayout{return fmt.Errorf("unknown FI storage layout %q",rawValue)}
+        value.Storage.Layout=rawValue
+    case "storage.server_writer_sid":
+        value.Storage.IndependentWriters.Server=rawValue
+    case "storage.governed_writer_sid":
+        value.Storage.IndependentWriters.Governed=rawValue
+    case "storage.usn_writer_sid":
+        value.Storage.IndependentWriters.USN=rawValue
+    case "storage.sender_writer_sid":
+        value.Storage.IndependentWriters.Sender=rawValue
+    case "storage.custody_root":
         if err:=validateWindowsPath(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
         value.Storage.CustodyRoot=rawValue
 	case "storage.usn_capture_dir":
@@ -679,7 +718,9 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
         if value.Collector.USNMode=="volume-source-v1" && value.Storage.CustodyRoot=="" {
             return errors.New("volume-source-v1 requires a declared single FI custody root")
         }
-        if value.Storage.CustodyRoot!=""{
+        if value.Storage.Layout==IndependentStorageLayout{
+            if err:=validateIndependentStorage(value.Storage);err!=nil{return err}
+        }else if value.Storage.CustodyRoot!=""{
             layout,err:=ficustody.NewWindowsLayout(value.Storage.CustodyRoot)
             if err!=nil{return fmt.Errorf("storage.custody_root: %w",err)}
             if err:=layout.VerifyConfiguredWriters(value.Storage.USNCaptureDir,
@@ -704,6 +745,13 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
         value.Collector.USNObservationMaxObjectsPerSegment!=0 {
         return errors.New("volume USN capture settings require collector.usn_mode=volume-source-v1")
     }
+    if value.Storage.Layout!="" {
+        if value.Collector.USNMode!="volume-source-v1"||value.Storage.Layout!=IndependentStorageLayout{
+            return errors.New("independent custody requires the reviewed volume-source-v1 mode")
+        }
+    }else if value.Storage.IndependentWriters!=(IndependentWriterSettings{}){
+        return errors.New("independent writer identities require explicit independent storage layout")
+    }
 	if value.Sender.RecoveryThresholdBytes != 0 && value.Sender.RecoveryTimeout <= 0 {
 		return errors.New("sender.recovery_timeout must be greater than zero when recovery is enabled")
 	}
@@ -723,6 +771,26 @@ func validateVersion11(value *Config, seen map[string]struct{}) error {
 		return errors.New("spool byte limits must be greater than zero")
 	}
 	return nil
+}
+
+// The common config exposes only canonical defaults; every actual producer
+// derives its complete owned paths from the root. A sender never treats
+// the common server spool as authority for the other two producer queues.
+func validateIndependentStorage(value StorageSettings)error{
+    if err:=value.IndependentWriters.Validate();err!=nil{return err}
+    l,err:=ficustody.NewIndependentWindowsLayout(value.CustodyRoot)
+    if err!=nil{return err}
+    server,err:=l.Producer(ficustody.ServerProducer)
+    if err!=nil{return err}
+    usn,err:=l.Producer(ficustody.USNProducer)
+    if err!=nil{return err}
+    for _,p:=range [][2]string{
+        {value.StateDir,server.State},{value.SpoolDir,server.Spool},
+        {value.USNCaptureDir,usn.Capture},{value.StageDir,l.Root()+`\sender\stage`},
+    }{
+        if !strings.EqualFold(p[0],p[1]){return fmt.Errorf("independent storage path %q must be %q",p[0],p[1])}
+    }
+    return nil
 }
 
 func validateWindowsPath(path string) error {
