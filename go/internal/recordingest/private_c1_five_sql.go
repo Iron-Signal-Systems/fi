@@ -868,11 +868,48 @@ func(w *privateC1FiveSQL) WaitSource(ctx context.Context)error{
     return nil
 }
 
+// Native File SQL uses smaller independent transactions, but the P6
+// producer and ordered source COPY retain their original F3 buffer sizes.
+// Both halves of a logical File handoff depend on the SAME source fence.
+// No source flush, Windows batch change, additional worker pool or new
+// family is introduced. Historical isolated clone profiles remain intact.
+const privateC1NativeFileJobRows = 4096
+const privateC1NativeFileJobBytes = 16 << 20
+
+func privateC1NativeFileJobEnd(rows []privateP6Record) int {
+    bytes:=int64(0)
+    for i,r:=range rows{
+        size:=int64(r.prepared.RecordBytes)
+        // One original oversize record is always admitted as a singleton.
+        if i>0&&(i>=privateC1NativeFileJobRows||size>privateC1NativeFileJobBytes-bytes){return i}
+        bytes+=size
+        if bytes>=privateC1NativeFileJobBytes{return i+1}
+    }
+    return len(rows)
+}
+
 func(w *privateC1FiveSQL) Family(ctx context.Context,f privateP6Family,rows []privateP6Record)error{
     if w==nil||w.closed||f>=privateP6FamilyCount||len(rows)==0||w.jobs==nil{
         return errors.New("FI C1: invalid shared SQL family handoff")
     }
     if w.failed!=nil{return w.failed}
+    if f!=privateP6File||w.cloneOnly{
+        return w.enqueueFamily(ctx,f,rows)
+    }
+    for len(rows)>0{
+        end:=privateC1NativeFileJobEnd(rows)
+        if err:=w.enqueueFamily(ctx,f,rows[:end:end]);err!=nil{
+            // A previously admitted fragment may already be durable. Fail
+            // the whole handoff rather than resubmitting or counting it.
+            w.failed=err
+            return err
+        }
+        rows=rows[end:]
+    }
+    return nil
+}
+
+func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,rows []privateP6Record)error{
     lane:=w.lanes[f]
     if len(lane.outstanding)>=w.familyHandoffLimit(f){
         started:=time.Now()
