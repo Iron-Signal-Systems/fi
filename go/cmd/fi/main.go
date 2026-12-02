@@ -48,6 +48,7 @@ func main() {
 
 	runMode := flag.Bool("run", false, "run one configured FI collection cycle")
 	serviceMode := flag.Bool("service", false, "run FI under the Windows Service Control Manager")
+    governedServiceMode:=flag.Bool("governed-root-service",false,"run independent governed-root collector under SCM")
     rootConfigPublisherMode:=flag.Bool("root-config-updater-service",false,"run privileged FI root completion metadata publisher under SCM")
 	serviceCollectionEvery := flag.String("service-collection-every", "", "configured collection interval for -service, for example 1m")
 	serviceSupportingRefreshEvery := flag.String("service-supporting-refresh-every", "", "supporting-source refresh interval for -service, for example 30m")
@@ -92,6 +93,7 @@ func main() {
 	for _, selected := range []bool{
 		*runMode,
 		*serviceMode,
+        *governedServiceMode,
         *rootConfigPublisherMode,
 		*supportingRefreshMode,
 		*configMode,
@@ -172,6 +174,13 @@ func main() {
 	}
 
 	switch {
+    case *governedServiceMode:
+        if flag.NArg()!=0{printUsage();os.Exit(2)}
+        if err:=runGovernedRootCollectorService();err!=nil{
+            fmt.Fprintln(os.Stderr,"ERROR: governed root collector service:",err)
+            os.Exit(1)
+        }
+        return
     case *rootConfigPublisherMode:
         if flag.NArg()!=0{printUsage();os.Exit(2)}
         if err:=runRootConfigUpdaterService();err!=nil{
@@ -593,6 +602,7 @@ func pathUTF16LEBase64URL(path string) (string, error) {
 func printUsage() {
 	fmt.Println("usage:")
 	fmt.Println(`  fi-collector.exe -run`)
+    fmt.Println(`  fi-root-evaluation.exe -governed-root-service # SCM only; independent governed collector`)
 	fmt.Println(`  fi-collector.exe -service -service-collection-every <duration> -service-supporting-refresh-every <duration>`)
 	fmt.Println(`  fi-collector.exe -supporting-refresh`)
 	fmt.Println(`  fi-collector.exe -config`)
