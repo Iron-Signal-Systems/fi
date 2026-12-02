@@ -9,7 +9,6 @@ import (
     "context"
     "errors"
     "sync"
-    "sync/atomic"
     "testing"
     "time"
 
@@ -110,35 +109,21 @@ func TestC1P6VolumeUSNFailureRetainsPendingSourceAndForbidsFinish(t *testing.T){
     if err:=b.Finish(ctx);err==nil{t.Fatal("incomplete volume SQL allowed final acceptance gate")}
 }
 
-func TestC1IndependentUSNVolumeJobsOverlapButStatefulJobsAreFenced(t *testing.T){
+func TestC1IndependentUSNVolumeJobsOverlapWithHeaderAndScopedCapture(t *testing.T){
     ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
     defer cancel()
-    w:=&privateC1FiveSQL{
-        ctx:ctx,maxWorkers:4,workerCount:4,
-        jobs:make(chan privateC1SQLJob,8),
-        usnPending:make(chan privateC1SQLJob,8),
-    }
-    pureStarted:=make(chan struct{},3)
-    releasePure:=make(chan struct{})
-    var pureComplete atomic.Int32
-    var statefulOutOfOrder atomic.Bool
+    w:=&privateC1FiveSQL{ctx:ctx,maxWorkers:4,workerCount:4,
+        jobs:make(chan privateC1SQLJob,8),usnPending:make(chan privateC1SQLJob,8)}
+    started:=make(chan string,4)
+    release:=make(chan struct{})
     var wg sync.WaitGroup
     for i:=0;i<4;i++{
         wg.Add(1)
         go func(){
             defer wg.Done()
             for job:=range w.jobs{
-                if privateC1IndependentVolumeChangeJob(job){
-                    pureStarted<-struct{}{}
-                    select{
-                    case <-ctx.Done():
-                        job.committed.err=ctx.Err()
-                    case <-releasePure:
-                        pureComplete.Add(1)
-                    }
-                }else if pureComplete.Load()!=3{
-                    statefulOutOfOrder.Store(true)
-                }
+                started<-job.rows[0].prepared.Record.RecordKind
+                select{case <-release:case <-ctx.Done():job.committed.err=ctx.Err()}
                 close(job.committed.done)
                 job.done<-job.committed.err
                 close(job.done)
@@ -146,52 +131,43 @@ func TestC1IndependentUSNVolumeJobsOverlapButStatefulJobsAreFenced(t *testing.T)
         }()
     }
     newJob:=func(kind string)privateC1SQLJob{
-        return privateC1SQLJob{
-            family:privateP6USN,
+        return privateC1SQLJob{family:privateP6USN,
             rows:[]privateP6Record{testC1P6USNRow(1,kind)},
-            committed:&privateC1SourceAck{done:make(chan struct{})},
-            done:make(chan error,1),
-        }
+            committed:&privateC1SourceAck{done:make(chan struct{})},done:make(chan error,1)}
     }
-    jobs:=[]privateC1SQLJob{
-        newJob("USNVolumeChange"),
-        newJob("USNVolumeChange"),
-        newJob("USNVolumeChange"),
-        newJob("USNVolumeHeader"),
-    }
-    w.usnWG.Add(1)
-    go w.runUSNDispatcher()
+    jobs:=[]privateC1SQLJob{newJob("USNVolumeChange"),newJob("USNVolumeChange"),
+        newJob("USNVolumeHeader"),newJob("USNScopedCapture")}
+    w.usnWG.Add(1);go w.runUSNDispatcher()
     for _,job:=range jobs{w.usnPending<-job}
     close(w.usnPending)
-    for i:=0;i<3;i++{
+    seen:=map[string]int{}
+    for i:=0;i<4;i++{
         select{
-        case <-pureStarted:
+        case kind:=<-started:seen[kind]++
         case <-ctx.Done():
-            close(releasePure)
-            w.usnWG.Wait()
-            close(w.jobs)
-            wg.Wait()
-            t.Fatal("volume jobs did not overlap across SQL workers")
+            close(release);w.usnWG.Wait();close(w.jobs);wg.Wait()
+            t.Fatal("independent USN projections were globally serialized")
         }
     }
-    close(releasePure)
-    w.usnWG.Wait()
-    close(w.jobs)
-    wg.Wait()
-    if pureComplete.Load()!=3||statefulOutOfOrder.Load()||w.usnVolumeParallelPeak<3{
-        t.Fatalf("volume concurrency or stateful fence broken: volume=%d out_of_order=%t peak=%d",
-            pureComplete.Load(),statefulOutOfOrder.Load(),w.usnVolumeParallelPeak)
+    close(release);w.usnWG.Wait();close(w.jobs);wg.Wait()
+    if seen["USNVolumeChange"]!=2||seen["USNVolumeHeader"]!=1||seen["USNScopedCapture"]!=1{
+        t.Fatalf("unexpected parallel job set %v",seen)
     }
-    for i,job:=range jobs{
-        if err:=<-job.done;err!=nil{t.Fatalf("job %d: %v",i,err)}
+    for i,job:=range jobs{if err:=<-job.done;err!=nil{t.Fatalf("job %d: %v",i,err)}}
+}
+func TestC1USNDependencyClasses(t *testing.T){
+    deps:=func(kind string)privateC1USNDependencies{return privateC1USNJobDependencies([]privateP6Record{testC1P6USNRow(1,kind)})}
+    for _,kind:=range []string{"USNVolumeChange","USNVolumeHeader","USNCustodyExclusion","USNScopedCapture","USNSelectiveObservation"}{
+        rows:=[]privateP6Record{testC1P6USNRow(1,kind)}
+        if privateC1USNNeedsFile(rows){t.Fatalf("%s acquired unrelated File fence",kind)}
     }
-    if privateC1IndependentVolumeChangeJob(newJob("USNReadBoundary")) ||
-        privateC1IndependentVolumeChangeJob(newJob("USNCustodyExclusion")) ||
-        privateC1IndependentVolumeChangeJob(newJob("USNObjectObservation")){
-        t.Fatal("dependent USN source illegally classified as parallelizable")
+    if !privateC1USNWaitsFor(deps("USNSelectiveObservation"),deps("USNScopedCapture"))||
+       !privateC1USNWaitsFor(deps("USNObjectObservation"),deps("USNReadBoundary"))||
+       privateC1USNWaitsFor(deps("USNReadBoundary"),deps("USNVolumeChange"))||
+       privateC1USNWaitsFor(deps("USNScopedCapture"),deps("USNScopedCapture")){
+        t.Fatal("incorrect USN relational dependency")
     }
 }
-
 // A volume-only flush must not fragment or wait on a partially populated
 // File lane. A stateful capture must still flush and wait for File.
 type c1VolumeFileFenceProbe struct {
@@ -221,7 +197,7 @@ func TestC1VolumeFlushDoesNotFragmentIndependentFileBuffer(t *testing.T){
         len(b.lanes[privateP6File].pending)!=1||probe.waits!=0{
         t.Fatalf("volume handoff drained unrelated File work: families=%v pending=%d waits=%d",probe.families,len(b.lanes[privateP6File].pending),probe.waits)
     }
-    if err=b.Add(ctx,testC1P6USNRow(514,"USNScopedCapture"));err!=nil{t.Fatal(err)}
+    if err=b.Add(ctx,testC1P6USNRow(514,"USNObjectObservation"));err!=nil{t.Fatal(err)}
     if err=b.flushFamily(ctx,privateP6USN,"capacity");err!=nil{t.Fatal(err)}
     if len(probe.families)!=3||probe.families[1]!=privateP6File||
         probe.families[2]!=privateP6USN||probe.waits!=1{

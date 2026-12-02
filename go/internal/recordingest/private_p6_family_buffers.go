@@ -304,9 +304,9 @@ func(b *privateP6Buffers) flushFamilyLane(ctx context.Context,f privateP6Family,
     // NOT a family flush: insert the single shared SOURCE identity ledger.
     if err:=b.flushSource(ctx);err!=nil{return err}
     // Raw volume changes have only the signed SourceParent prerequisite.
-    // Preserve File fences for stateful USN without flushing independent
-    // File buffers for volume-only handoffs.
-    needsFile:=f==privateP6USN && !privateC1IndependentVolumeChangeJob(privateC1SQLJob{family:f,rows:lane.pending})
+    // Preserve File fences only for legacy USN observations; modern scoped
+    // and selective projections resolve their own identities.
+    needsFile:=f==privateP6USN && privateC1USNNeedsFile(lane.pending)
     // No Security, Coverage or Other drain is allowed as a side effect.
     if needsFile && len(b.lanes[privateP6File].pending)>0{
         if err:=b.flushFamily(ctx,privateP6File,"dependency");err!=nil{return err}

@@ -31,11 +31,11 @@ const privateC1MaxFamilyHandoffsInFlight = 4
 const privateC1DefaultSQLWorkersMax = 5
 const privateC1HardSQLWorkersMax = 32
 const privateC1SQLWorkerIdleRetire = 30 * time.Second
-// Stateful USN jobs retain exact, committed-order processing. Independent
-// volume-change-only jobs may execute in parallel (bounded by this limit),
-// using the existing adaptive worker pool and signed source parent fences.
+// The original shared SQL worker maximum bounds independent USN work.
+// Queue capacity remains bounded; only actual relational dependencies fence
+// execution. Signed source identity/order is preserved by SourceParent.
 const privateC1MaxPendingUSNHandoffs = 64
-const privateC1MaxParallelUSNVolumeHandoffs = 8
+const privateC1MaxParallelUSNVolumeHandoffs = privateC1HardSQLWorkersMax
 
 // Parent ACKs are broadcast fences: multiple child transactions can depend
 // on the same committed source prefix without stealing an acknowledgment.
@@ -276,7 +276,7 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
     go w.runSource()
     w.usnWG.Add(1)
     go w.runUSNDispatcher()
-    fmt.Printf("FI C1 ASYNC USN DISPATCH START queue_max=%d volume_parallel_max=%d stateful_ordered_commits=true file_dependencies=commit_fences shared_sql_workers=true extra_pg_connections=0\n",privateC1MaxPendingUSNHandoffs,privateC1MaxParallelUSNVolumeHandoffs)
+    fmt.Printf("FI C1 ASYNC USN DISPATCH START queue_max=%d volume_parallel_max=%d relational_dependency_fences=true legacy_file_dependencies=commit_fences shared_sql_workers=true extra_pg_connections=0\n",privateC1MaxPendingUSNHandoffs,privateC1MaxParallelUSNVolumeHandoffs)
     fmt.Printf("FI C1 P6 NATIVE SQL BACKENDS parent=1 shared_workers_initial=1 workers_max=%d distinct_pids=2 fi_sor_sql_phase=true clone_only=%t\n",max,cloneOnly)
     return w,nil
 }
@@ -420,47 +420,92 @@ func privateC1IndependentVolumeChangeJob(job privateC1SQLJob) bool {
     return true
 }
 
-// runUSNDispatcher never consumes the signed reader's result channels.
-// Stateless volume-only jobs use bounded overlap; all stateful jobs drain
-// that overlap first, then execute in original order. Any SQL failure is
-// fail-closed. All previously submitted jobs complete their ACKs before close.
+// USN has distinct dependency classes, not a chronological SQL order.
+// Headers, exclusions and raw changes have no earlier typed USN parent.
+// Scoped captures create their own identities and are parents of selective
+// observations. Legacy read-boundary/object records retain their existing
+// capture-count and preceding-boundary state checks.
+type privateC1USNDependencies uint8
+const (
+    privateC1USNLegacy privateC1USNDependencies = 1 << iota
+    privateC1USNScopedParent
+    privateC1USNSelectiveChild
+)
+func privateC1USNJobDependencies(rows []privateP6Record) privateC1USNDependencies {
+    var result privateC1USNDependencies
+    for _,row:=range rows{
+        switch row.prepared.Record.RecordKind {
+        case "USNVolumeChange","USNVolumeHeader","USNCustodyExclusion":
+        case "USNScopedCapture": result|=privateC1USNScopedParent
+        case "USNSelectiveObservation": result|=privateC1USNSelectiveChild
+        default: result|=privateC1USNLegacy
+        }
+    }
+    return result
+}
+func privateC1USNNeedsFile(rows []privateP6Record)bool{
+    // Preserve the legacy File-before-observation contract. The volume and
+    // scoped/selective projectors resolve their own NTFS identities.
+    return privateC1USNJobDependencies(rows)&privateC1USNLegacy!=0
+}
+func privateC1USNWaitsFor(current,prior privateC1USNDependencies)bool{
+    return (current&privateC1USNLegacy!=0 && prior&privateC1USNLegacy!=0) ||
+        (current&privateC1USNSelectiveChild!=0 && prior&privateC1USNScopedParent!=0)
+}
+
+// Dispatch ready work to the original shared pool. No raw volume job is
+// drained merely because a boundary or scoped capture follows it. A legacy
+// job waits only on earlier legacy work; a selective child waits only on
+// earlier scoped-parent handoffs. Mixed handoffs keep their in-transaction
+// signed order. The final WaitAll and independent B still prove all rows.
 func (w *privateC1FiveSQL) runUSNDispatcher(){
     defer w.usnWG.Done()
     max:=w.maxWorkers
-    if max>privateC1MaxParallelUSNVolumeHandoffs{
-        max=privateC1MaxParallelUSNVolumeHandoffs
-    }
+    if max>privateC1MaxParallelUSNVolumeHandoffs{max=privateC1MaxParallelUSNVolumeHandoffs}
     if max<1{max=1}
-    pending:=make([]*privateC1SourceAck,0,max)
+    type pendingUSN struct{
+        ack *privateC1SourceAck
+        deps privateC1USNDependencies
+        volume bool
+    }
+    pending:=make([]pendingUSN,0,max)
     var failed error
-    drainOne:=func(){
-        if len(pending)==0{return}
+    waitAt:=func(i int){
         started:=time.Now()
-        err:=privateC1AwaitSource(w.ctx,pending[0])
+        err:=privateC1AwaitSource(w.ctx,pending[i].ack)
         w.mu.Lock()
         w.usnSQLWaitWall+=time.Since(started)
         w.mu.Unlock()
-        pending[0]=nil
-        pending=pending[1:]
-        if failed==nil && err!=nil{failed=err}
-    }
-    drainAll:=func(){
-        for len(pending)>0{drainOne()}
+        copy(pending[i:],pending[i+1:])
+        pending[len(pending)-1]=pendingUSN{}
+        pending=pending[:len(pending)-1]
+        if failed==nil&&err!=nil{failed=err}
     }
     for job:=range w.usnPending{
-        independent:=privateC1IndependentVolumeChangeJob(job)
-        if failed==nil && !independent {drainAll()}
-        if failed==nil && len(pending)>=max {drainOne()}
+        deps:=privateC1USNJobDependencies(job.rows)
+        // Reap any already completed jobs, retaining the first SQL failure.
+        for i:=0;i<len(pending);{
+            select{
+            case <-pending[i].ack.done: waitAt(i)
+            default:i++
+            }
+        }
+        // Wait only for earlier transactions that can supply required typed
+        // parents. No cross-family or raw-volume barrier.
+        for i:=0;failed==nil&&i<len(pending);{
+            if privateC1USNWaitsFor(deps,pending[i].deps){waitAt(i)}else{i++}
+        }
+        if failed==nil&&len(pending)>=max{waitAt(0)}
         if failed==nil{
-            waitStarted:=time.Now()
-            for _,fileAck:=range job.filePrerequisites{
-                if err:=privateC1AwaitSource(w.ctx,fileAck);err!=nil{
-                    failed=fmt.Errorf("FI C1: USN File prerequisite SQL commit: %w",err)
+            started:=time.Now()
+            for _,ack:=range job.filePrerequisites{
+                if err:=privateC1AwaitSource(w.ctx,ack);err!=nil{
+                    failed=fmt.Errorf("FI C1: legacy USN File prerequisite SQL commit: %w",err)
                     break
                 }
             }
             w.mu.Lock()
-            w.usnFileWaitWall+=time.Since(waitStarted)
+            w.usnFileWaitWall+=time.Since(started)
             w.mu.Unlock()
         }
         if failed==nil{
@@ -470,30 +515,24 @@ func (w *privateC1FiveSQL) runUSNDispatcher(){
         }
         if failed==nil{
             select{
-            case <-w.ctx.Done():
-                failed=w.ctx.Err()
+            case <-w.ctx.Done():failed=w.ctx.Err()
             case w.jobs<-job:
-                pending=append(pending,job.committed)
-                if independent {
-                    w.mu.Lock()
-                    if len(pending)>w.usnVolumeParallelPeak{
-                        w.usnVolumeParallelPeak=len(pending)
-                    }
-                    w.mu.Unlock()
-                } else {
-                    drainOne()
-                }
+                pending=append(pending,pendingUSN{ack:job.committed,deps:deps,volume:privateC1IndependentVolumeChangeJob(job)})
+                volume:=0
+                for _,p:=range pending{if p.volume{volume++}}
+                w.mu.Lock()
+                if volume>w.usnVolumeParallelPeak{w.usnVolumeParallelPeak=volume}
+                w.mu.Unlock()
                 continue
             }
         }
-        // This job was never submitted. Both ACK recipients must receive
-        // the exact failure, and no source record can be marked Accepted.
+        // An unsubmitted job must still resolve both completion channels.
         job.committed.err=failed
         close(job.committed.done)
         job.done<-failed
         close(job.done)
     }
-    drainAll()
+    for len(pending)>0{waitAt(0)}
 }
 
 func privateC1AwaitSource(ctx context.Context, ack *privateC1SourceAck) error {
@@ -861,7 +900,7 @@ func(w *privateC1FiveSQL) Family(ctx context.Context,f privateP6Family,rows []pr
         }
         // Snapshot every earlier unresolved File SQL commit, not merely
         // the last File ACK: File handoffs themselves may run concurrently.
-        if !privateC1IndependentVolumeChangeJob(job){
+        if privateC1USNNeedsFile(job.rows){
             job.filePrerequisites=append(job.filePrerequisites,
                 w.lanes[privateP6File].fileReceipts...)
         }
@@ -997,7 +1036,7 @@ func(w *privateC1FiveSQL) Stats()(int64,int64,[privateP6FamilyCount]int64){
             lane.backpressureWaits,lane.backpressureWaitWall,len(lane.outstanding))
     }
     w.mu.Lock()
-    fmt.Printf("FI C1 ASYNC USN DISPATCH COMPLETE queue_max=%d peak_outstanding=%d committed_handoffs=%d file_dependency_wait=%s sql_wait=%s reader_backpressure_waits=%d reader_backpressure_wall=%s stateful_ordered=true volume_parallel_peak=%d shared_sql=true\n",
+    fmt.Printf("FI C1 ASYNC USN DISPATCH COMPLETE queue_max=%d peak_outstanding=%d committed_handoffs=%d file_dependency_wait=%s sql_wait=%s reader_backpressure_waits=%d reader_backpressure_wall=%s relational_dependency_fences=true volume_parallel_peak=%d shared_sql=true\n",
         privateC1MaxPendingUSNHandoffs,w.usnPeakOutstanding,
         w.usnCompleted,w.usnFileWaitWall,w.usnSQLWaitWall,
         w.lanes[privateP6USN].backpressureWaits,
