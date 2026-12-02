@@ -27,7 +27,7 @@ const (
 	ManifestVersion         = "fi-batch-manifest/0.1"
 	DefaultBatchSize        = 262144
 	// Independent producer release policy; size and safety boundaries may close earlier.
-	IndependentBatchRecords = 10000
+	IndependentBatchRecords = 250000
 	IndependentPublicationInterval = 4*time.Minute + 50*time.Second
 	DefaultTargetBatchBytes = 128 * 1024 * 1024
 	DefaultMaxBatchBytes    = 64 * 1024 * 1024

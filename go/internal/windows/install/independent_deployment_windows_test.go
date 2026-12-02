@@ -28,7 +28,7 @@ func TestIndependentDeploymentConfigurationBindsOnlyAtInstall(t *testing.T){
  v,err:=approval2OperationalConfigValue(proposal)
  if err!=nil{t.Fatal(err)}
  if v.Sender.GenerationInterval!=5*time.Minute{t.Fatal("independent sender must use five-minute generations")}
- if v.Spool.MaxBatchRecords!=10000{t.Fatal("independent spool must cap batches at 10000 records")}
+ if v.Spool.MaxBatchRecords!=250000{t.Fatal("independent spool must cap batches at 250000 records")}
  raw,err:=renderDeploymentOperationalConfig(v)
  if err!=nil{t.Fatal(err)}
  if _,err:=config.Parse(bytes.NewReader(raw));err==nil{t.Fatal("unbound proposal admitted as runtime")}
