@@ -114,6 +114,18 @@ func SendAndRetireTransportGeneration(
 	stream io.ReadWriter,
 	generation TransportGeneration,
 ) (GenerationTransportTransactionResult, error) {
+    result,err:=sendGenerationVerified(stream,generation)
+    if err!=nil{return result,err}
+    authorization:=GenerationRetirementAuthorization{acknowledgement:result.Acknowledgement,transfer:result.Transfer}
+    retirement,err:=RetireTransportGeneration(generation,authorization)
+    result.Retirement=retirement
+    if err!=nil{return result,fmt.Errorf("retire acknowledged FI transport generation: %w",err)}
+    return result,nil
+}
+
+// The independent claim owner records the exact acknowledgement durably
+// before any source retirement. Keep one wire protocol implementation.
+func sendGenerationVerified(stream io.ReadWriter,generation TransportGeneration)(GenerationTransportTransactionResult,error){
 	if stream == nil {
 		return GenerationTransportTransactionResult{}, errors.New("FI generation transport stream is required")
 	}
@@ -181,13 +193,7 @@ func SendAndRetireTransportGeneration(
 	}
 	result.Acknowledgement = acknowledgement
 
-	retirement, err := RetireTransportGeneration(generation, authorization)
-	result.Retirement = retirement
-	if err != nil {
-		return result, fmt.Errorf("retire acknowledged FI transport generation: %w", err)
-	}
-
-	return result, nil
+    return result,nil
 }
 
 // RetireTransportGeneration durably removes one acknowledged generation from
