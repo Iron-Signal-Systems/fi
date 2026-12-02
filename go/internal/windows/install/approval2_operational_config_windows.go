@@ -235,6 +235,9 @@ func approval2OperationalConfigValue(
 		},
 		Troubleshoot: config.TroubleshootSettings{},
 	}
+    if proposal.StorageLayout==config.IndependentStorageLayout{
+        value.Sender.GenerationInterval=5*time.Minute
+    }
     if proposal.USNMode!=""{
         if proposal.USNMode!="volume-source-v1"{
             return config.Config{},fmt.Errorf("unapproved FI USN source mode %q",proposal.USNMode)

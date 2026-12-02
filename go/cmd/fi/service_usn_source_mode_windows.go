@@ -332,7 +332,7 @@ func runServiceUSNSourceProcessingLoop(
         var worked bool
         var err error
         if spool.CheckpointReleaseEnabled(){
-            worked,err=processCapturedUSNGroup(ctx,store,roots,spoolDir,collector,history)
+            worked,err=processCapturedUSNGroup(ctx,store,roots,spoolDir,collector,history,interval)
         }else{
             worked,err=processCapturedUSNVolumeOnceWithHistory(ctx,store,roots,spoolDir,collector,history)
         }

@@ -15,6 +15,7 @@ import (
     "os"
     "path/filepath"
     "strings"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -261,20 +262,46 @@ func appendCapturedUSNInterval(ctx context.Context,writer *spool.Writer,seg usnc
 // interval identities; only spool packing and cursor fsync frequency change.
 func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
  roots []usncapture.GovernedProcessingPlan,spoolDir string,
- collector spool.CollectorIdentity,history *usncapture.DirectoryHistoryIndex)(bool,error){
+ collector spool.CollectorIdentity,history *usncapture.DirectoryHistoryIndex,pollEvery ...time.Duration)(bool,error){
  if ctx==nil||store==nil||spoolDir==""||!spool.CheckpointReleaseEnabled(){
   return false,errors.New("FI grouped source requires independent release-enabled custody")
  }
  if err:=ctx.Err();err!=nil{return false,err}
- segments,recovering,err:=store.NextPublicationGroup()
- if err!=nil||len(segments)==0{return false,err}
- intervals:=make([]usncapture.PublicationInterval,0,len(segments))
- for _,seg:=range segments{
+ // Process each newly durable suffix immediately, but retain its original
+ // identities and projections until the one-minute publication boundary.
+ // Nothing is released or cursor-committed before the exact group proof.
+ poll:=time.Second
+ if len(pollEvery)>0{poll=pollEvery[0]}
+ if poll<=0{return false,errors.New("FI source publication poll interval must be positive")}
+ window:=new(usncapture.PublicationWindow)
+ var segments []usncapture.Segment
+ var intervals []usncapture.PublicationInterval
+ var deadline time.Time
+ var recovering bool
+ var err error
+ for {
   if err:=ctx.Err();err!=nil{return false,err}
-  if history!=nil{if err:=history.AddSegment(seg);err!=nil{return false,err}}
-  projections,err:=usncapture.BuildVolumeProjections(seg,roots)
-  if err!=nil{return false,err}
-  intervals=append(intervals,usncapture.PublicationInterval{Segment:seg,Projections:projections})
+  added,resume,full,pollErr:=window.Poll(store)
+  if pollErr!=nil{return false,pollErr}
+  if len(segments)==0&&len(added)==0{return false,nil}
+  if deadline.IsZero(){deadline=time.Now().Add(60*time.Second)}
+  recovering=resume
+  for _,seg:=range added{
+   if err:=ctx.Err();err!=nil{return false,err}
+   if history!=nil{if err:=history.AddSegment(seg);err!=nil{return false,err}}
+   projections,err:=usncapture.BuildVolumeProjections(seg,roots)
+   if err!=nil{return false,err}
+   segments=append(segments,seg)
+   intervals=append(intervals,usncapture.PublicationInterval{Segment:seg,Projections:projections})
+  }
+  if recovering||full||!time.Now().Before(deadline){break}
+  delay:=poll
+  if remaining:=time.Until(deadline);remaining<delay{delay=remaining}
+  timer:=time.NewTimer(delay)
+  select{
+  case <-ctx.Done():timer.Stop();return false,ctx.Err()
+  case <-timer.C:
+  }
  }
  var batches []spool.FinalizedBatch
  if recovering{

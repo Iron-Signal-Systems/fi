@@ -27,6 +27,7 @@ func TestIndependentDeploymentConfigurationBindsOnlyAtInstall(t *testing.T){
  }
  v,err:=approval2OperationalConfigValue(proposal)
  if err!=nil{t.Fatal(err)}
+ if v.Sender.GenerationInterval!=5*time.Minute{t.Fatal("independent sender must use five-minute generations")}
  raw,err:=renderDeploymentOperationalConfig(v)
  if err!=nil{t.Fatal(err)}
  if _,err:=config.Parse(bytes.NewReader(raw));err==nil{t.Fatal("unbound proposal admitted as runtime")}

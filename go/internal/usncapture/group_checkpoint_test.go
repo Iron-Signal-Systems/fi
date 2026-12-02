@@ -44,3 +44,27 @@ func TestGroupCheckpointCommitsAllIntervalsAndRecoversRelease(t *testing.T){
  });err!=nil{t.Fatal(err)}
  if calls!=1{t.Fatal("group receipt not released once")}
 }
+
+func TestPublicationWindowReadsOnlyNewDurableSuffix(t *testing.T){
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ dir:=filepath.Join(t.TempDir(),"capture")
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+ store,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ w:=new(PublicationWindow)
+ if err:=store.Append(first);err!=nil{t.Fatal(err)}
+ one,recovery,full,err:=w.Poll(store)
+ if err!=nil||recovery||full||len(one)!=1{t.Fatalf("first poll: %v",err)}
+ empty,_,_,err:=w.Poll(store)
+ if err!=nil||len(empty)!=0{t.Fatalf("repeated poll duplicated original: %v",err)}
+ if err:=store.Append(intervals[1].Segment.Batch);err!=nil{t.Fatal(err)}
+ two,recovery,full,err:=w.Poll(store)
+ if err!=nil||recovery||full||len(two)!=1{t.Fatalf("suffix poll: %v",err)}
+ if store.ProcessingCursor()!=anchor{t.Fatal("window advanced durable cursor before proof")}
+ selected:=append(one,two...)
+ if err:=store.BeginPublicationGroup(selected);err!=nil{t.Fatal(err)}
+ resumed,recovery,full,err:=new(PublicationWindow).Poll(store)
+ if err!=nil||!recovery||!full||!reflect.DeepEqual(groupIDs(resumed),groupIDs(selected)){t.Fatalf("intent must recover immediately: %v",err)}
+}

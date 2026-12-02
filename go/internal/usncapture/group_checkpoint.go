@@ -137,44 +137,68 @@ func readExactGroupSegments(dir string,anchor,capture Cursor,intent groupIntent)
 // processing owner either resumes the exact durable group or selects a
 // contiguous bounded prefix of the already captured original segments.
 func (s *Store) NextPublicationGroup()([]Segment,bool,error){
- if s==nil{return nil,false,errors.New("FI source store missing")}
+ w:=new(PublicationWindow)
+ segments,recovering,_,err:=w.Poll(s)
+ return segments,recovering,err
+}
+
+// PublicationWindow is private to a single processing worker. It accumulates
+// already durable raw intervals without advancing any cursor or creating a
+// publication intent. Poll reads only the new suffix; a crash before intent
+// leaves the original capture available for an exact replay.
+type PublicationWindow struct {
+ owner *Store
+ anchor Cursor
+ pos string
+ count,records int
+ bytes int64
+}
+
+// Poll returns only newly selected intervals, an existing intent recovery
+// indication, and a capacity-full indication. A full window must be committed
+// before another window can begin. All filesystem IO is outside capture lock.
+func(w *PublicationWindow)Poll(s *Store)([]Segment,bool,bool,error){
+ if w==nil||s==nil{return nil,false,false,errors.New("FI source window missing")}
  s.mu.Lock()
  anchor,capture:=s.processed,s.capture
  s.mu.Unlock()
- if anchor.NextUSN==capture.NextUSN{return nil,false,nil}
- var intent groupIntent
- if err:=readGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),&intent);err==nil{
-  segments,err:=readExactGroupSegments(s.dir,anchor,capture,intent)
-  return segments,true,err
- }else if !errors.Is(err,os.ErrNotExist){return nil,false,err}
- pos:=anchor.NextUSN
+ if w.owner==nil{w.owner=s;w.anchor=anchor;w.pos=anchor.NextUSN}
+ if w.owner!=s||w.anchor!=anchor{return nil,false,false,fmt.Errorf("%w: source window cursor changed",ErrConflict)}
+ if w.count==0 {
+  if anchor.NextUSN==capture.NextUSN{return nil,false,false,nil}
+  var intent groupIntent
+  if err:=readGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),&intent);err==nil{
+   segments,err:=readExactGroupSegments(s.dir,anchor,capture,intent)
+   return segments,true,true,err
+  }else if !errors.Is(err,os.ErrNotExist){return nil,false,false,err}
+ }
  limit,_:=strconv.ParseUint(capture.NextUSN,10,64)
- total:=0
- var size int64
  var segments []Segment
- for pos!=capture.NextUSN&&len(segments)<MaxPublicationGroupSegments{
-  name:=segmentNameMust(pos)
+ full:=false
+ for w.pos!=capture.NextUSN&&w.count<MaxPublicationGroupSegments{
+  name:=segmentNameMust(w.pos)
   info,err:=os.Lstat(filepath.Join(s.dir,name))
-  if err!=nil{return nil,false,fmt.Errorf("%w: source group interval %s: %v",ErrGap,pos,err)}
-  if info.Size()>MaxPublicationGroupBytes-size{
-   if len(segments)==0{return nil,false,errors.New("single raw source interval exceeds group byte bound")}
-   break
+  if err!=nil{return nil,false,false,fmt.Errorf("%w: source group interval %s: %v",ErrGap,w.pos,err)}
+  if info.Size()>MaxPublicationGroupBytes-w.bytes{
+   if w.count==0{return nil,false,false,errors.New("single raw source interval exceeds group byte bound")}
+   full=true;break
   }
   seg,err:=loadSegmentAt(s.dir,name,capture)
-  if err!=nil{return nil,false,err}
-  if seg.Batch.StartUSN!=pos{return nil,false,fmt.Errorf("%w: group source gap",ErrGap)}
+  if err!=nil{return nil,false,false,err}
+  if seg.Batch.StartUSN!=w.pos{return nil,false,false,fmt.Errorf("%w: group source gap",ErrGap)}
   end,_:=strconv.ParseUint(seg.Batch.NextUSN,10,64)
-  if end>limit{return nil,false,fmt.Errorf("%w: group source exceeds durable capture cursor",ErrCorrupt)}
-  if len(seg.Batch.Records)>MaxPublicationGroupRecords-total{
-   if len(segments)==0{return nil,false,errors.New("single raw source interval exceeds group record bound")}
-   break
+  if end>limit{return nil,false,false,fmt.Errorf("%w: group source exceeds durable capture cursor",ErrCorrupt)}
+  if len(seg.Batch.Records)>MaxPublicationGroupRecords-w.records{
+   if w.count==0{return nil,false,false,errors.New("single raw source interval exceeds group record bound")}
+   full=true;break
   }
-  if _,err:=os.Lstat(publicationIntentPath(s.dir,seg));err==nil{return nil,false,fmt.Errorf("%w: legacy single interval intent in independent group",ErrAmbiguousPublication)
-  }else if !errors.Is(err,os.ErrNotExist){return nil,false,err}
-  total+=len(seg.Batch.Records);size+=info.Size()
-  segments=append(segments,seg);pos=seg.Batch.NextUSN
+  if _,err:=os.Lstat(publicationIntentPath(s.dir,seg));err==nil{return nil,false,false,fmt.Errorf("%w: legacy single interval intent in independent group",ErrAmbiguousPublication)
+  }else if !errors.Is(err,os.ErrNotExist){return nil,false,false,err}
+  w.records+=len(seg.Batch.Records);w.bytes+=info.Size();w.count++
+  segments=append(segments,seg);w.pos=seg.Batch.NextUSN
  }
- return segments,false,nil
+ full=full||w.count>=MaxPublicationGroupSegments||w.records>=MaxPublicationGroupRecords||w.bytes>=MaxPublicationGroupBytes
+ return segments,false,full,nil
 }
 
 // BeginPublicationGroup persists ONE intent for the entire original range,

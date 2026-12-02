@@ -22,7 +22,8 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
-const MaxPublicationGroupSegments=128
+// Allows a full minute at the configured 250ms capture cadence without relaxing byte or record bounds.
+const MaxPublicationGroupSegments=512
 const MaxPublicationGroupRecords=65536
 
 // PublicationInterval preserves the original immutable interval, including
