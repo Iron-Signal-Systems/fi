@@ -41,3 +41,25 @@ func TestSecurityProcessingFailurePreservesCapture(t *testing.T){
  select{case err:=<-done:if !errors.Is(err,failure){t.Fatal(err)}
  case <-time.After(3*time.Second):t.Fatal("Security lanes did not join")}
 }
+
+func TestSecurityReadinessRequiresNativeCaptureAdmission(t *testing.T){
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ release:=make(chan struct{})
+ ready:=make(chan struct{})
+ recorded:=make(chan serviceRuntimeRecord,2)
+ done:=make(chan error,1)
+ failure:=errors.New("native capture failed")
+ go func(){done<-superviseSecurityLanes(ctx,
+  func(ctx context.Context,_ func())error{
+   select{case <-release:return failure;case <-ctx.Done():return ctx.Err()}
+  },
+  func(context.Context)error{return errors.New("processing failed first")},
+  func(r serviceRuntimeRecord)error{recorded<-r;return nil},func(){close(ready)})}()
+ select{case <-recorded:case <-time.After(3*time.Second):t.Fatal("missing processing failure")}
+ select{case <-ready:t.Fatal("processing manufactured native readiness");default:}
+ close(release)
+ select{case err:=<-done:if !errors.Is(err,failure){t.Fatal(err)}
+ case <-time.After(3*time.Second):t.Fatal("capture failure left startup hanging")}
+ select{case <-ready:t.Fatal("failed native capture advertised readiness");default:}
+}

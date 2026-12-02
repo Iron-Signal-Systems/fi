@@ -42,6 +42,7 @@ func superviseSecurityLanes(ctx context.Context,capture func(context.Context,fun
  type result struct{name string;err error}
  done:=make(chan result,2)
  admitted:=make(chan struct{},1)
+ readySignal:= (<-chan struct{})(admitted)
  go func(){done<-result{"Capture",capture(run,func(){select{case admitted<-struct{}{}:default:}})}}()
  go func(){done<-result{"Processing",processing(run)}}()
  var failure error
@@ -49,9 +50,9 @@ func superviseSecurityLanes(ctx context.Context,capture func(context.Context,fun
  started:=false
  for remaining>0{
   select{
-  case <-admitted:
-   if !started&&ctx.Err()==nil&&failure==nil{started=true;ready()}
-   admitted=nil
+  case <-readySignal:
+   if !started&&run.Err()==nil{started=true;ready()}
+   readySignal=nil
   case r:=<-done:
    remaining--
    if ctx.Err()!=nil&&(r.err==nil||errors.Is(r.err,context.Canceled)){continue}
@@ -63,10 +64,9 @@ func superviseSecurityLanes(ctx context.Context,capture func(context.Context,fun
     Version:serviceRuntimeVersion,RecordKind:"IndependentSecurity"+r.name+"Failed",
     ObservedAt:serviceNow(),Outcome:serviceOutcomeFailed,Error:r.err.Error(),
    });err!=nil{failure=errors.Join(failure,err);cancel()}
-   // If processing failed before capture signaled readiness, allow raw
-   // capture to continue but expose a degraded service, not a healthy
-   // processing checkpoint. The failure record precedes readiness.
-   if !started&&r.name=="Processing"{started=true;ready()}
+   // A processing failure cannot manufacture native capture readiness.
+   // If capture later admits, SCM can enter Running with the durable
+   // degraded-processing record; otherwise startup fails.
   }
  }
  return failure
