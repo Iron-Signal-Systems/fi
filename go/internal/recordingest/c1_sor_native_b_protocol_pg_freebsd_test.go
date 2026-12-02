@@ -66,7 +66,24 @@ func c1TestNativeBReadyProtocol(t *testing.T,ctx context.Context,
     if socketDir==""{
         t.Fatalf("C1 B IPC: disposable PostgreSQL18 Unix socket missing from %q",socketRoots)
     }
-    dsn:=fmt.Sprintf("host=%s port=5432 dbname=fi user=fi_ingest sslmode=disable",socketDir)
+    // The production local B connection requires the renamed writer role.
+    // Historical pending tests still use fi_ingest. Create a temporary
+    // read-only verifier login for those tests; never weaken the runtime
+    // connection validator or rename the legacy worker during its tests.
+    if p.SQLSchema==c1GovernedPendingSchema {
+        if _,err:=admin.Exec(ctx,"CREATE ROLE fi_c1_writer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION");err!=nil{t.Fatal(err)}
+        defer func(){
+            if _,err:=admin.Exec(context.Background(),"DROP OWNED BY fi_c1_writer; DROP ROLE fi_c1_writer",pgx.QueryExecModeSimpleProtocol);err!=nil{t.Errorf("remove disposable B verifier login: %v",err)}
+        }()
+        for _,sql:=range []string{
+            "GRANT CONNECT ON DATABASE fi TO fi_c1_writer",
+            "GRANT USAGE ON SCHEMA fi_c1_pending TO fi_c1_writer",
+            "GRANT SELECT ON ALL TABLES IN SCHEMA fi_c1_pending TO fi_c1_writer",
+        }{
+            if _,err:=admin.Exec(ctx,sql);err!=nil{t.Fatal(err)}
+        }
+    }
+    dsn:=fmt.Sprintf("host=%s port=5432 dbname=fi user=fi_c1_writer sslmode=disable",socketDir)
     if _,err:=c1SoRLocalConnectionConfig(dsn);err!=nil{t.Fatal(err)}
     trustFile:=filepath.Join(t.TempDir(),"c1-b-original-fixture.json")
     fixture:=c1BReadyTrustFixture{
