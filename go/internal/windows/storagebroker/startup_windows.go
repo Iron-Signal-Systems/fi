@@ -1,0 +1,162 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import (
+ "context"
+ "errors"
+ "fmt"
+ "os"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "golang.org/x/sys/windows"
+)
+
+const AuthorityServiceName="FIStorageAuthority"
+
+// All five custody writers must be stopped before reconciliation. This
+// includes the sender, which can mutate frozen producer namespaces.
+// Installer/SCM dependencies must prohibit writer start until this
+// authority reports Running; this check is not an independent SCM lock.
+var storageWriterRoles=[...]string{"FICollector","FIGovernedRootCollector","FIUSNEngine","FISecurityEngine","FISender"}
+
+func requireStoppedWriters(query func(string)(windows.SERVICE_STATUS_PROCESS,error))error{
+ for _,role:=range storageWriterRoles{
+  status,err:=query(role)
+  if err!=nil{return fmt.Errorf("FI storage authority cannot verify %s stopped: %w",role,err)}
+  if status.CurrentState!=windows.SERVICE_STOPPED||status.ProcessId!=0{return fmt.Errorf("FI storage authority requires %s stopped with no process",role)}
+ }
+ return nil
+}
+
+func roleForProducer(id ficustody.ProducerID)string{
+ switch id{
+ case ficustody.ServerProducer:return storageWriterRoles[0]
+ case ficustody.GovernedProducer:return storageWriterRoles[1]
+ case ficustody.USNProducer:return storageWriterRoles[2]
+ case ficustody.SecurityProducer:return storageWriterRoles[3]
+ default:return ""
+ }
+}
+
+// placementGrants grants only ledger access, not file access. The sender
+// needs all producer working roots for rollover plus its single pool.
+// All producers on a volume share its capacity ledger; ACLs continue to
+// govern evidence independently.
+func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootWitness,principals map[string]string)([]ficustody.AccountingGrant,error){
+ if len(principals)!=len(storageWriterRoles){return nil,ficustody.ErrAccountingAccess}
+ byPath:=map[string]ficustody.BoundedRootWitness{}
+ seenIDs:=map[string]bool{}
+ for _,r:=range roots{
+  key:=strings.ToLower(r.Spec.Path)
+  id:=strings.ToLower(r.Identity.FinalPath)
+  if key==""||id==""||seenIDs[id]||byPath[key].Spec.Path!=""{return nil,ficustody.ErrAccountingAccess}
+  seenIDs[id]=true
+  byPath[key]=r
+ }
+ if len(roots)!=len(p.Working)+1{return nil,ficustody.ErrAccountingAccess}
+ allowed:=map[string]map[string]bool{}
+ seenPrincipal:=map[string]bool{}
+ for _,role:=range storageWriterRoles{
+  sid:=principals[role]
+  if sid==""||seenPrincipal[sid]{return nil,ficustody.ErrAccountingAccess}
+  seenPrincipal[sid]=true
+  allowed[role]=map[string]bool{}
+ }
+ for _,w:=range p.Working{
+  r:=byPath[strings.ToLower(w.Path)]
+  if r.Spec!=w{return nil,ficustody.ErrAccountingAccess}
+  allowed["FISender"][strings.ToLower(r.Identity.FinalPath)]=true
+ }
+ pool:=byPath[strings.ToLower(p.SenderPool.Path)]
+ if pool.Spec!=p.SenderPool{return nil,ficustody.ErrAccountingAccess}
+ allowed["FISender"][strings.ToLower(pool.Identity.FinalPath)]=true
+ for _,lane:=range p.Lanes{
+  role:=roleForProducer(lane.Producer.ID)
+  r:=byPath[strings.ToLower(lane.WorkingRoot)]
+  if role==""||r.Spec.Role!=ficustody.BoundedWorkingRoot||r.Spec.Drive!=lane.Drive{return nil,ficustody.ErrAccountingAccess}
+  allowed[role][strings.ToLower(r.Identity.FinalPath)]=true
+ }
+ var out []ficustody.AccountingGrant
+ for _,role:=range storageWriterRoles{
+  grant:=ficustody.AccountingGrant{Principal:principals[role]}
+  for _,r:=range roots{
+   id:=strings.ToLower(r.Identity.FinalPath)
+   if allowed[role][id]{grant.Roots=append(grant.Roots,id)}
+  }
+  if len(grant.Roots)==0{return nil,ficustody.ErrAccountingAccess}
+  out=append(out,grant)
+ }
+ return out,nil
+}
+
+type StartupConfig struct{
+ Placement ficustody.BoundedPlacement
+ Writers ficustody.IndependentWriterSIDs
+ SourceGUIDs map[string]string
+ MaxInventoryNodes uint64
+}
+
+// verifyAuthorityProcess requires the actual SCM authority process,
+// LocalSystem primary identity, and the service StartPending state.
+// No standalone CLI may construct a second independent ledger.
+func verifyAuthorityProcess()error{
+ status,err:=serviceStatus(AuthorityServiceName)
+ if err!=nil{return err}
+ if status.CurrentState!=windows.SERVICE_START_PENDING||status.ProcessId!=uint32(os.Getpid()){return ficustody.ErrAccountingAccess}
+ user,err:=windows.GetCurrentProcessToken().GetTokenUser()
+ if err!=nil{return err}
+ if user.User.Sid==nil||user.User.Sid.String()!="S-1-5-18"{return ficustody.ErrAccountingAccess}
+ return nil
+}
+
+// Start reconciles and serves one authority. It must be called by the
+// dedicated service while StartPending, with SCM dependencies installed.
+// All measurements happen before pipe admission. A failed startup never
+// publishes a ready listener or creates a fallback ledger.
+func Start(ctx context.Context,c StartupConfig,ready func())error{
+ if ctx==nil||ready==nil||c.MaxInventoryNodes==0{return ficustody.ErrAccountingAccess}
+ if err:=verifyAuthorityProcess();err!=nil{return err}
+ if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ // Fresh installer readback is not appropriate for rotated spool ACLs.
+ // Startup validates the stable root witnesses; runtime lane admission
+ // and the native exclusion seed must separately admit rotated objects.
+ if _,err:=ficustody.BoundedInstallPlan(c.Placement,c.Writers);err!=nil{return err}
+ roots,err:=ficustody.InspectBoundedRootInventory(c.Placement.Working,c.Placement.SenderPool,c.Writers)
+ if err!=nil{return err}
+ sourceByDrive:=map[string]string{}
+ for _,r:=range roots{if r.Spec.Role==ficustody.BoundedWorkingRoot{sourceByDrive[r.Spec.Drive]=r.VolumeGUID}}
+ seen:=map[string]bool{}
+ for _,lane:=range c.Placement.Lanes{
+  seen[lane.Drive]=true
+  if c.SourceGUIDs[lane.Drive]==""||!strings.EqualFold(c.SourceGUIDs[lane.Drive],sourceByDrive[lane.Drive]){return ficustody.ErrAccountingAccess}
+ }
+ if len(seen)!=len(c.SourceGUIDs){return ficustody.ErrAccountingAccess}
+ inventory,err:=ficustody.MeasureBoundedRootInventory(ctx,roots,c.MaxInventoryNodes)
+ if err!=nil{return err}
+ // Recheck quiescence after potentially lengthy inventory. SCM
+ // dependency enforcement is still required to close the start race.
+ if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ a,err:=ficustody.NewStorageAccounting(inventory,ficustody.NativeVolumeFreeBytes)
+ if err!=nil{return err}
+ principals:=map[string]string{}
+ for _,role:=range storageWriterRoles{
+  sid,_,_,err:=windows.LookupSID("",`NT SERVICE\`+role)
+  if err!=nil{return err}
+  if sid==nil||!sid.IsValid(){return ficustody.ErrAccountingAccess}
+  principals[role]=sid.String()
+ }
+ grants,err:=placementGrants(c.Placement,roots,principals)
+ if err!=nil{return err}
+ sessions,err:=ficustody.NewAccountingSessions(a,grants)
+ if err!=nil{return err}
+ if err:=verifyAuthorityProcess();err!=nil{return err}
+ if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ err=Serve(ctx,sessions,storageWriterRoles[:],ready)
+ if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
+ return err
+}
