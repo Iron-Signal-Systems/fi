@@ -76,6 +76,7 @@ func newC1SoRSQLPool(ctx context.Context,dsn,sourceID,generationID string,maxWor
 
 
 type c1SharedSQLContextKey struct{}
+type c1SharedPrepContextKey struct{}
 
 // NewC1SoRSharedSQLContext owns one adaptive executor for the entire READY
 // service lifetime. No generation identity, proof, buffers or source-parent
@@ -94,8 +95,12 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers int)(con
         pids:make(map[int64]bool),
     }
     if err:=executor.startWorker(owner);err!=nil{cancel();return nil,nil,err}
+    prep,err:=newC1P5RuntimePool(ctx,1)
+    if err!=nil{executor.Close();return nil,nil,err}
     fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d persistent=true generation_state=false\n",maxWorkers)
-    return context.WithValue(ctx,c1SharedSQLContextKey{},executor),executor.Close,nil
+    shared:=context.WithValue(ctx,c1SharedSQLContextKey{},executor)
+    shared=context.WithValue(shared,c1SharedPrepContextKey{},prep)
+    return shared,func(){prep.Close();executor.Close()},nil
 }
 
 // Per-generation job counts and Security concurrency stay generation-local.

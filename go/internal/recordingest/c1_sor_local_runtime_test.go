@@ -104,7 +104,7 @@ func(c1SoRLocalNoopSink)Family(context.Context,privateP6Family,[]privateP6Record
 
 func TestC1SoRLocalMatchesProvenHeaderFirstSecurityBuffer(t *testing.T){
     if reflect.ValueOf(c1SoRLocalBenchmarkedPrepare()).Pointer()!=
-       reflect.ValueOf(privateHeaderFirstPrepare).Pointer(){
+       reflect.ValueOf(privateC1PrepareFileOnce).Pointer(){
         t.Fatal("single-jail C1 substituted a non-benchmark P5 preparation function")
     }
     // The 20,482 records/sec C1 candidate used 8192/32MiB Security

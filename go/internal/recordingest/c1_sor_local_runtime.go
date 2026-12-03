@@ -227,9 +227,12 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
         if ids[i]<=0{return result,fmt.Errorf("FI C1 local: signed batch %d has no SQL identity",i)}
         signed[i].SourceBatchID=ids[i]
     }
-    prep,err:=newC1P5RuntimePool(ctx,1)
-    if err!=nil{return result,err}
-    defer prep.Close()
+    prep,_:=ctx.Value(c1SharedPrepContextKey{}).(*privateP5Pool)
+    if prep==nil{
+        prep,err=newC1P5RuntimePool(ctx,1)
+        if err!=nil{return result,err}
+        defer prep.Close()
+    }
     sink:=&c1LocalDirectSQLSink{service:service,nextSequence:1}
     buffers,err:=newC1NativeP6Buffers(1,sink)
     if err!=nil{return result,err}
