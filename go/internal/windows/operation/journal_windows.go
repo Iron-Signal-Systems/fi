@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
@@ -54,6 +55,13 @@ func DefaultJournalPath(scopeID string) (string, error) {
 }
 
 func AppendStarted(path string, started Started) error {
+ return appendStarted(path,started,nil)
+}
+func AppendStartedAccounted(path string,started Started,a capturecapacity.Authority)error{
+ if !a.Valid(){return capturecapacity.ErrAuthority}
+ return appendStarted(path,started,&a)
+}
+func appendStarted(path string, started Started,a *capturecapacity.Authority) error {
 	entry := JournalEntry{
 		Event:       JournalStarted,
 		OperationID: started.OperationID,
@@ -61,10 +69,17 @@ func AppendStarted(path string, started Started) error {
 		Kind:        started.Kind,
 		StartedAt:   started.StartedAt,
 	}
-	return appendEntry(path, entry)
+	return appendEntryWithCapacity(path, entry,a)
 }
 
 func AppendFinished(path string, record records.OperationRecord) error {
+ return appendFinished(path,record,nil)
+}
+func AppendFinishedAccounted(path string,record records.OperationRecord,a capturecapacity.Authority)error{
+ if !a.Valid(){return capturecapacity.ErrAuthority}
+ return appendFinished(path,record,&a)
+}
+func appendFinished(path string, record records.OperationRecord,a *capturecapacity.Authority) error {
 	entry := JournalEntry{
 		Event:       JournalFinished,
 		OperationID: record.OperationID,
@@ -75,16 +90,20 @@ func AppendFinished(path string, record records.OperationRecord) error {
 		Outcome:     record.Outcome,
 		ReasonCode:  record.ReasonCode,
 	}
-	return appendEntry(path, entry)
+	return appendEntryWithCapacity(path, entry,a)
 }
 
 // appendEntry writes one validated immutable lifecycle entry as one JSON line and
 // flushes it before returning. The journal is FI-owned runtime history; it does
 // not alter the governed filesystem being observed.
 func appendEntry(path string, entry JournalEntry) error {
+ return appendEntryWithCapacity(path,entry,nil)
+}
+func appendEntryWithCapacity(path string, entry JournalEntry,a *capturecapacity.Authority) error {
 	if err := validateJournalEntry(entry); err != nil {
 		return err
 	}
+ if a!=nil{return appendAccountedOperationEntry(path,entry,*a)}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -156,6 +175,13 @@ func ReadAll(path string) ([]JournalEntry, error) {
 // OperationID. Calling recovery again is idempotent because recovered operations
 // now have a terminal entry.
 func RecoverInterrupted(path string, scopeID string) ([]records.OperationRecord, error) {
+ return recoverInterrupted(path,scopeID,nil)
+}
+func RecoverInterruptedAccounted(path,scopeID string,a capturecapacity.Authority)([]records.OperationRecord,error){
+ if !a.Valid(){return nil,capturecapacity.ErrAuthority}
+ return recoverInterrupted(path,scopeID,&a)
+}
+func recoverInterrupted(path string,scopeID string,a *capturecapacity.Authority)([]records.OperationRecord,error){
 	if !safeScopeID(scopeID) {
 		return nil, fmt.Errorf("invalid scope id for operation journal recovery")
 	}
@@ -217,7 +243,7 @@ func RecoverInterrupted(path string, scopeID string) ([]records.OperationRecord,
 		if err != nil {
 			return recovered, err
 		}
-		if err := AppendFinished(path, record); err != nil {
+		if err := appendFinished(path, record,a); err != nil {
 			return recovered, err
 		}
 		recovered = append(recovered, record)

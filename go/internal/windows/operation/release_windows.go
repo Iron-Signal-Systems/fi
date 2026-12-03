@@ -14,6 +14,7 @@ import (
  "path/filepath"
  "strings"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "golang.org/x/sys/windows"
@@ -60,9 +61,18 @@ func loadReleasedOperation(path,scope string)(releasedOperation,error){
  return t,validateReleasedOperation(t,scope)
 }
 func saveReleasedOperation(journal,scope string,t releasedOperation)error{
+ return saveReleasedOperationWithCapacity(journal,scope,t,nil)
+}
+func saveReleasedOperationWithCapacity(journal,scope string,t releasedOperation,a *capturecapacity.Authority)error{
  if err:=validateReleasedOperation(t,scope);err!=nil{return err}
  path:=operationReleasePath(journal)
  if _,err:=os.Lstat(path);!errors.Is(err,os.ErrNotExist){return errors.New("FI prior operation release requires recovery")}
+ if a!=nil{
+  raw,err:=json.Marshal(t)
+  if err!=nil||len(raw)>4<<20{return errors.Join(err,capturecapacity.ErrAuthority)}
+  // Atomically publish the exact transaction after reserving the staging file.
+  return publishAccountedOperationRelease(path,raw,*a)
+ }
  f,err:=os.CreateTemp(filepath.Dir(journal),".fi-operation-release-")
  if err!=nil{return err}
  defer os.Remove(f.Name())
@@ -81,6 +91,9 @@ func saveReleasedOperation(journal,scope string,t releasedOperation)error{
 // operation. Replay uses the exact original terminal record, not a new
 // observation, and never creates a second terminal entry.
 func recoverReleasedOperation(journal,scope string,publish func([]spool.ReleasedBatch)error)error{
+ return recoverReleasedOperationWithCapacity(journal,scope,publish,nil)
+}
+func recoverReleasedOperationWithCapacity(journal,scope string,publish func([]spool.ReleasedBatch)error,a *capturecapacity.Authority)error{
  t,err:=loadReleasedOperation(operationReleasePath(journal),scope)
  if errors.Is(err,os.ErrNotExist){return nil}
  if err!=nil{return err}
@@ -104,9 +117,13 @@ func recoverReleasedOperation(journal,scope string,publish func([]spool.Released
   }
  }
  if !started{return errors.New("FI operation release lacks original durable start")}
- if !finished{if err:=AppendFinished(journal,t.Finished);err!=nil{return err}}
+ if !finished{if err:=appendFinished(journal,t.Finished,a);err!=nil{return err}}
  if err:=publish(t.Members);err!=nil{return fmt.Errorf("FI operation release pending: %w",err)}
- return os.Remove(operationReleasePath(journal))
+ err=os.Remove(operationReleasePath(journal))
+ if err!=nil&&a!=nil{return a.Fail(err)}
+ // No caller-supplied credit: a removed marker remains charged until
+ // independently verified authority reconciliation is available.
+ return err
 }
 
 func RecoverOperationRelease(journal,scope string)error{
@@ -127,4 +144,27 @@ func CommitOperationRelease(journal string,record records.OperationRecord,batche
  t:=releasedOperation{Version:releaseOperationVersion,Finished:record,Members:members}
  if err:=saveReleasedOperation(journal,record.ScopeID,t);err!=nil{return err}
  return recoverReleasedOperation(journal,record.ScopeID,spool.ConfiguredCheckpointRelease)
+}
+
+func RecoverOperationReleaseAccounted(journal,scope,spoolDir string,a capturecapacity.Authority)error{
+ if !a.Valid()||!filepath.IsAbs(journal)||!filepath.IsAbs(spoolDir)||!spool.CheckpointReleaseEnabled(){return capturecapacity.ErrAuthority}
+ return recoverReleasedOperationWithCapacity(journal,scope,func(m []spool.ReleasedBatch)error{return spool.CheckpointReleaseForSpool(spoolDir,m)},&a)
+}
+func CommitOperationReleaseAccounted(journal,spoolDir string,record records.OperationRecord,batches []spool.FinalizedBatch,a capturecapacity.Authority)error{
+ if !a.Valid()||!filepath.IsAbs(journal)||!filepath.IsAbs(spoolDir)||!spool.CheckpointReleaseEnabled(){return capturecapacity.ErrAuthority}
+ expected,err:=os.Stat(spoolDir)
+ if err!=nil{return err}
+ if !expected.IsDir(){return capturecapacity.ErrAuthority}
+ members:=make([]spool.ReleasedBatch,0,len(batches))
+ for _,b:=range batches{
+  if !filepath.IsAbs(b.ManifestPath){return capturecapacity.ErrAuthority}
+  actual,err:=os.Stat(filepath.Dir(b.ManifestPath))
+  if err!=nil||!os.SameFile(expected,actual){return errors.Join(err,capturecapacity.ErrAuthority)}
+  r,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.Manifest.DataSHA256,b.Manifest.RecordCount)
+  if err!=nil{return err}
+  members=append(members,r)
+ }
+ t:=releasedOperation{Version:releaseOperationVersion,Finished:record,Members:members}
+ if err:=saveReleasedOperationWithCapacity(journal,record.ScopeID,t,&a);err!=nil{return err}
+ return RecoverOperationReleaseAccounted(journal,record.ScopeID,spoolDir,a)
 }
