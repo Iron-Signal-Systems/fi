@@ -73,13 +73,35 @@ done
 if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then fail 'receiver process active';fi
 if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail 'C1 process active';fi
 [ -z "$(find /work/fi-c220-20261114/custody/ready -type f -print)" ] || fail 'READY must drain before matched cutover'
-[ "$(sha256 -q "$manifest")" = "$manifest_pin" ] || fail 'manifest changed before activation'
+# Pin the manifest bytes before deriving any executable identity used in
+# mutation. Do not trust repeated reads from the mutable development jail.
+private=$(mktemp -d /var/db/fi-crl-activation-inputs.XXXXXXXX)
+chmod 0700 "$private"
+cleanup(){ rm -f "$private/manifest" "$private/fi-receiver" "$private/fi-c1-sor-local"; rmdir "$private"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+install -o root -g wheel -m 0400 "$manifest" "$private/manifest"
+[ "$(sha256 -q "$private/manifest")" = "$manifest_pin" ] || fail 'private manifest digest mismatch'
+grep -Fx "FI_BACKEND_COMMIT=$pin" "$private/manifest" >/dev/null || fail 'private manifest commit mismatch'
+for name in fi-receiver fi-c1-sor-local;do
+ expected=$(sed -n "s/^SHA256_$name=//p" "$private/manifest")
+ printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$' || fail "invalid private manifest digest $name"
+ install -o root -g wheel -m 0500 "$stage/$name" "$private/$name"
+ [ "$(sha256 -q "$private/$name")" = "$expected" ] || fail "private staged binary mismatch $name"
+done
+r_hash=$(sed -n 's/^SHA256_fi-receiver=//p' "$private/manifest")
+s_hash=$(sed -n 's/^SHA256_fi-c1-sor-local=//p' "$private/manifest")
+m_hash=$(sed -n 's/^SHA256_fi-crl-manager=//p' "$private/manifest")
+[ "$(sha256 -q "$manager")" = "$m_hash" ] || fail 'private manifest manager mismatch'
 # Refresh the shared file before activation, not the legacy trust files.
 "$manager" -config-root "$config" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout" -apply
 backup=$(mktemp -d /var/db/fi-crl-cutover.XXXXXXXX)
 cp -p "$r_dst" "$backup/fi-receiver"
 cp -p "$s_dst" "$backup/fi-c1-sor-live"
-echo "FI CRL CUTOVER ROLLBACK=$backup"
+printf 'commit=%s\nmanifest_sha256=%s\nreceiver_sha256=%s\nc1_sha256=%s\n' "$pin" "$manifest_pin" "$r_hash" "$s_hash" > "$backup/identity"
+printf 'ACTIVATING\n' > "$backup/state"
+sync
+echo "FI CRL CUTOVER REVIEW=$backup"
 install_pinned(){
  src=$1; dst=$2; expected=$3
  tmp=$(mktemp "$dst.crl.XXXXXXXX")
@@ -90,8 +112,8 @@ install_pinned(){
 }
 # No automatic rollback to older CRL trust after a marker has been
 # activated. On failure both services remain offline for explicit review.
-install_pinned "$stage/fi-receiver" "$r_dst" "$r_hash"
-install_pinned "$stage/fi-c1-sor-local" "$s_dst" "$s_hash"
+install_pinned "$private/fi-receiver" "$r_dst" "$r_hash"
+install_pinned "$private/fi-c1-sor-local" "$s_dst" "$s_hash"
 for jail in fi-receiver fi-sor;do
  marker=/fast/jails/roots/$jail/etc/fi-crl-store.conf
  tmp=$(mktemp "$marker.XXXXXXXX")
@@ -104,5 +126,7 @@ trust=$(jexec -U fi-receiver fi-receiver /usr/local/sbin/fi-receiver trust statu
 printf '%s\n' "$trust"
 printf '%s\n' "$trust" | grep -Eq '^Trust state[[:space:]]+READY$' || fail 'receiver trust not READY'
 jexec -U fi-sor fi-sor env FI_C1_LIVE_PREFLIGHT=YES /usr/local/libexec/fi-c1-sor-live-run
+printf 'ACTIVATED\n' > "$backup/state"
+sync
 echo 'FI CRL CONSUMER ACTIVATION PASS services_stopped=true manager_disabled=true database_unchanged=true'
 echo 'Operator may enable and start manager, verify CRL poll, then start receiver and C1.'
