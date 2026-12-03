@@ -39,6 +39,9 @@ type DirectoryEdge struct{
 type Snapshot struct{
     Volume records.VolumeIdentity
     Root records.NTFSObjectIdentity
+    // AdditionalRoots is canonical native root inventory, not a path alias.
+    // Omit it for legacy snapshots to preserve their exact persisted hashes.
+    AdditionalRoots []records.NTFSObjectIdentity `json:",omitempty"`
     Directories []DirectoryEdge
     Tainted []records.NTFSObjectIdentity
 }
@@ -59,12 +62,13 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
     if batch.VolumeIdentity!=snapshot.Volume{
         return rejected,errors.New("FI custody source volume changed")
     }
-    if err:=records.ValidateNTFSObjectIdentity(snapshot.Root);err!=nil{return rejected,err}
+    roots,err:=snapshotRootSet(snapshot)
+    if err!=nil{return rejected,err}
     edges:=make(map[records.NTFSObjectIdentity]records.NTFSObjectIdentity,len(snapshot.Directories))
     for _,edge:=range snapshot.Directories{
         if err:=records.ValidateNTFSObjectIdentity(edge.Directory);err!=nil{return rejected,err}
         if err:=records.ValidateNTFSObjectIdentity(edge.Parent);err!=nil{return rejected,err}
-        if edge.Directory==snapshot.Root || edge.Directory==edge.Parent {
+        if roots[edge.Directory] || edge.Directory==edge.Parent {
             return rejected,errors.New("FI custody root rebinding/cyclic seed edge")
         }
         if prev,ok:=edges[edge.Directory];ok && prev!=edge.Parent{
@@ -75,12 +79,14 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
     tainted:=make(map[records.NTFSObjectIdentity]bool,len(snapshot.Tainted))
     for _,id:=range snapshot.Tainted{
         if err:=records.ValidateNTFSObjectIdentity(id);err!=nil{return rejected,err}
+        if roots[id]{return rejected,errors.New("FI custody root cannot be tainted")}
         tainted[id]=true
     }
     inCustody:=func(parent records.NTFSObjectIdentity)bool{
         seen:=make(map[records.NTFSObjectIdentity]bool,8)
         for depth:=0;depth<256;depth++{
-            if parent==snapshot.Root{return true}
+            if tainted[parent]{return false}
+            if roots[parent]{return true}
             if seen[parent]{return false}
             seen[parent]=true
             next,ok:=edges[parent]
@@ -98,7 +104,7 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
         if err!=nil{return rejected,fmt.Errorf("invalid source USN reason: %w",err)}
         attrs,err:=strconv.ParseUint(change.FileAttributesRaw,10,32)
         if err!=nil{return rejected,fmt.Errorf("invalid source USN attributes: %w",err)}
-        if change.FileIdentity==snapshot.Root{
+        if roots[change.FileIdentity]{
             // Any change to the protected anchor is NOT invisible.
             return rejected,errors.New("FI custody root itself changed: identity witness must be re-established")
         }
@@ -148,6 +154,7 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
         }
     }
     out.Next=Snapshot{Volume:snapshot.Volume,Root:snapshot.Root,
+        AdditionalRoots:append([]records.NTFSObjectIdentity(nil),snapshot.AdditionalRoots...),
         Directories:make([]DirectoryEdge,0,len(edges)),
         Tainted:make([]records.NTFSObjectIdentity,0,len(tainted))}
     // Stable ordering for sealed snapshots on disk and deterministic replay.
@@ -172,4 +179,19 @@ func sortIdentities(ids []records.NTFSObjectIdentity){
             ids[j-1],ids[j]=ids[j],ids[j-1]
         }
     }
+}
+
+// The current bounded layout permits one working root and one separate
+// sender pool per physical volume. Keep the primary root stable and
+// reject duplicates, invalid identities or unreviewed extra roots.
+func snapshotRootSet(s Snapshot)(map[records.NTFSObjectIdentity]bool,error){
+ if err:=records.ValidateNTFSObjectIdentity(s.Root);err!=nil{return nil,err}
+ if len(s.AdditionalRoots)>1{return nil,errors.New("FI custody root inventory exceeds bounded layout")}
+ roots:=map[records.NTFSObjectIdentity]bool{s.Root:true}
+ for _,id:=range s.AdditionalRoots{
+  if err:=records.ValidateNTFSObjectIdentity(id);err!=nil{return nil,err}
+  if roots[id]{return nil,errors.New("FI custody root inventory aliases a native identity")}
+  roots[id]=true
+ }
+ return roots,nil
 }

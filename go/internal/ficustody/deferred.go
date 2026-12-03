@@ -44,6 +44,7 @@ func NewDeferredCapture(
     scope,journal,nextUSN,nativeWitnessSHA256 string,
     state Snapshot,
 )(*DeferredCapture,error){
+    if len(state.AdditionalRoots)!=0{return nil,errors.New("FI multi-root exclusion requires a reviewed cross-branch attestation contract")}
     if err:=records.ValidateVolumeIdentity(state.Volume);err!=nil{return nil,err}
     if err:=records.ValidateNTFSObjectIdentity(state.Root);err!=nil{return nil,err}
     want,err:=usncapture.VolumeCaptureScopeID(state.Volume)

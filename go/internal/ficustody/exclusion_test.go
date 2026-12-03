@@ -145,3 +145,41 @@ func TestCustodySecurityChangeInvalidatesFIOnlyClaim(t *testing.T){
         t.Fatalf("stale protected-custody directory ancestry granted hidden exclusion: %+v %v",follow,err)
     }
 }
+
+func TestMultiRootClassificationPreservesBothBoundaries(t *testing.T){
+ s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),AdditionalRoots:[]records.NTFSObjectIdentity{fixtureIdentity("6")},
+  Directories:[]DirectoryEdge{{fixtureIdentity("10"),fixtureIdentity("5")},{fixtureIdentity("11"),fixtureIdentity("6")}}}
+ b:=fixtureBatch(
+  fixtureChange("20","10","101","2","32"),
+  fixtureChange("21","11","102","2","32"),
+  fixtureChange("22","1","103","2","32"),
+  fixtureChange("30","10","104","4096","16"),
+  fixtureChange("30","11","105","8192","16"),
+  fixtureChange("31","30","106","2","32"),
+  fixtureChange("30","11","107","4096","16"),
+  fixtureChange("30","1","108","8192","16"),
+  fixtureChange("31","30","109","2","32"))
+ out,err:=Classify(b,s)
+ if err!=nil||len(out.Excluded)!=6||len(out.Retain)!=3{t.Fatalf("multi root classification: %+v %v",out,err)}
+ if !reflect.DeepEqual(out.Next.AdditionalRoots,s.AdditionalRoots){t.Fatal("secondary root lost")}
+ out.Next.AdditionalRoots[0]=fixtureIdentity("7")
+ if s.AdditionalRoots[0]!=fixtureIdentity("6"){t.Fatal("input root mutated")}
+ for _,root:=range []string{"5","6"}{
+  if _,err:=Classify(fixtureBatch(fixtureChange(root,"1","101","2048","16")),s);err==nil{t.Fatal("protected root mutation admitted")}
+ }
+ bad:=s;bad.AdditionalRoots=[]records.NTFSObjectIdentity{s.Root}
+ if _,err:=Classify(b,bad);err==nil{t.Fatal("duplicate root admitted")}
+ bad=s;bad.Directories=append(append([]DirectoryEdge(nil),s.Directories...),DirectoryEdge{fixtureIdentity("6"),s.Root})
+ if _,err:=Classify(b,bad);err==nil{t.Fatal("root rebinding admitted")}
+}
+func TestTaintedAncestorNeverAuthorizesDescendants(t *testing.T){
+ s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),Directories:[]DirectoryEdge{{fixtureIdentity("10"),fixtureIdentity("5")}},Tainted:[]records.NTFSObjectIdentity{fixtureIdentity("10")}}
+ out,err:=Classify(fixtureBatch(fixtureChange("20","10","101","2","32")),s)
+ if err!=nil||len(out.Excluded)!=0||len(out.Retain)!=1{t.Fatalf("tainted ancestor authorized omission: %+v %v",out,err)}
+}
+func TestMultiRootClassifierCannotEmitLegacyAttestation(t *testing.T){
+ s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),AdditionalRoots:[]records.NTFSObjectIdentity{fixtureIdentity("6")}}
+ b:=fixtureBatch(fixtureChange("20","6","101","2","32"))
+ if _,err:=PrepareRead(b,s,"");err==nil{t.Fatal("multi-root classified as legacy receipt")}
+ if _,err:=NewDeferredCapture("volume-test","1","100","",s);err==nil{t.Fatal("multi-root deferred capture admitted before wire contract")}
+}

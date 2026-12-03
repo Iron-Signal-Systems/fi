@@ -26,6 +26,7 @@ type PreparedRead struct{
 
 func PrepareRead(batch records.USNReadBatch,verified Snapshot,
   nativeWitnessSHA256 string)(PreparedRead,error){
+  if len(verified.AdditionalRoots)!=0{return PreparedRead{},errors.New("FI multi-root exclusion requires a reviewed cross-branch attestation contract")}
   classification,err:=Classify(batch,verified)
   if err!=nil{return PreparedRead{},err}
   scope,err:=usncapture.VolumeCaptureScopeID(batch.VolumeIdentity)
