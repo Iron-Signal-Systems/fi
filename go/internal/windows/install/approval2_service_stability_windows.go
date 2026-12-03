@@ -77,6 +77,7 @@ var finalFIServiceImage = map[string]string{
     "FIObjReader": `C:\Program Files\FI\fi-obj-reader.exe`,
     "FICollector": `C:\Program Files\FI\fi-collector.exe`,
     "FIUSNEngine": `C:\Program Files\FI\fi-collector.exe`,
+    boundedAuthorityName: `C:\Program Files\FI\fi-collector.exe`,
     "FISecurityEngine": `C:\Program Files\FI\fi-collector.exe`,
     "FIGovernedRootCollector": `C:\Program Files\FI\fi-governed-root-collector.exe`,
     "FICRLRefresher": `C:\Program Files\FI\fi-crl-refresher.exe`,
@@ -146,6 +147,7 @@ func waitForFIServiceStability(
     if err!=nil{return err}
     independent:=installed.Storage.Layout==config.IndependentStorageLayout
     order:=requiredFIServiceStabilityOrder(independent,installed.ProducerResources.Configured())
+    if installed.BoundedStorage.Configured(){order=append([]string{boundedAuthorityName},order...)}
     writers:=installed.Storage.IndependentWriters
     requiredSIDs:=map[string]string{"FICollector":writers.Server,"FIGovernedRootCollector":writers.Governed,"FIUSNEngine":writers.USN,"FISender":writers.Sender,"FISecurityEngine":writers.Security}
 	for _, name := range order {
@@ -189,6 +191,12 @@ func waitForFIServiceStability(
             if err != nil { return fmt.Errorf("prove FI service %s PID=%d executable: %w",current.name,status.ProcessId,err) }
             if err := validateFinalFIServiceRuntimeSample(current.name,status,configuration,image,verifiedPIDs[current.name]);err!=nil {
                 return err
+            }
+            if installed.BoundedStorage.Configured(){
+                if current.name==boundedAuthorityName{
+                    if !strings.EqualFold(configuration.ServiceStartName,"LocalSystem")||len(configuration.Dependencies)!=0||configuration.SidType!=windows.SERVICE_SID_TYPE_UNRESTRICTED{return fmt.Errorf("FI storage authority SCM drift")}
+                    if err:=verifyFinalIndependentProcessSID(status.ProcessId,"S-1-5-18");err!=nil{return err}
+                }else if boundedWriterService(current.name)&&(!sameSCMDependencies(configuration.Dependencies,[]string{boundedAuthorityName})||configuration.SidType!=windows.SERVICE_SID_TYPE_UNRESTRICTED){return fmt.Errorf("FI bounded writer SCM drift: %s",current.name)}
             }
             if independent{
                 if want,ok:=requiredSIDs[current.name];ok{

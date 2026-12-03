@@ -119,6 +119,7 @@ type Report struct {
 }
 
 type ServiceState struct {
+    Dependencies []string
 	Account        string
 	BinaryPath     string
 	DisplayName    string
@@ -1479,6 +1480,7 @@ func discoverService(
 	managed := readManagedAccountState(contract.Name)
 
 	state := ServiceState{
+        Dependencies: append([]string(nil),value.Dependencies...),
 		Account:        value.ServiceStartName,
 		BinaryPath:     value.BinaryPathName,
 		DisplayName:    value.DisplayName,
@@ -1580,6 +1582,11 @@ func discoverServices(report *Report) {
 		},
 	}
 
+    if report.Config.Presence==presenceAbsent||report.Config.BoundedStorage.Configured(){
+        a:=boundedAuthorityContract()
+        contracts=append(contracts,serviceContract{DisplayName:a.DisplayName,Name:a.Name,Path:a.Path,SIDType:a.SIDType})
+    }
+    if report.Config.BoundedStorage.Configured(){for i:=range contracts{if boundedWriterService(contracts[i].Name){contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
     if report.Config.CRLAPI.Configured(){for i:=range contracts{if contracts[i].Name=="FICRLRefresher"{contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
     if report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured(){
         contracts=append(contracts,serviceContract{DisplayName:"FI Security Engine",Name:"FISecurityEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED})
@@ -1663,12 +1670,16 @@ func discoverServices(report *Report) {
 				),
 			)
 		}
-		if contract.Name!="FIRootConfigUpdater" && state.ManagedAccount != "true" {
+		if !isFIBuiltinService(contract.Name) && state.ManagedAccount != "true" {
             failures = append(
 				failures,
 				"managed_account="+state.ManagedAccount,
 			)
 		}
+        if report.Config.BoundedStorage.Configured(){
+            if boundedWriterService(contract.Name)&&!sameSCMDependencies(state.Dependencies,[]string{boundedAuthorityName}){failures=append(failures,"bounded writer lacks exact authority dependency")}
+            if contract.Name==boundedAuthorityName&&(!strings.EqualFold(state.Account,"LocalSystem")||len(state.Dependencies)!=0){failures=append(failures,"invalid storage authority account/dependencies")}
+        }
 		if state.SIDType != serviceSIDTypeName(contract.SIDType) {
 			failures = append(
 				failures,

@@ -1709,6 +1709,11 @@ func planServices(
             account:identities.Security.Account,name:"FISecurityEngine",path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic",
         })
     }
+    if report.Config.BoundedStorage.Configured(){
+        a:=boundedAuthorityContract()
+        expected=append(expected,struct{account,name,path,runtimeState,sidType,startType string}{account:a.Account,name:a.Name,path:a.Path,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic"})
+        for i:=range expected{if boundedWriterService(expected[i].name){expected[i].sidType="UNRESTRICTED"}}
+    }
     // All FI services are Automatic by the installed runtime contract.
     // USN baseline progress must not switch SCM into Manual startup.
 
@@ -1773,7 +1778,8 @@ func planServices(
 				strings.TrimSpace(observed.BinaryPath),
 				desired.path,
 			) &&
-			(desired.name=="FIRootConfigUpdater" || observed.ManagedAccount=="true") &&
+			(isFIBuiltinService(desired.name) || observed.ManagedAccount=="true") &&
+            (!report.Config.BoundedStorage.Configured()||!boundedWriterService(desired.name)||sameSCMDependencies(observed.Dependencies,[]string{boundedAuthorityName})) &&
             observed.SIDType == desired.sidType &&
 			observed.StartType == desired.startType
 

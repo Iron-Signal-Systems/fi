@@ -26,6 +26,7 @@ type approval2ServiceContract struct {
 	Path        string
 	SIDType     uint32
 	StartType   uint32
+    Dependencies []string
 }
 
 type approval2ServiceOwnership struct {
@@ -66,13 +67,8 @@ func reconcileServer2016Services(
 	identities DesiredFIIdentities,
 	plan InstallPlan,
 ) (func() error, func() error, error) {
-	contracts := approval2Server2016ServiceContracts(
-		identities,
-		receiverPendingFromPlan(plan),
-        report.Config.USNMode=="volume-source-v1",
-	)
-
-    if report.Config.CRLAPI.Configured(){for i:=range contracts{if contracts[i].Name=="FICRLRefresher"{contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
+    contracts,err:=approval2ConfiguredServiceContracts(identities,report.Config.BoundedStorage.Configured(),report.Config.CRLAPI.Configured())
+    if err!=nil{return nil,nil,err}
 	contractByName := make(
 		map[string]approval2ServiceContract,
 		len(contracts),
@@ -130,6 +126,11 @@ func reconcileServer2016Services(
 		)
 	}
 
+    if report.Config.BoundedStorage.Configured(){
+        // Authority is created first, hence deleted last on rollback.
+        for i:=range targets{if targets[i].Name==boundedAuthorityName{targets[0],targets[i]=targets[i],targets[0];break}}
+        for _,target:=range targets{state,ok:=findService(report.Services,target.Name);if !ok||state.Presence!=presenceAbsent{return nil,nil,errors.New("FI bounded SCM is fresh-install only")}}
+    }
 	if len(targets) == 0 {
 		return func() error { return nil }, func() error { return nil }, nil
 	}
@@ -230,6 +231,7 @@ func reconcileServer2016Services(
 					ServiceStartName: contract.Account,
 					StartType:        contract.StartType,
 					SidType:          contract.SIDType,
+                    Dependencies:     contract.Dependencies,
 				},
 				contract.Args...,
 			)
@@ -252,7 +254,7 @@ func reconcileServer2016Services(
 				},
 			)
 
-			if contract.Name!="FIRootConfigUpdater" {
+			if !isFIBuiltinService(contract.Name) {
             if err := setApproval2ServiceManagedAccountFlag(
                 contract.Name,
                 contract.Account,
@@ -294,7 +296,7 @@ func reconcileServer2016Services(
 			// arbitrary conventional account would therefore be impossible. FI
 			// reconciles an existing service only when discovery proves it already
 			// uses a managed account, for which the password remains SCM-managed.
-			if contract.Name!="FIRootConfigUpdater" && observed.ManagedAccount != "true" {
+			if !isFIBuiltinService(contract.Name) && observed.ManagedAccount != "true" {
                 service.Close()
 				return fail(
 					fmt.Errorf(
@@ -313,6 +315,7 @@ func reconcileServer2016Services(
 			desired.StartType = contract.StartType
 			desired.SidType = contract.SIDType
 			desired.DelayedAutoStart = false
+            if len(contract.Dependencies)>0{desired.Dependencies=append([]string(nil),contract.Dependencies...)}
 
 			// Take rollback ownership before ChangeServiceConfig. If the
 			// native call or a later verification fails, FI still owns the
@@ -523,6 +526,7 @@ func startApproval2CreatedServices(
 		return nil
 	}
 
+    if err:=start(boundedAuthorityName);err!=nil{return err}
 	if err :=
 		start(
 			"FIUSNReader",
@@ -674,7 +678,8 @@ func approval2ServiceConfigMatches(
 			contract.Path,
 		) &&
 		observed.DisplayName == contract.DisplayName &&
-		(contract.Name=="FIRootConfigUpdater" || observed.ManagedAccount=="true") &&
+		(isFIBuiltinService(contract.Name) || observed.ManagedAccount=="true") &&
+        (len(contract.Dependencies)==0||sameSCMDependencies(observed.Dependencies,contract.Dependencies)) &&
         observed.StartType == approval2ServiceStartTypeName(contract.StartType) &&
 		observed.SIDType == serviceSIDTypeName(
 			contract.SIDType,
