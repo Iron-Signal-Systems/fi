@@ -20,7 +20,7 @@ func TestBoundedInstallPlanExactVolumeRoles(t *testing.T){
  objects,err:=BoundedInstallPlan(p,s)
  if err!=nil{t.Fatal(err)}
  seen:=map[string]bool{}
- pools,locks,captures,retirement:=0,0,0,0
+ pools,locks,captures,retirement,cleanupLocks:=0,0,0,0,0
  for _,entry:=range objects{
   o:=entry.Object
   k:=strings.ToLower(o.Path)
@@ -31,11 +31,12 @@ func TestBoundedInstallPlanExactVolumeRoles(t *testing.T){
   if entry.Root.Role==BoundedSenderPool{pools++;if o.Path!=pool.Path{t.Fatal("wrong pool")}}
   if o.LeafRole==ACLPublicationLock{locks++;if o.Directory{t.Fatal("lock must be file")}}
   if o.LeafRole==ACLProducerCapture{captures++}
+  if o.LeafRole==ACLBoundedCleanupLock{cleanupLocks++;if o.Directory||entry.Root.Role!=BoundedWorkingRoot{t.Fatal("wrong cleanup lock")}}
   if o.LeafRole==ACLBoundedRetirementState{retirement++;if !o.Directory||entry.Root.Role!=BoundedWorkingRoot{t.Fatal("wrong retirement state location")}}
   if entry.Root.Drive=="G"&&o.Producer==SecurityProducer{t.Fatal("duplicated Security")}
   if entry.Root.Drive=="C"&&o.Producer==GovernedProducer{t.Fatal("unexpected governed lane")}
  }
- if retirement!=2{t.Fatal("missing authority-owned per-volume state")}
+ if retirement!=2||cleanupLocks!=2{t.Fatal("missing authority-owned per-volume state")}
  if pools!=1||locks!=6||captures!=3{t.Fatalf("pools=%d locks=%d captures=%d",pools,locks,captures)}
  if !seen[strings.ToLower(p.SenderState)]{t.Fatal("missing sender state")}
  p.Lanes[0].Producer.Spool=p.Lanes[1].Producer.Spool

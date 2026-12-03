@@ -70,6 +70,9 @@ func BoundedInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]BoundedIns
   retirementSDDL,err:=BoundedRetirementStateSDDL(s)
   if err!=nil{return nil,err}
   if err:=add(root,IndependentInstallObject{Path:filepath.Join(root.Path,BoundedRetirementDirectoryName),Directory:true,SDDL:retirementSDDL,LeafRole:ACLBoundedRetirementState});err!=nil{return nil,err}
+  lockSDDL,err:=BoundedCleanupLockSDDL(s)
+  if err!=nil{return nil,err}
+  if err:=add(root,IndependentInstallObject{Path:filepath.Join(root.Path,BoundedRetirementDirectoryName,BoundedCleanupLockName),SDDL:lockSDDL,LeafRole:ACLBoundedCleanupLock});err!=nil{return nil,err}
   if strings.EqualFold(root.Path,p.Anchor){
    for _,role:=range []IndependentParentRole{ACLSenderParent,ACLSenderState}{
     if err:=parent(root,l,"",role);err!=nil{return nil,err}
@@ -120,7 +123,7 @@ func VerifyBoundedInstalledPlacement(p BoundedPlacement,s IndependentWriterSIDs,
    var acl CustodyACLWitness
    w,acl,err=inspectIndependentPath(root.Spec.Path,o.Path,o.Directory)
    if err!=nil{return nil,err}
-   if o.LeafRole==ACLBoundedRetirementState{err=ValidateBoundedRetirementStateACL(acl,s)}else if o.ParentRole!=""{err=ValidateIndependentParentACL(acl,s,o.Producer,o.ParentRole)}else{err=ValidateBoundedLeafACL(acl,s,o.Producer,o.LeafRole)}
+   if o.LeafRole==ACLBoundedCleanupLock{err=ValidateBoundedCleanupLockACL(acl,s)}else if o.LeafRole==ACLBoundedRetirementState{err=ValidateBoundedRetirementStateACL(acl,s)}else if o.ParentRole!=""{err=ValidateIndependentParentACL(acl,s,o.Producer,o.ParentRole)}else{err=ValidateBoundedLeafACL(acl,s,o.Producer,o.LeafRole)}
    if err!=nil{return nil,fmt.Errorf("FI bounded object ACL %s: %w",o.Path,err)}
   }
   key:=nativeID{strings.ToLower(root.VolumeGUID),w.FileIndex}

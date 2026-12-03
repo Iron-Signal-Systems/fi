@@ -141,6 +141,10 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
  if t==nil||ctx==nil{return 0,false,ficustody.ErrAccountingAccess}
  t.mu.Lock()
  defer t.mu.Unlock()
+ guard,err:=ficustody.TryBoundedCleanupGuard(t.working,t.writers,true)
+ if errors.Is(err,ficustody.ErrCleanupBusy){return 0,false,nil}
+ if err!=nil{return 0,false,err}
+ defer func(){err=errors.Join(err,guard.Close())}()
  err=ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
   prior,old,err:=t.readFloor(dir)
   if err!=nil{return err}
