@@ -13,6 +13,8 @@ import (
  "path/filepath"
  "reflect"
  "strconv"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
 const retentionFloorName="retention-floor.json"
@@ -230,7 +232,7 @@ func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState str
   if publicationIdentity(seg)!=id{return reclaimed,false,ErrCorrupt}
   if f.NativeWitnessSHA256!=""{
    if seg.Exclusion==nil||!json.Valid(seg.CustodyState)||seg.CustodyPreviousStateSHA256!=f.NativeStateSHA256{return reclaimed,false,ErrCorrupt}
-   if seg.Exclusion.Policy=="VerifiedNTFSCustodyAncestryV1"&&seg.Exclusion.NativeWitnessSHA256!=f.NativeWitnessSHA256{return reclaimed,false,ErrCorrupt}
+   if records.VerifiedCustodyExclusionPolicy(seg.Exclusion.Policy)&&seg.Exclusion.NativeWitnessSHA256!=f.NativeWitnessSHA256{return reclaimed,false,ErrCorrupt}
    f.NativeState=seg.CustodyState
    f.NativeStateSHA256=retentionHash(f.NativeState)
   }else if seg.Exclusion!=nil||len(seg.CustodyState)!=0{return reclaimed,false,ErrCorrupt}

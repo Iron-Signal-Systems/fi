@@ -150,9 +150,7 @@ func (d *DeferredCapture)Step(
         Policy:records.USNCustodyExclusionNone,
     }
     if d.excludedCount!=0{
-        root:=d.state.Root
-        proof.CustodyRootIdentity=&root
-        proof.Policy=records.USNCustodyExclusionVerified
+        if err:=bindVerifiedRootInventory(&proof,d.state);err!=nil{return nil,err}
         proof.NativeWitnessSHA256=d.witnessSHA256
         proof.BeforeStateSHA256=beforeHash
         proof.AfterStateSHA256=afterHash

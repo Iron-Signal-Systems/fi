@@ -60,9 +60,7 @@ func PrepareRead(batch records.USNReadBatch,verified Snapshot,
     if err!=nil{return PreparedRead{},err}
     after,err:=hashJSON(classification.Next)
     if err!=nil{return PreparedRead{},err}
-    proof.Policy=records.USNCustodyExclusionVerified
-    root:=verified.Root
-    proof.CustodyRootIdentity=&root
+    if err:=bindVerifiedRootInventory(&proof,verified);err!=nil{return PreparedRead{},err}
     proof.NativeWitnessSHA256=nativeWitnessSHA256
     proof.BeforeStateSHA256=before
     proof.AfterStateSHA256=after
@@ -78,4 +76,25 @@ func hashJSON(value any)(string,error){
   if err!=nil{return "",err}
   digest:=sha256.Sum256(encoded)
   return hex.EncodeToString(digest[:]),nil
+}
+
+// bindVerifiedRootInventory attaches the exact working root and optional
+// independent pool root. The surrounding capture entry points remain
+// gated until the backend projection schema and native bootstrap agree.
+func bindVerifiedRootInventory(r *records.USNCustodyExclusionReceipt,s Snapshot)error{
+ if r==nil||r.ExcludedRecordCount<=0||r.VolumeIdentity!=s.Volume{return errors.New("FI root attestation requires actual exclusions on exact source volume")}
+ if _,err:=snapshotRootSet(s);err!=nil{return err}
+ root:=s.Root
+ r.Version=records.USNCustodyExclusionVersion
+ r.Policy=records.USNCustodyExclusionVerified
+ r.CustodyRootIdentity=&root
+ r.SenderPoolRootIdentity=nil
+ if len(s.AdditionalRoots)==1{
+  pool:=s.AdditionalRoots[0]
+  if pool.MethodVersion!=root.MethodVersion||pool.FileReferenceNumber==root.FileReferenceNumber{return errors.New("FI native custody roots alias or mix identity methods")}
+  r.Version=records.USNCustodyExclusionMultiRootVersion
+  r.Policy=records.USNCustodyExclusionMultiRoot
+  r.SenderPoolRootIdentity=&pool
+ }
+ return nil
 }

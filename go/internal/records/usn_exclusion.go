@@ -120,3 +120,9 @@ func canonicalSHA256(value string)bool{
   decoded,err:=hex.DecodeString(value)
   return err==nil&&len(decoded)==32
 }
+
+// VerifiedCustodyExclusionPolicy recognizes both receipt contracts.
+// Callers must still validate the full version, root inventory and hashes.
+func VerifiedCustodyExclusionPolicy(policy string)bool{
+ return policy==USNCustodyExclusionVerified||policy==USNCustodyExclusionMultiRoot
+}

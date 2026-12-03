@@ -256,6 +256,7 @@ func (s *Store) Append(batch records.USNReadBatch) error {
 // No FI-only deferred interval is permitted to invoke this operation.
 func (s *Store) AppendAttested(batch records.USNReadBatch,
     receipt records.USNCustodyExclusionReceipt,state json.RawMessage)error{
+    if receipt.Policy==records.USNCustodyExclusionMultiRoot||receipt.Version==records.USNCustodyExclusionMultiRootVersion{return errors.New("FI multi-root exclusion requires native predecessor commitment")}
     return s.append(batch,&receipt,state,"")
 }
 // AppendNativeAttested binds the previous native classifier snapshot to this
@@ -267,7 +268,7 @@ func (s *Store) AppendNativeAttested(batch records.USNReadBatch,
     if !validCaptureSHA256(previousStateSHA256){
         return errors.New("FI native source segment requires canonical previous custody state SHA256")
     }
-    if receipt.Policy==records.USNCustodyExclusionVerified &&
+    if records.VerifiedCustodyExclusionPolicy(receipt.Policy) &&
         receipt.BeforeStateSHA256!=previousStateSHA256{
         return errors.New("FI native source segment predecessor differs from signed exclusion receipt")
     }
@@ -668,7 +669,7 @@ func loadSegmentAt(dir,name string,capture Cursor)(Segment,error){
             if !validCaptureSHA256(entry.CustodyPreviousStateSHA256){
                 return Segment{},fmt.Errorf("%w: FI native custody predecessor hash invalid",ErrCorrupt)
             }
-            if entry.Exclusion.Policy==records.USNCustodyExclusionVerified &&
+            if records.VerifiedCustodyExclusionPolicy(entry.Exclusion.Policy) &&
                 entry.Exclusion.BeforeStateSHA256!=entry.CustodyPreviousStateSHA256{
                 return Segment{},fmt.Errorf("%w: FI native custody predecessor differs from verified receipt",ErrCorrupt)
             }
@@ -968,7 +969,7 @@ func validateCapturedExclusionEnvelope(batch records.USNReadBatch,
     if !json.Valid(state)||len(state)==0{
         return errors.New("FI signed USN exclusion has no recoverable classifier state")
     }
-    if receipt.Policy==records.USNCustodyExclusionVerified{
+    if records.VerifiedCustodyExclusionPolicy(receipt.Policy){
         stateDigest:=sha256.Sum256(state)
         if hex.EncodeToString(stateDigest[:])!=receipt.AfterStateSHA256{
             return errors.New("FI recovered custody state differs from signed after-state")

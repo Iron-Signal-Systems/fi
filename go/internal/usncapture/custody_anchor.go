@@ -11,6 +11,8 @@ import(
     "fmt"
     "os"
     "path/filepath"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
 // custodyAnchorFile is created only for a NEW volume-source-v2 queue,
@@ -131,7 +133,7 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
         if seg.CustodyPreviousStateSHA256!=beforeSHA{
             return nil,"",fmt.Errorf("%w: native custody source predecessor-state chain broken at %s",ErrCorrupt,name)
         }
-        if seg.Exclusion.Policy=="VerifiedNTFSCustodyAncestryV1"{
+        if records.VerifiedCustodyExclusionPolicy(seg.Exclusion.Policy){
             if seg.Exclusion.NativeWitnessSHA256!=anchor.NativeWitnessSHA256||
                 seg.Exclusion.BeforeStateSHA256!=beforeSHA{
                 return nil,"",fmt.Errorf("%w: native custody seed or previous-state commitment changed at %s",ErrCorrupt,name)
