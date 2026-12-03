@@ -138,8 +138,9 @@ func CommitIndependentPoolHandoff(ctx context.Context,source,claimRoot,pool,sour
  var zero TransportGeneration
  if ctx==nil||sourceID==""{return zero,errors.New("FI pool handoff requires context and source")}
  if err:=ctx.Err();err!=nil{return zero,err}
- for _,pair:=range [][2]string{{source,claimRoot},{source,pool},{claimRoot,pool}}{
-  if err:=verifyIndependentClaimRoots(pair[0],pair[1]);err!=nil{return zero,err}
+ if err:=verifyIndependentClaimRoots(source,claimRoot);err!=nil{return zero,err}
+ for _,local:=range []string{source,claimRoot}{
+  if err:=verifyIndependentPoolRoots(local,pool);err!=nil{return zero,err}
  }
  dir:=independentClaimDir(claimRoot)
  c,err:=loadIndependentClaimIntent(dir)

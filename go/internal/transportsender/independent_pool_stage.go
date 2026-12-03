@@ -9,6 +9,7 @@ import (
  "io"
  "os"
  "path/filepath"
+ "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
 )
@@ -27,7 +28,7 @@ func StageIndependentPoolGeneration(ctx context.Context,claimRoot,pool,sourceID 
  var zero TransportGeneration
  if ctx==nil||sourceID==""||reservedBytes==0{return zero,errors.New("FI pool stage requires context, source and reservation")}
  if err:=ctx.Err();err!=nil{return zero,err}
- if err:=verifyIndependentClaimRoots(claimRoot,pool);err!=nil{return zero,err}
+ if err:=verifyIndependentPoolRoots(claimRoot,pool);err!=nil{return zero,err}
  dir:=independentClaimDir(claimRoot)
  c,err:=loadIndependentClaimIntent(dir)
  if err!=nil{return zero,err}
@@ -73,4 +74,24 @@ func StageIndependentPoolGeneration(ctx context.Context,claimRoot,pool,sourceID 
  if err:=ctx.Err();err!=nil{return zero,err}
  if err:=publishGenerationDirectory(temp,final);err!=nil{return zero,err}
  return verify(final)
+}
+
+
+// Pool placement may cross a native volume boundary. The caller still must
+// admit both exact native roots and their complete ancestry, reject aliases
+// and reparse traversal, and establish sender-only pool permissions. Unlike
+// a claim root, a pool destination does not require same-volume retirement.
+func verifyIndependentPoolRoots(local,pool string)error{
+ if !filepath.IsAbs(local)||!filepath.IsAbs(pool){return errors.New("FI pool requires absolute roots")}
+ if strings.EqualFold(filepath.VolumeName(local),filepath.VolumeName(pool)){
+  return verifyIndependentClaimRoots(local,pool)
+ }
+ a,err:=os.Lstat(local)
+ if err!=nil{return err}
+ b,err:=os.Lstat(pool)
+ if err!=nil{return err}
+ if !a.IsDir()||!b.IsDir()||a.Mode()&os.ModeSymlink!=0||b.Mode()&os.ModeSymlink!=0||os.SameFile(a,b){
+  return errors.New("FI pool roots must be distinct established directories")
+ }
+ return nil
 }
