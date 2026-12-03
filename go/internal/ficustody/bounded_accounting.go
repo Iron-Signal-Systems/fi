@@ -16,6 +16,8 @@ import (
 type AccountedRoot struct{
  ID,VolumeID string
  LimitBytes,MinFreeBytes,UsedBytes uint64
+ // Reserved within the root limit for trusted sender rollover only.
+ TransactionHeadroomBytes uint64
 }
 
 type accountedVolume struct{
@@ -28,7 +30,7 @@ type accountedRoot struct{
  // Serialize only authority-owned reclamation transactions for this root.
  // Ordinary evidence writes and reservation bookkeeping do not take it.
  reclaimMu sync.Mutex
- used,reserved,limit uint64
+ used,reserved,limit,headroom uint64
 }
 
 // StorageAccounting is the core of a single trusted capacity authority.
@@ -44,6 +46,7 @@ type StorageAccounting struct{
 
 type StorageUsage struct{
  UsedBytes,ReservedBytes,LimitBytes,VolumeReservedBytes,MinFreeBytes uint64
+ TransactionHeadroomBytes uint64
  Poisoned bool
 }
 
@@ -54,13 +57,13 @@ func NewStorageAccounting(inventory []AccountedRoot,free func(string)(uint64,err
  a:=&StorageAccounting{roots:map[string]*accountedVolume{},volumeIDs:map[string]string{},free:free}
  volumes:=map[string]*accountedVolume{}
  for _,r:=range inventory{
-  if r.ID==""||r.VolumeID==""||r.LimitBytes==0||r.MinFreeBytes==0||a.roots[r.ID]!=nil{
+  if r.ID==""||r.VolumeID==""||r.LimitBytes==0||r.MinFreeBytes==0||r.TransactionHeadroomBytes>=r.LimitBytes||a.roots[r.ID]!=nil{
    return nil,errors.New("FI storage accounting root identity or limits invalid")
   }
   v:=volumes[r.VolumeID]
   if v==nil{v=&accountedVolume{minFree:r.MinFreeBytes,roots:map[string]*accountedRoot{}};volumes[r.VolumeID]=v}
   if v.minFree!=r.MinFreeBytes{return nil,errors.New("FI physical volume reserve differs between accounting roots")}
-  v.roots[r.ID]=&accountedRoot{used:r.UsedBytes,limit:r.LimitBytes}
+  v.roots[r.ID]=&accountedRoot{used:r.UsedBytes,limit:r.LimitBytes,headroom:r.TransactionHeadroomBytes}
   a.roots[r.ID]=v
   a.volumeIDs[r.ID]=r.VolumeID
  }
@@ -76,6 +79,12 @@ type StorageReservation struct{
 }
 
 func (a *StorageAccounting) Reserve(rootID,volumeID string,bytes uint64)(*StorageReservation,error){
+ return a.reserve(rootID,volumeID,bytes,false)
+}
+
+// Only the authority's installed role grant can select transaction admission.
+// The client cannot select a class through the wire protocol.
+func (a *StorageAccounting) reserve(rootID,volumeID string,bytes uint64,transaction bool)(*StorageReservation,error){
  v:=a.roots[rootID]
  if v==nil{return nil,errors.New("FI storage accounting root unknown")}
  // Bind the supplied volume to the exact registered volume. A caller
@@ -87,8 +96,23 @@ func (a *StorageAccounting) Reserve(rootID,volumeID string,bytes uint64)(*Storag
  r:=v.roots[rootID]
  free,err:=a.free(volumeID)
  if err!=nil{return nil,fmt.Errorf("read FI physical free space: %w",err)}
- admission:=WorkingAdmission{UsedBytes:r.used,ReservedBytes:r.reserved,NextBytes:bytes,LimitBytes:r.limit,
-  VolumeFreeBytes:free,VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree}
+ limit:=r.limit
+ if !transaction{limit-=r.headroom}
+ minFree:=v.minFree
+ // Preserve still-unused protected working headroom on this physical
+ // volume, including against ordinary shared pool allocations.
+ // An already occupied portion needs no additional free-space reserve.
+ for _,peer:=range v.roots{
+  if transaction&&peer==r{continue}
+  if peer.headroom==0{continue}
+  remaining:=uint64(0)
+  if peer.used<peer.limit&&peer.reserved<peer.limit-peer.used{remaining=peer.limit-peer.used-peer.reserved}
+  if remaining>peer.headroom{remaining=peer.headroom}
+  if remaining>^uint64(0)-minFree{return nil,ErrVolumeReserve}
+  minFree+=remaining
+ }
+ admission:=WorkingAdmission{UsedBytes:r.used,ReservedBytes:r.reserved,NextBytes:bytes,LimitBytes:limit,
+  VolumeFreeBytes:free,VolumeReservedBytes:v.reserved,MinFreeBytes:minFree}
  if err:=admission.Check();err!=nil{return nil,err}
  r.reserved+=bytes
  v.reserved+=bytes
@@ -138,7 +162,7 @@ func (a *StorageAccounting) Usage(rootID string)(StorageUsage,error){
  defer v.mu.Unlock()
  r:=v.roots[rootID]
  return StorageUsage{UsedBytes:r.used,ReservedBytes:r.reserved,LimitBytes:r.limit,
-  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,Poisoned:v.poisoned},nil
+  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,TransactionHeadroomBytes:r.headroom,Poisoned:v.poisoned},nil
 }
 
 // PoisonVolume prevents new allocations on the exact physical volume after

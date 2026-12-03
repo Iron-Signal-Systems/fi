@@ -86,7 +86,10 @@ func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootW
   grant:=ficustody.AccountingGrant{Principal:principals[role]}
   for _,r:=range roots{
    id:=strings.ToLower(r.Identity.FinalPath)
-   if allowed[role][id]{grant.Roots=append(grant.Roots,id)}
+   if allowed[role][id]{
+    grant.Roots=append(grant.Roots,id)
+    if role=="FISender"&&r.Spec.Role==ficustody.BoundedWorkingRoot{grant.TransactionRoots=append(grant.TransactionRoots,id)}
+   }
   }
   if len(grant.Roots)==0{return nil,ficustody.ErrAccountingAccess}
   out=append(out,grant)
@@ -100,6 +103,7 @@ type StartupConfig struct{
  Writers ficustody.IndependentWriterSIDs
  SourceGUIDs map[string]string
  MaxInventoryNodes uint64
+ TransactionHeadroom map[string]uint64 // configured drive -> protected bytes
 }
 
 // verifyAuthorityProcess requires the actual SCM authority process,
@@ -151,6 +155,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  // Recheck quiescence after potentially lengthy inventory. SCM
  // dependency enforcement is still required to close the start race.
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ if err:=applyTransactionHeadroom(inventory,roots,c.TransactionHeadroom);err!=nil{return err}
  a,err:=ficustody.NewStorageAccounting(inventory,ficustody.NativeVolumeFreeBytes)
  if err!=nil{return err}
  principals:=map[string]string{}
@@ -177,4 +182,21 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  err=serveWithReclamation(ctx,sessions,storageWriterRoles[:],ready,reclaim,workingReclaim)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
  return err
+}
+
+// Match the measured root to the installed configuration. A sender pool
+// never consumes the privileged working transaction allocation class.
+func applyTransactionHeadroom(inventory []ficustody.AccountedRoot,roots []ficustody.BoundedRootWitness,headroom map[string]uint64)error{
+ if len(inventory)!=len(roots){return ficustody.ErrAccountingAccess}
+ count:=0
+ for i,w:=range roots{
+  if inventory[i].ID!=strings.ToLower(w.Identity.FinalPath)||inventory[i].LimitBytes!=w.Spec.MaxBytes{return ficustody.ErrAccountingAccess}
+  if w.Spec.Role==ficustody.BoundedSenderPool{continue}
+  n:=headroom[w.Spec.Drive]
+  if n==0||n>=w.Spec.MaxBytes{return ficustody.ErrAccountingAccess}
+  inventory[i].TransactionHeadroomBytes=n
+  count++
+ }
+ if count!=len(headroom){return ficustody.ErrAccountingAccess}
+ return nil
 }

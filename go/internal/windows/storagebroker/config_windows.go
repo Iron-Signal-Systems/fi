@@ -45,6 +45,11 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
  w:=c.Storage.IndependentWriters
  if err:=w.ValidateForProducers(true);err!=nil{return zero,err}
  if strings.TrimSpace(c.Source.ID)==""||strings.TrimSpace(c.Source.ID)!=c.Source.ID{return zero,errors.New("FI storage authority requires installed source identity")}
- return StartupConfig{SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
+ headroom:=map[string]uint64{}
+ for _,v:=range c.BoundedStorage.Volumes{
+  if v.RolloverSize==0||v.RolloverSize>^uint64(0)/2{return zero,errors.New("FI working transaction headroom overflow")}
+  headroom[v.Drive]=2*v.RolloverSize
+ }
+ return StartupConfig{TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
 }
 

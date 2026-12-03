@@ -87,3 +87,32 @@ func TestAccountingSessionsSharePhysicalAdmission(t *testing.T){
  u,err:=a.Usage("pool");if err!=nil||u.VolumeReservedBytes!=600{t.Fatalf("physical usage: %+v %v",u,err)}
  _=c.Abort();_=sender.Abort()
 }
+
+func TestTransactionHeadroomIsRoleBoundAndProtectsPhysicalVolume(t *testing.T){
+ a,err:=NewStorageAccounting([]AccountedRoot{
+  {ID:"working",VolumeID:"volume",LimitBytes:1500,MinFreeBytes:100,UsedBytes:400,TransactionHeadroomBytes:1000},
+  {ID:"pool",VolumeID:"volume",LimitBytes:5000,MinFreeBytes:100},
+  {ID:"other",VolumeID:"other",LimitBytes:1000,MinFreeBytes:100},
+ },func(string)(uint64,error){return 1600,nil})
+ if err!=nil{t.Fatal(err)}
+ b,err:=NewAccountingSessions(a,[]AccountingGrant{
+  {Principal:"producer",Roots:[]string{"working"}},
+  {Principal:"sender",Roots:[]string{"working","pool"},TransactionRoots:[]string{"working"}},
+  {Principal:"other",Roots:[]string{"other"}},
+ })
+ if err!=nil{t.Fatal(err)}
+ producer:=mustAccountingSession(t,b,"producer")
+ sender:=mustAccountingSession(t,b,"sender")
+ other:=mustAccountingSession(t,b,"other")
+ id,err:=producer.Reserve("working",100);if err!=nil{t.Fatal(err)}
+ if _,err:=producer.Reserve("working",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("producer consumed headroom: %v",err)}
+ if _,err:=sender.Reserve("pool",401);!errors.Is(err,ErrVolumeReserve){t.Fatalf("pool consumed headroom: %v",err)}
+ tx,err:=sender.Reserve("working",1000);if err!=nil{t.Fatal(err)}
+ if _,err:=sender.Reserve("working",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("sender exceeded hard cap: %v",err)}
+ if _,err:=other.Reserve("other",1000);err!=nil{t.Fatal("independent volume blocked",err)}
+ if err:=sender.Finish(tx,0);err!=nil{t.Fatal(err)}
+ if err:=producer.Finish(id,100);err!=nil{t.Fatal(err)}
+ u,err:=sender.Usage("working")
+ if err!=nil||u.UsedBytes!=500||u.TransactionHeadroomBytes!=1000||u.LimitBytes!=1500{t.Fatalf("usage %+v %v",u,err)}
+ if _,err:=NewAccountingSessions(a,[]AccountingGrant{{Principal:"bad",Roots:[]string{"pool"},TransactionRoots:[]string{"working"}}});err==nil{t.Fatal("foreign transaction grant accepted")}
+}

@@ -21,6 +21,8 @@ var ErrAccountingSessionClosed=errors.New("FI storage accounting session closed"
 type AccountingGrant struct{
  Principal string
  Roots []string
+ // Trusted native installer grant, never a client request field.
+ TransactionRoots []string
 }
 
 // AccountingSessions is the trusted server-side authorization layer.
@@ -30,11 +32,12 @@ type AccountingGrant struct{
 type AccountingSessions struct{
  accounting *StorageAccounting
  grants map[string]map[string]string
+ transactions map[string]map[string]bool
 }
 
 func NewAccountingSessions(a *StorageAccounting,grants []AccountingGrant)(*AccountingSessions,error){
  if a==nil||len(grants)==0{return nil,ErrAccountingAccess}
- b:=&AccountingSessions{accounting:a,grants:map[string]map[string]string{}}
+ b:=&AccountingSessions{accounting:a,grants:map[string]map[string]string{},transactions:map[string]map[string]bool{}}
  for _,g:=range grants{
   if g.Principal==""||len(g.Roots)==0||b.grants[g.Principal]!=nil{return nil,ErrAccountingAccess}
   allowed:=map[string]string{}
@@ -43,6 +46,12 @@ func NewAccountingSessions(a *StorageAccounting,grants []AccountingGrant)(*Accou
    if volume==""||allowed[root]!=""{return nil,ErrAccountingAccess}
    allowed[root]=volume
   }
+  tx:=map[string]bool{}
+  for _,root:=range g.TransactionRoots{
+   if allowed[root]==""||tx[root]{return nil,ErrAccountingAccess}
+   tx[root]=true
+  }
+  b.transactions[g.Principal]=tx
   b.grants[g.Principal]=allowed
  }
  return b,nil
@@ -57,6 +66,7 @@ type AccountingSession struct{
  mu sync.Mutex
  accounting *StorageAccounting
  allowed map[string]string
+ transactions map[string]bool
  pending map[string]sessionAllocation
  touched map[string]bool
  closed bool
@@ -66,7 +76,7 @@ type AccountingSession struct{
 // listener must establish the exact service identity before calling it.
 func(b *AccountingSessions) OpenAuthenticated(principal string)(*AccountingSession,error){
  if b==nil||b.grants[principal]==nil{return nil,ErrAccountingAccess}
- return &AccountingSession{accounting:b.accounting,allowed:b.grants[principal],
+ return &AccountingSession{accounting:b.accounting,allowed:b.grants[principal],transactions:b.transactions[principal],
   pending:map[string]sessionAllocation{},touched:map[string]bool{}},nil
 }
 
@@ -84,7 +94,7 @@ func(s *AccountingSession) Reserve(root string,bytes uint64)(string,error){
  if _,err:=rand.Read(random[:]);err!=nil{return "",err}
  id:=hex.EncodeToString(random[:])
  if _,exists:=s.pending[id];exists{return "",ErrAccountingAccess}
- reservation,err:=s.accounting.Reserve(root,volume,bytes)
+ reservation,err:=s.accounting.reserve(root,volume,bytes,s.transactions[root])
  if err!=nil{return "",err}
  s.pending[id]=sessionAllocation{root:root,reservation:reservation}
  s.touched[root]=true
