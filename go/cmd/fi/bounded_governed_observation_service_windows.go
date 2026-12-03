@@ -86,6 +86,7 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   bounded,ok:=baselineLaneFromContext(local)
   if !ok{return nil,ficustody.ErrAccountingAccess}
   state:=filepath.Join(bounded.state,"observations",source.CaptureScopeID)
+  if err:=usncapture.VerifyBoundedObservationSeed(state,seed);err!=nil{return nil,err}
   checkpoint,err:=usncapture.OpenAccountedIndependentObservationCheckpoint(state,queue,seed.Source,bounded.capacity,false)
   if err!=nil{return nil,err}
   history,err:=usncapture.OpenReadOnlyDirectoryHistoryIndex(queue,seed.Source)
