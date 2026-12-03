@@ -1,0 +1,148 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package ficustody
+
+import (
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "errors"
+ "fmt"
+ "hash"
+ "os"
+ "path/filepath"
+ "strings"
+
+ "golang.org/x/sys/windows"
+)
+
+// Native occupancy is logical unnamed-stream file length, not allocated
+// clusters. Physical free-space admission is an additional independent
+// guard. The inventory caller MUST quiesce every writer before readback;
+// this routine cannot establish quiescence on its own.
+const maxInventoryDepth=128
+
+type nativeOccupancy struct{
+ bytes,nodes uint64
+ digest hash.Hash
+ maxNodes uint64
+}
+
+func nativePathMatch(w,anchor IndependentObjectWitness,expected string)bool{
+ return w.FileIndex!=0&&w.VolumeSerial==anchor.VolumeSerial&&strings.EqualFold(w.FinalPath,expected)
+}
+
+// measureNativeTree holds every ancestor without share-delete while
+// walking its children. Native handle checks reject reparse points and
+// hard-linked files, even when directory enumeration mislabels them.
+func(m *nativeOccupancy) measureNativeTree(ctx context.Context,path,expected string,anchor IndependentObjectWitness,dir bool,depth int)error{
+ if err:=ctx.Err();err!=nil{return err}
+ if depth>maxInventoryDepth||m.nodes>=m.maxNodes{return errors.New("FI native occupancy inventory bound exceeded")}
+ h,w,err:=openIndependentObject(path,dir,false)
+ if err!=nil{return err}
+ defer windows.CloseHandle(h)
+ if !nativePathMatch(w,anchor,expected){return ErrReclamationProof}
+ var info windows.ByHandleFileInformation
+ if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return err}
+ if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0||(!dir&&info.NumberOfLinks!=1){return ErrReclamationProof}
+ size:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
+ if dir{size=0}
+ if size>^uint64(0)-m.bytes{return ErrReclamationProof}
+ m.bytes+=size
+ m.nodes++
+ // A namespace/metadata witness, NOT a content-integrity digest.
+ // Exact content/custody proof remains the retirement policy's job.
+ fmt.Fprintf(m.digest,"%q|%t|%d|%d|%d|%d\n",strings.ToLower(w.FinalPath),dir,w.FileIndex,size,info.LastWriteTime.HighDateTime,info.LastWriteTime.LowDateTime)
+ if !dir{return nil}
+ entries,err:=os.ReadDir(path)
+ if err!=nil{return err}
+ for _,e:=range entries{
+  if err:=m.measureNativeTree(ctx,filepath.Join(path,e.Name()),strings.TrimRight(expected,"\\")+"\\"+e.Name(),anchor,e.IsDir(),depth+1);err!=nil{return err}
+ }
+ return nil
+}
+
+func sameBoundedIdentity(a,b IndependentObjectWitness)bool{
+ return a.FileIndex!=0&&a.FileIndex==b.FileIndex&&a.VolumeSerial==b.VolumeSerial&&strings.EqualFold(a.FinalPath,b.FinalPath)&&a.ACLSHA256==b.ACLSHA256
+}
+
+// measureAdmittedBoundedRoot reopens the exact installer-admitted root.
+// An altered ACL, changed root identity, or native volume alias fails.
+func measureAdmittedBoundedRoot(ctx context.Context,w BoundedRootWitness,child string,maxNodes uint64)(ReclamationFootprint,error){
+ if ctx==nil||maxNodes==0||w.Spec.Path==""||w.VolumeGUID==""{return ReclamationFootprint{},ErrReclamationProof}
+ if child!=""&&!validReclamationObjectID(child){return ReclamationFootprint{},ErrReclamationProof}
+ current,_,guid,err:=openBoundedRoot(w.Spec.Path)
+ if err!=nil{return ReclamationFootprint{},err}
+ if !sameBoundedIdentity(current,w.Identity)||!strings.EqualFold(guid,w.VolumeGUID){return ReclamationFootprint{},ErrReclamationProof}
+ h,anchor,err:=openIndependentObject(w.Spec.Path,true,false)
+ if err!=nil{return ReclamationFootprint{},err}
+ defer windows.CloseHandle(h)
+ if !nativePathMatch(anchor,current,current.FinalPath)||anchor.FileIndex!=current.FileIndex{return ReclamationFootprint{},ErrReclamationProof}
+ path,expected,dir:=w.Spec.Path,anchor.FinalPath,true
+ if child!=""{
+  path=filepath.Join(path,child)
+  expected=strings.TrimRight(expected,"\\")+"\\"+child
+  info,err:=os.Lstat(path)
+  if errors.Is(err,os.ErrNotExist){return ReclamationFootprint{},nil}
+  if err!=nil{return ReclamationFootprint{},err}
+  dir=info.IsDir()
+ }
+ m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
+ if err:=m.measureNativeTree(ctx,path,expected,anchor,dir,0);err!=nil{return ReclamationFootprint{},err}
+ after,_,guid,err:=openBoundedRoot(w.Spec.Path)
+ if err!=nil{return ReclamationFootprint{},err}
+ if !sameBoundedIdentity(after,w.Identity)||!strings.EqualFold(guid,w.VolumeGUID){return ReclamationFootprint{},ErrReclamationProof}
+ // Zero-length existing objects are not absent. Refuse to use them
+ // as reclamation targets; startup inventory may still count them.
+ if child!=""&&m.bytes==0{return ReclamationFootprint{},ErrReclamationProof}
+ return ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes},nil
+}
+
+// MeasureBoundedRootInventory is used only during exclusive startup
+// reconciliation. Root IDs are the admitted native final paths, not drive
+// letters. An over-limit root is still inventoried; admission will deny
+// growth until trusted reclamation or operator reconciliation.
+func MeasureBoundedRootInventory(ctx context.Context,roots []BoundedRootWitness,maxNodesPerRoot uint64)([]AccountedRoot,error){
+ if len(roots)==0||maxNodesPerRoot==0{return nil,ErrReclamationProof}
+ out:=make([]AccountedRoot,0,len(roots))
+ seen:=map[string]bool{}
+ for _,w:=range roots{
+  id:=strings.ToLower(w.Identity.FinalPath)
+  if id==""||seen[id]||w.Spec.MaxBytes==0||w.Spec.MinFreeBytes==0{return nil,ErrReclamationProof}
+  seen[id]=true
+  f,err:=measureAdmittedBoundedRoot(ctx,w,"",maxNodesPerRoot)
+  if err!=nil{return nil,err}
+  out=append(out,AccountedRoot{ID:id,VolumeID:strings.ToLower(w.VolumeGUID),LimitBytes:w.Spec.MaxBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:f.Bytes})
+ }
+ return out,nil
+}
+
+// MeasureBoundedReclamationObject measures one direct child of an admitted
+// root while its owner excludes competing mutations. It supplies only a
+// native footprint; it does not prove delivery, custody or permission to
+// remove that object. The installed policy must prove those separately.
+func MeasureBoundedReclamationObject(ctx context.Context,w BoundedRootWitness,child string,maxNodes uint64)(ReclamationFootprint,error){
+ if child==""{return ReclamationFootprint{},ErrReclamationProof}
+ return measureAdmittedBoundedRoot(ctx,w,child,maxNodes)
+}
+
+// NativeVolumeFreeBytes reads available bytes by verified volume GUID,
+// never via a caller-selected drive alias.
+func NativeVolumeFreeBytes(guid string)(uint64,error){
+ g:=strings.ToLower(guid)
+ if !strings.HasPrefix(g,"\\\\?\\volume{")||!strings.HasSuffix(g,"}\\")||len(g)!=49{return 0,ErrReclamationProof}
+ // Canonical GUID shape, no nested path components or alternate streams.
+ body:=g[len("\\\\?\\volume{"):len(g)-2]
+ if len(body)!=36{return 0,ErrReclamationProof}
+ for i,c:=range body{
+  if i==8||i==13||i==18||i==23{if c!='-'{return 0,ErrReclamationProof};continue}
+  if !(c>='0'&&c<='9'||c>='a'&&c<='f'){return 0,ErrReclamationProof}
+ }
+ p,err:=windows.UTF16PtrFromString(guid);if err!=nil{return 0,err}
+ var available,total,free uint64
+ if err:=windows.GetDiskFreeSpaceEx(p,&available,&total,&free);err!=nil{return 0,err}
+ return available,nil
+}

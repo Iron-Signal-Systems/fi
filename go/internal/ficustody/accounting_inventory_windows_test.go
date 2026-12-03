@@ -1,0 +1,52 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package ficustody
+
+import (
+ "context"
+ "os"
+ "path/filepath"
+ "testing"
+)
+
+func nativeAccountingFixture(t *testing.T)BoundedRootWitness{
+ t.Helper()
+ root:=t.TempDir()
+ w,_,guid,err:=openBoundedRoot(root)
+ if err!=nil{t.Fatal(err)}
+ return BoundedRootWitness{Spec:BoundedRootSpec{Path:root,MaxBytes:10000,MinFreeBytes:1},Identity:w,VolumeGUID:guid}
+}
+func TestNativeAccountingOccupancyAndObjectIdentity(t *testing.T){
+ ctx:=context.Background()
+ w:=nativeAccountingFixture(t)
+ child:=filepath.Join(w.Spec.Path,"batch-1")
+ if err:=os.Mkdir(child,0700);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(filepath.Join(child,"data"),[]byte("abc"),0600);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(filepath.Join(w.Spec.Path,"metadata"),[]byte("12345"),0600);err!=nil{t.Fatal(err)}
+ roots,err:=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{w},100)
+ if err!=nil||len(roots)!=1||roots[0].UsedBytes!=8{t.Fatalf("inventory: %+v %v",roots,err)}
+ f,err:=MeasureBoundedReclamationObject(ctx,w,"batch-1",100)
+ if err!=nil||f.Bytes!=3||len(f.Identity)!=64{t.Fatalf("footprint: %+v %v",f,err)}
+ again,err:=MeasureBoundedReclamationObject(ctx,w,"batch-1",100)
+ if err!=nil||again!=f{t.Fatalf("stable footprint: %+v %v",again,err)}
+ if _,err:=MeasureBoundedReclamationObject(ctx,w,"../peer",100);err==nil{t.Fatal("escaped root")}
+ if _,err:=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{w},1);err==nil{t.Fatal("inventory bound ignored")}
+ if err:=os.RemoveAll(child);err!=nil{t.Fatal(err)}
+ absent,err:=MeasureBoundedReclamationObject(ctx,w,"batch-1",100)
+ if err!=nil||absent!=(ReclamationFootprint{}){t.Fatalf("absent: %+v %v",absent,err)}
+ if _,err:=NativeVolumeFreeBytes(w.VolumeGUID);err!=nil{t.Fatal(err)}
+}
+func TestNativeAccountingRejectsAliasAndChangedRoot(t *testing.T){
+ ctx:=context.Background()
+ w:=nativeAccountingFixture(t)
+ path:=filepath.Join(w.Spec.Path,"data")
+ if err:=os.WriteFile(path,[]byte("x"),0600);err!=nil{t.Fatal(err)}
+ bad:=w;bad.Identity.FileIndex++
+ if _,err:=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{bad},100);err==nil{t.Fatal("changed root admitted")}
+ if err:=os.Link(path,filepath.Join(w.Spec.Path,"alias"));err!=nil{t.Fatal(err)}
+ if _,err:=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{w},100);err==nil{t.Fatal("hard link admitted")}
+ if _,err:=NativeVolumeFreeBytes("C:\\");err==nil{t.Fatal("drive alias admitted")}
+}
