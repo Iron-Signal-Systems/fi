@@ -17,6 +17,7 @@ import (
     "os"
     "os/exec"
     "path/filepath"
+    "runtime"
     "strings"
     "syscall"
     "sync"
@@ -100,16 +101,21 @@ var(
 func acquireRootEvaluationMutex(scope string)(func(),error){
     name,err:=syscall.UTF16PtrFromString("Global\\FI-Root-Evaluation-"+scope)
     if err!=nil{return nil,err}
+    // Win32 mutex ownership is thread-affine. In-process bounded evaluators
+    // must release it on the same OS thread even after blocking I/O.
+    runtime.LockOSThread()
     handle,_,callErr:=procEvalCreateMutex.Call(0,0,uintptr(unsafe.Pointer(name)))
-    if handle==0{return nil,fmt.Errorf("create baseline exclusive mutex: %w",callErr)}
+    if handle==0{runtime.UnlockOSThread();return nil,fmt.Errorf("create baseline exclusive mutex: %w",callErr)}
     state,_,_:=procEvalWait.Call(handle,0)
     if state!=0 && state!=0x80{
         _,_,_=procEvalCloseHandle.Call(handle)
+        runtime.UnlockOSThread()
         return nil,errors.New("another governed-root evaluation already owns the root")
     }
     return func(){
         _,_,_=procEvalReleaseMutex.Call(handle)
         _,_,_=procEvalCloseHandle.Call(handle)
+        runtime.UnlockOSThread()
     },nil
 }
 type initialEvaluationAttempt struct{

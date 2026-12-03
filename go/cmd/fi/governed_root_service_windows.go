@@ -39,11 +39,12 @@ type fiGovernedRootCollectorService struct {
 }
 
 func runGovernedRootCollectorService()error{
-    value,_,err:=config.LoadDefault()
+    value,path,err:=config.LoadDefault()
     if err!=nil{return err}
     if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"{
         return errors.New("governed collector requires volume-source-v1 config")
     }
+    if value.BoundedStorage.Configured(){return runBoundedGovernedCollectorService(value,path)}
     if value.Storage.Layout==config.IndependentStorageLayout{
         p,err:=prepareIndependentProducerRuntime(value,ficustody.GovernedProducer)
         if err!=nil{return err}
