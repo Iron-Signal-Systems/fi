@@ -11,6 +11,7 @@ import (
  "errors"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
 func TestPoolReclamationScopeUsesInstalledLaneAndNativeRoot(t *testing.T){
  working:=[]ficustody.BoundedRootSpec{
@@ -30,6 +31,13 @@ func TestPoolReclamationScopeUsesInstalledLaneAndNativeRoot(t *testing.T){
  if err!=nil||s.working.Spec!=working[1]||s.pool.Spec!=pool||s.route.ClaimRoot!=s.lane.Producer.FrozenRaw{t.Fatalf("scope %+v %v",s,err)}
  if _,err:=newPoolReclaimScope(c,roots,"source","C-governed-collector");err==nil{t.Fatal("uninstalled lane admitted")}
  if _,err:=newPoolReclaimScope(c,roots,"source","../pool");err==nil{t.Fatal("path input admitted")}
+ c.SourceID="source"
+ scopes,err:=usnRetentionCoverageScopes(c,roots,"G")
+ if err!=nil||len(scopes)!=2{t.Fatal("missing native source and observation routes",err)}
+ if scopes[usncapture.RetentionSourceLane].lane.Producer.ID!=ficustody.USNProducer||scopes[usncapture.RetentionObservationLane].lane.Producer.ID!=ficustody.GovernedProducer{t.Fatal("cross-producer custody route")}
+ for _,drive:=range []string{"C","Z","../pool","g"}{
+  if _,err:=usnRetentionCoverageScopes(c,roots,drive);err==nil{t.Fatalf("uninstalled or noncanonical retention scope %q admitted",drive)}
+ }
  roots[1].VolumeGUID="wrong"
  if _,err:=newPoolReclaimScope(c,roots,"source","G-governed-collector");err==nil{t.Fatal("wrong native volume admitted")}
 }
