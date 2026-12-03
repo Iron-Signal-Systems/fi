@@ -142,6 +142,7 @@ func loadDeploymentConfigProposalWithIsolation(
 	inputs := PlanInputs{
         IndependentCustody:parsed.Storage.Layout==config.IndependentStorageLayout,
         ProducerResources:parsed.ProducerResources,
+        CRLAPI:parsed.CRLAPI,
 		GovernedRoots: append(
 			[]string(nil),
 			parsed.GovernedRoots...,
@@ -201,6 +202,7 @@ func loadDeploymentConfigProposalWithIsolation(
             USNObservationEvery:inputs.USNObservationEvery,
             USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
             ProducerResources:inputs.ProducerResources,
+            CRLAPI:inputs.CRLAPI,
             BaselineMaxCPUPercent:inputs.BaselineMaxCPUPercent,
             BaselineWorkers:inputs.BaselineWorkers,
             BaselineGovernedWorkers:inputs.BaselineGovernedWorkers,

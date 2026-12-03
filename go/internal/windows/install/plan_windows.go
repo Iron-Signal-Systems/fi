@@ -34,6 +34,7 @@ type InstallPlan struct {
 }
 
 type PlanInputs struct {
+    CRLAPI config.CRLAPISettings
     IndependentCustody bool
     ProducerResources config.ProducerResourceSettings
 	GovernedRoots   []string
@@ -60,7 +61,7 @@ type PlanInputs struct {
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
-	return !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && len(inputs.GovernedRoots) == 0 &&
+	return !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && len(inputs.GovernedRoots) == 0 &&
 		strings.TrimSpace(inputs.ReceiverAddress) == "" &&
 		strings.TrimSpace(inputs.ReceiverName) == "" &&
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
@@ -173,6 +174,7 @@ func BuildPlanWithInputs(
         discoverIndependentSenderKeyACLs(&report,identities.Sender.Account)
     }
 	planCNGKeyACLs(&plan, report)
+    if report.Config.CRLAPI.Configured(){plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"ACL",Target:"FI CRL API dedicated key and scoped firewall",Detail:"CRL API transaction activation not yet integrated"})}
 	planServices(&plan, report, identities, identityErr, inputs.ReceiverPending)
 	planReleaseTrust(&plan, report)
 	planReleaseTrustACL(&plan, report)
@@ -441,6 +443,7 @@ func planConfiguration(
         USNObservationEvery:inputs.USNObservationEvery,
         USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
         ProducerResources:inputs.ProducerResources,
+        CRLAPI:inputs.CRLAPI,
         BaselineMaxCPUPercent: inputs.BaselineMaxCPUPercent,
         BaselineWorkers: inputs.BaselineWorkers,
         BaselineGovernedWorkers: inputs.BaselineGovernedWorkers,
@@ -514,6 +517,9 @@ func planConfiguration(
 		)
 	}
 
+	if err := proposal.CRLAPI.Validate(); err != nil {
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"FI CRL API",Detail:err.Error()});return
+    }
 	if err := validateProposedConfigPaths(proposal); err != nil {
 		plan.Actions = append(
 			plan.Actions,

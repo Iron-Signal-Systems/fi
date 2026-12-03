@@ -61,6 +61,7 @@ type Check struct {
 }
 
 type ConfigState struct {
+    CRLAPI config.CRLAPISettings
 	GovernedRoots   []string
 	Presence        string
 	Path            string
@@ -331,6 +332,7 @@ func discoverConfig(report *Report) {
         StorageLayout:value.Storage.Layout,
         IndependentWriters:value.Storage.IndependentWriters,
         ProducerResources:value.ProducerResources,
+        CRLAPI:value.CRLAPI,
         USNMode: value.Collector.USNMode,
         USNCaptureDir: value.Storage.USNCaptureDir,
         USNCaptureEvery: value.Collector.USNCaptureEvery,

@@ -189,6 +189,7 @@ func approval2OperationalConfigValue(
 	value := config.Config{
 		VersionID: config.Version11,
         ProducerResources:proposal.ProducerResources,
+        CRLAPI:proposal.CRLAPI,
         Baseline: config.BaselineSettings{
             MaxCPUPercent:proposal.BaselineMaxCPUPercent,
             Workers:proposal.BaselineWorkers,
