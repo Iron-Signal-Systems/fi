@@ -69,25 +69,19 @@ func writeSupportingSourceRefresh(
 			"is calculated by this operation.",
 	}
 
-	journalPath, err := operation.DefaultJournalPath(supportingSourceRefreshScopeID)
-	if err != nil {
-		summary.Status = supportingSourceRefreshFailed
-		summary.Error = err.Error()
-		return summary, err
-	}
+	storage, err := supportingRefreshStorageForContext(ctx)
+	if err != nil {summary.Status=supportingSourceRefreshFailed;summary.Error=err.Error();return summary,err}
+	journalPath := storage.journal
 	summary.OperationJournal = journalPath
     // Finish any exact already-verified release transaction before generic
     // interrupted-operation recovery can mark its start as interrupted.
-    if err:=operation.RecoverOperationRelease(journalPath,supportingSourceRefreshScopeID);err!=nil{
+    if err:=storage.recoverRelease();err!=nil{
         summary.Status=supportingSourceRefreshFailed
         summary.Error=err.Error()
         return summary,err
     }
 
-	recovered, err := operation.RecoverInterrupted(
-		journalPath,
-		supportingSourceRefreshScopeID,
-	)
+	recovered, err := storage.recoverInterrupted()
 	if recovered == nil {
 		recovered = []records.OperationRecord{}
 	}
@@ -107,7 +101,7 @@ func writeSupportingSourceRefresh(
 		summary.Error = err.Error()
 		return summary, err
 	}
-	if err := operation.AppendStarted(journalPath, started); err != nil {
+	if err := storage.appendStarted(started); err != nil {
 		summary.Status = supportingSourceRefreshFailed
 		summary.Error = err.Error()
 		return summary, err
@@ -137,11 +131,11 @@ func writeSupportingSourceRefresh(
     var finishErr error
     if spool.CheckpointReleaseEnabled()&&bodyErr==nil{
         terminal,err:=started.Finish(outcome,reasonCode)
-        if err==nil{err=operation.CommitOperationRelease(journalPath,terminal,summary.Batches)}
+        if err==nil{err=storage.commitRelease(terminal,summary.Batches)}
         if err==nil{record=&terminal}
         finishErr=err
     }else{
-        record,finishErr=finishSupportingSourceRefreshOperation(journalPath,started,outcome,reasonCode)
+        record,finishErr=storage.finish(started,outcome,reasonCode)
     }
 	if finishErr == nil {
 		summary.Operation = record
@@ -184,7 +178,9 @@ func collectSupportingSourceRefresh(
 		return err
 	}
 
-	statePath, sidCountBefore, err := loadSupportingSIDState(
+	storage,err:=supportingRefreshStorageForContext(ctx)
+	if err!=nil{return err}
+	statePath, sidCountBefore, err := storage.loadSIDs(
 		supporting.CollectorIdentity,
 		supporting.ObservedSIDs,
 	)
@@ -206,7 +202,7 @@ func collectSupportingSourceRefresh(
 		)
 	}
 
-	dir, err := spool.DefaultDir()
+	dir, err := storage.spoolDirectory()
 	if err != nil {
 		return err
 	}
@@ -266,7 +262,7 @@ func collectSupportingSourceRefresh(
 		return err
 	}
 
-	statePath, sidCountAfter, err := saveSupportingSIDState(
+	statePath, sidCountAfter, err := storage.saveSIDs(
 		supporting.CollectorIdentity,
 		supporting.ObservedSIDs,
 	)
