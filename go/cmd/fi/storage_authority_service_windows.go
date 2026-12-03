@@ -9,50 +9,15 @@ import (
  "context"
  "errors"
  "fmt"
- "strings"
  "sync"
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
- "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/storagebroker"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
  "golang.org/x/sys/windows/svc"
 )
-
-const storageInventoryNodeLimit=10000000
-
-// Derive source placement from actual native discovery, never from a list
-// of configured drive letters alone. Reject mounted-folder-only sources
-// until the raw journal reader supports them.
-func storageAuthorityStartupConfig(c config.Config,sources []volumecoverage.Source)(storagebroker.StartupConfig,error){
- var zero storagebroker.StartupConfig
- if !c.BoundedStorage.Configured()||!c.ProducerResources.Configured()||c.Storage.Layout!=config.IndependentStorageLayout||c.Collector.USNMode!="volume-source-v1"{
-  return zero,errors.New("FI storage authority requires installed bounded four-producer configuration")
- }
- working,pool,err:=c.BoundedStorage.RootSpecs()
- if err!=nil{return zero,err}
- guids:=map[string]string{}
- var sourceDrives,governedDrives []string
- for _,source:=range sources{
-  root:=source.RepresentativeRoot
-  if len(root)!=3||root[1:]!=`:\`||source.VolumeIdentity.VolumeGUID==""{return zero,errors.New("FI storage authority requires native drive-root source inventory")}
-  drive:=strings.ToUpper(root[:1])
-  if guids[drive]!=""{return zero,errors.New("FI storage authority duplicate source drive")}
-  guids[drive]=source.VolumeIdentity.VolumeGUID
-  sourceDrives=append(sourceDrives,drive)
- }
- for _,root:=range c.GovernedRoots{
-  if len(root)<3||root[1:3]!=`:\`{return zero,errors.New("FI storage authority invalid governed root")}
-  governedDrives=append(governedDrives,strings.ToUpper(root[:1]))
- }
- placement,err:=ficustody.PlanBoundedPlacement(c.Storage.CustodyRoot,working,pool,sourceDrives,governedDrives)
- if err!=nil{return zero,err}
- w:=c.Storage.IndependentWriters
- if err:=w.ValidateForProducers(true);err!=nil{return zero,err}
- return storagebroker.StartupConfig{Placement:placement,SourceGUIDs:guids,MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
-}
 
 func runStorageAuthority(ctx context.Context,ready func())error{
  // Do not bypass the installed-config admission gate by parsing a
@@ -64,7 +29,7 @@ func runStorageAuthority(ctx context.Context,ready func())error{
  if err!=nil{return err}
  plan,err:=volumecoverage.Build(inventory)
  if err!=nil{return err}
- startup,err:=storageAuthorityStartupConfig(c,plan.Sources)
+ startup,err:=storagebroker.StartupConfigFromSources(c,plan.Sources)
  if err!=nil{return err}
  return storagebroker.Start(ctx,startup,ready)
 }

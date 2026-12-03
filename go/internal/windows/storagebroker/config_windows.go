@@ -1,0 +1,49 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import (
+ "errors"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
+)
+
+const storageInventoryNodeLimit=10000000
+
+// Derive source placement from actual native discovery, never from a list
+// of configured drive letters alone. Reject mounted-folder-only sources
+// until the raw journal reader supports them.
+func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(StartupConfig,error){
+ var zero StartupConfig
+ if !c.BoundedStorage.Configured()||!c.ProducerResources.Configured()||c.Storage.Layout!=config.IndependentStorageLayout||c.Collector.USNMode!="volume-source-v1"{
+  return zero,errors.New("FI storage authority requires installed bounded four-producer configuration")
+ }
+ working,pool,err:=c.BoundedStorage.RootSpecs()
+ if err!=nil{return zero,err}
+ guids:=map[string]string{}
+ var sourceDrives,governedDrives []string
+ for _,source:=range sources{
+  root:=source.RepresentativeRoot
+  if len(root)!=3||root[1:]!=`:\`||source.VolumeIdentity.VolumeGUID==""{return zero,errors.New("FI storage authority requires native drive-root source inventory")}
+  drive:=strings.ToUpper(root[:1])
+  if guids[drive]!=""{return zero,errors.New("FI storage authority duplicate source drive")}
+  guids[drive]=source.VolumeIdentity.VolumeGUID
+  sourceDrives=append(sourceDrives,drive)
+ }
+ for _,root:=range c.GovernedRoots{
+  if len(root)<3||root[1:3]!=`:\`{return zero,errors.New("FI storage authority invalid governed root")}
+  governedDrives=append(governedDrives,strings.ToUpper(root[:1]))
+ }
+ placement,err:=ficustody.PlanBoundedPlacement(c.Storage.CustodyRoot,working,pool,sourceDrives,governedDrives)
+ if err!=nil{return zero,err}
+ w:=c.Storage.IndependentWriters
+ if err:=w.ValidateForProducers(true);err!=nil{return zero,err}
+ return StartupConfig{Placement:placement,SourceGUIDs:guids,MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
+}
+
