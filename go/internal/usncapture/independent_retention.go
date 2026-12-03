@@ -53,19 +53,21 @@ type RetentionGroup struct{
 // processing may continue advancing monotonically.
 func CheckIndependentRetentionGroup(ctx context.Context,source,state string,before Cursor,coverage RetentionCoverage)(RetentionGroup,bool,error){
  var zero RetentionGroup
- if ctx==nil||coverage==nil||!filepath.IsAbs(source)||!filepath.IsAbs(state){
+ if ctx==nil||coverage==nil||!filepath.IsAbs(source)||(state!=""&&!filepath.IsAbs(state)){
   return zero,false,errors.New("FI independent retention requires exact roots and custody authority")
  }
  if err:=ctx.Err();err!=nil{return zero,false,err}
  if err:=validateCursor(before);err!=nil{return zero,false,err}
- for _,pair:=range [][2]string{{source,state},{state,source}}{
+ if state==""{
+  if _,err:=sourceOnlyRetentionSeed(source,before);err!=nil{return zero,false,err}
+ }else{for _,pair:=range [][2]string{{source,state},{state,source}}{
   rel,err:=filepath.Rel(pair[0],pair[1])
   // Different drive letters are legitimate; native root admission is
   // a separate prerequisite. On the same volume reject nesting.
   if err==nil&&(rel=="."||filepath.IsLocal(rel)){
    return zero,false,errors.New("FI independent retention source and observation state overlap")
   }
- }
+ }}
  processed,err:=readCursor(filepath.Join(source,processedName))
  if err!=nil{return zero,false,err}
  if !sameIdentity(before,processed){return zero,false,ErrConflict}
@@ -83,6 +85,16 @@ func CheckIndependentRetentionGroup(ctx context.Context,source,state string,befo
  after.NextUSN=intent.Intervals[len(intent.Intervals)-1].Next
  end,_:=strconv.ParseUint(after.NextUSN,10,64)
  if end>high{return zero,false,fmt.Errorf("%w: retention group exceeds committed source",ErrCorrupt)}
+ var observationDigest string
+ var observationMembers []spool.ReleasedBatch
+ if state==""{
+  // Absence of a governed lane is an original configuration fact,
+  // not a synthetic observation receipt or a missing checkpoint waiver.
+  seed,err:=sourceOnlyRetentionSeed(source,before)
+  if err!=nil{return zero,false,err}
+  observationDigest,err=sourceOnlyRetentionDigest(seed,src)
+  if err!=nil{return zero,false,err}
+ }else{
  observation,err:=readCursor(filepath.Join(state,observationCursorName))
  if errors.Is(err,os.ErrNotExist){return zero,false,nil}
  if err!=nil{return zero,false,err}
@@ -99,6 +111,9 @@ func CheckIndependentRetentionGroup(ctx context.Context,source,state string,befo
  if !reflect.DeepEqual(obsIntent,intent)||!reflect.DeepEqual(obs.Intent,intent){
   return zero,false,fmt.Errorf("%w: governed retention interval differs from original source",ErrCorrupt)
  }
+  observationDigest=obs.SHA256
+  observationMembers=obs.Members
+ }
  segments,err:=readExactGroupSegments(source,before,processed,intent)
  if err!=nil{return zero,false,err}
  var rawBytes uint64
@@ -111,14 +126,14 @@ func CheckIndependentRetentionGroup(ctx context.Context,source,state string,befo
  }
  ok,err:=coverage(ctx,RetentionSourceLane,append([]spool.ReleasedBatch(nil),src.Members...))
  if err!=nil||!ok{return zero,false,err}
- if len(obs.Members)>0{
-  ok,err=coverage(ctx,RetentionObservationLane,append([]spool.ReleasedBatch(nil),obs.Members...))
+ if len(observationMembers)>0{
+  ok,err=coverage(ctx,RetentionObservationLane,append([]spool.ReleasedBatch(nil),observationMembers...))
   if err!=nil||!ok{return zero,false,err}
  }
  if err:=ctx.Err();err!=nil{return zero,false,err}
  return RetentionGroup{Before:before,After:after,SourceReceiptSHA256:src.SHA256,
-  ObservationReceiptSHA256:obs.SHA256,SegmentCount:len(segments),SourceMembers:len(src.Members),
-  ObservationMembers:len(obs.Members),RawBytes:rawBytes},true,nil
+  ObservationReceiptSHA256:observationDigest,SegmentCount:len(segments),SourceMembers:len(src.Members),
+  ObservationMembers:len(observationMembers),RawBytes:rawBytes},true,nil
 }
 
 // RetentionCustodyWitness is a trusted authority's exact evidence result.
@@ -168,4 +183,24 @@ func VerifyIndependentRetentionCustody(ctx context.Context,source,state string,b
  sum:=sha256.Sum256(raw)
  p.SHA256=hex.EncodeToString(sum[:])
  return p,true,nil
+}
+
+// sourceOnlyRetentionSeed is intentionally restricted to a sealed bounded
+// native source. A missing observation path cannot turn a governed source
+// into a source-only source. Authority-side installed placement must also
+// prove that the source has no governed lane before selecting this policy.
+func sourceOnlyRetentionSeed(source string,before Cursor)(BoundedSourceSeed,error){
+ s,err:=ReadBoundedSourceSeed(source)
+ if err!=nil{return BoundedSourceSeed{},errors.Join(err,ErrRetentionNotAuthorized)}
+ if filepath.Base(source)!=s.Source.ScopeID||len(s.MonitoredRoots)!=1||!sameIdentity(s.Source,before)||!cursorAtOrBefore(s.Source.NextUSN,before.NextUSN){
+  return BoundedSourceSeed{},ErrRetentionNotAuthorized
+ }
+ return s,nil
+}
+func sourceOnlyRetentionDigest(s BoundedSourceSeed,r groupReceipt)(string,error){
+ if err:=ValidateBoundedSourceSeed(s);err!=nil{return "",err}
+ if len(s.MonitoredRoots)!=1||!validCaptureSHA256(r.SHA256){return "",ErrRetentionNotAuthorized}
+ // Domain separation makes this explicit no-observation policy
+ // distinguishable from an independently committed observation receipt.
+ return retentionHash([]byte("FI-USN-source-only-retention/1:"+s.WitnessSHA256+":"+r.SHA256)),nil
 }

@@ -21,12 +21,18 @@ import (
 // Volumes without an installed governed lane require a separate verified
 // no-observation policy; do not fabricate a peer route.
 func usnRetentionCoverageScopes(c StartupConfig,roots []ficustody.BoundedRootWitness,drive string)(map[usncapture.RetentionEvidenceLane]poolReclaimScope,error){
+ return usnRetentionCoverageScopesForPolicy(c,roots,drive,false)
+}
+func usnRetentionCoverageScopesForPolicy(c StartupConfig,roots []ficustody.BoundedRootWitness,drive string,sourceOnly bool)(map[usncapture.RetentionEvidenceLane]poolReclaimScope,error){
  if len(drive)!=1||c.SourceID==""||c.SourceGUIDs[drive]==""{return nil,ficustody.ErrAccountingAccess}
  scopes:=map[usncapture.RetentionEvidenceLane]poolReclaimScope{}
+ _,governedErr:=c.Placement.Lane(drive,ficustody.GovernedProducer)
+ if sourceOnly!=(governedErr!=nil){return nil,ficustody.ErrAccountingAccess}
  for _,role:=range []struct{lane usncapture.RetentionEvidenceLane;producer ficustody.ProducerID}{
   {usncapture.RetentionSourceLane,ficustody.USNProducer},
   {usncapture.RetentionObservationLane,ficustody.GovernedProducer},
  }{
+  if role.producer==ficustody.GovernedProducer&&governedErr!=nil{continue}
   s,err:=newPoolReclaimScope(c,roots,c.SourceID,drive+"-"+string(role.producer))
   if err!=nil{return nil,err}
   if s.lane.Producer.ID!=role.producer||s.lane.Drive!=drive||!strings.EqualFold(s.working.VolumeGUID,c.SourceGUIDs[drive]){return nil,ficustody.ErrAccountingAccess}
@@ -59,7 +65,10 @@ func(s poolReclaimScope) verifyRetentionRoots()error{
 // objects and bind the validated source/observation checkpoint identities.
 // Closed receipt compaction is not enabled while this adapter is in use.
 func newUSNRetentionCoverage(c StartupConfig,roots []ficustody.BoundedRootWitness,drive string)(usncapture.RetentionCustodyVerifier,error){
- scopes,err:=usnRetentionCoverageScopes(c,roots,drive)
+ return newUSNRetentionCoverageForPolicy(c,roots,drive,false)
+}
+func newUSNRetentionCoverageForPolicy(c StartupConfig,roots []ficustody.BoundedRootWitness,drive string,sourceOnly bool)(usncapture.RetentionCustodyVerifier,error){
+ scopes,err:=usnRetentionCoverageScopesForPolicy(c,roots,drive,sourceOnly)
  if err!=nil{return nil,err}
  return func(ctx context.Context,lane usncapture.RetentionEvidenceLane,members []spool.ReleasedBatch)(usncapture.RetentionCustodyWitness,error){
   var zero usncapture.RetentionCustodyWitness
