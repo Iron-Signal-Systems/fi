@@ -1,0 +1,105 @@
+#!/bin/sh
+# Copyright (c) 2026 John Joseph Wood. All rights reserved.
+# Stage host service, signed CRL seed, and persistent read-only mounts.
+# Never modifies evidence, PostgreSQL, immutable trust, jail markers or
+# installed receiver/C1 binaries. Does not start or enable the manager.
+set -eu
+umask 077
+fail(){ echo "FI CRL PREPARE STOP: $*" >&2; exit 1; }
+[ "$#" = 3 ] || fail 'usage: --audit|--prepare ABSOLUTE_STAGE EXACT_COMMIT'
+mode=$1; stage=$2; pin=$3
+case "$mode" in --audit|--prepare) ;; *) fail 'invalid mode';; esac
+[ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] && [ "$(id -u)" = 0 ] && [ "$(sysctl -n security.jail.jailed)" = 0 ] || fail 'physical root@c220 only'
+case "$stage" in /fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-stage-*) ;; *) fail 'unexpected stage path';; esac
+printf '%s\n' "$pin" | grep -Eq '^[0-9a-f]{40}$' || fail 'invalid commit'
+base=/work/fi-c220-20261114
+config=$base/config/receiver
+store=/var/db/fi-crl
+runtime=$(CDPATH= cd "$(dirname "$0")/../runtime.d" && pwd -P)
+binary=/usr/local/sbin/fi-crl-manager
+rc=/usr/local/etc/rc.d/fi_crl_manager
+rcconf=/etc/rc.conf.d/fi_crl_manager
+logdir=/var/log/fi-crl-manager
+keydir=/usr/local/etc/fi-crl-manager
+manifest=$stage/BUILD-MANIFEST.txt
+regular(){ [ -f "$1" ] && [ ! -L "$1" ] || fail "unsafe file $1"; }
+new(){ [ ! -e "$1" ] && [ ! -L "$1" ] || fail "existing object $1; do not overwrite"; }
+protected_dir(){
+ p=$1
+ while [ "$p" != / ];do
+  [ -d "$p" ] && [ ! -L "$p" ] && [ "$(stat -f '%u' "$p")" = 0 ] || fail "unsafe directory $p"
+  perm=$(stat -f '%Lp' "$p")
+  [ $((0$perm & 022)) -eq 0 ] || fail "writable directory $p"
+  p=$(dirname "$p")
+ done
+}
+regular "$manifest"; regular "$stage/fi-crl-manager"
+grep -Fx "FI_BACKEND_COMMIT=$pin" "$manifest" >/dev/null || fail 'stage commit mismatch'
+hash=$(sed -n 's/^SHA256_fi-crl-manager=//p' "$manifest")
+printf '%s\n' "$hash" | grep -Eq '^[0-9a-f]{64}$' || fail 'manager manifest digest absent'
+[ "$(sha256 -q "$stage/fi-crl-manager")" = "$hash" ] || fail 'manager digest mismatch'
+[ "$(zfs get -H -o value readonly work/fi-c220-20261114/receiver-config)" = on ] || fail 'receiver trust must remain readonly'
+protected_dir "$config"; protected_dir /var/db; protected_dir /var/log
+protected_dir /usr/local/sbin; protected_dir /usr/local/etc; protected_dir /etc/rc.conf.d
+mount -p | awk -v s="$config" -v d=/fast/jails/roots/fi-receiver/usr/local/etc/fi '$1==s&&$2==d&&$3=="nullfs"&&$4~/^ro(,|$)/{n++} END{exit n!=1}' || fail 'receiver config mount mismatch'
+for f in "$binary" "$rc" "$rcconf" "$store" "$logdir" "$keydir";do new "$f";done
+for f in "$runtime/fi-crl-manager.rc.d" "$runtime/fi-crl-manager.rc.conf.example";do regular "$f";done
+seed=$config/pki/trust/fi-transport-ca.crl.pem
+ca=$config/pki/trust/fi-transport-ca.crt.pem
+regular "$seed";regular "$ca"
+openssl crl -in "$seed" -noout -verify -CAfile "$ca" || fail 'seed signature'
+seedhash=$(openssl crl -in "$seed" -outform DER | sha256 -q)
+cahash=$(openssl x509 -in "$ca" -outform DER | sha256 -q)
+for jail in fi-receiver fi-sor;do
+ root=/fast/jails/roots/$jail
+ [ "$(jls -j "$jail" -n path | sed 's/^path=//')" = "$root" ] || fail "jail root mismatch $jail"
+ protected_dir "$root/var/db"
+ dest=$root/var/db/fi-crl
+ new "$dest"; new "$root/etc/fi-crl-store.conf"
+ fstab=/etc/jail.fstab.d/fi-c1-$jail.fstab
+ regular "$fstab"; protected_dir "$(dirname "$fstab")"
+ grep -F "/verified-cache " "$fstab" >/dev/null || fail "unexpected existing fstab $fstab"
+ if grep -F "$dest" "$fstab" >/dev/null;then fail 'CRL fstab entry already exists';fi
+ if mount -p | awk -v d="$dest" '$2==d{n++} END{exit !n}';then fail 'foreign CRL mount';fi
+ for role in transport batch-signing;do
+  path=$root/usr/local/etc/fi/pki/trust/fi-$role-ca
+  regular "$path.crl.pem"; regular "$path.crt.pem"
+  [ "$(openssl x509 -in "$path.crt.pem" -outform DER | sha256 -q)" = "$cahash" ] || fail "different issuer $jail/$role"
+  [ "$(openssl crl -in "$path.crl.pem" -outform DER | sha256 -q)" = "$seedhash" ] || fail "different original CRL $jail/$role"
+  openssl crl -in "$path.crl.pem" -noout -verify -CAfile "$path.crt.pem" || fail "invalid original CRL $jail/$role"
+ done
+ echo "FI CRL JAIL PREPARE VERIFIED $jail"
+done
+echo "FI CRL PREPARE AUDIT commit=$pin seed_sha256=$seedhash issuer_sha256=$cahash"
+openssl crl -in "$seed" -noout -crlnumber -lastupdate -nextupdate
+if [ "$mode" = --audit ];then echo 'FI CRL PREPARE AUDIT PASS read_only=true';exit 0;fi
+[ "${FI_CRL_PREPARE_APPROVED:-}" = PREPARE_CRL_ONLY ] || fail 'explicit preparation approval required'
+# All destinations absent at audit. No configuration dataset unlock.
+install -d -o root -g wheel -m 0755 "$store"
+install -d -o root -g wheel -m 0700 "$keydir" "$logdir"
+"$stage/fi-crl-manager" -config-root "$config" -store "$store" -seed "$seed"
+"$stage/fi-crl-manager" -config-root "$config" -store "$store" -seed "$seed" -apply
+install -o root -g wheel -m 0555 "$stage/fi-crl-manager" "$binary"
+[ "$(sha256 -q "$binary")" = "$hash" ] || fail 'manager installed digest mismatch'
+install -o root -g wheel -m 0555 "$runtime/fi-crl-manager.rc.d" "$rc"
+install -o root -g wheel -m 0600 "$runtime/fi-crl-manager.rc.conf.example" "$rcconf"
+backup=$(mktemp -d /var/db/fi-crl-preparation.XXXXXXXX)
+echo "FI CRL FSTAB BACKUP=$backup"
+for jail in fi-receiver fi-sor;do
+ dest=/fast/jails/roots/$jail/var/db/fi-crl
+ fstab=/etc/jail.fstab.d/fi-c1-$jail.fstab
+ cp -p "$fstab" "$backup/$jail.fstab"
+ install -d -o root -g wheel -m 0755 "$dest"
+ mount -t nullfs -o ro "$store" "$dest"
+ mount -p | awk -v s="$store" -v d="$dest" '$1==s&&$2==d&&$3=="nullfs"&&$4~/^ro(,|$)/{n++} END{exit n!=1}' || fail "mount mismatch $jail"
+ tmp=$(mktemp "$fstab.crl.XXXXXXXX")
+ cp -p "$fstab" "$tmp"
+ printf '%s %s nullfs ro 0 0\n' "$store" "$dest" >> "$tmp"
+ cmp -s "$fstab" "$backup/$jail.fstab" || fail "fstab changed during preparation"
+ mv "$tmp" "$fstab"
+ user=$jail
+ jexec -U "$user" "$jail" sh -c 'test -r "$1" && test ! -w "$1" && test ! -w /var/db/fi-crl' sh "/var/db/fi-crl/$cahash.crl.pem" || fail "service access mismatch $jail"
+done
+sync
+echo 'FI CRL PREPARE PASS manager_disabled=true jail_markers_absent=true existing_services_unchanged=true'
+echo 'Activate only after approved matching receiver/C1 binary cutover and successful HTTPS endpoint audit.'

@@ -14,10 +14,10 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/crlpublish"
 )
 
-const liveCRLMarker = receiverConfigRoot + "/crl-store.conf"
-const liveCRLDirectory = "/var/db/fi/crl"
+const liveCRLMarker = "/etc/fi-crl-store.conf"
+const liveCRLDirectory = "/var/db/fi-crl"
 
-// Opt-in is part of the immutable trust configuration. Once provisioned,
+// Opt-in is host-provisioned root-owned jail configuration. Once provisioned,
 // missing or malformed dynamic trust fails closed; no legacy CRL fallback.
 func activeCRLPath(path string)(string,error){
  var issuerPath string
@@ -31,7 +31,7 @@ func activeCRLPath(path string)(string,error){
  if err!=nil{return "",err}
  if !marker.Mode().IsRegular()||marker.Mode().Perm()&0022!=0||marker.Sys().(*syscall.Stat_t).Uid!=0||marker.Sys().(*syscall.Stat_t).Nlink!=1||marker.Size()>128{return "",errors.New("unsafe live CRL configuration")}
  content,err:=os.ReadFile(liveCRLMarker);if err!=nil{return "",err}
- if string(content)!="version_id: 1.0\nstore: /var/db/fi/crl\n"{return "",errors.New("invalid live CRL configuration")}
+ if string(content)!="version_id: 1.0\nstore: /var/db/fi-crl\n"{return "",errors.New("invalid live CRL configuration")}
  for dir:=liveCRLDirectory;dir!="/";dir=filepath.Dir(dir){
   st,err:=os.Lstat(dir);if err!=nil{return "",err}
   if !st.IsDir()||st.Mode().Perm()&0022!=0||st.Sys().(*syscall.Stat_t).Uid!=0{return "",fmt.Errorf("unsafe live CRL directory %s",dir)}
