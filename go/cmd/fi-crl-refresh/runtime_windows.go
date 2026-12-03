@@ -20,9 +20,9 @@ import (
 const (
 	defaultRefreshJournalPath = `C:\ProgramData\FI\crl-refresh\crl-refresh.jsonl`
 
-	refreshSuccessInterval = 24 * time.Hour
+	refreshSuccessInterval = 30 * time.Minute
 
-	refreshRetryInterval = time.Hour
+	refreshRetryInterval = 5 * time.Minute
 
 	refreshExpiryLead = 24 * time.Hour
 )

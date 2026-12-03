@@ -26,7 +26,7 @@ func newFICRLRefresherService() *fiCRLRefresherService {
 		runRuntime: func(
 			ctx context.Context,
 		) error {
-			return runRefreshLoop(
+			return runCombinedCRLRuntime(
 				ctx,
 				defaultRuntimeConfig(),
 				defaultRuntimeDependencies(),

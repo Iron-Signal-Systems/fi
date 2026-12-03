@@ -983,6 +983,9 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
 		value.Receiver.Name,
 		value.Receiver.Timeout,
 	)
+	if value.CRLAPI.Configured(){
+		fmt.Fprintf(&builder,"\ncrl.api_bind = %s\ncrl.api_server_cert_sha256 = %s\ncrl.api_backend_client_cert_sha256 = %s\n",value.CRLAPI.Bind,value.CRLAPI.ServerCertificateSHA256,value.CRLAPI.BackendClientCertificateSHA256)
+	}
 	fmt.Fprintf(
 		&builder,
 		"\ntroubleshoot.enabled = %t\ntroubleshoot.allow_collector_cli_override = %t\ntroubleshoot.allow_sender_cli_override = %t\ntroubleshoot.allow_storage_cli_override = %t\ntroubleshoot.allow_trust_cli_override = %t\n",

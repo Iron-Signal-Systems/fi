@@ -59,7 +59,7 @@ func main() {
 		return
 	}
 
-	if err := runRefreshLoop(
+	if err := runCombinedCRLRuntime(
 		ctx,
 		config,
 		dependencies,

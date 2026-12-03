@@ -137,9 +137,9 @@ func TestRunRefreshAttemptNoChange(
 	}
 
 	if delay !=
-		24*time.Hour {
+		30*time.Minute {
 		t.Fatalf(
-			"delay=%s want=24h",
+			"delay=%s want=30m",
 			delay,
 		)
 	}
@@ -363,7 +363,7 @@ func TestRunRefreshAttemptJournalsErrorAndRetries(
 		)
 	}
 }
-func TestNextRefreshDelayMovesToHourlyInsideLeadWindow(
+func TestNextRefreshDelayUsesRetryInsideLeadWindow(
 	t *testing.T,
 ) {
 	now :=
