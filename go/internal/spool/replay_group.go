@@ -160,10 +160,14 @@ func PublishReplayGroup(ctx context.Context,g ReplayGroup)([]ReleasedBatch,error
 	if !ok||p.ReleaseDirectory==""{return nil,errors.New("FI replay group has no independent producer policy")}
 	limits,err:=ConfiguredReplayLimits()
 	if err!=nil||limits!=g.Limits{return nil,errors.New("FI replay group policy differs from frozen preparation")}
-	return publishReplayGroup(ctx,p.Directory,g)
+	return publishReplayGroupAccounted(ctx,p.Directory,g,currentBatchCapacity())
 }
 
 func publishReplayGroup(ctx context.Context,dir string,g ReplayGroup)([]ReleasedBatch,error){
+	return publishReplayGroupAccounted(ctx,dir,g,nil)
+}
+
+func publishReplayGroupAccounted(ctx context.Context,dir string,g ReplayGroup,capacity *BatchCapacityAuthority)([]ReleasedBatch,error){
 	if ctx==nil{return nil,errors.New("FI replay group context missing")}
 	if err:=ctx.Err();err!=nil{return nil,err}
 	batches,err:=planReplayGroup(g)
@@ -185,17 +189,70 @@ func publishReplayGroup(ctx context.Context,dir string,g ReplayGroup)([]Released
 		if err:=validateManifest(m);err!=nil{return nil,err}
 		manifestBytes,err:=json.Marshal(m)
 		if err!=nil{return nil,err}
-		dataPath:=filepath.Join(work,m.DataFile)
-		manifestPath:=filepath.Join(work,"batch-"+m.BatchID+".manifest.json")
-		if err:=writeReplayArtifact(dataPath,b.data);err!=nil{return nil,err}
-		if err:=writeReplayArtifact(manifestPath,manifestBytes);err!=nil{return nil,err}
-		_,published,digest,err:=publishIndependentPreparedPair(physical,dataPath,manifestPath,m)
-		if err!=nil{return nil,err}
-		sum:=sha256.Sum256(manifestBytes)
-		if digest!=hex.EncodeToString(sum[:]){return nil,errors.New("FI replay manifest digest differs")}
-		member,err:=ReleasedBatchReference(published,digest,m.DataSHA256,m.RecordCount)
+		member,err:=publishReplayBatch(physical,work,b,manifestBytes,capacity)
 		if err!=nil{return nil,err}
 		members=append(members,member)
 	}
 	return members,nil
+}
+
+// replayBatchFootprint measures only the deterministic batch names. Existing
+// bytes are already charged by the authority (including startup readback).
+// Unreleased groups must remain exclusively owned by the source processor.
+func replayBatchFootprint(physical,work string,m Manifest)(uint64,error){
+ manifest:="batch-"+m.BatchID+".manifest.json"
+ paths:=[]string{
+  filepath.Join(work,m.DataFile),filepath.Join(work,manifest),
+  filepath.Join(physical,m.DataFile),filepath.Join(physical,manifest),
+  filepath.Join(physical,m.DataFile+".fi-publish-open"),
+  filepath.Join(physical,manifest+".fi-publish-open"),
+ }
+ var used uint64
+ for _,path:=range paths{
+  info,err:=os.Lstat(path)
+  if errors.Is(err,os.ErrNotExist){continue}
+  if err!=nil{return 0,err}
+  if !info.Mode().IsRegular()||info.Size()<0||uint64(info.Size())>^uint64(0)-used{return 0,ErrBatchCapacityAuthority}
+  used+=uint64(info.Size())
+ }
+ return used,nil
+}
+
+func publishReplayBatch(physical,work string,b replayBatch,manifestBytes []byte,capacity *BatchCapacityAuthority)(member ReleasedBatch,err error){
+ m:=b.manifest
+ if capacity!=nil{
+  if len(manifestBytes)>maxAccountedManifestBytes{return member,ErrBatchCapacityAuthority}
+  before,e:=replayBatchFootprint(physical,work,m)
+  if e!=nil{return member,errors.Join(ErrBatchCapacityAuthority,e,capacity.Poison())}
+  peak,e:=batchPeakBytes(uint64(len(b.data)))
+  if e!=nil{return member,e}
+  finish,e:=capacity.Reserve(peak)
+  if e!=nil{return member,e}
+  if finish==nil{return member,errors.Join(ErrBatchCapacityAuthority,capacity.Poison())}
+  defer func(){
+   // A failed write may leave a randomly named private temporary file.
+   // Never settle an uncertain footprint or refund an unknown allocation.
+   if err!=nil{
+    err=errors.Join(err,ErrBatchCapacityAuthority,capacity.Poison())
+    return
+   }
+   after,e:=replayBatchFootprint(physical,work,m)
+   if e!=nil{err=errors.Join(ErrBatchCapacityAuthority,e,capacity.Poison());return}
+   var growth uint64
+   // No unverified reclamation credit: an already accounted artifact
+   // removed by recovery may leave conservative occupancy until readback.
+   if after>before{growth=after-before}
+   if growth>peak{err=errors.Join(ErrBatchCapacityAuthority,capacity.Poison());return}
+   if e:=finish(growth);e!=nil{err=errors.Join(ErrBatchCapacityAuthority,e,capacity.Poison())}
+  }()
+ }
+ dataPath:=filepath.Join(work,m.DataFile)
+ manifestPath:=filepath.Join(work,"batch-"+m.BatchID+".manifest.json")
+ if err:=writeReplayArtifact(dataPath,b.data);err!=nil{return member,err}
+ if err:=writeReplayArtifact(manifestPath,manifestBytes);err!=nil{return member,err}
+ _,published,digest,err:=publishIndependentPreparedPair(physical,dataPath,manifestPath,m)
+ if err!=nil{return member,err}
+ sum:=sha256.Sum256(manifestBytes)
+ if digest!=hex.EncodeToString(sum[:]){return member,errors.New("FI replay manifest digest differs")}
+ return ReleasedBatchReference(published,digest,m.DataSHA256,m.RecordCount)
 }

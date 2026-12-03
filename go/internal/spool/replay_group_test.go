@@ -6,6 +6,7 @@ package spool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -62,4 +63,58 @@ func TestReplayGroupBoundsAndCancellation(t *testing.T){
 	if _,err:=planReplayGroup(g);err==nil{t.Fatal("unsafe source key accepted")}
 	ctx,cancel:=context.WithCancel(context.Background());cancel()
 	if _,err:=publishReplayGroup(ctx,t.TempDir(),replayFixture());err==nil{t.Fatal("cancelled group accepted")}
+}
+
+func TestReplayCapacityDenialAndRetry(t *testing.T){
+ dir:=filepath.Join(t.TempDir(),"spool")
+ if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+ g:=replayFixture()
+ denied:=errors.New("fixture capacity exhausted")
+ deny:=true
+ calls,settled:=0,0
+ var growth uint64
+ a:=&BatchCapacityAuthority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   calls++
+   if deny{return nil,denied}
+   return func(actual uint64)error{settled++;growth+=actual;if actual>n{t.Fatal("growth exceeds reservation")};return nil},nil
+  },
+  Poison:func()error{t.Fatal("unexpected poison");return nil},
+ }
+ if _,err:=publishReplayGroupAccounted(context.Background(),dir,g,a);!errors.Is(err,denied){t.Fatalf("denial: %v",err)}
+ entries,err:=os.ReadDir(dir)
+ if err!=nil||len(entries)!=0||settled!=0{t.Fatalf("denied publication wrote evidence: %v %v",entries,err)}
+ deny=false
+ batches,err:=planReplayGroup(g)
+ if err!=nil{t.Fatal(err)}
+ // Existing data was charged by the authority before recovery.
+ first:=batches[0]
+ if err:=os.WriteFile(filepath.Join(dir,first.manifest.DataFile),first.data,0600);err!=nil{t.Fatal(err)}
+ one,err:=publishReplayGroupAccounted(context.Background(),dir,g,a)
+ if err!=nil{t.Fatal(err)}
+ var want uint64
+ for _,b:=range batches{
+  raw,err:=json.Marshal(b.manifest)
+  if err!=nil{t.Fatal(err)}
+  want+=uint64(len(raw)+len(b.data))
+ }
+ want-=uint64(len(first.data))
+ if growth!=want||settled!=len(batches){t.Fatalf("growth=%d want=%d settled=%d",growth,want,settled)}
+ two,err:=publishReplayGroupAccounted(context.Background(),dir,g,a)
+ if err!=nil||!reflect.DeepEqual(one,two)||growth!=want||settled!=2*len(batches)||calls!=1+2*len(batches){t.Fatalf("retry recharged or changed membership: %d %d %v",growth,settled,err)}
+}
+
+func TestReplayCapacityPoisonsUncertainFailure(t *testing.T){
+ dir:=filepath.Join(t.TempDir(),"spool")
+ if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+ g:=replayFixture()
+ batches,err:=planReplayGroup(g)
+ if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(filepath.Join(dir,batches[0].manifest.DataFile),[]byte("conflict"),0600);err!=nil{t.Fatal(err)}
+ poisoned:=false
+ a:=&BatchCapacityAuthority{
+  Reserve:func(uint64)(func(uint64)error,error){return func(uint64)error{t.Fatal("uncertain reservation settled");return nil},nil},
+  Poison:func()error{poisoned=true;return ErrBatchCapacityAuthority},
+ }
+ if _,err:=publishReplayGroupAccounted(context.Background(),dir,g,a);!errors.Is(err,ErrBatchCapacityAuthority)||!poisoned{t.Fatalf("failure did not poison: %v",err)}
 }
