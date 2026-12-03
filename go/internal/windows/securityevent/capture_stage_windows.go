@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
 	"github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
@@ -116,7 +117,7 @@ func (p *CaptureProcessor) freezeStage(ctx context.Context,prepared PreparedSecu
 		// Validate all batch and record bounds before committing intent.
 		if _,err:=spool.ReplayGroupMembership(g);err!=nil{return spool.ReplayGroup{},err}
 		if err:=ctx.Err();err!=nil{return spool.ReplayGroup{},err}
-		if err:=writeCaptureProcessingBounded(p.stagePath(),v,capturedStageLimit);err!=nil{return spool.ReplayGroup{},err}
+		if err:=p.writeProcessing(p.stagePath(),v,capturedStageLimit);err!=nil{return spool.ReplayGroup{},err}
 		return g,nil
 	}
 	if err!=nil{return spool.ReplayGroup{},err}
@@ -158,14 +159,24 @@ func (p *CaptureProcessor) ProcessNextVerified(ctx context.Context,controller *a
 	sample adaptivework.Sample,scopes []GovernedScope,scopeID string,collector spool.CollectorIdentity,
 	coverage func(context.Context)(records.WindowsSecurityCoverageObservation,error))(bool,error){
 	if !p.verified||coverage==nil{return false,errors.New("Security verified processor authority missing")}
-	limits,err:=spool.ConfiguredReplayLimits()
+	limits,err:=p.replayLimits()
 	if err!=nil{return false,err}
 	ok,err:=p.ProcessNext(ctx,controller,sample,scopes,func(ctx context.Context,prepared PreparedSecuritySegment)([]spool.ReleasedBatch,error){
 		g,err:=p.freezeStage(ctx,prepared,scopeID,collector,limits,coverage)
 		if err!=nil{return nil,err}
-		return spool.PublishReplayGroup(ctx,g)
+		return p.publishReplay(ctx,g)
 	})
 	if err!=nil{return false,err}
 	if err:=p.clearCompletedStage();err!=nil{return false,err}
 	return ok,nil
+}
+
+// OpenAccountedCaptureProcessor binds checkpoint and spool operations
+// before bootstrap or pending-transaction recovery can mutate state.
+// The caller must admit native role ownership and the exact state path.
+func OpenAccountedCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,lane *spool.AccountedLane,a capturecapacity.Authority)(*CaptureProcessor,error){
+ if lane==nil||!a.Valid(){return nil,capturecapacity.ErrAuthority}
+ limits:=lane.ReplayLimits()
+ if limits.MaxBatchRecords<=0||limits.MaxRecordBytes<=0||limits.TargetBatchBytes<=0{return nil,capturecapacity.ErrAuthority}
+ return openBoundCaptureProcessor(store,path,bootstrap,lane.PublishRelease,true,lane,&a)
 }

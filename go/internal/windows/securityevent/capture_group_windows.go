@@ -146,7 +146,7 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
   return p.ProcessNextVerified(ctx,controller,sample,scopes,scope,collector,coverage)
  }
  if err:=p.clearCompletedGroup();err!=nil{return false,err}
- limits,err:=spool.ConfiguredReplayLimits()
+ limits,err:=p.replayLimits()
  if err!=nil{return false,err}
  v,err:=p.loadGroupStage()
  if errors.Is(err,os.ErrNotExist){
@@ -182,7 +182,7 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
   if err!=nil{return false,err}
   if _,err:=spool.ReplayGroupMembership(g);err!=nil{return false,err}
   if err:=ctx.Err();err!=nil{return false,err}
-  if err:=writeCaptureProcessingBounded(p.groupStagePath(),v,capturedStageLimit);err!=nil{return false,err}
+  if err:=p.writeProcessing(p.groupStagePath(),v,capturedStageLimit);err!=nil{return false,err}
  }else if err!=nil{return false,err}
  if v.Before!=p.current.Cursor||v.ScopeID!=scope||v.Collector!=collector||v.Limits!=limits{
   return false,errors.New("Security group frozen source or publication policy differs")
@@ -190,14 +190,14 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  if err:=p.verifyGroupSource(v);err!=nil{return false,err}
  g,selected,err:=v.replay()
  if err!=nil{return false,err}
- members,err:=spool.PublishReplayGroup(ctx,g)
+ members,err:=p.publishReplay(ctx,g)
  if err!=nil{return false,err}
  if err:=ctx.Err();err!=nil{return false,err}
  t:=captureProcessingTransaction{Version:captureProcessingVersion,Before:p.current,
   After:captureProcessingCheckpoint{captureProcessingVersion,p.current.AnchorSHA256,v.After},
   Members:members,Selected:selected,GroupSegments:len(v.Segments)}
  if err:=p.validateTransaction(t);err!=nil{return false,err}
- if err:=writeCaptureProcessing(p.pending(),t);err!=nil{return false,err}
+ if err:=p.writeProcessing(p.pending(),t,captureProcessingLimit);err!=nil{return false,err}
  if err:=p.recover();err!=nil{return false,err}
  if err:=p.clearCompletedGroup();err!=nil{return false,err}
  return true,nil

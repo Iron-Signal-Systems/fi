@@ -128,7 +128,7 @@ func (p *CaptureProcessor) persistRetentionReceipt(t captureProcessingTransactio
  }else if !errors.Is(err,os.ErrNotExist){return err}
  // Single processing owner; the pending transaction and frozen stage
  // remain durable until this exact receipt has been written and read back.
- if err:=writeCaptureProcessing(path,r);err!=nil{return err}
+ if err:=p.writeProcessing(path,r,captureProcessingLimit);err!=nil{return err}
  if err:=readCaptureProcessing(path,&prior);err!=nil{return err}
  if !reflect.DeepEqual(prior,r){return errors.New("FI Security retention receipt readback differs")}
  return nil

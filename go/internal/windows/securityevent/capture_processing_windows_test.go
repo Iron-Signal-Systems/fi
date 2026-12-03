@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
@@ -91,4 +92,37 @@ func TestCaptureProcessingRejectsWrongBoundaryAndMembership(t *testing.T) {
 	if _, err := OpenCaptureProcessor(store, path, true, func([]spool.ReleasedBatch) error { return nil }); err == nil {
 		t.Fatal("reinitialized checkpoint with pending transaction")
 	}
+}
+
+func TestAccountedSecurityCheckpointAdmissionBeforeBootstrapAndReplacement(t *testing.T){
+ store,path:=captureProcessingFixture(t)
+ deny:=true
+ denied:=errors.New("capacity denied")
+ var charged uint64
+ reservations:=0
+ a:=capturecapacity.Authority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   reservations++
+   if deny{return nil,denied}
+   return func(growth uint64)error{if growth>n{t.Fatal("growth exceeds reservation")};charged+=growth;return nil},nil
+  },
+  Poison:func()error{t.Fatal("ordinary admission denied poisoned");return nil},
+ }
+ release:=func([]spool.ReleasedBatch)error{return nil}
+ if _,err:=openBoundCaptureProcessor(store,path,true,release,false,nil,&a);!errors.Is(err,denied){t.Fatalf("bootstrap: %v",err)}
+ if _,err:=os.Stat(path);!errors.Is(err,os.ErrNotExist){t.Fatal("denied bootstrap wrote checkpoint")}
+ deny=false
+ p,err:=openBoundCaptureProcessor(store,path,true,release,false,nil,&a)
+ if err!=nil{t.Fatal(err)}
+ info,err:=os.Stat(path)
+ if err!=nil||charged!=uint64(info.Size()){t.Fatalf("initial charge %d %v",charged,err)}
+ tx:=captureProcessingTestTransaction(t,p)
+ if err:=p.writeProcessing(p.pending(),tx,captureProcessingLimit);err!=nil{t.Fatal(err)}
+ deny=true
+ if err:=p.recover();!errors.Is(err,denied){t.Fatalf("checkpoint denial: %v",err)}
+ if p.Cursor()!=tx.Before.Cursor{t.Fatal("denied checkpoint advanced")}
+ if _,err:=os.Stat(p.pending());err!=nil{t.Fatal("pending transaction lost")}
+ deny=false
+ if err:=p.recover();err!=nil{t.Fatal(err)}
+ if p.Cursor()!=tx.After.Cursor||reservations!=5{t.Fatalf("recovery: %d reservations",reservations)}
 }
