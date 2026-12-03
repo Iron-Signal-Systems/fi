@@ -14,6 +14,7 @@ import (
  "fmt"
  "os"
  "path/filepath"
+ "strings"
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
@@ -34,7 +35,7 @@ func reportSenderTerminalError(cfg senderConfig,err error)error{
  return writeErr
 }
 
-func awaitBoundedLaneProof(ctx context.Context,l storagebroker.SenderRuntimeLane,poll time.Duration)error{
+func awaitBoundedLaneProof(ctx context.Context,l storagebroker.SenderRuntimeLane,pool ficustody.BoundedRootWitness,poll time.Duration)error{
  if l.Witness.Lane.Producer.ID!=ficustody.USNProducer{return nil}
  if poll<=0{return ficustody.ErrAccountingAccess}
  // Preserve the original proof contract. The producer must publish the
@@ -43,10 +44,17 @@ func awaitBoundedLaneProof(ctx context.Context,l storagebroker.SenderRuntimeLane
  raw,err:=json.Marshal(l.Witness.Root.Identity)
  if err!=nil{return err}
  hash:=sha256.Sum256(raw)
+ poolHash:=""
+ if strings.EqualFold(pool.VolumeGUID,l.Witness.Root.VolumeGUID){
+  raw,err:=json.Marshal(pool.Identity)
+  if err!=nil{return err}
+  sum:=sha256.Sum256(raw)
+  poolHash=hex.EncodeToString(sum[:])
+ }
  paths:=l.Witness.Lane.Producer
  for{
   if err:=ctx.Err();err!=nil{return err}
-  err:=usncapture.VerifyIndependentSenderReady(filepath.Join(paths.Release,usncapture.IndependentSenderProofName),paths.Capture,l.Witness.Root.VolumeGUID,hex.EncodeToString(hash[:]),usncapture.FourProducerNativeSeedVersion)
+  err:=usncapture.VerifyBoundedSenderReady(filepath.Join(paths.Release,usncapture.BoundedSenderProofName),l.Witness.Root.VolumeGUID,hex.EncodeToString(hash[:]),poolHash)
   if err==nil{return nil}
   if !errors.Is(err,os.ErrNotExist){return err}
   timer:=time.NewTimer(poll)
@@ -101,7 +109,7 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
   AdmitLane:func(ctx context.Context,route transportsender.IndependentPoolLane)error{
    lane,ok:=byID[route.ID]
    if !ok||lane.Schedule!=route{return ficustody.ErrAccountingAccess}
-   return awaitBoundedLaneProof(ctx,lane,cfg.PollInterval)
+   return awaitBoundedLaneProof(ctx,lane,runtime.Pool,cfg.PollInterval)
   },
   SealBounded:func(ctx context.Context,lane transportsender.IndependentPoolLane,limit uint64)(transportsender.TransportGeneration,error){
    identity,err:=certstore.LoadLocalMachineSigningIdentity(cfg.BatchSigningCertificateSHA256)
