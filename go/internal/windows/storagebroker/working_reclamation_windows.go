@@ -1,0 +1,78 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import (
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "errors"
+ "fmt"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
+)
+
+func workingCopyFootprint(w ficustody.BoundedWorkingClaimFootprint)(ficustody.ReclamationFootprint,error){
+ var out ficustody.ReclamationFootprint
+ h:=sha256.New()
+ for _,v:=range []struct{name string;f ficustody.ReclamationFootprint}{
+  {"retired-source",w.RetiredSource},{"snapshot",w.Snapshot},{"sealed",w.Sealed},
+ }{
+  if v.f.Identity==""{
+   if v.f.Bytes!=0{return ficustody.ReclamationFootprint{},ficustody.ErrReclamationProof}
+   continue
+  }
+  if v.f.Bytes>^uint64(0)-out.Bytes{return ficustody.ReclamationFootprint{},ficustody.ErrReclamationProof}
+  out.Bytes+=v.f.Bytes
+  fmt.Fprintf(h,"%s:%s:%d\n",v.name,v.f.Identity,v.f.Bytes)
+  out.Identity="present"
+ }
+ if out.Identity!=""{out.Identity=hex.EncodeToString(h.Sum(nil))}
+ return out,nil
+}
+
+// inspectWorking verifies only the active claim's three eligible copies.
+// The shared pool and immutable receipts are read for proof but never
+// included in the credit. Independent sender rollover owns the claim
+// exclusively until the authority returns; no delivery is admitted yet.
+func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+ var zero ficustody.ReclamationFootprint
+ if root!=strings.ToLower(s.working.Identity.FinalPath){return zero,ficustody.ErrAccountingAccess}
+ before,err:=ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
+ if err!=nil{return zero,err}
+ poolBefore,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
+ if err!=nil{return zero,err}
+ if poolBefore.Active.Identity==""||poolBefore.Delivered.Identity!=""{return zero,ficustody.ErrReclamationProof}
+ proof,err:=transportsender.InspectWorkingReclamation(ctx,s.pool.Spec.Path,s.source,s.route,id)
+ if err!=nil{return zero,err}
+ after,err:=ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
+ if err!=nil{return zero,err}
+ poolAfter,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
+ if err!=nil{return zero,err}
+ if before!=after||poolBefore!=poolAfter||
+  proof.RetiredSource!=(after.RetiredSource.Identity!="")||
+  proof.Snapshot!=(after.Snapshot.Identity!="")||
+  proof.Sealed!=(after.Sealed.Identity!=""){return zero,ficustody.ErrReclamationProof}
+ return workingCopyFootprint(after)
+}
+
+// Server-owned policy. Do not enable it through IPC until the bounded
+// frozen namespace has authority-specific deletion rights, and the
+// sender's actual execution path delegates instead of deleting locally.
+func reclaimTransferredWorking(ctx context.Context,a *ficustody.StorageAccounting,s poolReclaimScope,id string)(uint64,error){
+ if ctx==nil||a==nil||s.route.ID==""{return 0,ficustody.ErrAccountingAccess}
+ root:=strings.ToLower(s.working.Identity.FinalPath)
+ return a.ReclaimVerifiedObject(ctx,root,id,ficustody.VerifiedReclamation{
+  Inspect:s.inspectWorking,
+  Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
+   current,err:=s.inspectWorking(ctx,root,id)
+   if err!=nil||current!=before{return errors.Join(err,ficustody.ErrReclamationProof)}
+   return transportsender.ReclaimTransferredWorkingCopies(ctx,s.pool.Spec.Path,s.source,s.route,id)
+  },
+ })
+}

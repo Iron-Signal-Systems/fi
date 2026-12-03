@@ -215,3 +215,68 @@ func MeasureBoundedClosedPoolReceipt(ctx context.Context,w BoundedRootWitness,la
  if !sameBoundedIdentity(after.Identity,w.Identity){return zero,ErrReclamationProof}
  return ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes},nil
 }
+
+// BoundedWorkingClaimFootprint separates immutable handoff receipts
+// from the three reclaimable copies. Receipt bytes are never credited
+// by this operation. A present empty directory is not absence.
+type BoundedWorkingClaimFootprint struct{
+ Receipts,RetiredSource,Snapshot,Sealed ReclamationFootprint
+}
+func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,maxNodes uint64)(BoundedWorkingClaimFootprint,error){
+ var zero BoundedWorkingClaimFootprint
+ if ctx==nil||maxNodes==0||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive{return zero,ErrReclamationProof}
+ layout,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if err!=nil{return zero,err}
+ exact,err:=layout.Producer(lane.Producer.ID)
+ if err!=nil{return zero,err}
+ exact.SenderStage=""
+ if exact!=lane.Producer{return zero,ErrReclamationProof}
+ root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ if err!=nil{return zero,err}
+ if !sameBoundedIdentity(root.Identity,w.Identity){return zero,ErrReclamationProof}
+ // Pin the installed root and frozen namespace while measuring the
+ // exact active claim. Verify the source spool boundary independently.
+ rh,rw,err:=openIndependentObject(w.Spec.Path,true,false)
+ if err!=nil{return zero,err}
+ defer windows.CloseHandle(rh)
+ if rw.FileIndex!=root.Identity.FileIndex||!nativePathMatch(rw,root.Identity,root.Identity.FinalPath){return zero,ErrReclamationProof}
+ spool,err:=InspectIndependentLeaf(layout,s,lane.Producer.ID,ACLProducerSpool)
+ if err!=nil{return zero,err}
+ if spool.VolumeSerial!=root.Identity.VolumeSerial{return zero,ErrReclamationProof}
+ sh,sw,err:=openIndependentObject(lane.Producer.Spool,true,false)
+ if err!=nil{return zero,err}
+ defer windows.CloseHandle(sh)
+ if sw.FileIndex!=spool.FileIndex||!nativePathMatch(sw,root.Identity,spool.FinalPath){return zero,ErrReclamationProof}
+ frozen,err:=InspectIndependentLeaf(layout,s,lane.Producer.ID,ACLSenderFrozen)
+ if err!=nil{return zero,err}
+ h,current,err:=openIndependentObject(lane.Producer.FrozenRaw,true,false)
+ if err!=nil{return zero,err}
+ defer windows.CloseHandle(h)
+ if current.FileIndex!=frozen.FileIndex||!nativePathMatch(current,root.Identity,frozen.FinalPath){return zero,ErrReclamationProof}
+ path:=filepath.Join(lane.Producer.FrozenRaw,"active-claim")
+ expected:=strings.TrimRight(frozen.FinalPath,"\\")+"\\active-claim"
+ ch,cw,err:=openIndependentObject(path,true,false)
+ if err!=nil{return zero,err}
+ defer windows.CloseHandle(ch)
+ if !nativePathMatch(cw,root.Identity,expected){return zero,ErrReclamationProof}
+ receipts:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
+ fmt.Fprintf(receipts.digest,"claim:%d\n",cw.FileIndex)
+ for _,name:=range []string{"intent.json","pool-handoff.json","pool-source-retired.json"}{
+  if err:=receipts.measureNativeTree(ctx,filepath.Join(path,name),expected+"\\"+name,root.Identity,false,0);err!=nil{return zero,err}
+ }
+ if receipts.bytes==0{return zero,ErrReclamationProof}
+ out:=BoundedWorkingClaimFootprint{Receipts:ReclamationFootprint{Identity:hex.EncodeToString(receipts.digest.Sum(nil)),Bytes:receipts.bytes}}
+ for _,target:=range []struct{name string;value *ReclamationFootprint}{
+  {"retired-source",&out.RetiredSource},{"snapshot",&out.Snapshot},{"sealed",&out.Sealed},
+ }{
+  child:=filepath.Join(path,target.name)
+  if _,err:=os.Lstat(child);errors.Is(err,os.ErrNotExist){continue}else if err!=nil{return zero,err}
+  m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
+  if err:=m.measureNativeTree(ctx,child,expected+"\\"+target.name,root.Identity,true,0);err!=nil{return zero,err}
+  *target.value=ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes}
+ }
+ after,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ if err!=nil{return zero,err}
+ if !sameBoundedIdentity(after.Identity,w.Identity){return zero,ErrReclamationProof}
+ return out,nil
+}
