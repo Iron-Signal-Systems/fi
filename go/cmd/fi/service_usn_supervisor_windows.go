@@ -84,5 +84,8 @@ func superviseUSNSourceLanesWithHeartbeat(
             return nil
         }
     }
+    // The final worker exit may win the select against cancellation.
+    // A requested SCM shutdown must not return historical lane failures.
+    if ctx.Err()!=nil{return nil}
     return failures
 }
