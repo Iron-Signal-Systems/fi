@@ -199,7 +199,7 @@ func MeasureBoundedClosedPoolReceipt(ctx context.Context,w BoundedRootWitness,la
  root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
  if err!=nil{return zero,err}
  if !sameBoundedIdentity(root.Identity,w.Identity){return zero,ErrReclamationProof}
- frozen,err:=InspectIndependentLeaf(layout,s,lane.Producer.ID,ACLSenderFrozen)
+ frozen,err:=InspectBoundedLeaf(layout,s,lane.Producer.ID,ACLSenderFrozen)
  if err!=nil{return zero,err}
  h,current,err:=openIndependentObject(lane.Producer.FrozenRaw,true,false)
  if err!=nil{return zero,err}
@@ -247,7 +247,7 @@ func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,l
  if err!=nil{return zero,err}
  defer windows.CloseHandle(sh)
  if sw.FileIndex!=spool.FileIndex||!nativePathMatch(sw,root.Identity,spool.FinalPath){return zero,ErrReclamationProof}
- frozen,err:=InspectIndependentLeaf(layout,s,lane.Producer.ID,ACLSenderFrozen)
+ frozen,err:=InspectBoundedLeaf(layout,s,lane.Producer.ID,ACLSenderFrozen)
  if err!=nil{return zero,err}
  h,current,err:=openIndependentObject(lane.Producer.FrozenRaw,true,false)
  if err!=nil{return zero,err}

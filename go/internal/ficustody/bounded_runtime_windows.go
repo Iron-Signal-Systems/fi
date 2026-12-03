@@ -30,7 +30,7 @@ type boundedRuntimeChecks struct{
 func AdmitBoundedRuntimeLane(p BoundedPlacement,s IndependentWriterSIDs,drive string,role IndependentRuntimeRole,sourceGUID string)(BoundedRuntimeLaneWitness,error){
  return admitBoundedRuntimeLane(p,s,drive,role,sourceGUID,boundedRuntimeChecks{
   identity:VerifyIndependentWriterIdentity,root:AdmitBoundedAccountingRoot,
-  parent:InspectIndependentParent,leaf:InspectIndependentLeaf,
+  parent:InspectIndependentParent,leaf:InspectBoundedLeaf,
  })
 }
 func admitBoundedRuntimeLane(p BoundedPlacement,s IndependentWriterSIDs,drive string,role IndependentRuntimeRole,sourceGUID string,c boundedRuntimeChecks)(BoundedRuntimeLaneWitness,error){

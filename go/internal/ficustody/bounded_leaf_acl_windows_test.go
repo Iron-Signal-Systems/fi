@@ -1,0 +1,32 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package ficustody
+
+import (
+ "testing"
+ "golang.org/x/sys/windows"
+)
+func TestBoundedFrozenAuthorityGrantDoesNotExtendToProducerStorage(t *testing.T){
+ s:=independentACLFixture()
+ s.Security="S-1-5-21-111111111-222222222-333333333-1005"
+ for _,role:=range []IndependentACLRole{ACLProducerState,ACLProducerWork,ACLProducerSpool,ACLProducerRelease,ACLProducerCapture,ACLPublicationLock,ACLSenderFrozen}{
+  raw,err:=BoundedLeafSDDL(s,USNProducer,role)
+  if err!=nil{t.Fatal(err)}
+  sd,err:=windows.SecurityDescriptorFromString(raw)
+  if err!=nil{t.Fatal(err)}
+  w,_,err:=decodeCustodyACLWitness(sd)
+  if err!=nil{t.Fatal(err)}
+  if err:=ValidateBoundedLeafACL(w,s,USNProducer,role);err!=nil{t.Fatal(err)}
+  count:=0
+  for _,a:=range w.Entries{
+   if a.SID!=StorageAuthorityServiceSID{continue}
+   count++
+   if role!=ACLSenderFrozen||a.Flags&windows.INHERIT_ONLY_ACE==0||a.Mask!=0x10000&&a.Mask!=0x40{t.Fatalf("excess grant: %+v",a)}
+  }
+  if role==ACLSenderFrozen&&count!=2{t.Fatal("missing retirement grants")}
+  if role!=ACLSenderFrozen&&count!=0{t.Fatal("authority granted producer access")}
+ }
+}
