@@ -4,6 +4,7 @@ package transportsender
 
 import (
  "context"
+ "errors"
  "os"
  "path/filepath"
  "strings"
@@ -39,13 +40,16 @@ func TestPoolCheckpointCoverageAcrossRolloversWithoutACK(t *testing.T){
   if _,err:=SealIndependentClaim(ctx,source,claims,GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:1<<20,MaxEncodedBytes:1<<20});err!=nil{t.Fatal(err)}
   if _,err:=StageIndependentPoolGeneration(ctx,claims,pool,sourceID,1<<20);err!=nil{t.Fatal(err)}
   before,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,members)
-  if err!=nil||before.Complete||len(before.Missing)!=1||before.Missing[0]!=m{t.Fatalf("staged but unclosed claim authorized coverage: %+v %v",before,err)}
+  if err!=nil||before.Complete||before.ProofSHA256!=""||len(before.Missing)!=1||before.Missing[0]!=m{t.Fatalf("staged but unclosed claim authorized coverage: %+v %v",before,err)}
   closed,err:=CloseIndependentPoolClaim(ctx,source,claims,pool,sourceID)
   if err!=nil{t.Fatal(err)}
   work=append(work,closed)
  }
  got,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,members)
- if err!=nil||!got.Complete||got.Generations!=2{t.Fatalf("coverage: %+v %v",got,err)}
+ if err!=nil||!got.Complete||got.Generations!=2||len(got.ProofSHA256)!=64{t.Fatalf("coverage: %+v %v",got,err)}
+ proof:=got.ProofSHA256
+ reversed,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,[]spool.ReleasedBatch{members[1],members[0]})
+ if err!=nil||reversed.ProofSHA256!=proof{t.Fatal("coverage digest depends on request order",err)}
  bad:=append([]spool.ReleasedBatch(nil),members...);bad[0].RecordCount++
  if _,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,bad);err==nil{t.Fatal("changed checkpoint accepted")}
  if _,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,[]spool.ReleasedBatch{members[0],members[0]});err==nil{t.Fatal("duplicate checkpoint accepted")}
@@ -67,5 +71,30 @@ func TestPoolCheckpointCoverageAcrossRolloversWithoutACK(t *testing.T){
  if _,err:=DeliverClosedPoolGeneration(ctx,pool,sourceID,work[0],newScriptedGenerationStream(t,decision,&ack));err!=nil{t.Fatal(err)}
  if err:=ReclaimClosedPoolGeneration(ctx,pool,sourceID,work[0]);err!=nil{t.Fatal(err)}
  got,err=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,members)
- if err!=nil||!got.Complete||got.Generations!=2{t.Fatalf("ACK plus pending compressed coverage: %+v %v",got,err)}
+ if err!=nil||!got.Complete||got.Generations!=2||got.ProofSHA256!=proof{t.Fatalf("ACK plus pending compressed coverage: %+v %v",got,err)}
+}
+
+func TestCoverageDuringConcurrentAcknowledgedRetirement(t *testing.T){
+ missing:=os.ErrNotExist
+ badACK:=errors.New("invalid ACK")
+ for _,tc:=range []struct{name string;after bool;afterErr,errorWant error}{
+  {"exact ACK published during payload removal",true,nil,nil},
+  {"no ACK and missing payload",false,nil,missing},
+  {"invalid ACK after removal",false,badACK,badACK},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   reads:=0
+   err:=verifyCoverageDuringDelivery(context.Background(),func()(bool,error){
+    reads++
+    if reads==1{return false,nil}
+    return tc.after,tc.afterErr
+   },func()error{return missing})
+   if !errors.Is(err,tc.errorWant)||reads!=2{t.Fatalf("coverage result %v reads=%d",err,reads)}
+  })
+ }
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ reads:=0
+ err:=verifyCoverageDuringDelivery(ctx,func()(bool,error){reads++;return reads>1,nil},func()error{cancel();return missing})
+ if !errors.Is(err,context.Canceled)||reads!=1{t.Fatal("cancelled coverage accepted",err)}
 }

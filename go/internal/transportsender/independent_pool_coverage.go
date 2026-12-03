@@ -4,11 +4,15 @@ package transportsender
 
 import (
  "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
  "errors"
  "fmt"
  "io"
  "os"
  "path/filepath"
+ "sort"
  "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
@@ -24,6 +28,9 @@ type PoolCheckpointCoverage struct{
  Complete bool
  Missing []spool.ReleasedBatch
  Generations int
+ // ProofSHA256 binds the exact ordered-independent checkpoint set to
+ // immutable closed claim and transfer identities. Empty on partial coverage.
+ ProofSHA256 string
 }
 
 // verifyCoveredPoolClaim proves a closed claim remains in durable compressed
@@ -31,19 +38,63 @@ type PoolCheckpointCoverage struct{
 // coordinate exclusive access to this work item against delivery/reclamation.
 // The ACK path requires no local payload and permits normal pool draining.
 func verifyCoveredPoolClaim(ctx context.Context,pool,dir string,c IndependentClaim,r independentPoolHandoff)error{
- d,err:=readIndependentDelivery(dir,c)
- if err==nil{
-  if d.Transfer!=r.Transfer{return errors.New("FI custody coverage ACK differs from admitted transfer")}
+ return verifyCoverageDuringDelivery(ctx,func()(bool,error){
+  d,err:=readIndependentDelivery(dir,c)
+  if errors.Is(err,os.ErrNotExist){return false,nil}
+  if err!=nil{return false,err}
+  if d.Transfer!=r.Transfer{return false,errors.New("FI custody coverage ACK differs from admitted transfer")}
+  return true,nil
+ },func()error{
+  p,err:=transportgeneration.LoadSealedGeneration(filepath.Join(pool,"generation-"+c.GenerationID))
+  if err!=nil{return err}
+  if err:=verifyIndependentSealedMembership(ctx,c,p);err!=nil{return err}
+  t,err:=transportgeneration.WritePublishedGeneration(io.Discard,p)
+  if err!=nil{return err}
+  if t!=r.Transfer{return errors.New("FI custody coverage signed transfer differs")}
   return nil
+ })
+}
+
+// Compressed custody can transition to ACK custody while being read.
+// The ACK is committed before sender/authority removal; a failed payload
+// read is therefore recoverable ONLY by a new exact durable ACK read.
+// This does not excuse an invalid ACK, cancellation or absent custody.
+func verifyCoverageDuringDelivery(ctx context.Context,ack func()(bool,error),payload func()error)error{
+ if ctx==nil||ack==nil||payload==nil{return errors.New("FI custody coverage callbacks missing")}
+ if err:=ctx.Err();err!=nil{return err}
+ ok,err:=ack()
+ if err!=nil||ok{return err}
+ bodyErr:=payload()
+ if err:=ctx.Err();err!=nil{return err}
+ if bodyErr==nil{return nil}
+ ok,err=ack()
+ if err!=nil{return errors.Join(bodyErr,err)}
+ if ok{return nil}
+ return bodyErr
+}
+
+type checkpointCoverageClaim struct{
+ GenerationID string `json:"generation_id"`
+ ClaimSHA256 string `json:"claim_sha256"`
+ Transfer transportgeneration.TransferResult `json:"transfer"`
+}
+type checkpointCoverageWitness struct{
+ Version string `json:"version"`
+ SourceID string `json:"source_id"`
+ Members []spool.ReleasedBatch `json:"members"`
+ Claims []checkpointCoverageClaim `json:"claims"`
+}
+func checkpointCoverageDigest(sourceID string,members []spool.ReleasedBatch,claims []checkpointCoverageClaim)(string,error){
+ w:=checkpointCoverageWitness{
+  Version:"fi-pool-checkpoint-coverage/1",SourceID:sourceID,
+  Members:append([]spool.ReleasedBatch(nil),members...),Claims:append([]checkpointCoverageClaim(nil),claims...),
  }
- if !errors.Is(err,os.ErrNotExist){return err}
- p,err:=transportgeneration.LoadSealedGeneration(filepath.Join(pool,"generation-"+c.GenerationID))
- if err!=nil{return err}
- if err:=verifyIndependentSealedMembership(ctx,c,p);err!=nil{return err}
- t,err:=transportgeneration.WritePublishedGeneration(io.Discard,p)
- if err!=nil{return err}
- if t!=r.Transfer{return errors.New("FI custody coverage signed transfer differs")}
- return nil
+ sort.Slice(w.Members,func(i,j int)bool{return w.Members[i].BatchID<w.Members[j].BatchID})
+ sort.Slice(w.Claims,func(i,j int)bool{return w.Claims[i].GenerationID<w.Claims[j].GenerationID})
+ raw,err:=json.Marshal(w)
+ if err!=nil{return "",err}
+ sum:=sha256.Sum256(raw)
+ return hex.EncodeToString(sum[:]),nil
 }
 
 // VerifyPoolCheckpointCoverage checks all exact checkpoint members, across
@@ -51,9 +102,10 @@ func verifyCoveredPoolClaim(ctx context.Context,pool,dir string,c IndependentCla
 // acknowledgement. A missing member is incomplete coverage, not corruption.
 // An altered, conflicting or multiply claimed member is an error. Only
 // generations containing requested members are decoded, at most once each.
-// The caller must hold admitted sender ownership and serialize this read
-// against delivery/reclamation for the affected lane. It must not hold a
-// producer publication lock or a global storage reservation lock.
+// The caller must hold admitted authority/sender ownership and exclude
+// closed-receipt compaction. Delivery and ACK-gated payload retirement may
+// proceed concurrently: an exact durable ACK is the only fallback for a
+// failed compressed read. No producer publication or global reservation lock.
 func VerifyPoolCheckpointCoverage(ctx context.Context,source,claimRoot,pool,sourceID string,members []spool.ReleasedBatch)(PoolCheckpointCoverage,error){
  var zero PoolCheckpointCoverage
  if ctx==nil||sourceID==""||len(members)==0||len(members)>spool.MaxCheckpointReleaseMembers{
@@ -76,6 +128,7 @@ func VerifyPoolCheckpointCoverage(ctx context.Context,source,claimRoot,pool,sour
  if err!=nil{return zero,err}
  covered:=map[string]bool{}
  generations:=0
+ var claims []checkpointCoverageClaim
  for _,w:=range works{
   if err:=ctx.Err();err!=nil{return zero,err}
   dir,c,r,err:=verifyClosedPoolWork(w,sourceID)
@@ -93,6 +146,13 @@ func VerifyPoolCheckpointCoverage(ctx context.Context,source,claimRoot,pool,sour
   }
   if len(matched)==0{continue}
   if err:=verifyCoveredPoolClaim(ctx,pool,dir,c,r);err!=nil{return zero,err}
+  // Closed membership and handoff are immutable across ACK publication.
+  // Re-read them before accepting coverage; never bind a changed receipt.
+  _,after,receipt,err:=verifyClosedPoolWork(w,sourceID)
+  if err!=nil{return zero,err}
+  digest,err:=independentClaimDigest(after)
+  if err!=nil||digest!=r.ClaimSHA256||receipt!=r{return zero,errors.Join(err,errors.New("FI closed custody receipt changed during coverage verification"))}
+  claims=append(claims,checkpointCoverageClaim{GenerationID:c.GenerationID,ClaimSHA256:r.ClaimSHA256,Transfer:r.Transfer})
   for _,key:=range matched{covered[key]=true}
   generations++
  }
@@ -101,5 +161,9 @@ func VerifyPoolCheckpointCoverage(ctx context.Context,source,claimRoot,pool,sour
   if !covered[strings.ToLower(m.BatchID)]{result.Missing=append(result.Missing,m)}
  }
  result.Complete=len(result.Missing)==0
+ if result.Complete{
+  result.ProofSHA256,err=checkpointCoverageDigest(sourceID,members,claims)
+  if err!=nil{return zero,err}
+ }
  return result,nil
 }
