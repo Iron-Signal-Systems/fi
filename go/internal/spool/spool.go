@@ -57,7 +57,7 @@ type Policy struct {
 	TargetBatchBytes int64
 }
 
-func ConfigurePolicy(value Policy) error {
+func validatePolicy(value Policy) error {
 	if value.Directory == "" {
 		return errors.New("FI spool policy directory is required")
 	}
@@ -78,6 +78,11 @@ func ConfigurePolicy(value Policy) error {
 		return errors.New("FI spool policy target batch bytes must be greater than zero")
 	}
 
+    return nil
+}
+
+func ConfigurePolicy(value Policy)error{
+    if err:=validatePolicy(value);err!=nil{return err}
 	policyMu.Lock()
 	defer policyMu.Unlock()
 
@@ -159,6 +164,7 @@ type Writer struct {
 	closed           bool
 	finalized        []FinalizedBatch
 	capacity *BatchCapacityAuthority
+    independent bool
 	allocation *batchAllocation
 	capacityFailed bool
 }
@@ -178,6 +184,11 @@ func DefaultDir() (string, error) {
 }
 
 func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer, error) {
+    p,configured:=currentPolicy()
+    return newWriter(dir,batchSize,collector,p,configured,currentBatchCapacity(),false)
+}
+
+func newWriter(dir string,batchSize int,collector CollectorIdentity,value Policy,configured bool,capacity *BatchCapacityAuthority,existingOnly bool)(*Writer,error){
 	if dir == "" {
 		return nil, errors.New("spool directory is required")
 	}
@@ -190,7 +201,7 @@ func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer,
 
 	targetBatchBytes := int64(DefaultTargetBatchBytes)
 	maxRecordBytes := int64(DefaultMaxBatchBytes)
-	if value, ok := currentPolicy(); ok {
+	if configured {
 		batchSize = value.MaxBatchRecords
 		targetBatchBytes = value.TargetBatchBytes
 		maxRecordBytes = value.MaxRecordBytes
@@ -203,7 +214,9 @@ func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer,
 		}
 	}
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if existingOnly {
+        if err:=verifyReleaseDirectory(dir);err!=nil{return nil,err}
+    }else if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 
@@ -226,7 +239,9 @@ func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer,
 		return nil, err
 	}
 
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
+	if existingOnly {
+        if err:=verifyReleaseDirectory(workDir);err!=nil{return nil,err}
+    }else if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return nil, fmt.Errorf(
 			"create FI collector work directory: %w",
 			err,
@@ -256,7 +271,8 @@ func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer,
 		maxBatchBytes:    maxRecordBytes,
 		collector:        collector,
 		finalized:        []FinalizedBatch{},
-		capacity: currentBatchCapacity(),
+		capacity: capacity,
+        independent:configured&&value.ReleaseDirectory!="",
 	}, nil
 }
 
@@ -559,7 +575,7 @@ func (w *Writer) publishPreparedBatch(
 	manifestPath string,
 	returnErr error,
 ) {
-    if CheckpointReleaseEnabled(){
+    if w.independent{
         data,manifest,digest,err:=publishIndependentPreparedPair(w.dir,workDataPath,workManifestPath,expected)
         if err!=nil{return "","",err}
         w.pending.manifestSHA256=digest

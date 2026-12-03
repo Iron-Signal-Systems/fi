@@ -1,0 +1,98 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package spool
+
+import (
+ "context"
+ "errors"
+ "io"
+ "os"
+ "path/filepath"
+ "sync"
+)
+
+// AccountedLane is an explicitly bound, independently admitted producer
+// spool. A runtime may own one lane on each source volume without changing
+// process-global policy or falling back to a default spool. The runtime must
+// prove the exact native layout and bind capacity to that physical root.
+// Create exactly one AccountedLane per producer/volume at startup.
+type AccountedLane struct{
+ policy Policy
+ capacity BatchCapacityAuthority
+ releaseMu sync.Mutex
+}
+
+func NewAccountedLane(p Policy,a BatchCapacityAuthority)(*AccountedLane,error){
+ if p.ReleaseDirectory==""||a.Reserve==nil||a.Poison==nil{return nil,ErrBatchCapacityAuthority}
+ if _,configured:=currentPolicy();configured{return nil,errors.New("FI explicit accounted lanes cannot share process-global spool policy")}
+ if err:=validatePolicy(p);err!=nil{return nil,err}
+ if err:=verifyReleaseDirectory(p.Directory);err!=nil{return nil,err}
+ work,err:=CollectorWorkDir(p.Directory)
+ if err!=nil{return nil,err}
+ if err:=verifyReleaseDirectory(work);err!=nil{return nil,err}
+ state:=filepath.Join(filepath.Dir(p.Directory),"state")
+ if err:=verifyReleaseDirectory(state);err!=nil{return nil,err}
+ info,err:=os.Lstat(filepath.Join(state,"spool-publish-boundary.lock"))
+ if err!=nil{return nil,err}
+ if !info.Mode().IsRegular(){return nil,errors.New("FI explicit lane publication lock is not an installed regular file")}
+ return &AccountedLane{policy:p,capacity:a},nil
+}
+
+func(l *AccountedLane) NewWriter(collector CollectorIdentity)(*Writer,error){
+ if l==nil{return nil,ErrBatchCapacityAuthority}
+ if _,configured:=currentPolicy();configured{return nil,ErrBatchCapacityAuthority}
+ return newWriter(l.policy.Directory,l.policy.MaxBatchRecords,collector,l.policy,true,&l.capacity,true)
+}
+func(l *AccountedLane) ReplayLimits()ReplayLimits{
+ return ReplayLimits{l.policy.MaxBatchRecords,l.policy.MaxRecordBytes,l.policy.TargetBatchBytes}
+}
+func(l *AccountedLane) PublishReplay(ctx context.Context,g ReplayGroup)([]ReleasedBatch,error){
+ if l==nil||ctx==nil{return nil,ErrBatchCapacityAuthority}
+ if _,configured:=currentPolicy();configured{return nil,ErrBatchCapacityAuthority}
+ if g.Limits!=l.ReplayLimits(){return nil,errors.New("FI replay limits differ from admitted lane")}
+ return publishReplayGroupAccounted(ctx,l.policy.Directory,g,&l.capacity)
+}
+
+// PublishRelease reserves the exact immutable checkpoint group bytes.
+// Repeating an already durable group consumes no new capacity. A failed
+// publication or settlement poisons the affected volume and retains the
+// reservation; uncertain temporary files are never silently credited.
+func(l *AccountedLane) PublishRelease(members []ReleasedBatch)error{
+ if l==nil{return ErrBatchCapacityAuthority}
+ if _,configured:=currentPolicy();configured{return ErrBatchCapacityAuthority}
+ l.releaseMu.Lock()
+ defer l.releaseMu.Unlock()
+ for len(members)>0{
+  n:=len(members)
+  if n>MaxCheckpointReleaseMembers{n=MaxCheckpointReleaseMembers}
+  if err:=l.publishRelease(members[:n]);err!=nil{return err}
+  members=members[n:]
+ }
+ return nil
+}
+func(l *AccountedLane) publishRelease(members []ReleasedBatch)error{
+ if err:=verifyReleaseDirectory(l.policy.ReleaseDirectory);err!=nil{return err}
+ raw,name,err:=releaseEncoding(members)
+ if err!=nil{return err}
+ path:=filepath.Join(l.policy.ReleaseDirectory,name)
+ if old,err:=readReleaseFile(path);err==nil{
+  if string(old)!=string(raw){return errors.Join(ErrBatchCapacityAuthority,l.capacity.Poison())}
+  return nil
+ }else if !errors.Is(err,os.ErrNotExist){return err}
+ finish,err:=l.capacity.Reserve(uint64(len(raw)))
+ if err!=nil{return err}
+ fail:=func(e error)error{return errors.Join(ErrBatchCapacityAuthority,e,l.capacity.Poison())}
+ if finish==nil{return fail(errors.New("FI release reservation missing settlement"))}
+ f,err:=os.CreateTemp(l.policy.ReleaseDirectory,".release-open-")
+ if err!=nil{return fail(err)}
+ tmp:=f.Name()
+ n,err:=f.Write(raw)
+ if err!=nil||n!=len(raw){return fail(errors.Join(err,io.ErrShortWrite,f.Close()))}
+ if err:=errors.Join(f.Sync(),f.Close());err!=nil{return fail(err)}
+ if err:=durableRename(tmp,path);err!=nil{return fail(err)}
+ readback,err:=readReleaseFile(path)
+ if err!=nil||string(readback)!=string(raw){return fail(err)}
+ if _,err:=os.Lstat(tmp);!errors.Is(err,os.ErrNotExist){return fail(err)}
+ if err:=finish(uint64(len(raw)));err!=nil{return fail(err)}
+ return nil
+}
