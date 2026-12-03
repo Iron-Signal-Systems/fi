@@ -99,6 +99,7 @@ type Store struct {
     nativeChainReady bool
     nativePreviousSHA256 string
     nativeRoots nativeRootInventory
+    boundedOriginal *BoundedSourceSeed
     nativeWitnessSHA256 string
     capacity *capturecapacity.Authority
     capacityFailed bool
@@ -147,16 +148,20 @@ func openStore(dir string,maxPendingBytes uint64,capacity *capturecapacity.Autho
 	if !sameIdentity(s.capture, s.processed) {
 		return nil, fmt.Errorf("%w: capture and processing source identity", ErrConflict)
 	}
+    // The bounded marker fixes the original root inventory, including
+    // a volume with only its working root. Check it before ANY recovery
+    // cursor writes or retention cleanup.
+    if seed,e:=ReadBoundedSourceSeed(dir);e==nil{
+        s.boundedOriginal=&seed
+        if err:=s.verifyBoundedOriginal();err!=nil{return nil,err}
+    }else if !errors.Is(e,os.ErrNotExist){return nil,e}
     // Complete only the exact raw cleanup authorized by a durable floor.
     // This runs under exclusive startup ownership, before writers exist.
     if err:=s.openRetentionFloor();err!=nil{return nil,err}
 	if err := s.recoverLocked(); err != nil {
 		return nil, err
 	}
-	if err := s.recoverProcessedReceiptsLocked(); err != nil {
-		return nil, err
-	}
-	// Scan the queue once on startup, not once per captured USN batch.
+ 	// Scan the queue once on startup, not once per captured USN batch.
 	s.bytesUsed, err = s.pendingBytesLocked()
 	if err != nil {
 		return nil, err
@@ -167,7 +172,7 @@ func openStore(dir string,maxPendingBytes uint64,capacity *capturecapacity.Autho
     if _,e:=os.Lstat(filepath.Join(dir,custodyAnchorFile));e==nil{
         state,witness,recoverErr:=s.RecoverCustodySnapshot()
         if recoverErr!=nil{return nil,fmt.Errorf("recover native original ancestry at queue open: %w",recoverErr)}
-        roots,err:=readNativeRootInventory(state)
+        roots,err:=s.readOriginalRootInventory(state)
         if err!=nil{return nil,err}
         s.nativeRoots=roots
         s.nativeWitnessSHA256=witness
@@ -177,6 +182,7 @@ func openStore(dir string,maxPendingBytes uint64,capacity *capturecapacity.Autho
     }else if !errors.Is(e,os.ErrNotExist){
         return nil,fmt.Errorf("inspect native custody anchor: %w",e)
     }
+    if err:=s.recoverProcessedReceiptsLocked();err!=nil{return nil,err}
 	return s, nil
 }
 
@@ -287,7 +293,7 @@ func (s *Store) AppendNativeAttested(batch records.USNReadBatch,
     if !ready{
         snapshot,witness,err:=s.RecoverCustodySnapshot()
         if err!=nil{return fmt.Errorf("FI native source cannot arm unverified custody ancestry: %w",err)}
-        roots,err:=readNativeRootInventory(snapshot)
+        roots,err:=s.readOriginalRootInventory(snapshot)
         if err!=nil{return err}
         sum:=sha256.Sum256(snapshot)
         previous:=hex.EncodeToString(sum[:])
@@ -726,6 +732,16 @@ func (s *Store) recoverLocked() error {
 	if position > capture {
 		updated := s.capture
 		updated.NextUSN = strconv.FormatUint(position, 10)
+        // A valid raw segment alone does not prove the native ancestry
+        // chain. Validate the proposed endpoint before repairing the
+        // original durable cursor. This method runs only during Open.
+        if s.boundedOriginal!=nil{
+            prior:=s.capture
+            s.capture=updated
+            _,_,proofErr:=s.RecoverCustodySnapshot()
+            s.capture=prior
+            if proofErr!=nil{return proofErr}
+        }
 		if err := s.writeAccountedMetadata(filepath.Join(s.dir, captureName), mustJSON(updated)); err != nil {
 			return err
 		}

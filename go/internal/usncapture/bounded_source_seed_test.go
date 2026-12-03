@@ -4,6 +4,9 @@ package usncapture
 
 import (
  "encoding/json"
+ "crypto/sha256"
+ "encoding/hex"
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "os"
  "path/filepath"
  "strings"
@@ -60,4 +63,38 @@ func TestBoundedSeedRejectsUnboundRootAndTamperedWitness(t *testing.T){
  }{
   t.Run(name,func(t *testing.T){bad:=s;mutate(&bad);if err:=ValidateBoundedSourceSeed(bad);err==nil{t.Fatal("tampered seed admitted")}})
  }
+}
+
+
+func TestBoundedSourceSingleRootCannotChangeOnAppendOrRecovery(t *testing.T){
+ seed:=boundedSeedFixture(t,false)
+ dir:=filepath.Join(t.TempDir(),seed.Source.ScopeID)
+ if err:=InitializeBoundedSource(dir,seed,DefaultMaxPendingBytes);err!=nil{t.Fatal(err)}
+ a:=capturecapacity.Authority{Reserve:func(n uint64)(func(uint64)error,error){return func(uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ s,err:=OpenBoundedAccounted(dir,seed,DefaultMaxPendingBytes,a)
+ if err!=nil{t.Fatal(err)}
+ batch:=exampleBatch(seed.Source,100,200)
+ raw,err:=json.Marshal(batch);if err!=nil{t.Fatal(err)}
+ digest:=func(b []byte)string{h:=sha256.Sum256(b);return hex.EncodeToString(h[:])}
+ receipt:=records.USNCustodyExclusionReceipt{Version:records.USNCustodyExclusionVersion,ObservedAt:batch.ObservedAt,CaptureScopeID:batch.ScopeID,JournalID:batch.JournalID,VolumeIdentity:batch.VolumeIdentity,StartUSN:batch.StartUSN,NextUSN:batch.NextUSN,
+  OriginalReadSHA256:digest(raw),RetainedBatchSHA256:digest(raw),ExcludedRecordsSHA256:digest(nil),OriginalRecordCount:len(batch.Records),RetainedRecordCount:len(batch.Records),Policy:records.USNCustodyExclusionNone}
+ var wrong map[string]any
+ if err:=json.Unmarshal(seed.InitialState,&wrong);err!=nil{t.Fatal(err)}
+ root:=seed.WorkingRoot;root.FileReferenceNumber="9";wrong["Root"]=root
+ changed,err:=json.Marshal(wrong);if err!=nil{t.Fatal(err)}
+ if err:=s.AppendNativeAttested(batch,receipt,changed,digest(seed.InitialState));err==nil{t.Fatal("single-root identity drift admitted")}
+ if s.CaptureCursor()!=seed.Source{t.Fatal("denied root drift advanced cursor")}
+ if err:=s.AppendNativeAttested(batch,receipt,seed.InitialState,digest(seed.InitialState));err!=nil{t.Fatal(err)}
+ path:=filepath.Join(dir,segmentName(100))
+ raw,err=os.ReadFile(path);if err!=nil{t.Fatal(err)}
+ var envelope Envelope
+ if err:=json.Unmarshal(raw,&envelope);err!=nil{t.Fatal(err)}
+ envelope.CustodyState=changed
+ envelope.CustodyStateSHA256=digest(changed)
+ raw,err=json.Marshal(envelope);if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
+ if err:=atomicWrite(filepath.Join(dir,captureName),mustJSON(seed.Source));err!=nil{t.Fatal(err)}
+ if _,err:=OpenBoundedAccounted(dir,seed,DefaultMaxPendingBytes,a);err==nil{t.Fatal("tampered root recovered")}
+ cursor,err:=readCursor(filepath.Join(dir,captureName))
+ if err!=nil||cursor!=seed.Source{t.Fatal("bad historical root repaired cursor before validation")}
 }

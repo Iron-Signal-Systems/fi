@@ -41,6 +41,7 @@ func readNativeRootInventory(raw json.RawMessage)(nativeRootInventory,error){
 // throughout the lifetime of this source, including fully retained reads.
 func verifyNativeRootTransition(want nativeRootInventory,raw json.RawMessage,r records.USNCustodyExclusionReceipt,witness string)error{
  got,err:=readNativeRootInventory(raw)
+ if want.Working!=(records.NTFSObjectIdentity{})&&want.Pool==(records.NTFSObjectIdentity{}){got,err=readBoundedRootInventory(raw)}
  if err!=nil{return err}
  if got!=want{return errors.New("FI native source changed original protected root inventory")}
  if want==(nativeRootInventory{}){
@@ -52,9 +53,31 @@ func verifyNativeRootTransition(want nativeRootInventory,raw json.RawMessage,r r
   if r.Version!=records.USNCustodyExclusionVersion||r.ExcludedRecordCount!=0{return errors.New("FI multi-root unfiltered interval invalid")}
   return nil
  }
+ if want.Pool==(records.NTFSObjectIdentity{}){
+  if r.Version!=records.USNCustodyExclusionVersion||r.Policy!=records.USNCustodyExclusionVerified||
+   r.CustodyRootIdentity==nil||*r.CustodyRootIdentity!=want.Working||r.SenderPoolRootIdentity!=nil||r.NativeWitnessSHA256!=witness{return errors.New("FI receipt disagrees with original bounded working root")}
+  return nil
+ }
  if r.Version!=records.USNCustodyExclusionMultiRootVersion||r.Policy!=records.USNCustodyExclusionMultiRoot||
   r.CustodyRootIdentity==nil||*r.CustodyRootIdentity!=want.Working||
   r.SenderPoolRootIdentity==nil||*r.SenderPoolRootIdentity!=want.Pool||
   r.NativeWitnessSHA256!=witness{return errors.New("FI receipt disagrees with original dual-root native witness")}
  return nil
+}
+
+
+// Bounded sources require a real primary root even without a pool.
+// Legacy test and historical snapshot encodings remain untouched.
+func readBoundedRootInventory(raw json.RawMessage)(nativeRootInventory,error){
+ dual,err:=readNativeRootInventory(raw)
+ if err!=nil||dual!=(nativeRootInventory{}){return dual,err}
+ var snap struct{Volume records.VolumeIdentity;Root records.NTFSObjectIdentity}
+ if err:=json.Unmarshal(raw,&snap);err!=nil{return dual,err}
+ if err:=records.ValidateVolumeIdentity(snap.Volume);err!=nil{return dual,err}
+ if err:=records.ValidateNTFSObjectIdentity(snap.Root);err!=nil{return dual,err}
+ return nativeRootInventory{Volume:snap.Volume,Working:snap.Root},nil
+}
+func(s *Store)readOriginalRootInventory(raw json.RawMessage)(nativeRootInventory,error){
+ if s.boundedOriginal==nil{return readNativeRootInventory(raw)}
+ return readBoundedRootInventory(raw)
 }

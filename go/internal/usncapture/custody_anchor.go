@@ -109,7 +109,8 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
     expectedUSN:=anchor.Source.NextUSN
     beforeSHA:=anchor.InitialStateSHA256
     latest:=anchor.InitialState
-    roots,err:=readNativeRootInventory(anchor.InitialState)
+    if s.boundedOriginal!=nil{if err:=s.verifyBoundedOriginal();err!=nil{return nil,"",err}}
+    roots,err:=s.readOriginalRootInventory(anchor.InitialState)
     if err!=nil{return nil,"",err}
     if s.retention!=nil{
         f:=s.retention
@@ -119,7 +120,7 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
         expectedUSN=f.After.NextUSN
         beforeSHA=f.NativeStateSHA256
         latest=f.NativeState
-        floorRoots,err:=readNativeRootInventory(latest)
+        floorRoots,err:=s.readOriginalRootInventory(latest)
         if err!=nil||floorRoots!=roots{return nil,"",errors.Join(err,ErrCorrupt)}
     }
     // Verify every surviving native interval from the durable historical

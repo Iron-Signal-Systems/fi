@@ -155,7 +155,14 @@ func (s *Store) openRetentionFloor()error{
  if errors.Is(err,os.ErrNotExist){return nil}
  if err!=nil{return err}
  if err:=s.validateRetentionFloor(f,true);err!=nil{return err}
- if _,err:=s.cleanupRetentionFloor(f,false);err!=nil{return err}
+ if s.boundedOriginal!=nil{
+  // An authority startup inventory has already charged any surviving
+  // retired files. Do not remove them locally before verified broker
+  // reclamation can return those bytes.
+  for _,file:=range f.Files{
+   if _,err:=os.Lstat(filepath.Join(s.dir,file.Name));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrRetentionNotAuthorized)}
+  }
+ }else if _,err:=s.cleanupRetentionFloor(f,false);err!=nil{return err}
  names,err:=s.listLocked()
  if err!=nil{return err}
  expected:=f.After.NextUSN
@@ -225,9 +232,9 @@ func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState str
  }else if !errors.Is(err,os.ErrNotExist){return reclaimed,false,err}
  roots:=nativeRootInventory{}
  if f.NativeWitnessSHA256!=""{
-  roots,err=readNativeRootInventory(anchor.InitialState)
+  roots,err=s.readOriginalRootInventory(anchor.InitialState)
   if err!=nil{return reclaimed,false,err}
-  floorRoots,err:=readNativeRootInventory(f.NativeState)
+  floorRoots,err:=s.readOriginalRootInventory(f.NativeState)
   if err!=nil||floorRoots!=roots{return reclaimed,false,errors.Join(err,ErrCorrupt)}
  }
  var size uint64

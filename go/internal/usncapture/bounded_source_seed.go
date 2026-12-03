@@ -13,6 +13,7 @@ import (
  "path/filepath"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
 const BoundedNativeSeedVersion="fi-native-source-seed/bounded-1"
@@ -135,4 +136,40 @@ func InitializeBoundedSource(dir string,s BoundedSourceSeed,maxPendingBytes uint
  got,err:=ReadBoundedSourceSeed(dir)
  if err!=nil||got.WitnessSHA256!=s.WitnessSHA256{return errors.Join(err,ErrCorrupt)}
  return nil
+}
+
+
+// OpenBoundedAccounted requires a complete original seed before any
+// cursor repair. The caller has already checked live native identities
+// and owns the per-volume queue for the lifetime of the returned Store.
+func OpenBoundedAccounted(dir string,expected BoundedSourceSeed,maxPendingBytes uint64,a capturecapacity.Authority)(*Store,error){
+ if err:=ValidateBoundedSourceSeed(expected);err!=nil{return nil,err}
+ actual,err:=ReadBoundedSourceSeed(dir)
+ if err!=nil||actual.WitnessSHA256!=expected.WitnessSHA256{return nil,errors.Join(err,ErrConflict)}
+ s,err:=OpenAccounted(dir,maxPendingBytes,a)
+ if err!=nil{return nil,err}
+ if s.boundedOriginal==nil||s.boundedOriginal.WitnessSHA256!=expected.WitnessSHA256{return nil,ErrConflict}
+ return s,nil
+}
+
+// verifyBoundedOriginal compares the original marker to the historical
+// anchor and both cursor identities. It never reconstructs the seed.
+func(s *Store)verifyBoundedOriginal()error{
+ if s.boundedOriginal==nil{return ErrConflict}
+ seed:=*s.boundedOriginal
+ anchor,err:=loadCustodyAnchor(s.dir)
+ if err!=nil{return err}
+ if anchor.Source!=seed.Source||anchor.NativeWitnessSHA256!=seed.WitnessSHA256||!bytes.Equal(anchor.InitialState,seed.InitialState)||
+  !sameIdentity(seed.Source,s.capture)||!sameIdentity(seed.Source,s.processed)||
+  !cursorAtOrBefore(seed.Source.NextUSN,s.processed.NextUSN)||!cursorAtOrBefore(seed.Source.NextUSN,s.capture.NextUSN){return ErrConflict}
+ return nil
+}
+
+// RecoverBoundedSource verifies the caller's native-admitted immutable
+// seed against the queue before exposing historical ancestry.
+func(s *Store)RecoverBoundedSource(expected BoundedSourceSeed)(json.RawMessage,string,error){
+ if s==nil||s.boundedOriginal==nil{return nil,"",ErrConflict}
+ if err:=ValidateBoundedSourceSeed(expected);err!=nil{return nil,"",err}
+ if expected.WitnessSHA256!=s.boundedOriginal.WitnessSHA256{return nil,"",ErrConflict}
+ return s.RecoverCustodySnapshot()
 }
