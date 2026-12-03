@@ -69,6 +69,7 @@ Do not assume the receiver jail IP is the polling host IP.
 
 Windows config fields:
 - crl.api_bind
+- crl.api_backend_address (one exact, canonical unicast polling-host IP, matching listener address family; no CIDR, hostname or wildcard)
 - crl.api_server_cert_sha256
 - crl.api_backend_client_cert_sha256
 
