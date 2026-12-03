@@ -182,11 +182,11 @@ func(s *c1LocalDirectSQLSink) WaitAll(ctx context.Context)error{
 }
 func(s *c1LocalDirectSQLSink) AsyncUSNDependencies()bool{return s.valid()}
 
-// Locked to the exact header-first preparation path used by the successful
-// November 21 C220 C1 full-backlog benchmark (20,482.34 rec/s).
-// Never substitute the older generic P3 parser during jail integration.
+// Retain the benchmarked header-first path for all other families.
+// Native File preparation extends it with the single typed decode and
+// original validation proof before the SQL handoff.
 func c1SoRLocalBenchmarkedPrepare()privateHeaderPrepareFunc{
-    return privateHeaderFirstPrepare
+    return privateC1PrepareFileOnce
 }
 
 func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
