@@ -25,6 +25,9 @@ type accountedVolume struct{
  poisoned bool
 }
 type accountedRoot struct{
+ // Serialize only authority-owned reclamation transactions for this root.
+ // Ordinary evidence writes and reservation bookkeeping do not take it.
+ reclaimMu sync.Mutex
  used,reserved,limit uint64
 }
 
