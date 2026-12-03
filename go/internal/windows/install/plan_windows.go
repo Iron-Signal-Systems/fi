@@ -174,7 +174,7 @@ func BuildPlanWithInputs(
         discoverIndependentSenderKeyACLs(&report,identities.Sender.Account)
     }
 	planCNGKeyACLs(&plan, report)
-    if report.Config.CRLAPI.Configured(){plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"ACL",Target:"FI CRL API dedicated key and scoped firewall",Detail:"CRL API transaction activation not yet integrated"})}
+    planCRLAPI(&plan,report)
 	planServices(&plan, report, identities, identityErr, inputs.ReceiverPending)
 	planReleaseTrust(&plan, report)
 	planReleaseTrustACL(&plan, report)
@@ -1679,6 +1679,7 @@ func planServices(
 		},
 	}
 
+    if report.Config.CRLAPI.Configured(){for i:=range expected{if expected[i].name=="FICRLRefresher"{expected[i].sidType="UNRESTRICTED"}}}
     if identities.Independent{
         for i:=range expected{
             switch expected[i].name{

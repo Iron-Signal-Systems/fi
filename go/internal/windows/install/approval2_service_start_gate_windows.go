@@ -130,5 +130,9 @@ func verifyApproval2ServiceStartBoundary(
 		)
 	}
 
+    if contract.Name=="FICRLRefresher" && contract.SIDType!=0 {
+        if err:=verifyInstalledCRLAPI(identities.CRLRefresher);err!=nil{return fmt.Errorf("CRL API pre-start gate: %w",err)}
+    }
+
 	return nil
 }

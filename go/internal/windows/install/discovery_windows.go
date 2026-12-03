@@ -1578,6 +1578,7 @@ func discoverServices(report *Report) {
 		},
 	}
 
+    if report.Config.CRLAPI.Configured(){for i:=range contracts{if contracts[i].Name=="FICRLRefresher"{contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
     if report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured(){
         contracts=append(contracts,serviceContract{DisplayName:"FI Security Engine",Name:"FISecurityEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED})
     }

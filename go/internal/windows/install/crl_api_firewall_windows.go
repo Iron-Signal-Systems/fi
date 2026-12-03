@@ -106,6 +106,81 @@ switch ($env:FI_CRL_FW_OPERATION) {
         Check-Rule $active[0]
         Write-Output 'FI_CRL_FIREWALL_CREATE_PASS'
     }
+    'verify' {
+        $active = @(Find-Rule 'ActiveStore')
+        if ($local.Count -ne 1 -or $active.Count -ne 1) { throw 'CRL firewall persistent/effective rule missing or ambiguous' }
+        if ($local[0].Description -notmatch '^FI CRL API transaction: [0-9a-f]{32}        if ($local.Count -eq 0) { Write-Output 'FI_CRL_FIREWALL_ROLLBACK_PASS'; break }
+        if ($local.Count -ne 1 -or $local[0].Description -ne $marker) { throw 'CRL firewall rollback refuses non-owned rule' }
+        $local[0] | Remove-NetFirewallRule -ErrorAction Stop
+        if (@(Find-Rule 'PersistentStore').Count -ne 0) { throw 'CRL firewall rollback readback failed' }
+        Write-Output 'FI_CRL_FIREWALL_ROLLBACK_PASS'
+    }
+    default { throw 'Unknown CRL firewall operation' }
+}
+`
+
+func runCRLAPIFirewall(scope crlAPIFirewallScope, operation, token string) error {
+    root := os.Getenv("SystemRoot")
+    if !filepath.IsAbs(root) { return errors.New("Windows SystemRoot unavailable") }
+    exe := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+    defer cancel()
+    cmd := exec.CommandContext(ctx, exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", crlAPIFirewallScript)
+    cmd.Env = append(os.Environ(), "FI_CRL_FW_OPERATION="+operation, "FI_CRL_FW_TOKEN="+token,
+        "FI_CRL_FW_LOCAL="+scope.LocalAddress, "FI_CRL_FW_REMOTE="+scope.RemoteAddress, "FI_CRL_FW_PORT="+scope.LocalPort)
+    output, err := cmd.CombinedOutput()
+    if err != nil { return fmt.Errorf("CRL firewall %s: %w: %s", operation, err, strings.TrimSpace(string(output))) }
+    expected := "FI_CRL_FIREWALL_"+strings.ToUpper(operation)+"_PASS"
+    if strings.TrimSpace(string(output)) != expected { return fmt.Errorf("CRL firewall %s did not confirm readback", operation) }
+    return nil
+}
+
+// A service-scoped Windows Firewall rule requires a service SID in the
+// service token. Refuse provisioning until SCM has the intended stopped
+// service configuration, rather than creating an ineffective rule.
+func verifyCRLAPIFirewallService() error {
+    manager, err := mgr.Connect()
+    if err != nil { return err }
+    defer manager.Disconnect()
+    service, err := manager.OpenService("FICRLRefresher")
+    if err != nil { return err }
+    defer service.Close()
+    state, err := service.Query()
+    if err != nil { return err }
+    if state.State != svc.Stopped { return errors.New("CRL refresher must be stopped for firewall provisioning") }
+    cfg, err := service.Config()
+    if err != nil { return err }
+    if cfg.SidType != windows.SERVICE_SID_TYPE_UNRESTRICTED {
+        return errors.New("CRL refresher requires unrestricted service SID for service-scoped firewall")
+    }
+    if !strings.EqualFold(strings.TrimSpace(cfg.BinaryPathName), `"C:\Program Files\FI\fi-crl-refresher.exe"`) {
+        return errors.New("CRL refresher SCM executable differs from firewall program")
+    }
+    return nil
+}
+
+// Fresh-install component. Invoke only within approved installer transaction,
+// before starting FICRLRefresher. On later failure call returned rollback.
+func createCRLAPIFirewall(settings config.CRLAPISettings) (func() error, error) {
+    scope, err := crlAPIFirewallScopeFor(settings)
+    if err != nil { return nil, err }
+    if err := verifyCRLAPIFirewallService(); err != nil { return nil, err }
+    var random [16]byte
+    if _, err := rand.Read(random[:]); err != nil { return nil, err }
+    token := hex.EncodeToString(random[:])
+    rollback := func() error { return runCRLAPIFirewall(scope, "rollback", token) }
+    if err := runCRLAPIFirewall(scope, "create", token); err != nil {
+        return nil, errors.Join(err, rollback())
+    }
+    return rollback, nil
+}
+ -or $active[0].Description -ne $local[0].Description) { throw 'CRL firewall ownership mismatch' }
+        $domain = Get-NetFirewallProfile -PolicyStore ActiveStore -Name Domain
+        if ([string]$domain.Enabled -ne 'True' -or [string]$domain.DefaultInboundAction -ne 'Block') { throw 'Effective Domain firewall must be enabled with default inbound Block' }
+        Check-Rule $local[0]
+        Check-Rule $active[0]
+        Write-Output 'FI_CRL_FIREWALL_VERIFY_PASS'
+    }
     'rollback' {
         if ($local.Count -eq 0) { Write-Output 'FI_CRL_FIREWALL_ROLLBACK_PASS'; break }
         if ($local.Count -ne 1 -or $local[0].Description -ne $marker) { throw 'CRL firewall rollback refuses non-owned rule' }

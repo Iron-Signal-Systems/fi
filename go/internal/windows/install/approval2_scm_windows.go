@@ -72,6 +72,7 @@ func reconcileServer2016Services(
         report.Config.USNMode=="volume-source-v1",
 	)
 
+    if report.Config.CRLAPI.Configured(){for i:=range contracts{if contracts[i].Name=="FICRLRefresher"{contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
 	contractByName := make(
 		map[string]approval2ServiceContract,
 		len(contracts),

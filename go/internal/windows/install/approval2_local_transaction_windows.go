@@ -332,6 +332,13 @@ func applyServer2016Approval2RemainingLocal(
 		}
 	}
 
+    if planTargetMutates(plan,"ACL",crlAPIInstallTarget) {
+        rollback,err:=applyCRLAPIInstall(plan)
+        if err!=nil{return fail("CRL API",err)}
+        steps=append(steps,approval2ControllerStep{name:"CRL API",rollback:rollback})
+        applied=append(applied,AppliedMutation{Authority:"ACL",Target:crlAPIInstallTarget})
+    }
+
 	if activateCreatedServices != nil {
 		if err := activateCreatedServices(); err != nil {
 			return fail(
