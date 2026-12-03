@@ -6,8 +6,8 @@
 set -eu
 umask 077
 fail(){ echo "FI CRL PREPARE STOP: $*" >&2; exit 1; }
-[ "$#" = 3 ] || fail 'usage: --audit|--prepare ABSOLUTE_STAGE EXACT_COMMIT'
-mode=$1; stage=$2; pin=$3
+[ "$#" = 6 ] || fail 'usage: --audit|--prepare ABSOLUTE_STAGE EXACT_COMMIT MANIFEST_SHA256 RC_SHA256 RCCONF_SHA256'
+mode=$1; stage=$2; pin=$3; manifest_pin=$4; rc_pin=$5; rcconf_pin=$6
 case "$mode" in --audit|--prepare) ;; *) fail 'invalid mode';; esac
 [ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] && [ "$(id -u)" = 0 ] && [ "$(sysctl -n security.jail.jailed)" = 0 ] || fail 'physical root@c220 only'
 case "$stage" in /fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-stage-*) ;; *) fail 'unexpected stage path';; esac
@@ -33,7 +33,9 @@ protected_dir(){
   p=$(dirname "$p")
  done
 }
+for digest in "$manifest_pin" "$rc_pin" "$rcconf_pin";do printf '%s\n' "$digest" | grep -Eq '^[0-9a-f]{64}$' || fail 'invalid approved SHA256';done
 regular "$manifest"; regular "$stage/fi-crl-manager"
+[ "$(sha256 -q "$manifest")" = "$manifest_pin" ] || fail 'approved manifest digest mismatch'
 grep -Fx "FI_BACKEND_COMMIT=$pin" "$manifest" >/dev/null || fail 'stage commit mismatch'
 hash=$(sed -n 's/^SHA256_fi-crl-manager=//p' "$manifest")
 printf '%s\n' "$hash" | grep -Eq '^[0-9a-f]{64}$' || fail 'manager manifest digest absent'
@@ -44,6 +46,8 @@ protected_dir /usr/local/sbin; protected_dir /usr/local/etc; protected_dir /etc/
 mount -p | awk -v s="$config" -v d=/fast/jails/roots/fi-receiver/usr/local/etc/fi '$1==s&&$2==d&&$3=="nullfs"&&$4~/^ro(,|$)/{n++} END{exit n!=1}' || fail 'receiver config mount mismatch'
 for f in "$binary" "$rc" "$rcconf" "$store" "$logdir" "$keydir";do new "$f";done
 for f in "$runtime/fi-crl-manager.rc.d" "$runtime/fi-crl-manager.rc.conf.example";do regular "$f";done
+[ "$(sha256 -q "$runtime/fi-crl-manager.rc.d")" = "$rc_pin" ] || fail 'approved rc script mismatch'
+[ "$(sha256 -q "$runtime/fi-crl-manager.rc.conf.example")" = "$rcconf_pin" ] || fail 'approved rc configuration mismatch'
 seed=$config/pki/trust/fi-transport-ca.crl.pem
 ca=$config/pki/trust/fi-transport-ca.crt.pem
 regular "$seed";regular "$ca"
@@ -74,15 +78,32 @@ echo "FI CRL PREPARE AUDIT commit=$pin seed_sha256=$seedhash issuer_sha256=$caha
 openssl crl -in "$seed" -noout -crlnumber -lastupdate -nextupdate
 if [ "$mode" = --audit ];then echo 'FI CRL PREPARE AUDIT PASS read_only=true';exit 0;fi
 [ "${FI_CRL_PREPARE_APPROVED:-}" = PREPARE_CRL_ONLY ] || fail 'explicit preparation approval required'
+# Copy and verify all executable/configuration inputs inside a root-only
+# directory before executing or installing any staged content. A mutable
+# build-jail checkout or manifest must never become the host execution path.
+private=$(mktemp -d /var/db/fi-crl-inputs.XXXXXXXX)
+cleanup(){ rm -f "$private/manager" "$private/rc" "$private/rcconf"; rmdir "$private"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+chmod 0700 "$private"
+install -o root -g wheel -m 0500 "$stage/fi-crl-manager" "$private/manager"
+install -o root -g wheel -m 0500 "$runtime/fi-crl-manager.rc.d" "$private/rc"
+install -o root -g wheel -m 0600 "$runtime/fi-crl-manager.rc.conf.example" "$private/rcconf"
+[ "$(sha256 -q "$private/manager")" = "$hash" ] || fail 'private manager copy digest mismatch'
+[ "$(sha256 -q "$private/rc")" = "$rc_pin" ] || fail 'private rc copy digest mismatch'
+[ "$(sha256 -q "$private/rcconf")" = "$rcconf_pin" ] || fail 'private rcconf copy digest mismatch'
+[ "$(sha256 -q "$manifest")" = "$manifest_pin" ] || fail 'manifest changed during preparation'
+for f in "$binary" "$rc" "$rcconf" "$store" "$logdir" "$keydir";do new "$f";done
 # All destinations absent at audit. No configuration dataset unlock.
 install -d -o root -g wheel -m 0755 "$store"
 install -d -o root -g wheel -m 0700 "$keydir" "$logdir"
-"$stage/fi-crl-manager" -config-root "$config" -store "$store" -seed "$seed"
-"$stage/fi-crl-manager" -config-root "$config" -store "$store" -seed "$seed" -apply
-install -o root -g wheel -m 0555 "$stage/fi-crl-manager" "$binary"
+"$private/manager" -config-root "$config" -store "$store" -seed "$seed"
+"$private/manager" -config-root "$config" -store "$store" -seed "$seed" -apply
+install -o root -g wheel -m 0555 "$private/manager" "$binary"
 [ "$(sha256 -q "$binary")" = "$hash" ] || fail 'manager installed digest mismatch'
-install -o root -g wheel -m 0555 "$runtime/fi-crl-manager.rc.d" "$rc"
-install -o root -g wheel -m 0600 "$runtime/fi-crl-manager.rc.conf.example" "$rcconf"
+install -o root -g wheel -m 0555 "$private/rc" "$rc"
+install -o root -g wheel -m 0600 "$private/rcconf" "$rcconf"
+[ "$(sha256 -q "$rc")" = "$rc_pin" ] && [ "$(sha256 -q "$rcconf")" = "$rcconf_pin" ] || fail 'installed rc digest mismatch'
 backup=$(mktemp -d /var/db/fi-crl-preparation.XXXXXXXX)
 echo "FI CRL FSTAB BACKUP=$backup"
 for jail in fi-receiver fi-sor;do

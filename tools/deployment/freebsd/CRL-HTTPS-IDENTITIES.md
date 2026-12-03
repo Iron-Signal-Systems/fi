@@ -96,3 +96,18 @@ no outbound redirects, and continued LDAP refresh when HTTPS is unavailable.
 Validate private-key ACLs, firewall restrictions, service restart, and
 read-only jail mount behavior with real C220 and 22B installations.
 Expired-CRL recovery remains explicitly authorized and offline.
+
+## Host-side stage integrity
+
+The controlled preparation command now requires six arguments:
+`--audit|--prepare ABSOLUTE_STAGE EXACT_COMMIT MANIFEST_SHA256 RC_SHA256 RCCONF_SHA256`.
+The matched consumer activation command requires four:
+`--audit|--activate ABSOLUTE_STAGE EXACT_COMMIT MANIFEST_SHA256`.
+
+Capture and approve the exact stage manifest digest from the controlled
+native build and the two rc-file digests from the reviewed source revision,
+through an independently trusted operator channel. A digest obtained from an
+untrusted mutable directory alone does not prove build authenticity.
+Preparation copies the verified executable and rc files into root-only
+staging before executing them; it never executes a build-jail path as host root.
+No live configuration or CA changes are performed by the audit.

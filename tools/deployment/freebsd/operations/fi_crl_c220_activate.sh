@@ -6,8 +6,8 @@
 set -eu
 umask 077
 fail(){ echo "FI CRL ACTIVATE STOP: $*" >&2; exit 1; }
-[ "$#" = 3 ] || fail 'usage: --audit|--activate ABSOLUTE_STAGE EXACT_COMMIT'
-mode=$1; stage=$2; pin=$3
+[ "$#" = 4 ] || fail 'usage: --audit|--activate ABSOLUTE_STAGE EXACT_COMMIT MANIFEST_SHA256'
+mode=$1; stage=$2; pin=$3; manifest_pin=$4
 case "$mode" in --audit|--activate) ;; *) fail 'invalid mode';; esac
 [ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] && [ "$(id -u)" = 0 ] && [ "$(sysctl -n security.jail.jailed)" = 0 ] || fail 'physical root@c220 only'
 case "$stage" in /fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-stage-*) ;; *) fail 'unexpected stage';; esac
@@ -30,10 +30,13 @@ manifest_hash(){
  printf '%s\n' "$h"
 }
 regular "$manifest"
+printf '%s\n' "$manifest_pin" | grep -Eq '^[0-9a-f]{64}$' || fail 'invalid approved manifest digest'
+[ "$(sha256 -q "$manifest")" = "$manifest_pin" ] || fail 'approved manifest digest mismatch'
 grep -Fx "FI_BACKEND_COMMIT=$pin" "$manifest" >/dev/null || fail 'manifest commit mismatch'
 r_hash=$(manifest_hash fi-receiver)
 s_hash=$(manifest_hash fi-c1-sor-local)
 m_hash=$(manifest_hash fi-crl-manager)
+[ "$(sha256 -q "$manifest")" = "$manifest_pin" ] || fail 'manifest changed during audit'
 regular "$manager";regular "$r_dst";regular "$s_dst";regular "$rcconf"
 [ "$(sha256 -q "$manager")" = "$m_hash" ] || fail 'installed manager mismatch'
 [ "$(sysrc -n -f "$rcconf" fi_crl_manager_enable)" = NO ] || fail 'manager must be disabled'
@@ -70,6 +73,7 @@ done
 if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then fail 'receiver process active';fi
 if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail 'C1 process active';fi
 [ -z "$(find /work/fi-c220-20261114/custody/ready -type f -print)" ] || fail 'READY must drain before matched cutover'
+[ "$(sha256 -q "$manifest")" = "$manifest_pin" ] || fail 'manifest changed before activation'
 # Refresh the shared file before activation, not the legacy trust files.
 "$manager" -config-root "$config" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout" -apply
 backup=$(mktemp -d /var/db/fi-crl-cutover.XXXXXXXX)
