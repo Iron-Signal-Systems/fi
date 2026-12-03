@@ -195,3 +195,29 @@ func TestFirstReleaseInstallerCarriesExactSingleCustodyRootToCanonicalConfig(t *
         t.Fatalf("FI v1 installer source custody contract did not roundtrip")
     }
 }
+
+func TestApproval2CRLAPIConfigCannotBeSilentlyDiscarded(t *testing.T) {
+    _, _, _, proposal := approval2OperationalConfigContractState(t)
+    value, err := approval2OperationalConfigValue(proposal)
+    if err != nil { t.Fatal(err) }
+    configured := value
+    configured.CRLAPI = config.CRLAPISettings{
+        Bind: "192.0.2.20:8444",
+        ServerCertificateSHA256: strings.Repeat("a", 64),
+        BackendClientCertificateSHA256: strings.Repeat("b", 64),
+    }
+    if sameApproval2OperationalConfig(value, configured) || sameApproval2OperationalConfig(configured, value) {
+        t.Fatal("comparison accepted loss of approved CRL API authorization")
+    }
+    encoded, err := renderApproval2OperationalConfig(configured)
+    if err != nil { t.Fatal(err) }
+    parsed, err := config.Parse(strings.NewReader(string(encoded)))
+    if err != nil { t.Fatal(err) }
+    if !sameApproval2OperationalConfig(parsed, configured) {
+        t.Fatal("CRL API configuration did not round-trip exactly")
+    }
+    parsed.CRLAPI.BackendClientCertificateSHA256 = strings.Repeat("c", 64)
+    if sameApproval2OperationalConfig(parsed, configured) {
+        t.Fatal("comparison accepted changed backend certificate authorization")
+    }
+}
