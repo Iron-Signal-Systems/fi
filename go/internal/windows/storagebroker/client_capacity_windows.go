@@ -23,6 +23,7 @@ type CapacitySession struct{
 type capacityConnection interface{
  Reserve(string,uint64)(string,error)
  Finish(string,uint64)error
+ Usage(string)(ficustody.StorageUsage,error)
  Poison(string)error
  Close()error
 }
@@ -44,7 +45,21 @@ func(s *CapacitySession) BindRoot(spec ficustody.BoundedRootSpec,writers ficusto
  if s==nil||s.client==nil{return nil,ficustody.ErrAccountingAccess}
  w,err:=ficustody.AdmitBoundedAccountingRoot(spec,writers,expectedGUID)
  if err!=nil{return nil,err}
- return bindCapacityRoot(s.client,w)
+ return s.bindAdmittedRoot(w)
+}
+
+// bindAdmittedRoot authenticates the connection with a read-only usage
+// request before permitting any storage writes. Reject configuration drift
+// and poisoned authority state rather than silently selecting a fallback.
+func(s *CapacitySession) bindAdmittedRoot(w ficustody.BoundedRootWitness)(*RootCapacity,error){
+ if s==nil||s.client==nil{return nil,ficustody.ErrAccountingAccess}
+ r,err:=bindCapacityRoot(s.client,w)
+ if err!=nil{return nil,err}
+ u,err:=s.client.Usage(r.root)
+ if err!=nil{return nil,err}
+ if u.Poisoned{return nil,ficustody.ErrStorageAccountingPoisoned}
+ if w.Spec.MaxBytes==0||w.Spec.MinFreeBytes==0||u.LimitBytes!=w.Spec.MaxBytes||u.MinFreeBytes!=w.Spec.MinFreeBytes{return nil,ficustody.ErrAccountingAccess}
+ return r,nil
 }
 
 func bindCapacityRoot(c capacityConnection,w ficustody.BoundedRootWitness)(*RootCapacity,error){

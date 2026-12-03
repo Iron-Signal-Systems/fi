@@ -1,0 +1,99 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import (
+ "context"
+ "errors"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+// ProducerRuntimeLane holds a single admitted source-volume route. The
+// caller routes source tasks, state/checkpoints and releases explicitly.
+// RootCapacity is shared with raw capture on the same working root.
+type ProducerRuntimeLane struct{
+ Witness ficustody.BoundedRuntimeLaneWitness
+ Capacity *RootCapacity
+ Spool *spool.AccountedLane
+}
+type ProducerRuntime struct{
+ session *CapacitySession
+ lanes map[string]ProducerRuntimeLane
+ ordered []string
+}
+
+// OpenProducerRuntime completes native role admission and authenticated
+// accounting for every selected lane before enabling any writer. The
+// connection context must outlive cancellation/draining of the producer.
+// It is not an authorization to exclude FI-generated USN records.
+func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.ProducerID,limits spool.ReplayLimits)(*ProducerRuntime,error){
+ if ctx==nil||roleForProducer(id)==""||limits.MaxBatchRecords<=0||limits.MaxRecordBytes<=0||limits.TargetBatchBytes<=0{return nil,ficustody.ErrAccountingAccess}
+ selected,err:=selectProducerRuntimeLanes(c,id)
+ if err!=nil{return nil,err}
+ var witnesses []ficustody.BoundedRuntimeLaneWitness
+ for _,lane:=range selected{
+  w,err:=ficustody.AdmitBoundedRuntimeLane(c.Placement,c.Writers,lane.Drive,ficustody.IndependentRuntimeRole{Producer:id},c.SourceGUIDs[lane.Drive])
+  if err!=nil{return nil,err}
+  witnesses=append(witnesses,w)
+ }
+ session,err:=OpenCapacitySession(ctx)
+ if err!=nil{return nil,err}
+ fail:=func(err error)(*ProducerRuntime,error){return nil,errors.Join(err,session.Close())}
+ out:=&ProducerRuntime{session:session,lanes:map[string]ProducerRuntimeLane{}}
+ for _,w:=range witnesses{
+  cap,err:=session.bindAdmittedRoot(w.Root)
+  if err!=nil{return fail(err)}
+  paths:=w.Lane.Producer
+  lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:cap.Reserve,Poison:cap.Poison})
+  if err!=nil{return fail(err)}
+  out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Capacity:cap,Spool:lane}
+  out.ordered=append(out.ordered,w.Lane.Drive)
+ }
+ return out,nil
+}
+func selectProducerRuntimeLanes(c StartupConfig,id ficustody.ProducerID)([]ficustody.BoundedProducerLane,error){
+ if roleForProducer(id)==""{return nil,ficustody.ErrAccountingAccess}
+ var selected []ficustody.BoundedProducerLane
+ seen:=map[string]bool{}
+ for _,lane:=range c.Placement.Lanes{
+  if lane.Producer.ID!=id{continue}
+  if seen[lane.Drive]||c.SourceGUIDs[lane.Drive]==""{return nil,ficustody.ErrAccountingAccess}
+  seen[lane.Drive]=true
+  selected=append(selected,lane)
+ }
+ if len(selected)==0||id==ficustody.SecurityProducer&&(len(selected)!=1||selected[0].WorkingRoot!=c.Placement.Anchor){return nil,ficustody.ErrAccountingAccess}
+ return selected,nil
+}
+
+// Lane selects the exact admitted native volume. Never redirect a missing
+// source to the anchor; multiple drive aliases cannot create new owners.
+func(p *ProducerRuntime) Lane(drive string)(ProducerRuntimeLane,error){
+ if p==nil||len(drive)!=1||drive!=strings.ToUpper(drive){return ProducerRuntimeLane{},ficustody.ErrAccountingAccess}
+ lane,ok:=p.lanes[drive]
+ if !ok{return ProducerRuntimeLane{},ficustody.ErrAccountingAccess}
+ return lane,nil
+}
+func(p *ProducerRuntime) Drives()[]string{
+ if p==nil{return nil}
+ return append([]string(nil),p.ordered...)
+}
+
+// BindSpoolRouting is the one-way activation boundary, after the caller
+// has admitted all other producer-specific state and capture contracts.
+// It does not start goroutines or run any recovery.
+func(p *ProducerRuntime) BindSpoolRouting()error{
+ if p==nil{return ficustody.ErrAccountingAccess}
+ var lanes []*spool.AccountedLane
+ for _,drive:=range p.ordered{lanes=append(lanes,p.lanes[drive].Spool)}
+ return spool.ConfigureAccountedLanes(lanes)
+}
+func(p *ProducerRuntime) Close()error{
+ if p==nil||p.session==nil{return ficustody.ErrAccountingAccess}
+ return p.session.Close()
+}
