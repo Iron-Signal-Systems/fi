@@ -219,8 +219,13 @@ func commitIndependentPoolHandoffAccounted(ctx context.Context,source,claimRoot,
    return zero,fmt.Errorf("FI source artifact still exists or is unproven after retirement: %s",a.name)
   }
  }
- if err:=reclaimPoolOriginalDirectory(retiredDir,artifacts);err!=nil{return zero,err}
- if err:=reclaimPoolOriginalDirectory(filepath.Join(dir,"snapshot"),artifacts);err!=nil{return zero,err}
+ // In delegated mode the authority owns all three working-copy
+ // deletions and their exact-once capacity credit. Leave them intact
+ // until that operation; ordinary source retirement is only a rename.
+ if accounting==nil||accounting.ReclaimWorking==nil{
+  if err:=reclaimPoolOriginalDirectory(retiredDir,artifacts);err!=nil{return zero,err}
+  if err:=reclaimPoolOriginalDirectory(filepath.Join(dir,"snapshot"),artifacts);err!=nil{return zero,err}
+ }
  // The compressed object in the pool is now the only authoritative
  // payload. Keep the local sealed copy for the scheduler's final
  // claim-closure transaction; do not leave it as permanent backlog.

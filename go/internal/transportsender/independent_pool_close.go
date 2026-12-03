@@ -90,8 +90,12 @@ func closeIndependentPoolClaimAccounted(ctx context.Context,source,claimRoot,poo
   return zero,errors.Join(err,errors.New("FI cannot close claim before durable source retirement"))
  }
  sealed:=filepath.Join(dir,"sealed")
- if err:=reclaimPoolOriginalDirectory(filepath.Join(sealed,"generation-"+c.GenerationID),poolTransferArtifacts(transfer));err!=nil{return zero,err}
- if err:=os.Remove(sealed);err!=nil&&!errors.Is(err,os.ErrNotExist){return zero,err}
+ if a!=nil&&a.ReclaimWorking!=nil{
+  if err:=a.ReclaimWorking(ctx,c.GenerationID);err!=nil{return zero,err}
+ }else{
+  if err:=reclaimPoolOriginalDirectory(filepath.Join(sealed,"generation-"+c.GenerationID),poolTransferArtifacts(transfer));err!=nil{return zero,err}
+  if err:=os.Remove(sealed);err!=nil&&!errors.Is(err,os.ErrNotExist){return zero,err}
+ }
  entries,err:=os.ReadDir(dir)
  if err!=nil{return zero,err}
  // Do not silently absorb abandoned or foreign files into the closed

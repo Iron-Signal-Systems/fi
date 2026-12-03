@@ -18,6 +18,10 @@ import (
 type IndependentWorkingAccounting struct{
  Reserve func(uint64)(func(uint64)error,error)
  Poison func()error
+ // ReclaimWorking delegates exact retired originals, snapshot and local
+ // sealed copy removal after both durable handoff receipts. A nil hook
+ // is retained for the legacy unbounded development path only.
+ ReclaimWorking func(context.Context,string)error
 }
 func(a *IndependentWorkingAccounting)validate()error{
  if a==nil||a.Reserve==nil||a.Poison==nil{return errors.New("FI sender working capacity authority incomplete")}
