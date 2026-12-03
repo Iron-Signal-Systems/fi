@@ -82,7 +82,8 @@ case "$mode" in
   issuer=$config/pki/trust/fi-transport-ca.crt.pem
   protected_dir "$config/pki/trust"; protected_dir "$store"
   regular "$root"; regular "$issuer"
-  mount -p | awk '$2=="/usr/local/etc/fi-crl-trust/pki/trust"&&$3=="nullfs"&&$4~/^ro(,|$)/{n++} END{exit n!=1}' || fail 'public trust must be mounted readonly'
+  # Host-side jail preparation and activation verify the exact RO nullfs mount.
+  # Do not require jail mount enumeration (enforce_statfs=2 is supported).
   openssl verify -CAfile "$root" "$issuer"
   openssl x509 -in "$issuer" -outform DER -out "$tmp/cert.der"
   crl=$store/$(sha256 -q "$tmp/cert.der").crl.pem
