@@ -5,6 +5,7 @@ package recordingest
 
 import(
     "bytes"
+    "context"
     "crypto/sha256"
     "encoding/hex"
     "encoding/json"
@@ -119,4 +120,37 @@ func TestRealWindowsGoTypeExclusionWireFixture(t *testing.T){
         SourceRecordCount:receipt.RetainedRecordCount,
     }
     if err:=validateUSNVolumeExclusionBinding(h,receipt);err!=nil{t.Fatal(err)}
+}
+
+func TestMultiRootExclusionHeaderBindingAndProjectionGate(t *testing.T){
+ h,r:=localExclusionPair()
+ r.Version=records.USNCustodyExclusionMultiRootVersion
+ r.Policy=records.USNCustodyExclusionMultiRoot
+ r.SenderPoolRootIdentity=&records.NTFSObjectIdentity{MethodVersion:r.CustodyRootIdentity.MethodVersion,FileReferenceNumber:"6",SequenceNumber:"1"}
+ if err:=validateUSNVolumeExclusionBinding(h,r);err!=nil{t.Fatal(err)}
+ wrong:=h;wrong.SourceRecordCount=r.OriginalRecordCount
+ if err:=validateUSNVolumeExclusionBinding(wrong,r);err==nil{t.Fatal("multi-root receipt concealed missing retained records")}
+ // nil SQL transaction is intentional: the gate MUST reject this
+ // valid wire receipt before any volume lookup or relational write.
+ err:=projectUSNCustodyExclusion(context.Background(),nil,"source",1,h.CaptureScopeID,r)
+ if err==nil||!strings.Contains(err.Error(),"requires schema migration"){t.Fatalf("projection gate: %v",err)}
+}
+
+func TestActualWindowsMultiRootExclusionWireFixture(t *testing.T){
+ path:=os.Getenv("FI_WINDOWS_MULTIROOT_EXCLUSION_FIXTURE")
+ if path==""{t.Skip("native source fixture only in SHA-pinned cross-branch CI")}
+ raw,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
+ var r records.USNCustodyExclusionReceipt
+ decoder:=json.NewDecoder(bytes.NewReader(raw))
+ decoder.DisallowUnknownFields()
+ if err:=decoder.Decode(&r);err!=nil{t.Fatal(err)}
+ var extra any
+ if err:=decoder.Decode(&extra);err!=io.EOF{t.Fatal("trailing receipt content")}
+ if err:=records.ValidateUSNCustodyExclusionReceipt(r);err!=nil{t.Fatal(err)}
+ if r.Version!=records.USNCustodyExclusionMultiRootVersion||r.Policy!=records.USNCustodyExclusionMultiRoot||
+  r.CustodyRootIdentity==nil||r.CustodyRootIdentity.FileReferenceNumber!="5"||
+  r.SenderPoolRootIdentity==nil||r.SenderPoolRootIdentity.FileReferenceNumber!="6"||
+  r.OriginalRecordCount!=3||r.RetainedRecordCount!=1||r.ExcludedRecordCount!=2{t.Fatalf("actual Windows dual-root receipt differs: %+v",r)}
+ h:=usnVolumeHeaderPayload{Version:USNVolumeWithExclusionsVersion,CaptureScopeID:r.CaptureScopeID,JournalID:r.JournalID,VolumeIdentity:r.VolumeIdentity,StartUSN:r.StartUSN,NextUSN:r.NextUSN,SourceBatchSHA256:r.RetainedBatchSHA256,SourceRecordCount:r.RetainedRecordCount}
+ if err:=validateUSNVolumeExclusionBinding(h,r);err!=nil{t.Fatal(err)}
 }
