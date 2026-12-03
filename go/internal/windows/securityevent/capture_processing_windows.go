@@ -211,6 +211,12 @@ func (p *CaptureProcessor) recover() error {
 		return errors.New("Security processing checkpoint differs from pending transaction")
 	}
 	if err := p.release(append([]spool.ReleasedBatch(nil), t.Members...)); err != nil { return err }
+	// Preserve exact checkpoint membership before retiring the pending
+	// transaction and frozen preparation. This is producer-side provenance,
+	// not a sender custody or raw deletion authorization.
+	if p.verified {
+		if err := p.persistRetentionReceipt(t); err != nil { return err }
+	}
 	return os.Remove(p.pending())
 }
 

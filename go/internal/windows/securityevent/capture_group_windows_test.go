@@ -55,6 +55,23 @@ func TestFrozenSecurityGroupConservesRawBoundariesAndRelease(t *testing.T){
  if err:=writeCaptureProcessing(p.pending(),tx);err!=nil{t.Fatal(err)}
  if err:=p.recover();err!=nil{t.Fatal(err)}
  if calls!=1||p.Cursor()!=v.After{t.Fatal("group release did not commit exact cursor")}
+ receipt,err:=p.ReadRetentionReceipt(v.After.Sequence)
+ if err!=nil||receipt.Before!=v.Before||receipt.After!=v.After||len(receipt.Segments)!=20||len(receipt.Members)!=len(members){
+  t.Fatalf("missing exact retention receipt: %+v %v",receipt,err)
+ }
+ for _,seg:=range receipt.Segments{if seg.SelectedEvents!=0||seg.IgnoredEvents!=1{t.Fatal("selection counts lost")}}
+ // Simulate a crash after durable receipt publication, before removal
+ // of the pending transaction. Replay must preserve exact receipt bytes.
+ if err:=writeCaptureProcessing(p.pending(),tx);err!=nil{t.Fatal(err)}
+ if err:=p.recover();err!=nil{t.Fatal(err)}
+ replay,err:=p.ReadRetentionReceipt(v.After.Sequence)
+ if err!=nil||replay.SHA256!=receipt.SHA256{t.Fatal("retention receipt replay changed")}
  if err:=p.clearCompletedGroup();err!=nil{t.Fatal(err)}
  if _,err:=os.Stat(p.groupStagePath());!os.IsNotExist(err){t.Fatal("completed group not retired")}
+ reopened,err:=openCaptureProcessor(store,path,false,func([]spool.ReleasedBatch)error{return nil},true)
+ if err!=nil{t.Fatal(err)}
+ if _,err:=reopened.ReadRetentionReceipt(v.After.Sequence);err!=nil{t.Fatal(err)}
+ receipt.Segments[0].IgnoredEvents=0
+ if err:=writeCaptureProcessing(reopened.retentionPath(v.After.Sequence),receipt);err!=nil{t.Fatal(err)}
+ if _,err:=reopened.ReadRetentionReceipt(v.After.Sequence);err==nil{t.Fatal("changed retention receipt accepted")}
 }
