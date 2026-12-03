@@ -106,6 +106,22 @@ switch ($env:FI_CRL_FW_OPERATION) {
         Check-Rule $active[0]
         Write-Output 'FI_CRL_FIREWALL_CREATE_PASS'
     }
+    'listener' {
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        do {
+            $scm = Get-CimInstance -ClassName Win32_Service -Filter "Name='FICRLRefresher'"
+            if ($null -ne $scm -and $scm.State -eq 'Running' -and $scm.ProcessId -gt 0) {
+                $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ([uint16]$env:FI_CRL_FW_PORT) -ErrorAction SilentlyContinue)
+                $owned = @($listeners | Where-Object { $_.OwningProcess -eq $scm.ProcessId })
+                if ($owned.Count -eq 1 -and $owned[0].LocalAddress -eq $env:FI_CRL_FW_LOCAL) {
+                    Write-Output 'FI_CRL_FIREWALL_LISTENER_PASS'
+                    break
+                }
+            }
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'CRL HTTPS listener not verified under the FICRLRefresher SCM process' }
+            Start-Sleep -Milliseconds 500
+        } while ($true)
+    }
     'verify' {
         $active = @(Find-Rule 'ActiveStore')
         if ($local.Count -ne 1 -or $active.Count -ne 1) { throw 'CRL firewall persistent/effective rule missing or ambiguous' }
