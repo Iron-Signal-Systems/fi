@@ -39,6 +39,7 @@ func OpenCapacitySession(ctx context.Context)(*CapacitySession,error){
 type RootCapacity struct{
  client capacityConnection
  root string
+ headroom uint64
 }
 
 func(s *CapacitySession) BindRoot(spec ficustody.BoundedRootSpec,writers ficustody.IndependentWriterSIDs,expectedGUID string)(*RootCapacity,error){
@@ -59,6 +60,8 @@ func(s *CapacitySession) bindAdmittedRoot(w ficustody.BoundedRootWitness)(*RootC
  if err!=nil{return nil,err}
  if u.Poisoned{return nil,ficustody.ErrStorageAccountingPoisoned}
  if w.Spec.MaxBytes==0||w.Spec.MinFreeBytes==0||u.LimitBytes!=w.Spec.MaxBytes||u.MinFreeBytes!=w.Spec.MinFreeBytes{return nil,ficustody.ErrAccountingAccess}
+ if u.TransactionHeadroomBytes>=u.LimitBytes{return nil,ficustody.ErrAccountingAccess}
+ r.headroom=u.TransactionHeadroomBytes
  return r,nil
 }
 

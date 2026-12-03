@@ -72,3 +72,15 @@ func TestAccountedSenderReceiptCapacityAndReplay(t *testing.T){
  info,err:=os.Stat(filepath.Join(dir,poolHandoffName));if err!=nil||used!=uint64(info.Size()){t.Fatalf("receipt charge %d %v",used,err)}
  if err:=persistPoolHandoffAccounted(dir,poolHandoffName,receipt,a);err!=nil||calls!=2{t.Fatalf("receipt replay charged: %d %v",calls,err)}
 }
+
+func TestWorkingGenerationCeilingPreservesTwoCopiesAndMetadata(t *testing.T){
+ const budget=uint64(100<<20)
+ limit,err:=WorkingGenerationCeiling(budget,1<<30)
+ if err!=nil||limit!=46<<20{t.Fatalf("derived ceiling: %d %v",limit,err)}
+ if limit*2+(8<<20)>budget{t.Fatal("ceiling consumed transaction metadata reserve")}
+ limit,err=WorkingGenerationCeiling(budget,32<<20)
+ if err!=nil||limit!=32<<20{t.Fatalf("configured ceiling: %d %v",limit,err)}
+ for _,n:=range []uint64{0,8<<20,(8<<20)+256}{
+  if _,err:=WorkingGenerationCeiling(n,1<<30);err==nil{t.Fatal("insufficient budget admitted")}
+ }
+}

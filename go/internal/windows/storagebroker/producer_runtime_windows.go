@@ -49,6 +49,7 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
  for _,w:=range witnesses{
   cap,err:=session.bindAdmittedRoot(w.Root)
   if err!=nil{return fail(err)}
+  if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
   paths:=w.Lane.Producer
   lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:cap.Reserve,Poison:cap.Poison})
   if err!=nil{return fail(err)}

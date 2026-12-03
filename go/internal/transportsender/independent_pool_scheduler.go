@@ -36,6 +36,9 @@ type IndependentPoolSchedule struct{
  Working map[string]*IndependentWorkingAccounting
  // Seal owns its signing identity for this call only.
  Seal func(context.Context,IndependentPoolLane)(TransportGeneration,error)
+ // Bounded runtime must enforce the exact derived ceiling on both
+ // canonical and encoded streams; legacy diagnostic Seal is separate.
+ SealBounded func(context.Context,IndependentPoolLane,uint64)(TransportGeneration,error)
  // Deliver must return only after exact durable ACK persistence or an error.
  Deliver func(context.Context,IndependentPoolWork)error
  // Required with Working. The runtime must use the accounted ACK path.
@@ -110,6 +113,12 @@ func poolGenerationSize(g TransportGeneration)(uint64,error){
 // generation envelope limit. A surviving claim is always recovered first.
 // Pool exhaustion defers ownership transfer without deleting source data.
 func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,lane IndependentPoolLane,p *PoolReservation)error{
+ if a:=c.Working[lane.ID];a!=nil&&a.TransactionBudget!=0{
+  limit,err:=WorkingGenerationCeiling(a.TransactionBudget,c.MaxGenerationBytes)
+  if err!=nil{return err}
+  if c.SealBounded==nil{return errors.New("FI bounded lane has no ceiling-aware sealer")}
+  c.MaxGenerationBytes=limit
+ }
  eligible,err:=snapshotIndependentRollover(lane.Spool)
  if err!=nil{return err}
  for ctx.Err()==nil{
@@ -179,7 +188,7 @@ func poolWorkHasAcknowledgement(w IndependentPoolWork,sourceID string)(bool,erro
 
 func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
  if c.SourceID==""||c.MaxPoolBytes==0||c.MaxGenerationBytes==0||c.RolloverInterval<=0||c.PollInterval<=0||c.RetryBackoff<=0||
-  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||c.Seal==nil||(c.Working==nil&&c.Deliver==nil)||(c.Working!=nil&&c.DeliverAccounted==nil)||c.Retryable==nil||c.Report==nil{
+  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||(c.Seal==nil&&c.SealBounded==nil)||(c.Working==nil&&c.Deliver==nil)||(c.Working!=nil&&c.DeliverAccounted==nil)||c.Retryable==nil||c.Report==nil{
   return errors.New("invalid FI independent pool schedule")
  }
  if c.Accounting!=nil{
@@ -189,7 +198,14 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
  ids,spools,claims:=map[string]bool{},map[string]bool{},map[string]bool{} 
  for _,l:=range c.Lanes{
   if l.ID==""||ids[l.ID]||spools[l.Spool]||claims[l.ClaimRoot]{return errors.New("FI duplicate or missing producer lane")}
-  if c.Working!=nil{if err:=c.Working[l.ID].validate();err!=nil{return err}}
+  if c.Working!=nil{
+   a:=c.Working[l.ID]
+   if err:=a.validate();err!=nil{return err}
+   if a.TransactionBudget!=0{
+    if c.SealBounded==nil||a.ReclaimWorking==nil||c.Accounting==nil||c.Accounting.ReclaimGeneration==nil{return errors.New("FI bounded lane requires ceiling-aware sealing and authority reclamation")}
+    if _,err:=WorkingGenerationCeiling(a.TransactionBudget,c.MaxGenerationBytes);err!=nil{return err}
+   }else if c.Seal==nil{return errors.New("FI legacy accounted lane requires sealer")}
+  }else if c.Seal==nil{return errors.New("FI legacy lane requires sealer")}
   ids[l.ID],spools[l.Spool],claims[l.ClaimRoot]=true,true,true
   if err:=verifyIndependentClaimRoots(l.Spool,l.ClaimRoot);err!=nil{return err}
   for _,local:=range []string{l.Spool,l.ClaimRoot}{if err:=verifyIndependentPoolRoots(local,c.Pool);err!=nil{return err}}

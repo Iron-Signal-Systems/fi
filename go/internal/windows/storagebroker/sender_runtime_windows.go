@@ -55,8 +55,10 @@ func OpenSenderRuntime(ctx context.Context,c StartupConfig,poolGUID string)(*Sen
  fail:=func(err error)(*SenderRuntime,error){return nil,errors.Join(err,session.Close())}
  stateCap,err:=session.bindAdmittedRoot(state)
  if err!=nil{return fail(err)}
+ if stateCap.headroom==0||stateCap.headroom!=c.TransactionHeadroom[state.Spec.Drive]{return fail(ficustody.ErrAccountingAccess)}
  poolCap,err:=session.bindAdmittedRoot(pool)
  if err!=nil{return fail(err)}
+ if poolCap.headroom!=0{return fail(ficustody.ErrAccountingAccess)}
  out:=&SenderRuntime{session:session,State:state,StateCapacity:stateCap,Pool:pool,PoolCapacity:poolCap}
  // Several producers may share the same native working root. Reuse the
  // connection-bound root capability; never create another ledger.
@@ -68,6 +70,7 @@ func OpenSenderRuntime(ctx context.Context,c StartupConfig,poolGUID string)(*Sen
    if err!=nil{return fail(err)}
    caps[w.Root.Identity.FinalPath]=cap
   }
+  if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
   out.Lanes=append(out.Lanes,SenderRuntimeLane{Witness:w,Schedule:routes[i],Capacity:cap})
  }
  return out,nil
@@ -96,10 +99,18 @@ func(s *SenderRuntime) Close()error{
 func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.IndependentWorkingAccounting,error){
  if s==nil||len(s.Lanes)==0{return nil,ficustody.ErrAccountingAccess}
  out:=map[string]*transportsender.IndependentWorkingAccounting{}
+ counts:=map[string]uint64{}
+ for _,lane:=range s.Lanes{
+  if lane.Capacity==nil||lane.Capacity.root==""{return nil,ficustody.ErrAccountingAccess}
+  counts[lane.Capacity.root]++
+ }
  for _,lane:=range s.Lanes{
   cap:=lane.Capacity
   if cap==nil||lane.Schedule.ID==""||out[lane.Schedule.ID]!=nil{return nil,ficustody.ErrAccountingAccess}
+  budget:=cap.headroom/counts[cap.root]
+  if _,err:=transportsender.WorkingGenerationCeiling(budget,^uint64(0));err!=nil{return nil,err}
   out[lane.Schedule.ID]=&transportsender.IndependentWorkingAccounting{
+   TransactionBudget:budget,
    Reserve:func(n uint64)(func(uint64)error,error){
     finish,err:=cap.Reserve(n)
     if errors.Is(err,ficustody.ErrWorkingCapacity)||errors.Is(err,ficustody.ErrVolumeReserve){return nil,errors.Join(transportsender.ErrIndependentPoolCapacity,err)}

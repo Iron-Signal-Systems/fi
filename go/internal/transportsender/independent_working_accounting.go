@@ -18,6 +18,9 @@ import (
 type IndependentWorkingAccounting struct{
  Reserve func(uint64)(func(uint64)error,error)
  Poison func()error
+ // TransactionBudget is this lane's share of protected working space.
+ // Zero is permitted only for the earlier diagnostic scheduler.
+ TransactionBudget uint64
  // ReclaimWorking delegates exact retired originals, snapshot and local
  // sealed copy removal after both durable handoff receipts. A nil hook
  // is retained for the legacy unbounded development path only.
@@ -96,7 +99,7 @@ func sealAccountedWorkingClaim(ctx context.Context,c IndependentPoolSchedule,lan
  finish,err:=a.Reserve(peak)
  if err!=nil{return g,err}
  if finish==nil{return g,errors.Join(errors.New("FI sender working reservation has no settlement"),a.Poison())}
- g,err=c.Seal(ctx,lane)
+ if c.SealBounded!=nil{g,err=c.SealBounded(ctx,lane,c.MaxGenerationBytes)}else{g,err=c.Seal(ctx,lane)}
  err=settleSenderWorking(a,finish,before,peak,func()(uint64,error){return senderPrivateFootprint(active)},err)
  return g,err
 }
@@ -135,4 +138,17 @@ func persistAccountedSenderReceipt(dir,name,prefix string,raw []byte,a *Independ
  if err!=nil||n!=len(raw){return errors.Join(err,io.ErrShortWrite,f.Close())}
  if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
  return publishGenerationDirectory(temporary,path)
+}
+
+// WorkingGenerationCeiling reserves two complete streams (snapshot and
+// encoded output) and eight MiB for the maximum four MiB claim intent,
+// one MiB signed metadata, two one MiB handoff receipts and one MiB ACK.
+// This is a per-active-claim bound, not a retention limit for receipts.
+func WorkingGenerationCeiling(budget,configured uint64)(uint64,error){
+ const metadata=uint64(8<<20)
+ if budget<=metadata||configured<=128{return 0,errors.New("FI protected working transaction budget too small")}
+ limit:=(budget-metadata)/2
+ if limit>configured{limit=configured}
+ if _,err:=generationPartitionBudget(limit);err!=nil{return 0,err}
+ return limit,nil
 }
