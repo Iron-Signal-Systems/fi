@@ -96,6 +96,9 @@ func Load(path string) (State, error) {
 // current ACL, share, local group, or directory result may still be required to
 // explain historical FI records.
 func Merge(path string, current State, newSIDs []string) (State, error) {
+ return mergeWithSave(path,current,newSIDs,Save)
+}
+func mergeWithSave(path string,current State,newSIDs []string,save func(string,State)error)(State,error){
 	if current.Version == "" {
 		current.Version = SchemaVersion
 	}
@@ -128,7 +131,7 @@ func Merge(path string, current State, newSIDs []string) (State, error) {
 	sort.Strings(current.RelevantSIDs)
 	current.UpdatedAt = canonicalNow()
 
-	if err := Save(path, current); err != nil {
+	if err := save(path, current); err != nil {
 		return State{}, err
 	}
 	return current, nil
