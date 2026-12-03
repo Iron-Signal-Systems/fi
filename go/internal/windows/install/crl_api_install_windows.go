@@ -32,7 +32,13 @@ func planCRLAPI(plan *InstallPlan, report Report) {
     case report.Config.Presence==presencePresent:
         if err:=verifyInstalledCRLAPI(plan.Identities.CRLRefresher);err!=nil{
             action.Detail="existing CRL API security drift; no automatic repair: "+err.Error()
-        }else{action.Action=planActionNoChange;action.Detail="exact dedicated CRL API identity, key ACL and effective firewall verified"}
+        }else if service,found:=findService(report.Services,"FICRLRefresher");found&&service.State=="Running" {
+            scope,err:=crlAPIFirewallScopeFor(settings)
+            if err==nil{err=runCRLAPIFirewall(scope,"listener","")}
+            if err!=nil{action.Detail="CRL API listener readiness: "+err.Error()}else{
+                action.Action=planActionNoChange;action.Detail="exact dedicated CRL API identity, key ACL, effective firewall and SCM-owned listener verified"
+            }
+        }else{action.Action=planActionNoChange;action.Detail="exact dedicated CRL API identity, key ACL and effective firewall verified; runtime state evaluated by SCM plan"}
     default:
         action.Detail="CRL API requires a fresh install or verified existing configuration"
     }
