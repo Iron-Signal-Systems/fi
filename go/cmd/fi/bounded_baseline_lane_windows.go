@@ -15,6 +15,7 @@ import(
  "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
  "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
@@ -28,6 +29,8 @@ import(
 type boundedBaselineLaneKey struct{}
 type boundedBaselineLane struct{
  state,spool string
+ volumeGUID string
+ producer ficustody.ProducerID
  capacity capturecapacity.Authority
 }
 func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntimeLane)(context.Context,error){
@@ -36,7 +39,7 @@ func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntime
  if paths.ID!=ficustody.ServerProducer&&paths.ID!=ficustody.GovernedProducer{return ctx,ficustody.ErrAccountingAccess}
  if !filepath.IsAbs(paths.State)||!filepath.IsAbs(paths.Spool)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.State)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.Spool){return ctx,ficustody.ErrAccountingAccess}
  return context.WithValue(ctx,boundedBaselineLaneKey{},boundedBaselineLane{
-  state:paths.State,spool:paths.Spool,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},
+  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},
  }),nil
 }
 func baselineStateContains(root,path string)bool{
@@ -128,4 +131,24 @@ func reportBaselineEvent(ctx context.Context,stateDir string,event map[string]an
   return err
  }
  return appendRootEvaluationEvent(stateDir,event)
+}
+
+ // The caller already holds native role admission, exclusive runtime
+ // ownership and configured spool routing. Only its local state path is
+ // projected here. No configuration file is written.
+func boundedBaselineConfig(ctx context.Context,base config.Config,id ficustody.ProducerID)(config.Config,error){
+ l,ok:=baselineLaneFromContext(ctx)
+ if !ok||!base.BoundedStorage.Configured()||!base.ProducerResources.Configured()||
+  base.Storage.Layout!=config.IndependentStorageLayout||l.producer!=id||l.volumeGUID==""||!l.capacity.Valid()||!filepath.IsAbs(l.state)||!filepath.IsAbs(l.spool){
+  return config.Config{},ficustody.ErrAccountingAccess
+ }
+ base.Storage.StateDir=l.state
+ return base,nil
+}
+
+func verifyBaselineLaneVolume(ctx context.Context,id ficustody.ProducerID,guid string)error{
+ if l,ok:=baselineLaneFromContext(ctx);ok{
+  if l.producer!=id||guid==""||!strings.EqualFold(l.volumeGUID,guid){return ficustody.ErrAccountingAccess}
+ }
+ return nil
 }

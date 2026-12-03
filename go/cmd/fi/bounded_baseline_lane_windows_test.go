@@ -13,6 +13,7 @@ import(
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
 )
 
@@ -56,4 +57,12 @@ func TestBoundedBaselineMetadataCapacityAndIsolation(t *testing.T){
  if err!=nil||reserved!=uint64(info.Size())||settled!=reserved{t.Fatalf("accounting mismatch: %d %d %v",reserved,settled,err)}
  if err:=writeBaselineMetadata(ctx,target,map[string]int{"count":2});err==nil{t.Fatal("immutable receipt overwritten")}
  if _,err:=baselineStateSpool(ctx,peer);err==nil{t.Fatal("peer spool routing admitted")}
+}
+
+func TestBoundedBaselineVolumeCannotCrossProducerOrNativeVolume(t *testing.T){
+ ctx:=context.WithValue(context.Background(),boundedBaselineLaneKey{},boundedBaselineLane{producer:ficustody.ServerProducer,volumeGUID:"native-volume-a"})
+ if err:=verifyBaselineLaneVolume(ctx,ficustody.ServerProducer,"NATIVE-VOLUME-A");err!=nil{t.Fatal(err)}
+ if err:=verifyBaselineLaneVolume(ctx,ficustody.ServerProducer,"native-volume-b");err==nil{t.Fatal("foreign physical volume admitted")}
+ if err:=verifyBaselineLaneVolume(ctx,ficustody.GovernedProducer,"native-volume-a");err==nil{t.Fatal("foreign producer admitted")}
+ if err:=verifyBaselineLaneVolume(ctx,ficustody.ServerProducer,"");err==nil{t.Fatal("missing native volume admitted")}
 }

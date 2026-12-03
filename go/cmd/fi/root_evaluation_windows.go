@@ -27,6 +27,7 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
     "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
 )
 
 const rootEvaluationRunVersion="fi-root-evaluation/1"
@@ -193,6 +194,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  if value.VersionID!=config.Version11||value.Collector.USNMode!="volume-source-v1"{
   return errors.New("root evaluation requires current governed volume-source-v1 config")
  }
+ if value.BoundedStorage.Configured(){return errors.New("bounded governed baseline requires admitted service execution")}
  independent:=value.Storage.Layout==config.IndependentStorageLayout
  if independent{
   p,err:=prepareIndependentProducerRuntime(value,ficustody.GovernedProducer)
@@ -202,12 +204,29 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  }
  ctx,workers,err:=prepareBaselineAdaptiveChild(ctx,value,value.ProducerResources.Governed,value.Baseline.GovernedWorkers)
  if err!=nil{return err}
+ return runGovernedBaselineEvaluation(ctx,value,configPath,root,explicit,workers)
+}
+
+func runBoundedGovernedBaselineEvaluation(ctx context.Context,base config.Config,configPath,root string,explicit bool,workers int)error{
+ value,err:=boundedBaselineConfig(ctx,base,ficustody.GovernedProducer)
+ if err!=nil{return err}
+ if baselineAdmissionFromContext(ctx)==nil{return ficustody.ErrAccountingAccess}
+ return runGovernedBaselineEvaluation(ctx,value,configPath,root,explicit,workers)
+}
+
+func runGovernedBaselineEvaluation(ctx context.Context,value config.Config,configPath,root string,explicit bool,workers int)error{
+ independent:=value.Storage.Layout==config.IndependentStorageLayout
  index:=-1
  for i,candidate:=range value.GovernedRoots{
   if strings.EqualFold(filepath.Clean(candidate),filepath.Clean(root)){index=i;break}
  }
  if index<0{return fmt.Errorf("root %q is not an authorized governed root",root)}
  root=value.GovernedRoots[index]
+ if _,ok:=baselineLaneFromContext(ctx);ok{
+  native,err:=ntfs.ResolveBaselineNamespace(ctx,root)
+  if err!=nil{return err}
+  if err:=verifyBaselineLaneVolume(ctx,ficustody.GovernedProducer,native.Volume.VolumeGUID);err!=nil{return err}
+ }
  scope:=configuredScopeID(root)
  stateDir:=rootEvaluationStateDir(value.Storage.StateDir,root)
  if err:=os.MkdirAll(stateDir,0700);err!=nil{return err}

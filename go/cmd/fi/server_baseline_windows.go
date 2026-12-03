@@ -50,6 +50,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if current.VersionID!=config.Version11||current.Collector.USNMode!="volume-source-v1"{
   return errors.New("server baseline requires signed volume-source development configuration")
  }
+ if current.BoundedStorage.Configured(){return errors.New("bounded server baseline requires admitted service execution")}
  independent:=current.Storage.Layout==config.IndependentStorageLayout
  if independent{
   p,err:=prepareIndependentProducerRuntime(current,ficustody.ServerProducer)
@@ -59,6 +60,20 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  }
  ctx,workers,err:=prepareBaselineAdaptiveChild(ctx,current,current.ProducerResources.Collector,current.Baseline.ServerWorkers)
  if err!=nil{return err}
+ return runServerBaselineEvaluation(ctx,current,root,explicit,workers)
+}
+
+// Bounded callers supply the service-owned worker admission context and
+// admitted native storage lane. No second job or global spool is created.
+func runBoundedServerBaselineEvaluation(ctx context.Context,base config.Config,root string,explicit bool,workers int)error{
+ current,err:=boundedBaselineConfig(ctx,base,ficustody.ServerProducer)
+ if err!=nil{return err}
+ if baselineAdmissionFromContext(ctx)==nil{return ficustody.ErrAccountingAccess}
+ return runServerBaselineEvaluation(ctx,current,root,explicit,workers)
+}
+
+func runServerBaselineEvaluation(ctx context.Context,current config.Config,root string,explicit bool,workers int)error{
+ independent:=current.Storage.Layout==config.IndependentStorageLayout
  // Native inventory establishes the baseline workload, NOT a journal
  // anchor. A stopped USN engine, missing seed or journal retention gap
  // must not prevent a separately verified server namespace scan.
@@ -76,6 +91,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
   if source!=nil{break}
  }
  if source==nil{return fmt.Errorf("server baseline root %q not in current independently discovered local NTFS sources",root)}
+ if err:=verifyBaselineLaneVolume(ctx,ficustody.ServerProducer,source.VolumeIdentity.VolumeGUID);err!=nil{return err}
  authoritative:=source.RepresentativeRoot
  partition,err:=resolveServerBaselinePartition(ctx,authoritative,current.GovernedRoots)
  if err!=nil{return fmt.Errorf("server baseline ownership partition: %w",err)}
@@ -141,6 +157,12 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  // stream from the server baseline with explicit Partial coverage. Original
  // USN source capture remains unfiltered and records these native writes.
  excluded:=[]string{current.Storage.CustodyRoot,current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
+ if _,ok:=baselineLaneFromContext(ctx);ok{
+  working,pool,err:=current.BoundedStorage.RootSpecs()
+  if err!=nil{return err}
+  for _,w:=range working{excluded=append(excluded,w.Path)}
+  excluded=append(excluded,pool.Path)
+ }
  progress,scanErr:=runServerPartitionedEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
   journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition,workers)
  if scanErr!=nil{
