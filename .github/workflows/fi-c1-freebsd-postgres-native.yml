@@ -12,6 +12,12 @@ on:
       - 'tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh'
       - 'tools/deployment/freebsd/build-fi-c1-dev.sh'
       - 'tools/deployment/freebsd/build-fi-backend-usn.sh'
+      - 'go/cmd/fi-crl-manager/**'
+      - 'go/internal/crlpull/**'
+      - 'go/internal/crlpublish/**'
+      - 'go/internal/receivertrust/**'
+      - 'tools/deployment/freebsd/operations/fi_crl_*'
+      - '.github/workflows/fi-c1-freebsd-postgres-native.yml'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_enable_direct_canonical_writer.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh'
@@ -206,6 +212,7 @@ jobs:
             [ "$(git -C windows-issuer rev-parse HEAD)" = 'e7575e2c6e0f0af1e2f7a87b19d6316d381fd908' ]
             rm -rf -- windows-issuer
             [ -z "$(git status --porcelain)" ]
+            (cd go && go test -count=1 ./internal/crlpublish ./internal/crlpull ./internal/receivertrust)
             (cd go && go test -count=1 ./internal/generationrecorder ./internal/transportreceiver)
             (cd go && go test -count=1 -run '^TestUSNIndependentOutcome' ./internal/recordingest)
             (cd go && go test -count=1 -run '^TestOriginalUSN' -v ./internal/recordingest)

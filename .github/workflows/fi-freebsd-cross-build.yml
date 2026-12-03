@@ -5,6 +5,12 @@ on:
     branches: [dev-backend, backend-usn, main]
     paths:
       - 'go/cmd/fi-receiver/**'
+      - 'go/cmd/fi-crl-manager/**'
+      - 'go/internal/crlpull/**'
+      - 'go/internal/crlpublish/**'
+      - 'tools/deployment/freebsd/runtime.d/fi-crl-manager*'
+      - 'tools/deployment/freebsd/operations/fi_crl_*'
+      - '.github/workflows/fi-freebsd-cross-build.yml'
       - 'go/cmd/fi-c1-sor-local/**'
       - 'go/cmd/fi-telemetry-backend/**'
       - 'go/internal/transportreceiver/**'
@@ -55,6 +61,17 @@ jobs:
           go test -count=1 -tags fi_c1_sor_dev -run '^TestC1' ./internal/recordingest
       - name: Telemetry tests
         run: go test -count=1 ./internal/telemetrybackend
+      - name: CRL signature and HTTPS pull tests
+        working-directory: go
+        run: go test -count=1 -race ./internal/crlpublish ./internal/crlpull ./internal/receivertrust
+      - name: Build C220 host CRL manager
+        working-directory: go
+        run: GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/fi-crl-manager ./cmd/fi-crl-manager
+      - name: CRL deployment shell syntax
+        run: |
+          sh -n tools/deployment/freebsd/runtime.d/fi-crl-manager.rc.d
+          sh -n tools/deployment/freebsd/operations/fi_crl_c220_prepare.sh
+          sh -n tools/deployment/freebsd/operations/fi_crl_c220_activate.sh
       - name: Build C220 FreeBSD receiver
         run: GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/fi-receiver ./cmd/fi-receiver
       - name: Build current single-jail C1 plus child verifier B

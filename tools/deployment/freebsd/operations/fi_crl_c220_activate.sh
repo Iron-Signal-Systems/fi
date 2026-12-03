@@ -1,0 +1,104 @@
+#!/bin/sh
+# Copyright (c) 2026 John Joseph Wood. All rights reserved.
+# Explicit offline matched binary and CRL consumer activation.
+# Preserves original CRLs, source registry, evidence and database.
+# Does not stop/start services or enable polling; operator owns that decision.
+set -eu
+umask 077
+fail(){ echo "FI CRL ACTIVATE STOP: $*" >&2; exit 1; }
+[ "$#" = 3 ] || fail 'usage: --audit|--activate ABSOLUTE_STAGE EXACT_COMMIT'
+mode=$1; stage=$2; pin=$3
+case "$mode" in --audit|--activate) ;; *) fail 'invalid mode';; esac
+[ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] && [ "$(id -u)" = 0 ] && [ "$(sysctl -n security.jail.jailed)" = 0 ] || fail 'physical root@c220 only'
+case "$stage" in /fast/jails/roots/fi-dev/home/jwood/fi-backend-usn-stage-*) ;; *) fail 'unexpected stage';; esac
+printf '%s\n' "$pin" | grep -Eq '^[0-9a-f]{40}$' || fail 'invalid commit'
+config=/work/fi-c220-20261114/config/receiver
+store=/var/db/fi-crl
+receiver=/fast/jails/roots/fi-receiver
+sor=/fast/jails/roots/fi-sor
+r_dst=$receiver/usr/local/sbin/fi-receiver
+s_dst=$sor/usr/local/sbin/fi-c1-sor-live
+manager=/usr/local/sbin/fi-crl-manager
+manifest=$stage/BUILD-MANIFEST.txt
+rcconf=/etc/rc.conf.d/fi_crl_manager
+regular(){ [ -f "$1" ] && [ ! -L "$1" ] || fail "unsafe file $1"; }
+manifest_hash(){
+ h=$(sed -n "s/^SHA256_$1=//p" "$manifest")
+ printf '%s\n' "$h" | grep -Eq '^[0-9a-f]{64}$' || fail "missing manifest hash $1"
+ regular "$stage/$1"
+ [ "$(sha256 -q "$stage/$1")" = "$h" ] || fail "stage digest mismatch $1"
+ printf '%s\n' "$h"
+}
+regular "$manifest"
+grep -Fx "FI_BACKEND_COMMIT=$pin" "$manifest" >/dev/null || fail 'manifest commit mismatch'
+r_hash=$(manifest_hash fi-receiver)
+s_hash=$(manifest_hash fi-c1-sor-local)
+m_hash=$(manifest_hash fi-crl-manager)
+regular "$manager";regular "$r_dst";regular "$s_dst";regular "$rcconf"
+[ "$(sha256 -q "$manager")" = "$m_hash" ] || fail 'installed manager mismatch'
+[ "$(sysrc -n -f "$rcconf" fi_crl_manager_enable)" = NO ] || fail 'manager must be disabled'
+if service fi_crl_manager onestatus >/dev/null 2>&1;then fail 'manager already running';fi
+if pgrep -f '^/usr/local/sbin/fi-crl-manager' >/dev/null 2>&1;then fail 'manager process active';fi
+[ "$(zfs get -H -o value readonly work/fi-c220-20261114/receiver-config)" = on ] || fail 'immutable trust must remain readonly'
+ca=$config/pki/trust/fi-transport-ca.crt.pem
+cahash=$(openssl x509 -in "$ca" -outform DER | sha256 -q)
+file=$store/$cahash.crl.pem
+regular "$file"
+for jail in fi-receiver fi-sor;do
+ root=/fast/jails/roots/$jail
+ marker=$root/etc/fi-crl-store.conf
+ [ ! -e "$marker" ] && [ ! -L "$marker" ] || fail "existing activation marker $jail"
+ mount -p | awk -v s="$store" -v d="$root/var/db/fi-crl" '$1==s&&$2==d&&$3=="nullfs"&&$4~/^ro(,|$)/{n++} END{exit n!=1}' || fail "CRL mount mismatch $jail"
+ jexec -U "$jail" "$jail" sh -c 'test -r "$1" && test ! -w "$1" && test ! -w /var/db/fi-crl' sh "/var/db/fi-crl/$cahash.crl.pem" || fail "CRL access mismatch $jail"
+done
+# A read-only endpoint poll must succeed before replacing any service binary.
+# Only config-defined exact certificate pins can authenticate.
+cert=$(sysrc -n -f "$rcconf" fi_crl_manager_client_cert)
+key=$(sysrc -n -f "$rcconf" fi_crl_manager_client_key)
+port=$(sysrc -n -f "$rcconf" fi_crl_manager_port)
+workers=$(sysrc -n -f "$rcconf" fi_crl_manager_workers)
+timeout=$(sysrc -n -f "$rcconf" fi_crl_manager_timeout)
+[ "$(sysrc -n -f "$rcconf" fi_crl_manager_config_root)" = "$config" ] || fail 'config root mismatch'
+[ "$(sysrc -n -f "$rcconf" fi_crl_manager_store)" = "$store" ] || fail 'store mismatch'
+"$manager" -config-root "$config" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout"
+if [ "$mode" = --audit ];then echo 'FI CRL ACTIVATE AUDIT PASS read_only=true';exit 0;fi
+[ "${FI_CRL_ACTIVATE_APPROVED:-}" = ACTIVATE_MATCHED_CRL_CONSUMERS ] || fail 'explicit activation approval required'
+for spec in 'fi-receiver fi_receiver' 'fi-sor fi_c1_sor_live' 'fi-sor fi_c1_sor_local';do
+ set -- $spec
+ if jexec "$1" service "$2" onestatus >/dev/null 2>&1;then fail "$2 still running";fi
+done
+if jexec fi-receiver pgrep -f '^/usr/local/sbin/fi-receiver' >/dev/null 2>&1;then fail 'receiver process active';fi
+if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail 'C1 process active';fi
+[ -z "$(find /work/fi-c220-20261114/custody/ready -type f -print)" ] || fail 'READY must drain before matched cutover'
+# Refresh the shared file before activation, not the legacy trust files.
+"$manager" -config-root "$config" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout" -apply
+backup=$(mktemp -d /var/db/fi-crl-cutover.XXXXXXXX)
+cp -p "$r_dst" "$backup/fi-receiver"
+cp -p "$s_dst" "$backup/fi-c1-sor-live"
+echo "FI CRL CUTOVER ROLLBACK=$backup"
+install_pinned(){
+ src=$1; dst=$2; expected=$3
+ tmp=$(mktemp "$dst.crl.XXXXXXXX")
+ install -o root -g wheel -m 0555 "$src" "$tmp"
+ [ "$(sha256 -q "$tmp")" = "$expected" ] || fail "temporary binary mismatch $dst"
+ mv "$tmp" "$dst"
+ [ "$(sha256 -q "$dst")" = "$expected" ] || fail "installed binary mismatch $dst"
+}
+# No automatic rollback to older CRL trust after a marker has been
+# activated. On failure both services remain offline for explicit review.
+install_pinned "$stage/fi-receiver" "$r_dst" "$r_hash"
+install_pinned "$stage/fi-c1-sor-local" "$s_dst" "$s_hash"
+for jail in fi-receiver fi-sor;do
+ marker=/fast/jails/roots/$jail/etc/fi-crl-store.conf
+ tmp=$(mktemp "$marker.XXXXXXXX")
+ printf 'version_id: 1.0\nstore: /var/db/fi-crl\n' > "$tmp"
+ chown root:wheel "$tmp"; chmod 0444 "$tmp"
+ mv "$tmp" "$marker"
+done
+sync
+trust=$(jexec -U fi-receiver fi-receiver /usr/local/sbin/fi-receiver trust status)
+printf '%s\n' "$trust"
+printf '%s\n' "$trust" | grep -Eq '^Trust state[[:space:]]+READY$' || fail 'receiver trust not READY'
+jexec -U fi-sor fi-sor env FI_C1_LIVE_PREFLIGHT=YES /usr/local/libexec/fi-c1-sor-live-run
+echo 'FI CRL CONSUMER ACTIVATION PASS services_stopped=true manager_disabled=true database_unchanged=true'
+echo 'Operator may enable and start manager, verify CRL poll, then start receiver and C1.'
