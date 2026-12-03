@@ -15,7 +15,7 @@ import(
 func TestUSNAttestationMigration0011PreservesOriginalV1Evidence(t *testing.T){
  scripts,err:=c1CanonicalSchemaMigrations()
  if err!=nil{t.Fatal(err)}
- if len(scripts)!=11||scripts[9].Name!="0010_usn_custody_exclusion.sql"||
+ if len(scripts)!=13||scripts[9].Name!="0010_usn_custody_exclusion.sql"||
   scripts[10].Name!="0011_usn_source_attestation_v1.sql"{
   t.Fatal("FI USN source attestation migration order or pinned history changed")
  }

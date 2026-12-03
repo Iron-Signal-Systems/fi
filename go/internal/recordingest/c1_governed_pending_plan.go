@@ -82,10 +82,10 @@ func C1GovernedPendingPlan() ([]C1GovernedPendingStatement, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(originals) != 12 {
+	if len(originals) != 13 {
 		return nil, errors.New("C1 pending: canonical migration count drift")
 	}
-	plan := make([]C1GovernedPendingStatement, 0, 13)
+	plan := make([]C1GovernedPendingStatement, 0, 14)
 	for _, src := range originals {
 		ddl, err := RewritePrivateProjectionMigration(src.Name, src.SQL)
 		if err != nil {
