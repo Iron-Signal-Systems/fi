@@ -59,6 +59,7 @@ type Config struct {
     RootBaselines []GovernedRootBaseline
     Baseline      BaselineSettings
     ProducerResources ProducerResourceSettings
+    BoundedStorage BoundedStorageSettings
 	Collector     CollectorSettings
 	Receiver      ReceiverSettings
 	Sender        SenderSettings
@@ -386,6 +387,7 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
 		}
 	}
     if err:=validateProducerResources(&value,seenSettings,deployment);err!=nil{return Config{},err}
+    if err:=validateBoundedStorage(&value,deployment);err!=nil{return Config{},err}
     if !deployment&&value.Storage.Layout==IndependentStorageLayout{
         if err:=value.Storage.IndependentWriters.ValidateForProducers(value.ProducerResources.Configured());err!=nil{return Config{},err}
     }
@@ -394,6 +396,7 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
 
 func assignSetting(value *Config, key string, rawValue string) error {
     if handled,err:=assignProducerResourceSetting(&value.ProducerResources,key,rawValue);handled{return err}
+    if handled,err:=assignBoundedStorageSetting(&value.BoundedStorage,key,rawValue);handled{return err}
 	switch key {
     case "baseline.max_cpu_percent":
         percent,err:=strconv.ParseUint(rawValue,10,32)

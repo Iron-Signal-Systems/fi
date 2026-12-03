@@ -1,0 +1,69 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package config
+
+import (
+ "strings"
+ "testing"
+ "time"
+)
+
+func TestBoundedStorageProposal(t *testing.T){
+ base:=adaptiveProposalFixture()+"collector.workers_max = 16\n"
+ prior,err:=ParseDeploymentProposal(strings.NewReader(base))
+ if err!=nil{t.Fatal(err)}
+ root:=prior.Storage.CustodyRoot
+ drive:=strings.ToUpper(root[:1])
+ // Choose a distinct volume for sender backlog unless the fixture's
+ // governed root already uses it. A sibling root is always separate.
+ settings:="storage.working.rollover_multiplier = 3\n"+
+ "storage.volume."+drive+".root = "+root+"\n"+
+ "storage.volume."+drive+".rollover_size = 500M\n"+
+ "storage.volume."+drive+".min_free = 8G\n"
+ seen:=map[string]bool{drive:true}
+ for _,g:=range prior.GovernedRoots{
+  d:=strings.ToUpper(g[:1])
+  if seen[d]{continue}
+  seen[d]=true
+  settings+="storage.volume."+d+".root = "+d+":\\FI-Bounded-Work\n"+
+   "storage.volume."+d+".rollover_size = 500M\n"+
+   "storage.volume."+d+".min_free = 8G\n"
+ }
+ settings+="sender.pool.path = Z:\\FI-Bounded-Sender\n"+
+ "sender.pool.mode = time\n"+
+ "sender.pool.outage_window = 24h\n"+
+ "sender.pool.max_size = 50G\n"+
+ "sender.delivery_workers = 4\n"
+ cfg,err:=ParseDeploymentProposal(strings.NewReader(base+settings))
+ if err!=nil{t.Fatal(err)}
+ b:=cfg.BoundedStorage
+ if b.WorkingMultiplier!=3||b.DeliveryWorkers!=4||b.PoolMaxSize!=50<<30||b.PoolOutageWindow!=24*time.Hour{t.Fatalf("wrong config: %+v",b)}
+ for _,v:=range b.Volumes{
+  n,err:=WorkingStorageLimit(v.RolloverSize,b.WorkingMultiplier)
+  if err!=nil||n!=1500<<20{t.Fatalf("wrong volume bound: %d %v",n,err)}
+ }
+ for _,bad:=range []string{
+  strings.Replace(settings,"sender.delivery_workers = 4","sender.delivery_workers = 17",1),
+  strings.Replace(settings,"sender.pool.path = Z:\\FI-Bounded-Sender","sender.pool.path = "+root,1),
+  strings.Replace(settings,"sender.pool.mode = time","sender.pool.mode = size",1),
+  strings.Replace(settings,"sender.pool.max_size = 50G","sender.pool.max_size = 0",1),
+  strings.Replace(settings,"storage.working.rollover_multiplier = 3","storage.working.rollover_multiplier = 2",1),
+ }{
+  if _,err:=ParseDeploymentProposal(strings.NewReader(base+bad));err==nil{t.Fatalf("accepted invalid storage proposal %s",bad)}
+ }
+ installed:=independentStorageFixture()+"\ncollector.workers_max = 16\nstorage.security_writer_sid = S-1-5-21-111-222-333-1005\n"+settings
+ if _,err:=Parse(strings.NewReader(installed));err==nil||!strings.Contains(err.Error(),"not yet admitted"){t.Fatalf("runtime activation gate: %v",err)}
+}
+
+func TestBoundedStorageTimeCapacity(t *testing.T){
+ b:=BoundedStorageSettings{PoolMode:"time",PoolOutageWindow:24*time.Hour,PoolMaxSize:50<<30}
+ got,err:=b.EstimatePoolCapacity(125<<20,5*time.Minute)
+ if err!=nil||!got.Measured||got.ExceedsHardLimit||got.Required!=36000<<20||got.Limit!=got.Required{t.Fatalf("time sizing: %+v %v",got,err)}
+ got,err=b.EstimatePoolCapacity(250<<20,5*time.Minute)
+ if err!=nil||!got.ExceedsHardLimit||got.Limit!=50<<30{t.Fatalf("hard cap: %+v %v",got,err)}
+ got,err=b.EstimatePoolCapacity(0,0)
+ if err!=nil||got.Measured||got.Limit!=50<<30{t.Fatalf("unmeasured capacity: %+v %v",got,err)}
+ b.PoolMode="size";b.PoolOutageWindow=0
+ got,err=b.EstimatePoolCapacity(1,time.Hour)
+ if err!=nil||got.Limit!=b.PoolMaxSize{t.Fatalf("fixed cap: %+v %v",got,err)}
+}
