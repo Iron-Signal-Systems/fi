@@ -85,6 +85,8 @@ type Store struct {
 	retentionMu sync.Mutex
 	floor *retentionFloor
 	floorBytes uint64
+	cleanupBytes uint64
+	cleanupSHA string
 }
 
 func NewAnchor(sourceID, bookmark string, explicitOldest bool) Anchor {
@@ -233,6 +235,9 @@ func OpenExistingCompressed(dir string,anchor Anchor,maxBytes uint64)(*Store,err
 }
 
 func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap,compress bool)(*Store,error){
+ return openWithWorkingCleanup(dir,anchor,maxBytes,allowBootstrap,compress,nil,false)
+}
+func openWithWorkingCleanup(dir string,anchor Anchor,maxBytes uint64,allowBootstrap,compress bool,cleanup *WorkingCleanup,bounded bool)(*Store,error){
 	if dir==""||maxBytes==0{return nil,errors.New("Security capture requires directory and byte capacity")}
 	if err:=validateAnchor(anchor);err!=nil{return nil,err}
 	if allowBootstrap{
@@ -261,7 +266,15 @@ func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap,compress bool)
 	retained:=c.Bytes
 	floor,floorBytes,err:=loadRetentionFloor(dir,initial)
 	if err!=nil{return nil,err}
-	if floor!=nil{
+	if bounded{
+	 if floor!=nil{return nil,ErrCorrupt}
+	 if cleanup!=nil{
+	  if err:=cleanup.validate(initial);err!=nil{return nil,err}
+	  if err:=cleanup.requireAbsent(dir);err!=nil{return nil,err}
+	  floor=&cleanup.Floor
+	  c=floor.After
+	 }
+	}else if floor!=nil{
 		if err:=cleanupRetiredFiles(dir,*floor,nil);err!=nil{return nil,err}
 		c=floor.After
 		if floorBytes>^uint64(0)-retained{return nil,ErrCapacity}
@@ -294,7 +307,9 @@ func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap,compress bool)
 		c=next
 	}
 	if retained>maxBytes{return nil,ErrCapacity}
-	return &Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c,initial:initial,compress:compress,retainedBytes:retained,floor:floor,floorBytes:floorBytes},nil
+	s:=&Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c,initial:initial,compress:compress,retainedBytes:retained,floor:floor,floorBytes:floorBytes}
+	if cleanup!=nil{s.cleanupBytes=cleanup.RemovedBytes;s.cleanupSHA=cleanup.SHA256}
+	return s,nil
 }
 
 func advance(c Cursor, s Segment, size uint64)(Cursor,error){

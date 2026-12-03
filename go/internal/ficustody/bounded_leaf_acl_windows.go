@@ -18,6 +18,10 @@ import (
 func BoundedLeafACL(s IndependentWriterSIDs,id ProducerID,role IndependentACLRole)(CustodyACLWitness,error){
  w,err:=IndependentLeafACL(s,id,role)
  if err!=nil{return w,err}
+ if id==SecurityProducer&&role==ACLProducerCapture{
+  w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:0x00000040,SID:StorageAuthorityServiceSID})
+  return w,nil
+ }
  if role!=ACLSenderFrozen{return w,nil}
  if s.Security==""{return CustodyACLWitness{},ErrAccountingAccess}
  w.Entries=append(w.Entries,
@@ -28,11 +32,14 @@ func BoundedLeafACL(s IndependentWriterSIDs,id ProducerID,role IndependentACLRol
 }
 func BoundedLeafSDDL(s IndependentWriterSIDs,id ProducerID,role IndependentACLRole)(string,error){
  base,err:=IndependentLeafSDDL(s,id,role)
- if err!=nil||role!=ACLSenderFrozen{return base,err}
+ if err!=nil{return base,err}
+ if id==SecurityProducer&&role==ACLProducerCapture{return base+fmt.Sprintf("(A;;0x00000040;;;%s)",StorageAuthorityServiceSID),nil}
+ if role!=ACLSenderFrozen{return base,nil}
  if _,err:=BoundedLeafACL(s,id,role);err!=nil{return "",err}
  return base+fmt.Sprintf("(A;OICIIO;0x00010000;;;%s)(A;CIIO;0x00000040;;;%s)",StorageAuthorityServiceSID,StorageAuthorityServiceSID),nil
 }
 func ValidateBoundedLeafACL(actual CustodyACLWitness,s IndependentWriterSIDs,id ProducerID,role IndependentACLRole)error{
+ if id==SecurityProducer&&role==ACLProducerCapture{want,err:=BoundedLeafACL(s,id,role);if err!=nil{return err};return exactRetirementACL(actual,want)}
  if role!=ACLSenderFrozen{return ValidateIndependentLeafACL(actual,s,id,role)}
  want,err:=BoundedLeafACL(s,id,role)
  if err!=nil{return err}
@@ -47,6 +54,11 @@ func ValidateBoundedLeafACL(actual CustodyACLWitness,s IndependentWriterSIDs,id 
  return nil
 }
 func InspectBoundedLeaf(l IndependentLayout,s IndependentWriterSIDs,id ProducerID,role IndependentACLRole)(IndependentObjectWitness,error){
+ if id==SecurityProducer&&role==ACLProducerCapture{
+  p,err:=l.Producer(id);if err!=nil{return IndependentObjectWitness{},err}
+  w,acl,err:=inspectIndependentPath(l.Root(),p.Capture,true);if err!=nil{return w,err}
+  return w,ValidateBoundedLeafACL(acl,s,id,role)
+ }
  if role!=ACLSenderFrozen{return InspectIndependentLeaf(l,s,id,role)}
  if err:=s.validateForLayout(l);err!=nil{return IndependentObjectWitness{},err}
  p,err:=l.Producer(id)

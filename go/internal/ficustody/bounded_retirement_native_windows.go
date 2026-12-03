@@ -31,7 +31,7 @@ func BoundedRetirementStateACL(s IndependentWriterSIDs)(CustodyACLWitness,error)
  w:=CustodyACLWitness{OwnerSID:localAdminSID,Protected:true}
  for _,v:=range []struct{sid string;mask uint32}{
   {localAdminSID,producerReadMask},{localSystemSID,producerReadMask},
-  {s.USN,producerReadMask},{s.Governed,producerReadMask},
+  {s.USN,producerReadMask},{s.Governed,producerReadMask},{s.Security,producerReadMask},
   {rotatingOwnerRightsSID,producerOwnerRightsMask},{StorageAuthorityServiceSID,producerModifyMask},
  }{w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:producerInheritFlags,Mask:v.mask,SID:v.sid})}
  return w,nil
@@ -138,7 +138,7 @@ func withPinnedUSNQueue(w BoundedRootWitness,s IndependentWriterSIDs,scope strin
 // reparse points, alternate paths and native volume drift.
 func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint)(ReclamationFootprint,error){
  var zero ReclamationFootprint
- if ctx==nil||!validUSNRetirementName(name)||size==0||size>128<<20||len(sha)!=64{return zero,ErrReclamationProof}
+ if ctx==nil||(!validUSNRetirementName(name)&&!validSecurityWorkingName(name))||size==0||size>128<<20||len(sha)!=64{return zero,ErrReclamationProof}
  if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}
  if err:=ctx.Err();err!=nil{return zero,err}
  path:=filepath.Join(queue,name)
@@ -165,7 +165,7 @@ func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWit
  count,err:=io.Copy(hash,io.LimitReader(f,int64(size)+1))
  if err!=nil||uint64(count)!=size||hex.EncodeToString(hash.Sum(nil))!=sha{return zero,errors.Join(err,ErrReclamationProof)}
  var after windows.ByHandleFileInformation
- if err:=windows.GetFileInformationByHandle(h,&after);err!=nil||after!=info{return zero,errors.Join(err,ErrReclamationProof)}
+ if err:=windows.GetFileInformationByHandle(h,&after);err!=nil||after.FileIndexHigh!=info.FileIndexHigh||after.FileIndexLow!=info.FileIndexLow||after.FileSizeHigh!=info.FileSizeHigh||after.FileSizeLow!=info.FileSizeLow||after.VolumeSerialNumber!=info.VolumeSerialNumber||after.NumberOfLinks!=info.NumberOfLinks||after.FileAttributes!=info.FileAttributes||after.LastWriteTime!=info.LastWriteTime{return zero,errors.Join(err,ErrReclamationProof)}
  id:=sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d:%d:%s",strings.ToLower(final),info.FileIndexHigh,info.FileIndexLow,size,sha)))
  result:=ReclamationFootprint{Identity:hex.EncodeToString(id[:]),Bytes:size}
  if !remove{return result,nil}
@@ -180,6 +180,7 @@ func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWit
  return result,nil
 }
 func MeasureBoundedUSNRetirementFile(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,scope,name,sha string,size uint64)(ReclamationFootprint,error){
+ if !validUSNRetirementName(name){return ReclamationFootprint{},ErrReclamationProof}
  var result ReclamationFootprint
  err:=withPinnedUSNQueue(w,s,scope,func(queue string,a IndependentObjectWitness)error{
   var err error
@@ -189,7 +190,7 @@ func MeasureBoundedUSNRetirementFile(ctx context.Context,w BoundedRootWitness,s 
  return result,err
 }
 func DeleteBoundedUSNRetirementFile(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,scope,name,sha string,size uint64,expected ReclamationFootprint)error{
- if expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
+ if !validUSNRetirementName(name)||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
  return withPinnedUSNQueue(w,s,scope,func(queue string,a IndependentObjectWitness)error{
   got,err:=boundedUSNFile(ctx,queue,a,name,sha,size,true,expected)
   if err==nil&&got!=expected{return ErrReclamationProof}
@@ -216,4 +217,56 @@ func WithPinnedBoundedRetirementState(w BoundedRootWitness,s IndependentWriterSI
  after,err:=InspectBoundedRetirementState(w,s)
  if err!=nil||!sameBoundedIdentity(state,after){return errors.Join(err,ErrReclamationProof)}
  return fn(path)
+}
+
+
+func validSecurityWorkingName(name string)bool{
+ n:=strings.TrimSuffix(name,".gz")
+ if len(n)!=len("segment-00000000000000000000.json")||!strings.HasPrefix(n,"segment-")||!strings.HasSuffix(n,".json"){return false}
+ digits:=n[8:len(n)-5]
+ v,err:=strconv.ParseUint(digits,10,64)
+ return err==nil&&v>0&&fmt.Sprintf("%020d",v)==digits
+}
+func withPinnedSecurityCapture(w BoundedRootWitness,s IndependentWriterSIDs,fn func(string,IndependentObjectWitness)error)error{
+ root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity)||w.Spec.Role!=BoundedWorkingRoot{return errors.Join(err,ErrReclamationProof)}
+ l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if err!=nil{return err}
+ p,err:=l.Producer(SecurityProducer)
+ if err!=nil{return err}
+ actual,err:=InspectBoundedLeaf(l,s,SecurityProducer,ACLProducerCapture)
+ if err!=nil{return err}
+ rel,err:=filepath.Rel(w.Spec.Path,p.Capture)
+ if err!=nil||!filepath.IsLocal(rel){return ErrReclamationProof}
+ paths:=[]string{w.Spec.Path}
+ for _,part:=range strings.Split(rel,"\\"){paths=append(paths,filepath.Join(paths[len(paths)-1],part))}
+ var handles []windows.Handle
+ defer func(){for i:=len(handles)-1;i>=0;i--{_ =windows.CloseHandle(handles[i])}}()
+ expected:=w.Identity.FinalPath
+ for i,path:=range paths{
+  h,got,err:=openIndependentObject(path,true,false)
+  if err!=nil{return err}
+  handles=append(handles,h)
+  if i>0{expected=strings.TrimRight(expected,"\\")+"\\"+filepath.Base(path)}
+  if !nativePathMatch(got,w.Identity,expected)||i==0&&got.FileIndex!=w.Identity.FileIndex||i==len(paths)-1&&got.FileIndex!=actual.FileIndex{return ErrReclamationProof}
+ }
+ return fn(p.Capture,actual)
+}
+func MeasureBoundedSecurityWorkingFile(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,name,sha string,size uint64)(ReclamationFootprint,error){
+ var result ReclamationFootprint
+ if !validSecurityWorkingName(name){return result,ErrReclamationProof}
+ err:=withPinnedSecurityCapture(w,s,func(queue string,a IndependentObjectWitness)error{
+  var err error
+  result,err=boundedUSNFile(ctx,queue,a,name,sha,size,false,ReclamationFootprint{})
+  return err
+ })
+ return result,err
+}
+func DeleteBoundedSecurityWorkingFile(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,name,sha string,size uint64,expected ReclamationFootprint)error{
+ if !validSecurityWorkingName(name)||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
+ return withPinnedSecurityCapture(w,s,func(queue string,a IndependentObjectWitness)error{
+  got,err:=boundedUSNFile(ctx,queue,a,name,sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
+  return err
+ })
 }

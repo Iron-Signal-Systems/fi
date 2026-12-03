@@ -7,6 +7,9 @@ package securityevent
 
 import (
  "crypto/sha256"
+ "context"
+ "path/filepath"
+ "strconv"
  "encoding/hex"
  "encoding/json"
  "errors"
@@ -150,4 +153,52 @@ func (p *CaptureProcessor) ReadRetentionReceipt(sequence uint64)(SecurityRetenti
   return r,errors.New("FI Security retention receipt differs from committed cursor")
  }
  return r,nil
+}
+
+
+// NextWorkingCleanupReceipt reads the existing committed selection
+// receipt from the installed Security state. No new evidence policy:
+// selected XML is already in WindowsSecurityEvent and ignored counts
+// are retained. The authority must separately verify sender custody.
+func NextWorkingCleanupReceipt(path string,initial,before securitycapture.Cursor)(SecurityRetentionReceipt,bool,error){
+ var zero SecurityRetentionReceipt
+ var cp captureProcessingCheckpoint
+ if err:=readCaptureProcessing(path,&cp);errors.Is(err,os.ErrNotExist)&&before==initial{return zero,false,nil}else if err!=nil{return zero,false,err}
+ if cp.Version!=captureProcessingVersion||cp.AnchorSHA256!=initial.SHA256||cp.Cursor.Sequence<before.Sequence{return zero,false,securitycapture.ErrCorrupt}
+ if cp.Cursor==before{return zero,false,nil}
+ if _,err:=os.Lstat(path+".pending");!errors.Is(err,os.ErrNotExist){if err==nil{return zero,false,nil};return zero,false,err}
+ entries,err:=os.ReadDir(filepath.Dir(path))
+ if err!=nil{return zero,false,err}
+ prefix:=filepath.Base(path)+".retention-"
+ for _,e:=range entries{
+  if !strings.HasPrefix(e.Name(),prefix){continue}
+  suffix:=strings.TrimSuffix(strings.TrimPrefix(e.Name(),prefix),".json")
+  n,err:=strconv.ParseUint(suffix,10,64)
+  if err!=nil||fmt.Sprintf("%020d.json",n)!=strings.TrimPrefix(e.Name(),prefix){return zero,false,securitycapture.ErrCorrupt}
+  if n<=before.Sequence{continue}
+  if n>cp.Cursor.Sequence{return zero,false,securitycapture.ErrCorrupt}
+  var r SecurityRetentionReceipt
+  if err:=readCaptureProcessing(filepath.Join(filepath.Dir(path),e.Name()),&r);err!=nil{return zero,false,err}
+  if err:=validateSecurityRetentionReceipt(r,initial.SHA256);err!=nil{return zero,false,err}
+  if r.Before!=before||r.After.Sequence!=n||n==cp.Cursor.Sequence&&r.After!=cp.Cursor{return zero,false,securitycapture.ErrCorrupt}
+  return r,true,nil
+ }
+ return zero,false,nil
+}
+
+// VerifyWorkingCleanupSource matches the raw capture interval to the
+// already verified selection receipt, then binds the exact existing
+// sender custody digest. No ignored XML is newly exported.
+func VerifyWorkingCleanupSource(ctx context.Context,r SecurityRetentionReceipt,before,after securitycapture.Cursor,segs []securitycapture.Segment,verify func(context.Context,[]spool.ReleasedBatch)(string,bool,error))(string,bool,error){
+ if ctx==nil||verify==nil||r.Before!=before||r.After!=after||len(segs)!=len(r.Segments){return "",false,securitycapture.ErrCorrupt}
+ if err:=validateSecurityRetentionReceipt(r,r.AnchorSHA256);err!=nil{return "",false,err}
+ for i,s:=range segs{
+  v:=r.Segments[i]
+  if s.Sequence!=v.Sequence||s.SHA256!=v.RawSHA256||len(s.Batch.Events)!=v.SourceMatchingEvents{return "",false,securitycapture.ErrCorrupt}
+ }
+ proof,ok,err:=verify(ctx,r.Members)
+ if err!=nil||!ok{return "",false,err}
+ if !validSecurityRetentionHash(proof){return "",false,securitycapture.ErrCorrupt}
+ h:=sha256.Sum256([]byte("FI-Security-selected-custody/1:"+r.SHA256+":"+proof))
+ return hex.EncodeToString(h[:]),true,nil
 }
