@@ -132,6 +132,10 @@ func newEvaluationAttempt(root,configPath string)(initialEvaluationAttempt,error
 }
 func acquireInitialEvaluationAttempt(stateDir,root,configPath string,
  explicit bool)(initialEvaluationAttempt,bool,error){
+ return acquireInitialEvaluationAttemptContext(context.Background(),stateDir,root,configPath,explicit)
+}
+func acquireInitialEvaluationAttemptContext(ctx context.Context,stateDir,root,configPath string,explicit bool)(initialEvaluationAttempt,bool,error){
+ if l,ok:=baselineLaneFromContext(ctx);ok&&!baselineStateContains(l.state,stateDir){return initialEvaluationAttempt{},false,errors.New("attempt outside admitted baseline lane")}
  marker:=filepath.Join(stateDir,"initial.started.json")
  if explicit{
   a,err:=newEvaluationAttempt(root,configPath)
@@ -151,7 +155,7 @@ func acquireInitialEvaluationAttempt(stateDir,root,configPath string,
  if !errors.Is(err,os.ErrNotExist){return initialEvaluationAttempt{},false,err}
  a,err:=newEvaluationAttempt(root,configPath)
  if err!=nil{return a,false,err}
- if err:=durableRootEvalJSON(marker,a);err!=nil{return a,false,err}
+ if err:=writeBaselineMetadata(ctx,marker,a);err!=nil{return a,false,err}
  return a,false,nil
 }
 // All previously committed baseline batches must survive a reboot intact.
@@ -215,7 +219,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  }
  // The attempt marker is a durable identity for this one-shot work, NOT a
  // block on resuming an interrupted run. Completed attempts stay done.
- attempt,resumed,err:=acquireInitialEvaluationAttempt(stateDir,root,configPath,explicit)
+ attempt,resumed,err:=acquireInitialEvaluationAttemptContext(ctx,stateDir,root,configPath,explicit)
  if err!=nil{return err}
  receiptPath:=filepath.Join(stateDir,"run-"+attempt.RunID+".json")
  if raw,err:=os.ReadFile(receiptPath);err==nil{
@@ -242,7 +246,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  }
  if !independent{if err:=applyConfiguredSpoolPolicy(value);err!=nil{return err}}
  runDir:=filepath.Join(stateDir,"runs",attempt.RunID)
- j,err:=rooteval.Open(runDir,root,attempt.RunID,attempt.StartedUTC)
+ j,err:=openBaselineRunJournal(ctx,runDir,root,attempt.RunID,attempt.StartedUTC)
  if err!=nil{return err}
  defer j.Close()
  if resumed{
@@ -250,7 +254,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
    return fmt.Errorf("original root evaluation checkpoint evidence rejected: %w",err)
   }
  }
- if err:=appendRootEvaluationEvent(stateDir,map[string]any{
+ if err:=reportBaselineEvent(ctx,stateDir,map[string]any{
   "run_id":attempt.RunID,"root":root,"at":time.Now().UTC().Format(time.RFC3339Nano),
   "outcome":map[bool]string{true:"ResumedFromDurableCheckpoint",false:"Started"}[resumed],
   "checkpoint_head":j.Status().Head,"checkpoint_tail":j.Status().Tail,
@@ -261,7 +265,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  if scanErr!=nil{
   // An interruption is not a completed evaluation and does not get a
   // completion receipt. The next service start resumes its exact run.
-  _ =appendRootEvaluationEvent(stateDir,map[string]any{
+  _ =reportBaselineEvent(ctx,stateDir,map[string]any{
    "run_id":attempt.RunID,"root":root,
    "at":time.Now().UTC().Format(time.RFC3339Nano),
    "outcome":"InterruptedCheckpointRetained",
@@ -296,12 +300,12 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
   "tasks_processed":progress.Entries,
   "journal_task_head":progress.Head,"journal_task_tail":progress.Tail,
  }
- if err:=durableRootEvalJSON(receiptPath,receipt);err!=nil{return err}
+ if err:=writeBaselineMetadata(ctx,receiptPath,receipt);err!=nil{return err}
  raw,err:=os.ReadFile(receiptPath)
  if err!=nil{return err}
  sum:=sha256.Sum256(raw)
  completion:="sha256:"+hex.EncodeToString(sum[:])
- if err:=appendRootEvaluationEvent(stateDir,map[string]any{
+ if err:=reportBaselineEvent(ctx,stateDir,map[string]any{
   "run_id":attempt.RunID,"root":root,"at":finished,"outcome":outcome,
   "receipt_sha256":completion,
  });err!=nil{return err}
@@ -312,7 +316,7 @@ func runOneShotRootEvaluation(ctx context.Context,root string,explicit bool)erro
  }
  // Service identity has no authority to rewrite operator-controlled fi.conf.
  // A separate LocalSystem, proof-constrained updater will publish metadata.
- _ =appendRootEvaluationEvent(stateDir,map[string]any{
+ _ =reportBaselineEvent(ctx,stateDir,map[string]any{
   "run_id":attempt.RunID,"root":root,"at":finished,
   "outcome":"VerifiedReceiptAwaitingConfigPublication",
   "receipt_sha256":completion,

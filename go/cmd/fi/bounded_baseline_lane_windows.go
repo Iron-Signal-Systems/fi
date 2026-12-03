@@ -7,6 +7,8 @@ package main
 
 import(
  "context"
+ "encoding/json"
+ "fmt"
  "errors"
  "os"
  "path/filepath"
@@ -15,6 +17,7 @@ import(
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+ "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/storagebroker"
 )
@@ -72,4 +75,57 @@ func baselineReleaseMember(dir string,b rooteval.Batch)(spool.ReleasedBatch,erro
  if err!=nil{return spool.ReleasedBatch{},err}
  if !expected.IsDir()||!actual.IsDir()||!os.SameFile(expected,actual){return spool.ReleasedBatch{},errors.New("baseline catalog references another producer spool")}
  return spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.DataSHA256,b.RecordCount)
+}
+
+ // Every immutable baseline metadata write shares the admitted lane's
+ // capacity authority. A legacy call retains the original format and path.
+func writeBaselineMetadata(ctx context.Context,path string,value any)error{
+ if l,ok:=baselineLaneFromContext(ctx);ok{
+  if !l.capacity.Valid()||!baselineStateContains(l.state,path){return ficustody.ErrAccountingAccess}
+  raw,err:=json.Marshal(value)
+  if err!=nil{return err}
+  return capturecapacity.WriteNewFile(path,append(raw,'\n'),l.capacity)
+ }
+ return durableRootEvalJSON(path,value)
+}
+
+func baselineStateSpool(ctx context.Context,stateRoot string)(string,error){
+ if l,ok:=baselineLaneFromContext(ctx);ok{
+  if !l.capacity.Valid()||!strings.EqualFold(filepath.Clean(stateRoot),filepath.Clean(l.state)){return "",ficustody.ErrAccountingAccess}
+  return l.spool,nil
+ }
+ return spool.DefaultDir()
+}
+
+func openServerBaselineAttempt(ctx context.Context,stateRoot string,source serverbaseline.Source,explicit bool)(serverbaseline.Attempt,bool,error){
+ if l,ok:=baselineLaneFromContext(ctx);ok{
+  if _,err:=baselineStateSpool(ctx,stateRoot);err!=nil{return serverbaseline.Attempt{},false,err}
+  if explicit{a,err:=serverbaseline.BeginReevaluationAccounted(stateRoot,source,l.capacity);return a,false,err}
+  return serverbaseline.OpenInitialAccounted(stateRoot,source,l.capacity)
+ }
+ if explicit{a,err:=serverbaseline.BeginReevaluation(stateRoot,source);return a,false,err}
+ return serverbaseline.OpenInitial(stateRoot,source)
+}
+
+func sealServerBaseline(ctx context.Context,stateRoot string,a serverbaseline.Attempt,j *rooteval.Journal)(serverbaseline.Receipt,error){
+ if l,ok:=baselineLaneFromContext(ctx);ok{
+  if _,err:=baselineStateSpool(ctx,stateRoot);err!=nil{return serverbaseline.Receipt{},err}
+  if _,err:=baselineJournalSpool(ctx,j);err!=nil{return serverbaseline.Receipt{},err}
+  return serverbaseline.SealAccounted(stateRoot,a,j,l.capacity)
+ }
+ return serverbaseline.Seal(stateRoot,a,j)
+}
+
+// Bounded execution must not create unbounded append-only files outside
+// accounting. Until bounded operational diagnostics are implemented,
+// emit telemetry to the process diagnostic stream as USN/Security do.
+func reportBaselineEvent(ctx context.Context,stateDir string,event map[string]any)error{
+ if l,ok:=baselineLaneFromContext(ctx);ok{
+  if !baselineStateContains(l.state,stateDir){return ficustody.ErrAccountingAccess}
+  raw,err:=json.Marshal(event)
+  if err!=nil{return err}
+  _,err=fmt.Fprintln(os.Stderr,string(raw))
+  return err
+ }
+ return appendRootEvaluationEvent(stateDir,event)
 }

@@ -34,3 +34,26 @@ func TestBoundedBaselineLaneRejectsForeignJournalAndCatalog(t *testing.T){
  b.ManifestPath=filepath.Join(spoolDir,"batch-proof.manifest.json")
  if _,err:=baselineReleaseMember(spoolDir,b);err!=nil{t.Fatal("retired local catalog reference rejected",err)}
 }
+
+func TestBoundedBaselineMetadataCapacityAndIsolation(t *testing.T){
+ state:=t.TempDir()
+ peer:=t.TempDir()
+ var reserved,settled uint64
+ deny:=true
+ a:=capturecapacity.Authority{Reserve:func(n uint64)(func(uint64)error,error){
+  if deny{return nil,os.ErrPermission}
+  reserved+=n
+  return func(actual uint64)error{settled+=actual;return nil},nil
+ },Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ ctx:=context.WithValue(context.Background(),boundedBaselineLaneKey{},boundedBaselineLane{state:state,spool:t.TempDir(),capacity:a})
+ target:=filepath.Join(state,"receipt.json")
+ if err:=writeBaselineMetadata(ctx,target,map[string]int{"count":1});err==nil{t.Fatal("capacity denial ignored")}
+ if _,err:=os.Stat(target);!os.IsNotExist(err){t.Fatal("denied metadata created")}
+ deny=false
+ if err:=writeBaselineMetadata(ctx,filepath.Join(peer,"receipt.json"),map[string]int{"count":1});err==nil{t.Fatal("peer metadata admitted")}
+ if err:=writeBaselineMetadata(ctx,target,map[string]int{"count":1});err!=nil{t.Fatal(err)}
+ info,err:=os.Stat(target)
+ if err!=nil||reserved!=uint64(info.Size())||settled!=reserved{t.Fatalf("accounting mismatch: %d %d %v",reserved,settled,err)}
+ if err:=writeBaselineMetadata(ctx,target,map[string]int{"count":2});err==nil{t.Fatal("immutable receipt overwritten")}
+ if _,err:=baselineStateSpool(ctx,peer);err==nil{t.Fatal("peer spool routing admitted")}
+}

@@ -51,6 +51,10 @@ func resolveServerBaselinePartition(ctx context.Context,root string,governed []s
 // An old checkpoint without this witness is not compatible with the changed
 // coverage contract. An interrupted scan must not silently change its scope.
 func verifyServerBaselinePartition(runDir string,partition serverBaselinePartition)error{
+ return verifyServerBaselinePartitionContext(context.Background(),runDir,partition)
+}
+func verifyServerBaselinePartitionContext(ctx context.Context,runDir string,partition serverBaselinePartition)error{
+ if l,ok:=baselineLaneFromContext(ctx);ok&&!baselineStateContains(l.state,runDir){return errors.New("partition witness outside admitted baseline lane")}
     path:=filepath.Join(runDir,"scope-partition.json")
     raw,err:=os.ReadFile(path)
     if errors.Is(err,os.ErrNotExist){
@@ -63,7 +67,7 @@ func verifyServerBaselinePartition(runDir string,partition serverBaselinePartiti
             }else if !errors.Is(statErr,os.ErrNotExist){return statErr}
         }
         if err:=os.MkdirAll(runDir,0700);err!=nil{return err}
-        return durableRootEvalJSON(path,partition)
+        return writeBaselineMetadata(ctx,path,partition)
     }
     if err!=nil{return fmt.Errorf("server baseline partition witness unavailable: %w",err)}
     var previous serverBaselinePartition

@@ -89,20 +89,14 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  if err!=nil{return err}
  defer unlock()
  if !independent{if err:=applyConfiguredSpoolPolicy(current);err!=nil{return err}}
- var attempt serverbaseline.Attempt
- var resumed bool
- if explicit{
-  attempt,err=serverbaseline.BeginReevaluation(current.Storage.StateDir,workload)
- }else{
-  attempt,resumed,err=serverbaseline.OpenInitial(current.Storage.StateDir,workload)
- }
+ attempt,resumed,err:=openServerBaselineAttempt(ctx,current.Storage.StateDir,workload,explicit)
  if errors.Is(err,serverbaseline.ErrAlreadySealed){
   sealedRunDir,scopeErr:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
   if scopeErr!=nil{return scopeErr}
   if _,scopeErr:=os.Stat(filepath.Join(sealedRunDir,"scope-partition.json"));scopeErr!=nil{
    return fmt.Errorf("sealed server baseline has no verified partition witness; explicit new evaluation required: %w",scopeErr)
   }
-  if scopeErr:=verifyServerBaselinePartition(sealedRunDir,partition);scopeErr!=nil{return scopeErr}
+  if scopeErr:=verifyServerBaselinePartitionContext(ctx,sealedRunDir,partition);scopeErr!=nil{return scopeErr}
   receipt,digest,verifyErr:=serverbaseline.VerifySealedReceipt(current.Storage.StateDir,attempt)
   if verifyErr!=nil{return fmt.Errorf("previous baseline receipt failed independent verification: %w",verifyErr)}
   if _,err:=publishServerBaselineReceipt(ctx,current.Storage.StateDir,attempt);err!=nil{
@@ -123,8 +117,8 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  }
  runDir,err:=serverbaseline.RunDir(current.Storage.StateDir,attempt)
  if err!=nil{return err}
- if err:=verifyServerBaselinePartition(runDir,partition);err!=nil{return err}
- journal,err:=rooteval.Open(runDir,authoritative,attempt.RunID,attempt.StartedUTC)
+ if err:=verifyServerBaselinePartitionContext(ctx,runDir,partition);err!=nil{return err}
+ journal,err:=openBaselineRunJournal(ctx,runDir,authoritative,attempt.RunID,attempt.StartedUTC)
  if err!=nil{return err}
  defer journal.Close()
  if resumed {
@@ -132,7 +126,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
    return fmt.Errorf("verify retained server baseline evidence: %w",err)
   }
  }
- if err:=appendRootEvaluationEvent(stateDir,map[string]any{
+ if err:=reportBaselineEvent(ctx,stateDir,map[string]any{
   "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
   "source":source.CaptureScopeID,"root":authoritative,
   "outcome":map[bool]string{true:"ResumedFromDurableCheckpoint",false:"Started"}[resumed],
@@ -140,7 +134,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  });err!=nil{return err}
  // FI's state, raw-capture queue and spool change as collection runs.
  // We never recursively enumerate them or silently call the scan exhaustive.
- spoolDir,err:=spool.DefaultDir()
+ spoolDir,err:=baselineStateSpool(ctx,current.Storage.StateDir)
  if err!=nil{return err}
  auditDir,err:=privilegedaudit.Directory()
  if err!=nil{return fmt.Errorf("cannot locate FI privileged SACL audit boundary: %w",err)}
@@ -151,7 +145,7 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  progress,scanErr:=runServerPartitionedEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
   journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition,workers)
  if scanErr!=nil{
-  _=appendRootEvaluationEvent(stateDir,map[string]any{
+  _=reportBaselineEvent(ctx,stateDir,map[string]any{
    "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
    "source":source.CaptureScopeID,"outcome":"InterruptedCheckpointRetained",
    "error":scanErr.Error(),"head":progress.Head,"tail":progress.Tail,
@@ -160,17 +154,17 @@ func runOneShotServerBaseline(ctx context.Context,root string,explicit bool)erro
  }
  latestPartition,err:=resolveServerBaselinePartition(ctx,authoritative,current.GovernedRoots)
  if err!=nil{return err}
- if err:=verifyServerBaselinePartition(runDir,latestPartition);err!=nil{return fmt.Errorf("server baseline final scope verification: %w",err)}
+ if err:=verifyServerBaselinePartitionContext(ctx,runDir,latestPartition);err!=nil{return fmt.Errorf("server baseline final scope verification: %w",err)}
  if err:=verifyRootEvaluationRecordedBatches(ctx,journal,baselineCPUOnlyGate);err!=nil{
   return fmt.Errorf("server baseline completion cannot verify original batches: %w",err)
  }
- receipt,err:=serverbaseline.Seal(current.Storage.StateDir,attempt,journal)
+ receipt,err:=sealServerBaseline(ctx,current.Storage.StateDir,attempt,journal)
  if err!=nil{return err}
  digest,err:=serverbaseline.ReceiptSHA256(current.Storage.StateDir,attempt)
  if err!=nil{return err}
  proof,err:=publishServerBaselineReceipt(ctx,current.Storage.StateDir,attempt)
  if err!=nil{return fmt.Errorf("durable local server baseline receipt could not be published without duplicate risk: %w",err)}
- if err:=appendRootEvaluationEvent(stateDir,map[string]any{
+ if err:=reportBaselineEvent(ctx,stateDir,map[string]any{
   "version":"fi-server-baseline-event/1","run_id":attempt.RunID,
   "source":source.CaptureScopeID,"root":authoritative,
   "outcome":receipt.Outcome,"receipt_sha256":digest,
@@ -229,10 +223,11 @@ func launchServerVolumeBaselines(ctx context.Context,appendRecord serviceAppendR
 
 func publishServerBaselineReceipt(ctx context.Context,stateRoot string,
  attempt serverbaseline.Attempt)(serverbaseline.PublicationProof,error){
- dir,err:=spool.DefaultDir()
+ dir,err:=baselineStateSpool(ctx,stateRoot)
  if err!=nil{return serverbaseline.PublicationProof{},err}
  identity,err:=runtimeidentity.CurrentExecutable()
  if err!=nil{return serverbaseline.PublicationProof{},err}
- return serverbaseline.PublishSealedReceipt(ctx,stateRoot,attempt,dir,
-  spool.CollectorIdentity{ExecutablePath:identity.Path,ExecutableSHA256:identity.SHA256})
+ collector:=spool.CollectorIdentity{ExecutablePath:identity.Path,ExecutableSHA256:identity.SHA256}
+ if l,ok:=baselineLaneFromContext(ctx);ok{return serverbaseline.PublishSealedReceiptAccounted(ctx,stateRoot,attempt,dir,collector,l.capacity)}
+ return serverbaseline.PublishSealedReceipt(ctx,stateRoot,attempt,dir,collector)
 }
