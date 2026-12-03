@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,11 +60,15 @@ func TestAdaptiveBaselineStreamKeepsProgressBeyondBlockedHash(t *testing.T){
 	blocked:=make(chan struct{})
 	later:=make(chan struct{})
 	var seen atomic.Int32
+	var firstObserved atomic.Bool
 	done:=make(chan error,1)
 	go func(){
 		done<-streamBaselineJournalWithInterval(ctx,j,3,func()(baselineTaskObserver,error){
 			return &fixtureBaselineObserver{observe:func(ctx context.Context,path string)(ntfs.Observation,error){
-				if strings.HasSuffix(path,"task-000"){
+				// Worker execution order is deliberately not FIFO. Block the first
+				// actually admitted observer so the test always exercises scaling
+				// while an operation holds its permit, not a task that runs last.
+				if firstObserved.CompareAndSwap(false,true){
 					close(blocked)
 					select{case <-hold:case <-ctx.Done():return ntfs.Observation{},ctx.Err()}
 				}
