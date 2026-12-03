@@ -55,3 +55,25 @@ func TestExplicitAccountedReleaseDenialDoesNotWrite(t *testing.T){
  if err:=l.PublishRelease([]ReleasedBatch{m});!errors.Is(err,denied){t.Fatalf("denial: %v",err)}
  entries,err:=os.ReadDir(l.policy.ReleaseDirectory);if err!=nil||len(entries)!=0{t.Fatal("denied release wrote data")}
 }
+
+func TestExplicitAccountedRecoveryDeniesBeforeCopy(t *testing.T){
+ denied:=errors.New("fixture recovery capacity denied")
+ allow:=false
+ reserves,finishes:=0,0
+ var growth uint64
+ l:=explicitLaneFixture(t,BatchCapacityAuthority{
+  Reserve:func(uint64)(func(uint64)error,error){reserves++;if !allow{return nil,denied};return func(n uint64)error{finishes++;growth=n;return nil},nil},
+  Poison:func()error{t.Fatal("unexpected poison");return nil},
+ })
+ _,data,manifest:=writePreparedRecoveryTestPair(t,l.policy.Directory,"accounted-recovery")
+ if n,err:=l.RecoverPrepared();n!=0||!errors.Is(err,denied){t.Fatalf("denied: %d %v",n,err)}
+ if _,err:=os.Stat(data);err!=nil{t.Fatal("denial lost prepared data")}
+ if _,err:=os.Stat(manifest);err!=nil{t.Fatal("denial lost prepared manifest")}
+ entries,err:=os.ReadDir(l.policy.Directory);if err!=nil||len(entries)!=0{t.Fatal("denied recovery published artifacts")}
+ allow=true
+ if n,err:=l.RecoverPrepared();n!=1||err!=nil{t.Fatalf("recover: %d %v",n,err)}
+ if reserves!=2||finishes!=1||growth!=0{t.Fatalf("recovery double-charged preexisting pair: %d %d %d",reserves,finishes,growth)}
+ v,err:=VerifyManifest(filepath.Join(l.policy.Directory,filepath.Base(manifest)))
+ if err!=nil||!v.Verified{t.Fatalf("recovered pair: %v",err)}
+ if n,err:=l.RecoverPrepared();n!=0||err!=nil||reserves!=2{t.Fatalf("repeat: %d %v",n,err)}
+}

@@ -96,3 +96,12 @@ func(l *AccountedLane) publishRelease(members []ReleasedBatch)error{
  if err:=finish(uint64(len(raw)));err!=nil{return fail(err)}
  return nil
 }
+
+// RecoverPrepared is a startup-only operation before new writers or
+// checkpoint release replay on this lane. It preserves private incomplete
+// artifacts and never publishes a source checkpoint on its own.
+func(l *AccountedLane) RecoverPrepared()(int,error){
+ if l==nil{return 0,ErrBatchCapacityAuthority}
+ if _,configured:=currentPolicy();configured{return 0,ErrBatchCapacityAuthority}
+ return recoverIndependentPreparedPairsAccounted(l.policy.Directory,&l.capacity)
+}

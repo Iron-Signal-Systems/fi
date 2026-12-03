@@ -137,6 +137,9 @@ func publishIndependentPreparedPair(dir,workData,workManifest string,expected Ma
 // legitimately be between manifest and data removal. We only reconcile
 // completed private prepared pairs from this producer's own work root.
 func recoverIndependentPreparedPairs(spoolDir string)(int,error){
+ return recoverIndependentPreparedPairsAccounted(spoolDir,nil)
+}
+func recoverIndependentPreparedPairsAccounted(spoolDir string,capacity *BatchCapacityAuthority)(int,error){
  physical,err:=PhysicalSpoolDir(spoolDir)
  if err!=nil{return 0,err}
  work,err:=CollectorWorkDir(spoolDir)
@@ -151,8 +154,36 @@ func recoverIndependentPreparedPairs(spoolDir string)(int,error){
   m,err:=readPreparedPublicationManifest(p)
   if err!=nil{return recovered,err}
   if e.Name()!="batch-"+m.BatchID+".manifest.json"{return recovered,errors.New("independent work manifest name differs from batch identity")}
-  if _,_,_,err:=publishIndependentPreparedPair(physical,filepath.Join(work,m.DataFile),p,m);err!=nil{return recovered,err}
+  if err:=recoverIndependentPreparedPair(physical,work,p,m,capacity);err!=nil{return recovered,err}
   recovered++
  }
  return recovered,nil
+}
+
+// Existing prepared bytes are already charged by exclusive authority
+// startup inventory. Reserve transient duplicate publication before any
+// copy, and settle only positive retained growth. Do not grant a credit
+// for old precharged bytes until the trusted reclamation path proves it.
+func recoverIndependentPreparedPair(physical,work,manifestPath string,m Manifest,capacity *BatchCapacityAuthority)error{
+ publish:=func()error{
+  _,_,_,err:=publishIndependentPreparedPair(physical,filepath.Join(work,m.DataFile),manifestPath,m)
+  return err
+ }
+ if capacity==nil{return publish()}
+ fail:=func(err error)error{return errors.Join(ErrBatchCapacityAuthority,err,capacity.Poison())}
+ before,err:=replayBatchFootprint(physical,work,m)
+ if err!=nil{return fail(err)}
+ peak,err:=batchPeakBytes(uint64(m.DataBytes))
+ if err!=nil{return fail(err)}
+ finish,err:=capacity.Reserve(peak)
+ if err!=nil{return err}
+ if finish==nil{return fail(errors.New("FI recovery reservation missing settlement"))}
+ if err:=publish();err!=nil{return fail(err)}
+ after,err:=replayBatchFootprint(physical,work,m)
+ if err!=nil{return fail(err)}
+ var growth uint64
+ if after>before{growth=after-before}
+ if growth>peak{return fail(ErrBatchCapacityAuthority)}
+ if err:=finish(growth);err!=nil{return fail(err)}
+ return nil
 }
