@@ -31,6 +31,9 @@ type IndependentPoolSchedule struct{
  // Accounting, when provided, replaces pool-local reservations with the
  // admitted physical-volume authority. Production activation must supply it.
  Accounting *IndependentPoolAccounting
+ // Working is optional during development. When present, every lane
+ // must have its own authority-bound claim/sealing allocation capability.
+ Working map[string]*IndependentWorkingAccounting
  // Seal owns its signing identity for this call only.
  Seal func(context.Context,IndependentPoolLane)(TransportGeneration,error)
  // Deliver must return only after exact durable ACK persistence or an error.
@@ -108,12 +111,14 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
  eligible,err:=snapshotIndependentRollover(lane.Spool)
  if err!=nil{return err}
  for ctx.Err()==nil{
-  claim,found,err:=nextIndependentClaim(ctx,lane.Spool,lane.ClaimRoot,c.SourceID,c.MaxGenerationBytes,eligible)
+  claim,found,err:=nextIndependentClaimAccounted(ctx,lane.Spool,lane.ClaimRoot,c.SourceID,c.MaxGenerationBytes,eligible,c.Working[lane.ID])
   if err!=nil{return err}
   if !found{return nil}
   staged:=filepath.Join(c.Pool,"generation-"+claim.GenerationID)
   if _,err:=os.Lstat(staged);errors.Is(err,os.ErrNotExist){
-   g,err:=c.Seal(ctx,lane)
+   var g TransportGeneration
+   var err error
+   if a:=c.Working[lane.ID];a!=nil{g,err=sealAccountedWorkingClaim(ctx,c,lane,claim,a)}else{g,err=c.Seal(ctx,lane)}
    if err!=nil{return err}
    if g.GenerationID!=claim.GenerationID{return errors.New("FI rollover seal changed claim identity")}
    size,err:=poolGenerationSize(g)
@@ -178,9 +183,11 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
  if c.Accounting!=nil{
   if err:=c.Accounting.validate();err!=nil{return err}
  }
+ if c.Working!=nil&&len(c.Working)!=len(c.Lanes){return errors.New("FI sender working accounting inventory incomplete")}
  ids,spools,claims:=map[string]bool{},map[string]bool{},map[string]bool{} 
  for _,l:=range c.Lanes{
   if l.ID==""||ids[l.ID]||spools[l.Spool]||claims[l.ClaimRoot]{return errors.New("FI duplicate or missing producer lane")}
+  if c.Working!=nil{if err:=c.Working[l.ID].validate();err!=nil{return err}}
   ids[l.ID],spools[l.Spool],claims[l.ClaimRoot]=true,true,true
   if err:=verifyIndependentClaimRoots(l.Spool,l.ClaimRoot);err!=nil{return err}
   for _,local:=range []string{l.Spool,l.ClaimRoot}{if err:=verifyIndependentPoolRoots(local,c.Pool);err!=nil{return err}}

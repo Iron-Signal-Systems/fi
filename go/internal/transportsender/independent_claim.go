@@ -130,6 +130,9 @@ func loadIndependentClaimIntent(dir string)(IndependentClaim,error){
 // A surviving claim always wins over a fresh discovery; no second generation
 // can be assigned while the first claim exists.
 func BeginIndependentClaim(ctx context.Context,source,root,sourceID string,manifests []string,maxDataBytes uint64)(IndependentClaim,error){
+ return beginIndependentClaimAccounted(ctx,source,root,sourceID,manifests,maxDataBytes,nil)
+}
+func beginIndependentClaimAccounted(ctx context.Context,source,root,sourceID string,manifests []string,maxDataBytes uint64,a *IndependentWorkingAccounting)(result IndependentClaim,retErr error){
  if ctx==nil||sourceID==""||maxDataBytes==0{return IndependentClaim{},errors.New("FI claim requires context, source and bound")}
  if err:=ctx.Err();err!=nil{return IndependentClaim{},err}
  if err:=verifyIndependentClaimRoots(source,root);err!=nil{return IndependentClaim{},err}
@@ -172,7 +175,27 @@ func BeginIndependentClaim(ctx context.Context,source,root,sourceID string,manif
   bytes+=uint64(m.DataBytes);c.Members=append(c.Members,m)
  }
  if err:=c.validate();err!=nil{return IndependentClaim{},err}
- staging,err:=os.MkdirTemp(root,".claim-intent-")
+ var staging string
+ if a!=nil{
+  if err:=a.validate();err!=nil{return IndependentClaim{},err}
+  raw,err:=json.Marshal(c)
+  if err!=nil||len(raw)==0||len(raw)>independentClaimMaxJSON{return IndependentClaim{},errors.Join(err,errors.New("FI claim intent exceeds bound"))}
+  peak:=uint64(len(raw))
+  finish,err:=a.Reserve(peak)
+  if err!=nil{return IndependentClaim{},err}
+  if finish==nil{return IndependentClaim{},errors.Join(errors.New("FI claim intent reservation missing settlement"),a.Poison())}
+  defer func(){
+   retErr=settleSenderWorking(a,finish,0,peak,func()(uint64,error){
+    activeBytes,err:=senderPrivateFootprint(active)
+    if err!=nil{return 0,err}
+    if staging==""{return activeBytes,nil}
+    tempBytes,err:=senderPrivateFootprint(staging)
+    if err!=nil||tempBytes>^uint64(0)-activeBytes{return 0,errors.Join(err,errors.New("FI claim intent footprint invalid"))}
+    return activeBytes+tempBytes,nil
+   },retErr)
+  }()
+ }
+ staging,err=os.MkdirTemp(root,".claim-intent-")
  if err!=nil{return IndependentClaim{},err}
  // Do not delete failed private work. It never supplies a valid claim
  // unless the exact intent directory has been durably promoted.

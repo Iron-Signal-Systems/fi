@@ -1,0 +1,97 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package transportsender
+
+import (
+ "context"
+ "errors"
+ "fmt"
+ "os"
+ "path/filepath"
+)
+
+// IndependentWorkingAccounting is the sender's capability for a single
+// physical working root. It is not the shared compressed pool ledger.
+// No byte-credit operation is provided. Native custody and reclamation
+// authority must be admitted independently before production activation.
+type IndependentWorkingAccounting struct{
+ Reserve func(uint64)(func(uint64)error,error)
+ Poison func()error
+}
+func(a *IndependentWorkingAccounting)validate()error{
+ if a==nil||a.Reserve==nil||a.Poison==nil{return errors.New("FI sender working capacity authority incomplete")}
+ return nil
+}
+func senderPrivateFootprint(path string)(uint64,error){
+ info,err:=os.Lstat(path)
+ if errors.Is(err,os.ErrNotExist){return 0,nil}
+ if err!=nil{return 0,err}
+ if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return 0,errors.New("FI sender private footprint is not a real directory")}
+ var total uint64
+ err=filepath.WalkDir(path,func(_ string,e os.DirEntry,err error)error{
+  if err!=nil{return err}
+  if e.Type()&os.ModeSymlink!=0{return errors.New("FI sender private footprint contains a link")}
+  if e.IsDir(){return nil}
+  i,err:=e.Info();if err!=nil{return err}
+  if !i.Mode().IsRegular()||i.Size()<0||uint64(i.Size())>^uint64(0)-total{return errors.New("FI sender private footprint invalid")}
+  total+=uint64(i.Size());return nil
+ })
+ return total,err
+}
+
+// Account only positive retained growth of the exclusive private object.
+// Failed operations may leave bounded private work, which must be charged.
+// A shrinking footprint is never an authorization to credit the ledger.
+func settleSenderWorking(a *IndependentWorkingAccounting,finish func(uint64)error,before,peak uint64,after func()(uint64,error),operationErr error)error{
+ fail:=func(err error)error{return errors.Join(operationErr,err,a.Poison())}
+ if finish==nil{return fail(errors.New("FI sender working reservation has no settlement"))}
+ used,err:=after()
+ if err!=nil{return fail(err)}
+ var growth uint64
+ if used>before{growth=used-before}
+ if growth>peak{return fail(fmt.Errorf("FI sender working allocation exceeded reservation: %d > %d",growth,peak))}
+ if err:=finish(growth);err!=nil{return fail(err)}
+ return operationErr
+}
+
+// sealAccountedWorkingClaim reserves a new snapshot only if one does not
+// exist, plus the hard encoded stream ceiling and signed metadata bound.
+// The active claim is exclusive to this rollover worker. Closed receipts
+// and producer spools are never included in this footprint measurement.
+func sealAccountedWorkingClaim(ctx context.Context,c IndependentPoolSchedule,lane IndependentPoolLane,claim IndependentClaim,a *IndependentWorkingAccounting)(g TransportGeneration,err error){
+ if err=a.validate();err!=nil{return g,err}
+ if err=claim.validate();err!=nil{return g,err}
+ active:=independentClaimDir(lane.ClaimRoot)
+ before,err:=senderPrivateFootprint(active)
+ if err!=nil{return g,errors.Join(err,a.Poison())}
+ // Metadata encoder enforces a 512 KiB bound; reserve one MiB to
+ // leave headroom without trusting a client-reported certificate size.
+ const metadata=uint64(1<<20)
+ if c.MaxGenerationBytes>^uint64(0)-metadata{return g,errors.New("FI sender seal capacity overflow")}
+ peak:=c.MaxGenerationBytes+metadata
+ snapshot:=filepath.Join(active,"snapshot")
+ if _,err:=os.Lstat(snapshot);errors.Is(err,os.ErrNotExist){
+  var snapshotBytes uint64
+  for _,m:=range claim.Members{
+   path:=filepath.Join(lane.Spool,"batch-"+m.BatchID+".manifest.json")
+   proof,err:=readIndependentClaimMember(path)
+   if err!=nil||proof!=m{return g,errors.Join(err,errors.New("FI snapshot reservation differs from immutable claim"))}
+   info,err:=os.Lstat(path)
+   if err!=nil{return g,err}
+   if !info.Mode().IsRegular()||info.Size()<=0||info.Size()>1<<20{return g,errors.New("FI snapshot reservation manifest invalid")}
+   n:=uint64(m.DataBytes)
+   if n>^uint64(0)-uint64(info.Size()){return g,errors.New("FI snapshot capacity overflow")}
+   n+=uint64(info.Size())
+   if n>^uint64(0)-snapshotBytes{return g,errors.New("FI snapshot capacity overflow")}
+   snapshotBytes+=n
+  }
+  if snapshotBytes>c.MaxGenerationBytes||snapshotBytes>^uint64(0)-peak{return g,errors.New("FI snapshot exceeds generation bound")}
+  peak+=snapshotBytes
+ }else if err!=nil{return g,err}
+ finish,err:=a.Reserve(peak)
+ if err!=nil{return g,err}
+ if finish==nil{return g,errors.Join(errors.New("FI sender working reservation has no settlement"),a.Poison())}
+ g,err=c.Seal(ctx,lane)
+ err=settleSenderWorking(a,finish,before,peak,func()(uint64,error){return senderPrivateFootprint(active)},err)
+ return g,err
+}

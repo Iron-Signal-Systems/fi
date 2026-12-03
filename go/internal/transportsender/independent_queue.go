@@ -39,6 +39,9 @@ func snapshotIndependentRollover(source string)(map[string]bool,error){
 }
 
 func nextIndependentClaim(ctx context.Context, source, root, sourceID string, limit uint64, eligible map[string]bool) (IndependentClaim, bool, error) {
+ return nextIndependentClaimAccounted(ctx,source,root,sourceID,limit,eligible,nil)
+}
+func nextIndependentClaimAccounted(ctx context.Context,source,root,sourceID string,limit uint64,eligible map[string]bool,a *IndependentWorkingAccounting)(IndependentClaim,bool,error){
 	if ctx == nil || sourceID == "" {
 		return IndependentClaim{}, false, errors.New("FI independent queue requires context and source")
 	}
@@ -115,7 +118,7 @@ func nextIndependentClaim(ctx context.Context, source, root, sourceID string, li
 	if len(selected) == 0 {
 		return IndependentClaim{}, false, nil
 	}
-	c, err := BeginIndependentClaim(ctx, source, root, sourceID, selected, budget)
+	c, err := beginIndependentClaimAccounted(ctx, source, root, sourceID, selected, budget,a)
 	return c, err == nil, err
 }
 
