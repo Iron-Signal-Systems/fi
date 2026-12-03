@@ -7,6 +7,9 @@ package securityevent
 
 import(
  "fmt"
+ "context"
+ "encoding/json"
+ "reflect"
  "os"
  "strings"
  "testing"
@@ -45,6 +48,19 @@ func TestFrozenSecurityGroupConservesRawBoundariesAndRelease(t *testing.T){
  if err!=nil||selected!=0||len(g.Records)!=1{t.Fatalf("group coverage count: %v %v",selected,err)}
  members,err:=spool.ReplayGroupMembership(g)
  if err!=nil{t.Fatal(err)}
+ rawMembers,err:=p.rawGroupMembership(context.Background(),v,nil)
+ if err!=nil||len(rawMembers)!=20{t.Fatal("raw membership for ignored events",len(rawMembers),err)}
+ rawReplay,err:=p.rawGroupMembership(context.Background(),v,func(_ context.Context,g spool.ReplayGroup)([]spool.ReleasedBatch,error){
+  for _,rec:=range g.Records{
+   if rec.Kind!=SecurityRawRecordKind{t.Fatal("wrong raw record kind")}
+   var c securitycapture.RawEvidenceChunk
+   if err:=json.Unmarshal(rec.Payload,&c);err!=nil{t.Fatal(err)}
+   if err:=securitycapture.ValidateRawEvidenceChunk(c);err!=nil{t.Fatal(err)}
+  }
+  return spool.ReplayGroupMembership(g)
+ })
+ if err!=nil||!reflect.DeepEqual(rawMembers,rawReplay){t.Fatal("raw replay changed",err)}
+ if _,err:=p.rawGroupMembership(context.Background(),v,func(_ context.Context,_ spool.ReplayGroup)([]spool.ReleasedBatch,error){return members,nil});err==nil{t.Fatal("wrong raw publication accepted")}
  if err:=writeCaptureProcessingBounded(p.groupStagePath(),v,capturedStageLimit);err!=nil{t.Fatal(err)}
  tx:=captureProcessingTransaction{Version:captureProcessingVersion,Before:p.current,
   After:captureProcessingCheckpoint{captureProcessingVersion,p.current.AnchorSHA256,v.After},Members:members,GroupSegments:20}

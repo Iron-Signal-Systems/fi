@@ -118,3 +118,11 @@ func VerifyRawEvidence(anchor Anchor,initial,before Cursor,chunks []RawEvidenceC
  if err!=nil{return zero,Cursor{},fmt.Errorf("raw Security evidence transition: %w",err)}
  return seg,next,nil
 }
+
+
+// RawEvidence returns the canonical raw transport payload for a previously
+// read immutable segment. Anchor identity is fixed for the Store lifetime.
+func(s *Store) RawEvidence(before Cursor,seg Segment)([]RawEvidenceChunk,Cursor,error){
+ if s==nil{return nil,Cursor{},ErrCorrupt}
+ return BuildRawEvidence(s.anchor,s.initial,before,seg)
+}
