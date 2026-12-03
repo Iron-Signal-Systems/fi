@@ -27,16 +27,22 @@ func privateP6ValidatedNTFSRecord(
         prepared.RecordBytes<=0 {
         return fileObservationBulkRecord{},errors.New("FI P6 NTFS: invalid signed file identity")
     }
-    var value fileObservationPayload
-    if prepared.PrivateFamilyP3File!=nil {
-        value=*prepared.PrivateFamilyP3File
-    }else if err:=decodeStrictPayload(prepared.Record.Payload,&value);err!=nil {
-        return fileObservationBulkRecord{},projectionDecodeError("FileObservation",err)
-    }
-    value.NTFS.ContentHashes=&value.ContentHashes
-    validated,err:=validateSourceFileObservation(value.NTFS)
-    if err!=nil {
-        return fileObservationBulkRecord{},projectionValidationError("FileObservation",err)
+    validated:=prepared.privateC1ValidatedFile
+    if validated==nil {
+        // Historical non-native callers may supply a typed P3 record or raw
+        // payload. Native C1 already carries the original validation proof.
+        var value fileObservationPayload
+        if prepared.PrivateFamilyP3File!=nil {
+            value=*prepared.PrivateFamilyP3File
+        }else if err:=decodeStrictPayload(prepared.Record.Payload,&value);err!=nil {
+            return fileObservationBulkRecord{},projectionDecodeError("FileObservation",err)
+        }
+        value.NTFS.ContentHashes=&value.ContentHashes
+        var err error
+        validated,err=validateSourceFileObservation(value.NTFS)
+        if err!=nil {
+            return fileObservationBulkRecord{},projectionValidationError("FileObservation",err)
+        }
     }
     if validated==nil {
         return fileObservationBulkRecord{},errors.New("FI P6 NTFS: missing actual source validation proof")
@@ -47,7 +53,7 @@ func privateP6ValidatedNTFSRecord(
     }
     record,err:=fileBulkRecordFromValidatedSource(
         sourceID,sourceRecordID,ordinal,validated,
-        &value.ContentHashes,int64(prepared.RecordBytes))
+        validated.observation.ContentHashes,int64(prepared.RecordBytes))
     if err!=nil{return fileObservationBulkRecord{},err}
     if record.validatedSource!=validated ||
         record.sourceRecordID!=sourceRecordID ||

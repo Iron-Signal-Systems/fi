@@ -184,7 +184,7 @@ func privateC1ReadSignedBatch(ctx context.Context,sourceID string,
     hasher:=sha256.New()
     reader:=bufio.NewReaderSize(io.TeeReader(f,hasher),128<<10)
     ordinal,bytesSeen,err:=privateC1ConsumePrepared(
-        ctx,pool,reader,privateHeaderFirstPrepare,
+        ctx,pool,reader,privateC1PrepareFileOnce,
         func(line privateParallelLine)error{
             if line.source.RecordBytes!=len(line.raw)||
                 len(line.source.RawRecordBytes)!=len(line.raw)||
@@ -395,7 +395,7 @@ WHERE receipt_sha256=$1 AND window_index=$2`,receipt,startWindow-1).Scan(&prevDi
     fmt.Printf("FI C1 RECORD PROCESSING CLOCK START utc=%s starts=Preparation ends=FamilyProcessing_All_SQL_ACKed preflight_excluded=true verifier_excluded=true\n",
         started.UTC().Format(time.RFC3339Nano))
     groupRows,groupBytes,e:=privateC1ConsumeContinuousSigned(
-        ctx,pool,signed,buffers,&prepTotals,len(ds),privateHeaderFirstPrepare,commitReady.Seal)
+        ctx,pool,signed,buffers,&prepTotals,len(ds),privateC1PrepareFileOnce,commitReady.Seal)
     if e!=nil{return empty,fmt.Errorf("FI C1: continuous signed P5: %w",e)}
     var totalRows,totalBytes int64
     for wi:=startWindow;wi<end;wi++{
