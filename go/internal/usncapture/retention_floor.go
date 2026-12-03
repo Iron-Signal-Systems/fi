@@ -223,6 +223,13 @@ func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState str
   f.NativeStateSHA256=anchor.InitialStateSHA256
   if prior!=nil{f.NativeState=prior.NativeState;f.NativeStateSHA256=prior.NativeStateSHA256}
  }else if !errors.Is(err,os.ErrNotExist){return reclaimed,false,err}
+ roots:=nativeRootInventory{}
+ if f.NativeWitnessSHA256!=""{
+  roots,err=readNativeRootInventory(anchor.InitialState)
+  if err!=nil{return reclaimed,false,err}
+  floorRoots,err:=readNativeRootInventory(f.NativeState)
+  if err!=nil||floorRoots!=roots{return reclaimed,false,errors.Join(err,ErrCorrupt)}
+ }
  var size uint64
  for _,id:=range r.Intent.Intervals{
   if err:=ctx.Err();err!=nil{return reclaimed,false,err}
@@ -233,6 +240,7 @@ func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState str
   if f.NativeWitnessSHA256!=""{
    if seg.Exclusion==nil||!json.Valid(seg.CustodyState)||seg.CustodyPreviousStateSHA256!=f.NativeStateSHA256{return reclaimed,false,ErrCorrupt}
    if records.VerifiedCustodyExclusionPolicy(seg.Exclusion.Policy)&&seg.Exclusion.NativeWitnessSHA256!=f.NativeWitnessSHA256{return reclaimed,false,ErrCorrupt}
+   if err:=verifyNativeRootTransition(roots,seg.CustodyState,*seg.Exclusion,f.NativeWitnessSHA256);err!=nil{return reclaimed,false,err}
    f.NativeState=seg.CustodyState
    f.NativeStateSHA256=retentionHash(f.NativeState)
   }else if seg.Exclusion!=nil||len(seg.CustodyState)!=0{return reclaimed,false,ErrCorrupt}

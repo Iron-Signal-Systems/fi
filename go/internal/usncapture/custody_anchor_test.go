@@ -206,3 +206,42 @@ func TestNativeCustodyRejectsWrongPredecessorBeforeDurableAppend(t *testing.T){
         t.Fatalf("invalid native history produced an immutable source segment: %v",err)
     }
 }
+
+func TestDualRootNativeChainRejectsChangedInventoryEvenWithMatchingHashes(t *testing.T){
+ s,dir,anchor,batch,r,_:=signedExcludedQueueFixture(t)
+ pool:=*r.CustodyRootIdentity
+ pool.FileReferenceNumber="6"
+ if pool.FileReferenceNumber==r.CustodyRootIdentity.FileReferenceNumber{pool.FileReferenceNumber="7"}
+ r.Version=records.USNCustodyExclusionMultiRootVersion
+ r.Policy=records.USNCustodyExclusionMultiRoot
+ r.SenderPoolRootIdentity=&pool
+ type state struct{
+  Volume records.VolumeIdentity
+  Root records.NTFSObjectIdentity
+  AdditionalRoots []records.NTFSObjectIdentity
+  Directories []string
+ }
+ snapshot:=state{Volume:batch.VolumeIdentity,Root:*r.CustodyRootIdentity,AdditionalRoots:[]records.NTFSObjectIdentity{pool}}
+ encode:=func(v state)json.RawMessage{raw,err:=json.Marshal(v);if err!=nil{t.Fatal(err)};return raw}
+ digest:=func(raw json.RawMessage)string{sum:=sha256.Sum256(raw);return hex.EncodeToString(sum[:])}
+ initial:=encode(snapshot)
+ r.BeforeStateSHA256=digest(initial)
+ if err:=InitializeCustodyAnchor(dir,anchor,initial,r.NativeWitnessSHA256);err!=nil{t.Fatal(err)}
+ next:=snapshot;next.Directories=[]string{"changed ancestry"}
+ good:=encode(next)
+ r.AfterStateSHA256=digest(good)
+ bad:=next;bad.AdditionalRoots=append([]records.NTFSObjectIdentity(nil),next.AdditionalRoots...)
+ bad.AdditionalRoots[0].FileReferenceNumber="123"
+ changed:=encode(bad)
+ wrong:=r;wrong.SenderPoolRootIdentity=&bad.AdditionalRoots[0];wrong.AfterStateSHA256=digest(changed)
+ if err:=s.AppendNativeAttested(batch,wrong,changed,wrong.BeforeStateSHA256);err==nil{t.Fatal("changed original root accepted")}
+ wrong=r;wrong.NativeWitnessSHA256=strings.Repeat("f",64)
+ if err:=s.AppendNativeAttested(batch,wrong,good,wrong.BeforeStateSHA256);err==nil{t.Fatal("changed native witness accepted")}
+ wrong=r;wrong.Version=records.USNCustodyExclusionVersion;wrong.Policy=records.USNCustodyExclusionVerified;wrong.SenderPoolRootIdentity=nil
+ if err:=s.AppendNativeAttested(batch,wrong,good,wrong.BeforeStateSHA256);err==nil{t.Fatal("dual-root snapshot downgraded to legacy receipt")}
+ if s.CaptureCursor()!=anchor{t.Fatal("denied receipt advanced original cursor")}
+ if err:=s.AppendNativeAttested(batch,r,good,r.BeforeStateSHA256);err!=nil{t.Fatal(err)}
+ reopened,err:=Open(dir,DefaultMaxPendingBytes);if err!=nil{t.Fatal(err)}
+ got,_,err:=reopened.RecoverCustodySnapshot()
+ if err!=nil||string(got)!=string(good){t.Fatalf("valid dual-root chain: %s %v",got,err)}
+}

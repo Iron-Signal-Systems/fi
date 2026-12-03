@@ -109,6 +109,8 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
     expectedUSN:=anchor.Source.NextUSN
     beforeSHA:=anchor.InitialStateSHA256
     latest:=anchor.InitialState
+    roots,err:=readNativeRootInventory(anchor.InitialState)
+    if err!=nil{return nil,"",err}
     if s.retention!=nil{
         f:=s.retention
         if f.Original!=anchor.Source||f.NativeWitnessSHA256!=anchor.NativeWitnessSHA256||!json.Valid(f.NativeState){
@@ -117,6 +119,8 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
         expectedUSN=f.After.NextUSN
         beforeSHA=f.NativeStateSHA256
         latest=f.NativeState
+        floorRoots,err:=readNativeRootInventory(latest)
+        if err!=nil||floorRoots!=roots{return nil,"",errors.Join(err,ErrCorrupt)}
     }
     // Verify every surviving native interval from the durable historical
     // floor, not from a fresh current-directory scan.
@@ -139,6 +143,7 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
                 return nil,"",fmt.Errorf("%w: native custody seed or previous-state commitment changed at %s",ErrCorrupt,name)
             }
         }
+        if err:=verifyNativeRootTransition(roots,seg.CustodyState,*seg.Exclusion,anchor.NativeWitnessSHA256);err!=nil{return nil,"",fmt.Errorf("%w: native root inventory at %s: %v",ErrCorrupt,name,err)}
         after:=sha256.Sum256(seg.CustodyState)
         beforeSHA=hex.EncodeToString(after[:])
         expectedUSN=seg.Batch.NextUSN

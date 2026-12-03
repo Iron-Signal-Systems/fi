@@ -98,6 +98,8 @@ type Store struct {
     // append compares this O(1) fingerprint before moving capture.json.
     nativeChainReady bool
     nativePreviousSHA256 string
+    nativeRoots nativeRootInventory
+    nativeWitnessSHA256 string
     capacity *capturecapacity.Authority
     capacityFailed bool
     retentionMu sync.Mutex
@@ -163,8 +165,12 @@ func openStore(dir string,maxPendingBytes uint64,capacity *capturecapacity.Autho
     // the complete predecessor chain once at startup and retain its final
     // state fingerprint for constant-time append authorization.
     if _,e:=os.Lstat(filepath.Join(dir,custodyAnchorFile));e==nil{
-        state,_,recoverErr:=s.RecoverCustodySnapshot()
+        state,witness,recoverErr:=s.RecoverCustodySnapshot()
         if recoverErr!=nil{return nil,fmt.Errorf("recover native original ancestry at queue open: %w",recoverErr)}
+        roots,err:=readNativeRootInventory(state)
+        if err!=nil{return nil,err}
+        s.nativeRoots=roots
+        s.nativeWitnessSHA256=witness
         sum:=sha256.Sum256(state)
         s.nativePreviousSHA256=hex.EncodeToString(sum[:])
         s.nativeChainReady=true
@@ -279,8 +285,10 @@ func (s *Store) AppendNativeAttested(batch records.USNReadBatch,
     beforeCursor:=s.capture
     s.mu.Unlock()
     if !ready{
-        snapshot,_,err:=s.RecoverCustodySnapshot()
+        snapshot,witness,err:=s.RecoverCustodySnapshot()
         if err!=nil{return fmt.Errorf("FI native source cannot arm unverified custody ancestry: %w",err)}
+        roots,err:=readNativeRootInventory(snapshot)
+        if err!=nil{return err}
         sum:=sha256.Sum256(snapshot)
         previous:=hex.EncodeToString(sum[:])
         s.mu.Lock()
@@ -290,6 +298,8 @@ func (s *Store) AppendNativeAttested(batch records.USNReadBatch,
                 return fmt.Errorf("%w: source moved during native custody chain initialization",ErrConflict)
             }
             s.nativePreviousSHA256=previous
+            s.nativeRoots=roots
+            s.nativeWitnessSHA256=witness
             s.nativeChainReady=true
         }
         s.mu.Unlock()
@@ -334,6 +344,7 @@ func (s *Store) append(batch records.USNReadBatch,
 	entry := Envelope{Version: SchemaVersion, Batch: batch, Work: DistinctWork(batch), SHA256: hex.EncodeToString(digest[:])}
     if receipt!=nil{
         if err:=validateCapturedExclusionEnvelope(batch,*receipt,state);err!=nil{return err}
+        if err:=verifyNativeRootTransition(s.nativeRoots,state,*receipt,s.nativeWitnessSHA256);err!=nil{return err}
         entry.Exclusion=receipt
         entry.CustodyState=append(json.RawMessage(nil),state...)
         stateDigest:=sha256.Sum256(state)
@@ -968,6 +979,11 @@ func validateCapturedExclusionEnvelope(batch records.USNReadBatch,
     }
     if !json.Valid(state)||len(state)==0{
         return errors.New("FI signed USN exclusion has no recoverable classifier state")
+    }
+    if receipt.Policy==records.USNCustodyExclusionMultiRoot{
+        inventory,err:=readNativeRootInventory(state)
+        if err!=nil||inventory==(nativeRootInventory{}){return errors.Join(err,ErrCorrupt)}
+        if err:=verifyNativeRootTransition(inventory,state,receipt,receipt.NativeWitnessSHA256);err!=nil{return err}
     }
     if records.VerifiedCustodyExclusionPolicy(receipt.Policy){
         stateDigest:=sha256.Sum256(state)
