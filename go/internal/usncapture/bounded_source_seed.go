@@ -11,6 +11,7 @@ import (
  "io"
  "os"
  "path/filepath"
+ "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
@@ -24,6 +25,13 @@ const maxBoundedSourceSeedBytes=4<<20
 // witness. The root hashes commit native FILE_ID, volume and ACL witnesses;
 // the boundary hash commits the exact installed per-volume object inventory.
 // Neither a current directory scan nor a current journal head replaces it.
+// BoundedMonitoredRoot records the original physical or governed
+// namespace. ScopeID and path are not substitutes for native identity.
+type BoundedMonitoredRoot struct{
+ Path string `json:"path"`
+ ScopeID string `json:"scope_id"`
+ Identity records.NTFSObjectIdentity `json:"identity"`
+}
 type BoundedSourceSeed struct{
  Version string `json:"version"`
  Source Cursor `json:"source"`
@@ -32,6 +40,7 @@ type BoundedSourceSeed struct{
  PoolRoot *records.NTFSObjectIdentity `json:"pool_root,omitempty"`
  PoolRootSHA256 string `json:"pool_root_sha256,omitempty"`
  InstalledBoundarySHA256 string `json:"installed_boundary_sha256"`
+ MonitoredRoots []BoundedMonitoredRoot `json:"monitored_roots"`
  InitialState json.RawMessage `json:"initial_state"`
  WitnessSHA256 string `json:"witness_sha256"`
 }
@@ -51,6 +60,14 @@ func validateBoundedSeedFields(s BoundedSourceSeed)error{
  scope,err:=VolumeCaptureScopeID(s.Source.VolumeIdentity)
  if err!=nil||scope!=s.Source.ScopeID{return errors.Join(err,ErrConflict)}
  if err:=records.ValidateNTFSObjectIdentity(s.WorkingRoot);err!=nil{return err}
+ if len(s.MonitoredRoots)<1||len(s.MonitoredRoots)>4096||s.MonitoredRoots[0].ScopeID!=s.Source.ScopeID{return ErrConflict}
+ paths,scopes,ids:=map[string]bool{},map[string]bool{},map[records.NTFSObjectIdentity]bool{}
+ for _,root:=range s.MonitoredRoots{
+  key:=strings.ToLower(root.Path)
+  if key==""||len(root.Path)>32767||strings.TrimSpace(root.Path)!=root.Path||root.ScopeID==""||paths[key]||scopes[root.ScopeID]||ids[root.Identity]||root.Identity==s.WorkingRoot||s.PoolRoot!=nil&&root.Identity==*s.PoolRoot{return ErrConflict}
+  if err:=records.ValidateNTFSObjectIdentity(root.Identity);err!=nil{return err}
+  paths[key],scopes[root.ScopeID],ids[root.Identity]=true,true,true
+ }
  if len(s.InitialState)==0||len(s.InitialState)>maxBoundedSourceSeedBytes||!json.Valid(s.InitialState){return ErrCorrupt}
  var snap struct{
   Volume records.VolumeIdentity

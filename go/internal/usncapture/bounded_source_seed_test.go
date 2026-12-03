@@ -21,7 +21,8 @@ func boundedSeedFixture(t *testing.T,dual bool)BoundedSourceSeed{
  scope,err:=VolumeCaptureScopeID(a.VolumeIdentity);if err!=nil{t.Fatal(err)}
  a.ScopeID=scope
  root:=records.NTFSObjectIdentity{MethodVersion:"ntfs-file-id/1",FileReferenceNumber:"5",SequenceNumber:"1"}
- s:=BoundedSourceSeed{Source:a,WorkingRoot:root,WorkingRootSHA256:strings.Repeat("a",64),InstalledBoundarySHA256:strings.Repeat("b",64)}
+ physical:=root;physical.FileReferenceNumber="1"
+ s:=BoundedSourceSeed{Source:a,MonitoredRoots:[]BoundedMonitoredRoot{{Path:"volume-root",ScopeID:a.ScopeID,Identity:physical}},WorkingRoot:root,WorkingRootSHA256:strings.Repeat("a",64),InstalledBoundarySHA256:strings.Repeat("b",64)}
  snapshot:=struct{
   Volume records.VolumeIdentity
   Root records.NTFSObjectIdentity
@@ -60,6 +61,9 @@ func TestBoundedSeedRejectsUnboundRootAndTamperedWitness(t *testing.T){
   "alias witness":func(x *BoundedSourceSeed){x.PoolRootSHA256=x.WorkingRootSHA256},
   "changed cursor":func(x *BoundedSourceSeed){x.Source.NextUSN="999"},
   "changed boundary":func(x *BoundedSourceSeed){x.InstalledBoundarySHA256=strings.Repeat("f",64)},
+  "missing monitored roots":func(x *BoundedSourceSeed){x.MonitoredRoots=nil},
+  "changed physical identity":func(x *BoundedSourceSeed){x.MonitoredRoots=append([]BoundedMonitoredRoot(nil),x.MonitoredRoots...);x.MonitoredRoots[0].Identity.FileReferenceNumber="99"},
+  "duplicate monitored root":func(x *BoundedSourceSeed){x.MonitoredRoots=append(x.MonitoredRoots,x.MonitoredRoots[0])},
  }{
   t.Run(name,func(t *testing.T){bad:=s;mutate(&bad);if err:=ValidateBoundedSourceSeed(bad);err==nil{t.Fatal("tampered seed admitted")}})
  }

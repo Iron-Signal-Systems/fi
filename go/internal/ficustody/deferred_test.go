@@ -114,7 +114,7 @@ func TestBoundedDeferredCaptureRecoversActualDualRootChain(t *testing.T){
   Directories:[]DirectoryEdge{{fixtureIdentity("10"),working},{fixtureIdentity("11"),pool}}}
  raw,err:=json.Marshal(state);if err!=nil{t.Fatal(err)}
  cursor:=usncapture.Cursor{Version:usncapture.SchemaVersion,ScopeID:scope,JournalID:"7",VolumeIdentity:volume,NextUSN:"100"}
- seed,err:=usncapture.SealBoundedSourceSeed(usncapture.BoundedSourceSeed{Source:cursor,WorkingRoot:working,WorkingRootSHA256:strings.Repeat("a",64),PoolRoot:&pool,PoolRootSHA256:strings.Repeat("b",64),InstalledBoundarySHA256:strings.Repeat("c",64),InitialState:raw})
+ seed,err:=usncapture.SealBoundedSourceSeed(usncapture.BoundedSourceSeed{Source:cursor,MonitoredRoots:[]usncapture.BoundedMonitoredRoot{{Path:"volume-root",ScopeID:scope,Identity:fixtureIdentity("1")}},WorkingRoot:working,WorkingRootSHA256:strings.Repeat("a",64),PoolRoot:&pool,PoolRootSHA256:strings.Repeat("b",64),InstalledBoundarySHA256:strings.Repeat("c",64),InitialState:raw})
  if err!=nil{t.Fatal(err)}
  dir:=filepath.Join(t.TempDir(),scope)
  if err:=usncapture.InitializeBoundedSource(dir,seed,usncapture.DefaultMaxPendingBytes);err!=nil{t.Fatal(err)}
