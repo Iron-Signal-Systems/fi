@@ -106,7 +106,7 @@ func overlapped(ctx context.Context,h windows.Handle,budget time.Duration,start 
  var cause error
  for{
   if e:=ctx.Err();e!=nil{cause=e;break}
-  if time.Now().After(deadline){cause=context.DeadlineExceeded;break}
+  if budget>0&&time.Now().After(deadline){cause=context.DeadlineExceeded;break}
   state,e:=windows.WaitForSingleObject(event,100)
   if e!=nil{cause=e;break}
   if state==windows.WAIT_OBJECT_0{
@@ -194,7 +194,7 @@ func Serve(ctx context.Context,b *ficustody.AccountingSessions,roles []string,re
  if ready!=nil{ready()}
  for{
   select{case <-ctx.Done():return ctx.Err();case slots<-struct{}{}:}
-  _,err:=overlapped(ctx,listener,ioBudget,func(ov *windows.Overlapped)(uint32,error){return 0,windows.ConnectNamedPipe(listener,ov)})
+  _,err:=overlapped(ctx,listener,0,func(ov *windows.Overlapped)(uint32,error){return 0,windows.ConnectNamedPipe(listener,ov)})
   if err!=nil&&!errors.Is(err,windows.ERROR_PIPE_CONNECTED){<-slots;return err}
   next,err:=createPipe(sa,false);if err!=nil{<-slots;return err}
   client:=listener
