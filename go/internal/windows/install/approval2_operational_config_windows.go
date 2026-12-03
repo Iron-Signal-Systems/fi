@@ -1039,6 +1039,7 @@ func sameApproval2OperationalConfig(
         left.Baseline == right.Baseline &&
         left.Collector == right.Collector &&
 		left.Receiver == right.Receiver &&
+		left.CRLAPI == right.CRLAPI &&
 		left.Sender == right.Sender &&
 		left.Source == right.Source &&
 		left.Spool == right.Spool &&
