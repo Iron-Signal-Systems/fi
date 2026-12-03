@@ -5,6 +5,9 @@ package usncapture
 
 import (
  "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
  "errors"
  "fmt"
  "os"
@@ -116,4 +119,53 @@ func CheckIndependentRetentionGroup(ctx context.Context,source,state string,befo
  return RetentionGroup{Before:before,After:after,SourceReceiptSHA256:src.SHA256,
   ObservationReceiptSHA256:obs.SHA256,SegmentCount:len(segments),SourceMembers:len(src.Members),
   ObservationMembers:len(obs.Members),RawBytes:rawBytes},true,nil
+}
+
+// RetentionCustodyWitness is a trusted authority's exact evidence result.
+// Complete requires a digest of the requested members and their immutable
+// sender claim/transfer identities, not merely a producer-local release.
+type RetentionCustodyWitness struct{
+ Complete bool
+ ProofSHA256 string
+}
+type RetentionCustodyVerifier func(context.Context,RetentionEvidenceLane,[]spool.ReleasedBatch)(RetentionCustodyWitness,error)
+
+// IndependentRetentionProof binds both checkpoint receipts, original
+// source interval and the corresponding durable sender custody proofs.
+// It is read-only eligibility evidence, not a raw deletion transaction.
+type IndependentRetentionProof struct{
+ Version string
+ Group RetentionGroup
+ SourceCustodySHA256 string
+ ObservationCustodySHA256 string
+ SHA256 string
+}
+
+func VerifyIndependentRetentionCustody(ctx context.Context,source,state string,before Cursor,verify RetentionCustodyVerifier)(IndependentRetentionProof,bool,error){
+ var zero IndependentRetentionProof
+ if ctx==nil||verify==nil{return zero,false,ErrRetentionNotAuthorized}
+ p:=IndependentRetentionProof{Version:"fi-usn-independent-retention-proof/1"}
+ seen:=map[RetentionEvidenceLane]bool{}
+ group,ok,err:=CheckIndependentRetentionGroup(ctx,source,state,before,func(ctx context.Context,lane RetentionEvidenceLane,members []spool.ReleasedBatch)(bool,error){
+  if seen[lane]||len(members)==0||(lane!=RetentionSourceLane&&lane!=RetentionObservationLane){return false,ErrCorrupt}
+  seen[lane]=true
+  w,err:=verify(ctx,lane,members)
+  if err!=nil{return false,err}
+  if !w.Complete{
+   if w.ProofSHA256!=""{return false,ErrCorrupt}
+   return false,nil
+  }
+  if !validCaptureSHA256(w.ProofSHA256){return false,ErrCorrupt}
+  if lane==RetentionSourceLane{p.SourceCustodySHA256=w.ProofSHA256}else{p.ObservationCustodySHA256=w.ProofSHA256}
+  return true,nil
+ })
+ if err!=nil||!ok{return zero,false,err}
+ if !seen[RetentionSourceLane]||(group.ObservationMembers>0)!=seen[RetentionObservationLane]{return zero,false,ErrCorrupt}
+ if err:=ctx.Err();err!=nil{return zero,false,err}
+ p.Group=group
+ raw,err:=json.Marshal(p)
+ if err!=nil{return zero,false,err}
+ sum:=sha256.Sum256(raw)
+ p.SHA256=hex.EncodeToString(sum[:])
+ return p,true,nil
 }

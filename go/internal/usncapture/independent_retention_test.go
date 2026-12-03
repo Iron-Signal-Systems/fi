@@ -68,6 +68,24 @@ func TestIndependentRetentionRequiresBothCheckpointsAndCustody(t *testing.T){
  allowObservation=true
  got,ok,err:=CheckIndependentRetentionGroup(ctx,dir,state,anchor,coverage)
  if err!=nil||!ok||got.After!=l.Cursor()||got.Before!=anchor||got.SegmentCount!=2||got.RawBytes==0||calls!=4{t.Fatalf("candidate: %+v %t %v",got,ok,err)}
+ // Bind exact custody witnesses rather than trusting a bare boolean.
+ proofFor:=func(_ context.Context,lane RetentionEvidenceLane,m []spool.ReleasedBatch)(RetentionCustodyWitness,error){
+  if len(m)==0{t.Fatal("empty witness request")}
+  if lane==RetentionSourceLane{return RetentionCustodyWitness{true,strings.Repeat("a",64)},nil}
+  return RetentionCustodyWitness{true,strings.Repeat("b",64)},nil
+ }
+ proof,complete,err:=VerifyIndependentRetentionCustody(ctx,dir,state,anchor,proofFor)
+ if err!=nil||!complete||proof.Group!=got||len(proof.SHA256)!=64||proof.SourceCustodySHA256!=strings.Repeat("a",64)||proof.ObservationCustodySHA256!=strings.Repeat("b",64){t.Fatalf("exact proof: %+v %t %v",proof,complete,err)}
+ again,complete,err:=VerifyIndependentRetentionCustody(ctx,dir,state,anchor,proofFor)
+ if err!=nil||!complete||again!=proof{t.Fatal("proof changed on replay",err)}
+ changed,complete,err:=VerifyIndependentRetentionCustody(ctx,dir,state,anchor,func(ctx context.Context,lane RetentionEvidenceLane,m []spool.ReleasedBatch)(RetentionCustodyWitness,error){
+  w,err:=proofFor(ctx,lane,m);if lane==RetentionObservationLane{w.ProofSHA256=strings.Repeat("c",64)};return w,err
+ })
+ if err!=nil||!complete||changed.SHA256==proof.SHA256{t.Fatal("changed sender proof not bound",err)}
+ for _,invalid:=range []RetentionCustodyWitness{{true,""},{false,strings.Repeat("a",64)}}{
+  if _,ok,err:=VerifyIndependentRetentionCustody(ctx,dir,state,anchor,func(context.Context,RetentionEvidenceLane,[]spool.ReleasedBatch)(RetentionCustodyWitness,error){return invalid,nil});ok||err==nil{t.Fatal("invalid authority result accepted")}
+ }
+ if p,ok,err:=VerifyIndependentRetentionCustody(ctx,dir,state,anchor,func(context.Context,RetentionEvidenceLane,[]spool.ReleasedBatch)(RetentionCustodyWitness,error){return RetentionCustodyWitness{},nil});ok||err!=nil||p!=(IndependentRetentionProof{}){t.Fatal("partial proof authorized",err)}
  for _,seg:=range group{if _,err:=os.Stat(filepath.Join(dir,seg.Name));err!=nil{t.Fatal("candidate check deleted raw evidence")}}
  if _,ok,err:=CheckIndependentRetentionGroup(ctx,dir,state,got.After,never);err!=nil||ok{t.Fatalf("empty interval: %t %v",ok,err)}
  // Exact receipt corruption must never be treated as incomplete custody.
