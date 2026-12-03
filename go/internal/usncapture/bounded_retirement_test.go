@@ -61,6 +61,11 @@ func TestBoundedRetirementBindsNativeHistoryAndSenderCustody(t *testing.T){
  if _,err:=bad.Encoded();err==nil{t.Fatal("modified custody accepted")}
  for _,f:=range r.Files(){if err:=os.Remove(filepath.Join(source,f.Name));err!=nil{t.Fatal(err)}}
  if remaining,err:=RemainingBoundedRetirementFiles(source,r);err!=nil||len(remaining)!=0{t.Fatal("retirement replay",err)}
+ if r.ReclaimedRawPrefixBytes!=r.Custody.Group.RawBytes||r.ReclaimedRawPrefixBytes!=s.PendingBytes(){t.Fatal("raw byte commitment differs")}
+ if err:=s.AdoptCompletedWorkingCleanup(r);err!=nil||s.PendingBytes()!=0{t.Fatal("live cleanup occupancy",err)}
+ if err:=s.AdoptCompletedWorkingCleanup(r);err!=nil||s.PendingBytes()!=0{t.Fatal("duplicate live cleanup",err)}
+ modified:=r;modified.ReclaimedRawPrefixBytes++
+ if err:=s.AdoptCompletedWorkingCleanup(modified);err==nil{t.Fatal("modified cumulative bytes accepted")}
  if _,err:=ReadBoundedRetirementRecord(source,path);err!=nil{t.Fatal("authority witness depends on deleted raw",err)}
  if _,ok,err:=PrepareBoundedRetirement(ctx,source,"",&r,verify);err!=nil||ok{t.Fatal("duplicate retirement",err)}
  a:=capturecapacity.Authority{Reserve:func(uint64)(func(uint64)error,error){return func(uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}

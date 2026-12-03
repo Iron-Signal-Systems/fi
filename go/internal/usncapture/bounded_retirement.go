@@ -23,6 +23,7 @@ import(
 type BoundedRetirementRecord struct{
  Version string
  PriorSHA256 string
+ ReclaimedRawPrefixBytes uint64 // cumulative logical raw bytes covered by this checkpoint
  Floor retentionFloor
  History DirectoryHistoryFloor
  Custody IndependentRetentionProof
@@ -95,7 +96,7 @@ func validateBoundedRetirement(s *Store,r BoundedRetirementRecord,history bool)e
   if h.Name!=historyFilePrefix+f.Name||h.Bytes==0||h.Bytes>uint64(maxEnvelopeBytes)||!validCaptureSHA256(h.SHA256)||f.Bytes>^uint64(0)-size{return ErrCorrupt}
   size+=f.Bytes
  }
- if size!=g.RawBytes{return ErrCorrupt}
+ if size!=g.RawBytes||r.ReclaimedRawPrefixBytes<size||(r.PriorSHA256==""&&r.ReclaimedRawPrefixBytes!=size){return ErrCorrupt}
  digest,err:=boundedRetirementDigest(r)
  if err!=nil||digest!=r.SHA256{return errors.Join(err,ErrCorrupt)}
  return nil
@@ -161,6 +162,7 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
  var previous *retentionFloor
  var previousHistory *DirectoryHistoryFloor
  priorSHA:=""
+ var priorBytes uint64
  if prior!=nil{
   if err:=validateBoundedRetirement(s,*prior,true);err!=nil{return zero,false,err}
   remaining,err:=RemainingBoundedRetirementFiles(source,*prior)
@@ -168,14 +170,21 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
   before,chain=prior.Floor.After,prior.Floor.SourceChainSHA256
   previous,previousHistory=&prior.Floor,&prior.History
   priorSHA=prior.SHA256
+  priorBytes=prior.ReclaimedRawPrefixBytes
  }
  proof,ok,err:=VerifyIndependentRetentionCustody(ctx,source,state,before,verify)
  if err!=nil||!ok{return zero,false,err}
+ // Capture and processing may progress during sender proof verification.
+ // Refresh the cursor snapshot before binding this exact committed group.
+ s,err=boundedRetirementStore(source)
+ if err!=nil{return zero,false,err}
+ if s.boundedOriginal.Source!=original{return zero,false,ErrConflict}
  floor,err:=s.buildRetentionFloor(ctx,original,before,s.capture,previous,chain,proof.Group)
  if err!=nil{return zero,false,err}
  h,err:=PrepareDirectoryHistoryFloor(source,original,before,previousHistory)
  if err!=nil{return zero,false,err}
- r:=BoundedRetirementRecord{Version:"fi-bounded-retirement/1",PriorSHA256:priorSHA,Floor:floor,History:h,Custody:proof}
+ if proof.Group.RawBytes>^uint64(0)-priorBytes{return zero,false,ErrCorrupt}
+ r:=BoundedRetirementRecord{Version:"fi-bounded-retirement/1",PriorSHA256:priorSHA,ReclaimedRawPrefixBytes:priorBytes+proof.Group.RawBytes,Floor:floor,History:h,Custody:proof}
  for _,raw:=range floor.Files{
   f,err:=readRetentionFileIdentity(source,historyFilePrefix+raw.Name)
   if err!=nil{return zero,false,err}
@@ -210,6 +219,8 @@ func(s *Store)adoptStartupRetirement(r BoundedRetirementRecord)error{
  }
  if !cursorAtOrBefore(s.capture.NextUSN,expected){return ErrGap}
  s.retention=&r.Floor
+ s.authorityRawPrefixBytes=r.ReclaimedRawPrefixBytes
+ s.authorityFloorSHA256=r.SHA256
  return nil
 }
 
@@ -243,5 +254,43 @@ func OpenBoundedDirectoryHistoryAtRetirement(source string,seed BoundedSourceSee
 func VerifyObservationRetirementBoundary(cursor Cursor,r BoundedRetirementRecord)error{
  if err:=validateCursor(cursor);err!=nil{return err}
  if !sameIdentity(cursor,r.After())||!cursorAtOrBefore(r.After().NextUSN,cursor.NextUSN){return ErrConflict}
+ return nil
+}
+
+
+// AdoptCompletedWorkingCleanup updates only the active source's local
+// queue occupancy. The authority has already credited the physical ledger.
+// This is not a producer credit API. The supplied record must come from
+// the protected authority namespace and its latest deletion must be
+// verified complete. Capture continues during all disk verification;
+// the final in-memory adjustment is constant time under the capture lock.
+func(s *Store)AdoptCompletedWorkingCleanup(r BoundedRetirementRecord)error{
+ if s==nil||s.boundedOriginal==nil{return ErrRetentionNotAuthorized}
+ s.retentionMu.Lock()
+ defer s.retentionMu.Unlock()
+ // Do not hold the raw capture mutex over source receipt reads or hashing.
+ view,err:=boundedRetirementStore(s.dir)
+ if err!=nil{return err}
+ if view.boundedOriginal.WitnessSHA256!=s.boundedOriginal.WitnessSHA256{return ErrConflict}
+ if err:=validateBoundedRetirement(view,r,true);err!=nil{return err}
+ remaining,err:=RemainingBoundedRetirementFiles(s.dir,r)
+ if err!=nil||len(remaining)!=0{return errors.Join(err,ErrRetentionNotAuthorized)}
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ if s.capacityFailed{return capturecapacity.ErrAuthority}
+ if !sameIdentity(s.processed,r.After())||!cursorAtOrBefore(r.After().NextUSN,s.processed.NextUSN){return ErrConflict}
+ if s.authorityFloorSHA256==r.SHA256{return nil}
+ if s.retention!=nil{
+  if !cursorAtOrBefore(s.retention.After.NextUSN,r.Before().NextUSN)||s.retention.After==r.After(){return ErrConflict}
+  if s.retention.After==r.Before()&&r.PriorSHA256!=s.authorityFloorSHA256{return ErrConflict}
+ }else if r.Before()==r.Floor.Original&&r.PriorSHA256!=""{return ErrConflict}
+ if r.ReclaimedRawPrefixBytes<=s.authorityRawPrefixBytes{return ErrCorrupt}
+ delta:=r.ReclaimedRawPrefixBytes-s.authorityRawPrefixBytes
+ if delta>s.bytesUsed{return ErrCorrupt}
+ s.bytesUsed-=delta
+ floor:=r.Floor
+ s.retention=&floor
+ s.authorityRawPrefixBytes=r.ReclaimedRawPrefixBytes
+ s.authorityFloorSHA256=r.SHA256
  return nil
 }

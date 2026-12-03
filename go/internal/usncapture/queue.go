@@ -105,6 +105,8 @@ type Store struct {
     capacityFailed bool
     retentionMu sync.Mutex
     retention *retentionFloor
+    authorityRawPrefixBytes uint64
+    authorityFloorSHA256 string
 }
 
 // Open recovers after a crash, including the case in which a segment was

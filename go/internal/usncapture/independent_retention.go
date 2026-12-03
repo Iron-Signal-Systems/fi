@@ -100,7 +100,14 @@ func CheckIndependentRetentionGroup(ctx context.Context,source,state string,befo
  if err!=nil{return zero,false,err}
  if !sameIdentity(before,observation){return zero,false,ErrConflict}
  observed,_:=strconv.ParseUint(observation.NextUSN,10,64)
- if observed>high{return zero,false,ErrConflict}
+ if observed>high{
+  // Independent source processing can advance after the earlier snapshot.
+  // Re-read its durable high-water mark rather than treating this normal
+  // concurrency as source corruption.
+  latest,err:=readCursor(filepath.Join(source,processedName))
+  if err!=nil{return zero,false,err}
+  if !sameIdentity(before,latest)||!cursorAtOrBefore(observation.NextUSN,latest.NextUSN){return zero,false,ErrConflict}
+ }
  if observed<end{return zero,false,nil}
  name:=segmentNameMust(before.NextUSN)
  var obs independentObservationReceipt
