@@ -27,6 +27,7 @@ import (
 
 type settings struct {
  configRoot, store, cert, key string
+ seed, recover string
  port, workers int
  interval, retry, timeout time.Duration
  apply, watch bool
@@ -43,7 +44,16 @@ func secureDir(path string)error{
  return nil
 }
 
+func protectedFile(path string, private bool)error{
+ if err:=secureDir(filepath.Dir(path));err!=nil{return err}
+ st,err:=os.Lstat(path);if err!=nil{return err}
+ if !st.Mode().IsRegular()||st.Mode().Perm()&0022!=0||st.Sys().(*syscall.Stat_t).Uid!=0||st.Sys().(*syscall.Stat_t).Nlink!=1{return fmt.Errorf("unsafe root-owned file: %s",path)}
+ if private && st.Mode().Perm()&0077!=0{return fmt.Errorf("private key must be root-only: %s",path)}
+ return nil
+}
+
 func readCurrent(path string)(*x509.RevocationList,error){
+ if err:=protectedFile(path,false);err!=nil{return nil,err}
  st,err:=os.Lstat(path);if err!=nil{return nil,err}
  if !st.Mode().IsRegular()||st.Mode().Perm()&0022!=0||st.Sys().(*syscall.Stat_t).Uid!=0||st.Sys().(*syscall.Stat_t).Nlink!=1{return nil,fmt.Errorf("unsafe CRL store file: %s",path)}
  f,err:=os.Open(path);if err!=nil{return nil,err};defer f.Close()
@@ -73,24 +83,36 @@ func activate(path string,next,previous *x509.RevocationList,issuer *x509.Certif
  return nil
 }
 
+func issuers(c settings)(root,issuer,batch *x509.Certificate,err error){
+ trust:=filepath.Join(c.configRoot,"pki","trust")
+ for _,name:=range []string{"fi-root-ca.crt.pem","fi-transport-ca.crt.pem","fi-batch-signing-ca.crt.pem"}{if err=protectedFile(filepath.Join(trust,name),false);err!=nil{return}}
+ root,err=receivertrust.LoadCertificate(filepath.Join(trust,"fi-root-ca.crt.pem"));if err!=nil{return}
+ issuer,err=receivertrust.LoadCertificate(filepath.Join(trust,"fi-transport-ca.crt.pem"));if err!=nil{return}
+ batch,err=receivertrust.LoadCertificate(filepath.Join(trust,"fi-batch-signing-ca.crt.pem"));if err!=nil{return}
+ if !issuer.Equal(batch){err=errors.New("distinct batch issuer requires its own CRL endpoint");return}
+ if err=receivertrust.ValidateIssuingCAStructure(issuer);err!=nil{return}
+ if err=issuer.CheckSignatureFrom(root);err!=nil{return}
+ return
+}
+
 func cycle(ctx context.Context,c settings)error{
  trust:=filepath.Join(c.configRoot,"pki","trust")
  if err:=secureDir(trust);err!=nil{return err}
  registryDir:=filepath.Join(c.configRoot,"sources")
  if err:=secureDir(registryDir);err!=nil{return err}
- root,err:=receivertrust.LoadCertificate(filepath.Join(trust,"fi-root-ca.crt.pem"));if err!=nil{return err}
- issuer,err:=receivertrust.LoadCertificate(filepath.Join(trust,"fi-transport-ca.crt.pem"));if err!=nil{return err}
- batch,err:=receivertrust.LoadCertificate(filepath.Join(trust,"fi-batch-signing-ca.crt.pem"));if err!=nil{return err}
- // Current Windows API supplies its transport issuer's CRL only. Refuse
- // to imply coverage of a different batch issuer until it is implemented.
- if !issuer.Equal(batch){return errors.New("distinct batch issuer requires its own CRL endpoint")}
+ root,issuer,batch,err:=issuers(c);if err!=nil{return err}
+ entries,err:=os.ReadDir(registryDir);if err!=nil{return err}
+ for _,entry:=range entries{if err=protectedFile(filepath.Join(registryDir,entry.Name()),false);err!=nil{return err}}
  registry,err:=receivertrust.LoadSourceRegistry(registryDir,issuer,batch);if err!=nil{return err}
  path:=filepath.Join(c.store,crlpublish.StoreName(issuer))
  current,err:=readCurrent(path);if err!=nil{return fmt.Errorf("verified CRL seed required: %w",err)}
- if err=crlpublish.Check(current,issuer,time.Now(),true);err!=nil{return err}
+ if err=crlpublish.Check(current,issuer,time.Now(),false);err!=nil{return err}
  fmt.Printf("FI CRL INSTALLED number=%s sha256=%x expires=%s\n",current.Number,sha256.Sum256(current.Raw),current.NextUpdate.UTC().Format(time.RFC3339))
  remain:=time.Until(current.NextUpdate)
+ if remain<=0{fmt.Println("FI CRL EXPIRED evidence_fail_closed=true");return errors.New("installed CRL expired; signed offline recovery required")}
  if remain<=24*time.Hour{fmt.Println("FI CRL EXPIRY CRITICAL less_than_24h=true")}else if remain<=48*time.Hour{fmt.Println("FI CRL EXPIRY WARNING less_than_48h=true")}
+ if err=protectedFile(c.cert,false);err!=nil{return err}
+ if err=protectedFile(c.key,true);err!=nil{return err}
  cert,err:=tls.LoadX509KeyPair(c.cert,c.key);if err!=nil{return err}
  result,err:=crlpull.Poll(ctx,crlpull.Policy{Root:root,Issuer:issuer,Installed:current,ClientCertificate:cert,Port:c.port,Workers:c.workers,Timeout:c.timeout},registry)
  for source,e:=range result.Failures{fmt.Printf("FI CRL SOURCE FAILED source=%q error=%q\n",source,e.Error())}
@@ -116,6 +138,8 @@ func run()error{
  flag.StringVar(&c.store,"store","","dedicated writable host CRL directory, read-only in consumer jails")
  flag.StringVar(&c.cert,"client-cert","","existing authorized TLS client certificate PEM")
  flag.StringVar(&c.key,"client-key","","existing authorized TLS client key PEM")
+ flag.StringVar(&c.seed,"seed","","verify and initialize a new store from a local CA-signed CRL")
+ flag.StringVar(&c.recover,"recover-from","","verify and replace an installed CRL using a separately obtained local CA-signed CRL")
  flag.IntVar(&c.port,"port",8444,"registered Windows CRL HTTPS port")
  flag.IntVar(&c.workers,"workers",4,"concurrent source queries (1-32)")
  flag.DurationVar(&c.interval,"interval",5*time.Minute,"successful polling interval")
@@ -124,7 +148,8 @@ func run()error{
  flag.BoolVar(&c.apply,"apply",false,"activate validated newer CRLs")
  flag.BoolVar(&c.watch,"watch",false,"run continuous polling")
  flag.Parse()
- if flag.NArg()!=0||c.cert==""||c.key==""||c.interval<time.Minute||c.retry<time.Minute||c.watch&&!c.apply{return errors.New("explicit config/store/client identity and valid intervals required; watch requires apply")}
+ offline:=c.seed!=""||c.recover!=""
+ if flag.NArg()!=0||c.seed!=""&&c.recover!=""||offline&&c.watch||!offline&&(c.cert==""||c.key=="")||c.interval<time.Minute||c.retry<time.Minute||c.watch&&!c.apply{return errors.New("explicit config/store/client identity or one offline operation and valid intervals required; watch requires apply")}
  if os.Geteuid()!=0{return errors.New("host root required")}
  if err:=secureDir(c.configRoot);err!=nil{return err}
  if err:=secureDir(c.store);err!=nil{return err}
@@ -135,6 +160,7 @@ func run()error{
  d,err:=os.Open(c.store);if err!=nil{return err};defer d.Close()
  if err=syscall.Flock(int(d.Fd()),syscall.LOCK_EX|syscall.LOCK_NB);err!=nil{return fmt.Errorf("CRL manager already active: %w",err)}
  defer syscall.Flock(int(d.Fd()),syscall.LOCK_UN)
+ if offline{return offlineOperation(c)}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
  for{
   err:=cycle(ctx,c)
@@ -145,4 +171,47 @@ func run()error{
   timer:=time.NewTimer(delay)
   select{case <-ctx.Done():timer.Stop();return nil;case <-timer.C:}
  }
+}
+
+// offlineOperation is an explicit break-glass path for expired trust. It
+// never opens a network connection or weakens TLS/evidence validation.
+func offlineOperation(c settings)error{
+ _,issuer,_,err:=issuers(c);if err!=nil{return err}
+ path:=filepath.Join(c.store,crlpublish.StoreName(issuer))
+ input:=c.seed;if input==""{input=c.recover}
+ next,err:=readCurrent(input);if err!=nil{return err}
+ if err=crlpublish.Check(next,issuer,time.Now(),true);err!=nil{return err}
+ if c.recover!=""{
+  current,err:=readCurrent(path);if err!=nil{return err}
+  if err=crlpublish.Check(current,issuer,time.Now(),false);err!=nil{return err}
+  if err=crlpublish.RejectRollback(next,current,time.Now());err!=nil{return err}
+  if c.apply&&!bytes.Equal(next.Raw,current.Raw){if err=activate(path,next,current,issuer);err!=nil{return err}}
+ }else{
+  // Require the seed to be byte-identical to both immutable original
+  // transport and batch CRLs; never initialize from an arbitrary older CRL.
+  for _,name:=range []string{"fi-transport-ca.crl.pem","fi-batch-signing-ca.crl.pem"}{
+   old,err:=readCurrent(filepath.Join(c.configRoot,"pki","trust",name));if err!=nil{return err}
+   if err=crlpublish.Check(old,issuer,time.Now(),true);err!=nil{return err}
+   if !bytes.Equal(old.Raw,next.Raw){return errors.New("seed differs from installed immutable trust")}
+  }
+  if _,err=os.Lstat(path);!os.IsNotExist(err){return errors.New("seed destination already exists or cannot be inspected")}
+  if c.apply{
+   content,err:=crlpublish.PEM(next.Raw);if err!=nil{return err}
+   f,err:=os.CreateTemp(c.store,".crl-seed-");if err!=nil{return err}
+   tmp:=f.Name();defer os.Remove(tmp);defer f.Close()
+   if err=f.Chmod(0644);err!=nil{return err}
+   if _,err=f.Write(content);err!=nil{return err}
+   if err=f.Sync();err!=nil{return err}
+   if err=f.Close();err!=nil{return err}
+   // Link is atomic and refuses replacement of an existing store file.
+   if err=os.Link(tmp,path);err!=nil{return err}
+   if err=os.Remove(tmp);err!=nil{return err}
+   d,err:=os.Open(c.store);if err!=nil{return err};defer d.Close()
+   if err=d.Sync();err!=nil{return err}
+   final,err:=readCurrent(path);if err!=nil{return err}
+   if !bytes.Equal(final.Raw,next.Raw){return errors.New("seed readback mismatch")}
+  }
+ }
+ fmt.Printf("FI CRL OFFLINE VERIFIED applied=%t number=%s sha256=%x path=%s expires=%s\n",c.apply,next.Number,sha256.Sum256(next.Raw),path,next.NextUpdate.UTC().Format(time.RFC3339))
+ return nil
 }
