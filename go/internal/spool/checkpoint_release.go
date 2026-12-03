@@ -178,3 +178,22 @@ func CheckpointReleaseEnabled()bool{
  p,ok:=currentPolicy()
  return ok&&p.ReleaseDirectory!=""
 }
+
+// CheckpointReleaseForSpool binds release to the same admitted source
+// directory used by the writer. In bounded mode a missing or foreign
+// route is a hard error, including when membership is empty.
+func CheckpointReleaseForSpool(dir string,members []ReleasedBatch)error{
+ if lane,active:=configuredAccountedLane(dir);active{
+  if lane==nil{return ErrBatchCapacityAuthority}
+  return lane.PublishRelease(members)
+ }
+ // Preserve legacy callers with a single configured policy, without
+ // admitting an alternate spool as a source of release membership.
+ p,ok:=currentPolicy()
+ if !ok||p.ReleaseDirectory==""{return nil}
+ if !filepath.IsAbs(dir)||(!strings.EqualFold(filepath.Clean(dir),filepath.Clean(p.Directory))){
+  physical,err:=PhysicalSpoolDir(p.Directory)
+  if err!=nil||!filepath.IsAbs(dir)||!strings.EqualFold(filepath.Clean(dir),physical){return ErrBatchCapacityAuthority}
+ }
+ return ConfiguredCheckpointRelease(members)
+}

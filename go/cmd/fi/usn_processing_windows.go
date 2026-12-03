@@ -338,7 +338,7 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
  if err!=nil{return false,fmt.Errorf("%w: grouped publication cannot be proven: %v",usncapture.ErrAmbiguousPublication,err)}
  if err:=ctx.Err();err!=nil{return false,err}
  if err:=store.CommitPublicationGroup(proof);err!=nil{return false,err}
- if err:=spool.ConfiguredCheckpointRelease(proof.ReleaseMembers());err!=nil{
+ if err:=spool.CheckpointReleaseForSpool(spoolDir,proof.ReleaseMembers());err!=nil{
   return false,fmt.Errorf("%w: %v",usncapture.ErrReleasePending,err)
  }
  return true,nil

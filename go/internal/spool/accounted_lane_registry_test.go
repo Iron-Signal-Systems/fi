@@ -36,7 +36,18 @@ func TestAccountedLaneRegistryRejectsLegacyFallback(t *testing.T){
   if err:=w.Append("fixture","scope",map[string]int{"lane":i});err!=nil{t.Fatal(err)}
   if err:=w.Close();err!=nil{t.Fatal(err)}
   if charges[i]!=1{t.Fatal("writer not routed to admitted authority")}
+  b:=w.FinalizedBatches()[0]
+  ref,err:=ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.Manifest.DataSHA256,b.Manifest.RecordCount);if err!=nil{t.Fatal(err)}
+  if err:=CheckpointReleaseForSpool(l.policy.Directory,[]ReleasedBatch{ref});err!=nil{t.Fatal(err)}
+  if charges[i]!=2{t.Fatal("release not charged to admitted lane")}
+  got,err:=ReadCheckpointReleases(l.policy.ReleaseDirectory);if err!=nil||len(got)!=1{t.Fatalf("release route: %v %v",got,err)}
+  if err:=CheckpointReleaseForSpool(l.policy.Directory,[]ReleasedBatch{ref});err!=nil||charges[i]!=2{t.Fatalf("release replay: %v",err)}
+  if i==0{
+   peer,err:=ReadCheckpointReleases(lanes[1].policy.ReleaseDirectory)
+   if err!=nil||len(peer)!=0||charges[1]!=0{t.Fatal("release crossed producer lane")}
+  }
  }
+ if err:=CheckpointReleaseForSpool(outsider.policy.Directory,nil);err==nil{t.Fatal("foreign release admitted")}
  if _,err:=NewWriter(outsider.policy.Directory,10,identity);err==nil{t.Fatal("foreign writer admitted")}
  if _,err:=outsider.NewWriter(identity);err==nil{t.Fatal("foreign explicit lane admitted")}
  if _,err:=RecoverAbandonedPublications(outsider.policy.Directory);err==nil{t.Fatal("foreign recovery admitted")}
