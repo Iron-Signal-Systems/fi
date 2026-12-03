@@ -22,10 +22,11 @@ import (
 // Only fully validated source observations can receive this proof. The
 // regular ingest path never fabricates a reuse marker from a row counter.
 func validateSourceFileObservation(value ntfs.Observation) (*validatedSourceFileObservation,error) {
-    if err:=ntfs.ValidateObservation(value);err!=nil{
+    descriptors,err:=ntfs.ValidateObservationWithDescriptors(value)
+    if err!=nil{
         return nil,fmt.Errorf("C1 original source validation: %w",err)
     }
-    return &validatedSourceFileObservation{observation:value},nil
+    return &validatedSourceFileObservation{observation:value,descriptors:&descriptors},nil
 }
 
 // Bind one original source validation proof to its exact signed SQL identity.

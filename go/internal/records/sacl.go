@@ -68,23 +68,31 @@ func SACLObservationError(reasonCode string) SACLObservation {
 // ValidateSACLObservation validates record shape and exact raw-to-interpreted
 // consistency.
 func ValidateSACLObservation(observation SACLObservation) error {
+ _,err:=ValidateSACLObservationRaw(observation)
+ return err
+}
+
+// ValidateSACLObservationRaw retains the canonical descriptor bytes from
+// the same full raw-to-interpreted validation. The returned slice is owned
+// by the caller and is nil for an explicit collection error.
+func ValidateSACLObservationRaw(observation SACLObservation) ([]byte,error) {
 	switch observation.State {
 	case ObservationStateError:
 		if observation.DataFormat != SecurityDataFormatNotKnown || observation.ReasonCode == "" ||
 			observation.RawDescriptorBase64URL != "" || observation.Revision != "" ||
 			observation.Control != "" || observation.ACL.State != "" ||
 			observation.ACL.Revision != "" || observation.ACL.Size != "" || len(observation.ACL.ACEs) != 0 {
-			return securityInvalid("Conflict", "sacl")
+			return nil, securityInvalid("Conflict", "sacl")
 		}
-		return nil
+		return nil, nil
 
 	case ObservationStatePresent:
 		if observation.RawDescriptorBase64URL == "" {
-			return securityInvalid("Required", "sacl.raw_descriptor_base64url")
+			return nil, securityInvalid("Required", "sacl.raw_descriptor_base64url")
 		}
 		raw, err := base64.RawURLEncoding.DecodeString(observation.RawDescriptorBase64URL)
 		if err != nil || base64.RawURLEncoding.EncodeToString(raw) != observation.RawDescriptorBase64URL {
-			return securityInvalid("InvalidEncoding", "sacl.raw_descriptor_base64url")
+			return nil, securityInvalid("InvalidEncoding", "sacl.raw_descriptor_base64url")
 		}
 
 		switch observation.DataFormat {
@@ -92,29 +100,29 @@ func ValidateSACLObservation(observation SACLObservation) error {
 			if observation.ReasonCode == "" || observation.Revision != "" || observation.Control != "" ||
 				observation.ACL.State != "" || observation.ACL.Revision != "" || observation.ACL.Size != "" ||
 				len(observation.ACL.ACEs) != 0 {
-				return securityInvalid("Conflict", "sacl")
+				return nil, securityInvalid("Conflict", "sacl")
 			}
-			return nil
+			return raw, nil
 
 		case SecurityDataFormatInterpreted:
 			if observation.ReasonCode != "" {
-				return securityInvalid("Conflict", "sacl.reason_code")
+				return nil, securityInvalid("Conflict", "sacl.reason_code")
 			}
 			expected, err := ParseSACLDescriptor(raw)
 			if err != nil {
-				return securityInvalid("MalformedRawData", "sacl.raw_descriptor_base64url")
+				return nil, securityInvalid("MalformedRawData", "sacl.raw_descriptor_base64url")
 			}
 			if !reflect.DeepEqual(observation, expected) {
-				return securityInvalid("Conflict", "sacl")
+				return nil, securityInvalid("Conflict", "sacl")
 			}
-			return nil
+			return raw, nil
 
 		default:
-			return securityInvalid("UnsupportedValue", "sacl.data_format")
+			return nil, securityInvalid("UnsupportedValue", "sacl.data_format")
 		}
 
 	default:
-		return securityInvalid("UnsupportedValue", "sacl.state")
+		return nil, securityInvalid("UnsupportedValue", "sacl.state")
 	}
 }
 

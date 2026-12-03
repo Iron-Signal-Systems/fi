@@ -240,16 +240,21 @@ func appendFileChildBulkRows(t *fileChildBulkTables, p fileObservationBulkRecord
 			nullString(stream.Identity.StreamType), rawName, logical, allocated})
 	}
 
-	sec, err := prepareFileChildSecurityRow(id, v.Security)
-	if err != nil {
-		return err
-	}
-	t.security.rows = append(t.security.rows, sec)
-	sacl, err := prepareFileChildSACLRow(id, v.SACL)
-	if err != nil {
-		return err
-	}
-	t.sacl.rows = append(t.sacl.rows, sacl)
+    var sec,sacl []any
+    if p.validatedSource!=nil&&p.validatedSource.descriptors!=nil {
+        raw:=p.validatedSource.descriptors
+        sec,err=prepareFileChildSecurityRowFromRaw(id,v.Security,raw.DACL)
+        if err!=nil{return err}
+        sacl,err=prepareFileChildSACLRowFromRaw(id,v.SACL,raw.SACL)
+        if err!=nil{return err}
+    }else{
+        sec,err=prepareFileChildSecurityRow(id,v.Security)
+        if err!=nil{return err}
+        sacl,err=prepareFileChildSACLRow(id,v.SACL)
+        if err!=nil{return err}
+    }
+    t.security.rows=append(t.security.rows,sec)
+    t.sacl.rows=append(t.sacl.rows,sacl)
 	for i, warning := range v.Warnings {
 		t.warnings.rows = append(t.warnings.rows, []any{id, i + 1, warning.Code, nullString(warning.Detail)})
 	}
@@ -261,6 +266,10 @@ func prepareFileChildSecurityRow(id int64, value records.SecurityObservation) ([
 	if err != nil {
 		return nil, err
 	}
+    return prepareFileChildSecurityRowFromRaw(id,value,raw)
+}
+
+func prepareFileChildSecurityRowFromRaw(id int64,value records.SecurityObservation,raw []byte)([]any,error){
 	revision, err := optionalUintValue(value.Revision, 8, "security.revision")
 	if err != nil {
 		return nil, err
@@ -287,6 +296,10 @@ func prepareFileChildSACLRow(id int64, value records.SACLObservation) ([]any, er
 	if err != nil {
 		return nil, err
 	}
+    return prepareFileChildSACLRowFromRaw(id,value,raw)
+}
+
+func prepareFileChildSACLRowFromRaw(id int64,value records.SACLObservation,raw []byte)([]any,error){
 	revision, err := optionalUintValue(value.Revision, 8, "sacl.revision")
 	if err != nil {
 		return nil, err

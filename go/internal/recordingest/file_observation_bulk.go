@@ -30,6 +30,7 @@ const (
 // Non-C1 rows retain the existing full validation path.
 type validatedSourceFileObservation struct {
     observation ntfs.Observation
+    descriptors *ntfs.ValidatedDescriptors
 }
 
 type fileObservationBulkRecord struct {

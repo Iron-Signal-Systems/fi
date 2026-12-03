@@ -15,6 +15,23 @@ import "github.com/Iron-Signal-Systems/fi/go/internal/records"
 // optional integrated content hashes/prefix, collection entry/method/status,
 // warning ordering, and whole-observation state consistency.
 func ValidateObservation(observation Observation) error {
+    return validateObservation(observation,nil)
+}
+
+// ValidatedDescriptors carries the original binary security evidence from
+// the complete observation validation, not a second descriptor decode.
+type ValidatedDescriptors struct {
+    DACL []byte
+    SACL []byte
+}
+
+func ValidateObservationWithDescriptors(observation Observation)(ValidatedDescriptors,error){
+    var raw ValidatedDescriptors
+    if err:=validateObservation(observation,&raw);err!=nil{return ValidatedDescriptors{},err}
+    return raw,nil
+}
+
+func validateObservation(observation Observation, descriptors *ValidatedDescriptors) error {
 	if err := records.ValidateGovernedRootIdentity(observation.GovernedRoot); err != nil {
 		return err
 	}
@@ -42,11 +59,13 @@ func ValidateObservation(observation Observation) error {
 	if err := records.ValidateMetadataObservation(observation.Metadata); err != nil {
 		return err
 	}
-	if err := records.ValidateSecurityObservation(observation.Security); err != nil {
-		return err
-	}
-	if err := records.ValidateSACLObservation(observation.SACL); err != nil {
-		return err
+	dacl,err:=records.ValidateSecurityObservationRaw(observation.Security)
+	if err!=nil{return err}
+	sacl,err:=records.ValidateSACLObservationRaw(observation.SACL)
+	if err!=nil{return err}
+	if descriptors!=nil{
+	    descriptors.DACL=dacl
+	    descriptors.SACL=sacl
 	}
 	if err := records.ValidateReparseObservation(observation.Reparse); err != nil {
 		return err

@@ -124,6 +124,14 @@ func SecurityObservationError(reasonCode string) SecurityObservation {
 // ValidateSecurityObservation validates both record shape and raw-to-interpreted
 // consistency.
 func ValidateSecurityObservation(observation SecurityObservation) error {
+ _,err:=ValidateSecurityObservationRaw(observation)
+ return err
+}
+
+// ValidateSecurityObservationRaw retains the canonical descriptor bytes from
+// the same full raw-to-interpreted validation. The returned slice is owned
+// by the caller and is nil for an explicit collection error.
+func ValidateSecurityObservationRaw(observation SecurityObservation) ([]byte,error) {
 	switch observation.State {
 	case ObservationStateError:
 		if observation.DataFormat != SecurityDataFormatNotKnown || observation.ReasonCode == "" ||
@@ -131,17 +139,17 @@ func ValidateSecurityObservation(observation SecurityObservation) error {
 			observation.Control != "" || observation.OwnerSID != "" || observation.PrimaryGroupSID != "" ||
 			observation.DACL.State != "" || observation.DACL.Revision != "" || observation.DACL.Size != "" ||
 			len(observation.DACL.ACEs) != 0 {
-			return securityInvalid("Conflict", "security")
+			return nil, securityInvalid("Conflict", "security")
 		}
-		return nil
+		return nil, nil
 
 	case ObservationStatePresent:
 		if observation.RawDescriptorBase64URL == "" {
-			return securityInvalid("Required", "security.raw_descriptor_base64url")
+			return nil, securityInvalid("Required", "security.raw_descriptor_base64url")
 		}
 		raw, err := base64.RawURLEncoding.DecodeString(observation.RawDescriptorBase64URL)
 		if err != nil || base64.RawURLEncoding.EncodeToString(raw) != observation.RawDescriptorBase64URL {
-			return securityInvalid("InvalidEncoding", "security.raw_descriptor_base64url")
+			return nil, securityInvalid("InvalidEncoding", "security.raw_descriptor_base64url")
 		}
 
 		switch observation.DataFormat {
@@ -149,29 +157,29 @@ func ValidateSecurityObservation(observation SecurityObservation) error {
 			if observation.ReasonCode == "" || observation.Revision != "" || observation.Control != "" ||
 				observation.OwnerSID != "" || observation.PrimaryGroupSID != "" || observation.DACL.State != "" ||
 				observation.DACL.Revision != "" || observation.DACL.Size != "" || len(observation.DACL.ACEs) != 0 {
-				return securityInvalid("Conflict", "security")
+				return nil, securityInvalid("Conflict", "security")
 			}
-			return nil
+			return raw, nil
 
 		case SecurityDataFormatInterpreted:
 			if observation.ReasonCode != "" {
-				return securityInvalid("Conflict", "security.reason_code")
+				return nil, securityInvalid("Conflict", "security.reason_code")
 			}
 			expected, err := ParseSecurityDescriptor(raw)
 			if err != nil {
-				return securityInvalid("MalformedRawData", "security.raw_descriptor_base64url")
+				return nil, securityInvalid("MalformedRawData", "security.raw_descriptor_base64url")
 			}
 			if !reflect.DeepEqual(observation, expected) {
-				return securityInvalid("Conflict", "security")
+				return nil, securityInvalid("Conflict", "security")
 			}
-			return nil
+			return raw, nil
 
 		default:
-			return securityInvalid("UnsupportedValue", "security.data_format")
+			return nil, securityInvalid("UnsupportedValue", "security.data_format")
 		}
 
 	default:
-		return securityInvalid("UnsupportedValue", "security.state")
+		return nil, securityInvalid("UnsupportedValue", "security.state")
 	}
 }
 
