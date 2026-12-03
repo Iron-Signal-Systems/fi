@@ -87,3 +87,25 @@ func TestVerifiedReclamationRejectsUntrustedObjectAndOvercredit(t *testing.T){
  if _,err:=a.ReclaimVerifiedObject(context.Background(),"working","../peer",policy);!errors.Is(err,ErrReclamationProof)||inspected!=0{t.Fatalf("path accepted: %v",err)}
  if _,err:=a.ReclaimVerifiedObject(context.Background(),"working","batch-4",policy);!errors.Is(err,ErrStorageAccountingPoisoned)||inspected!=1{t.Fatalf("overcredit: %v",err)}
 }
+
+func TestVerifiedReclamationEmptyTombstoneIsNotAbsence(t *testing.T){
+ a:=reclaimFixture(t)
+ present:=true
+ removals:=0
+ witness:=ReclamationFootprint{Identity:strings.Repeat("e",64),Bytes:0}
+ policy:=VerifiedReclamation{
+  Inspect:func(context.Context,string,string)(ReclamationFootprint,error){
+   if !present{return ReclamationFootprint{},nil};return witness,nil
+  },
+  Reclaim:func(_ context.Context,root,id string,w ReclamationFootprint)error{
+   if !present||w!=witness{t.Fatal("incorrect empty witness")}
+   present=false;removals++;return nil
+  },
+ }
+ for i:=0;i<2;i++{
+  n,err:=a.ReclaimVerifiedObject(context.Background(),"working","empty-tombstone",policy)
+  if n!=0||err!=nil{t.Fatalf("empty reclaim: %d %v",n,err)}
+ }
+ u,err:=a.Usage("working")
+ if err!=nil||u.UsedBytes!=500||u.Poisoned||removals!=1{t.Fatalf("empty object credited or replayed: %+v %d %v",u,removals,err)}
+}

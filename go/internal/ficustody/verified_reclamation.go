@@ -39,7 +39,7 @@ func validReclamationObjectID(id string)bool{
  return true
 }
 func validReclamationFootprint(f ReclamationFootprint)bool{
- if f.Bytes==0{return f.Identity==""}
+ if f.Identity==""{return f.Bytes==0}
  return validAccountingID(f.Identity)
 }
 
@@ -69,7 +69,7 @@ func(a *StorageAccounting) ReclaimVerifiedObject(ctx context.Context,rootID,obje
  before,err:=policy.Inspect(ctx,rootID,objectID)
  if err!=nil{return 0,err}
  if !validReclamationFootprint(before){return 0,errors.Join(ErrReclamationProof,a.PoisonVolume(rootID))}
- if before.Bytes==0{return 0,nil}
+ if before==(ReclamationFootprint{}){return 0,nil}
  if err:=check(before.Bytes);err!=nil{return 0,err}
  if err:=ctx.Err();err!=nil{return 0,err}
  if err:=policy.Reclaim(ctx,rootID,objectID,before);err!=nil{
