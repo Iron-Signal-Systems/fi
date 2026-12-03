@@ -1,0 +1,195 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package ficustody
+
+import(
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "errors"
+ "fmt"
+ "io"
+ "os"
+ "path/filepath"
+ "strconv"
+ "strings"
+
+ "golang.org/x/sys/windows"
+)
+
+const BoundedRetirementDirectoryName="retirement"
+const ACLBoundedRetirementState IndependentACLRole="bounded-retirement-state"
+
+// No producer or sender may publish a retirement floor. The USN engine
+// and governed reader can read this state, but cannot delete/replace it.
+func BoundedRetirementStateACL(s IndependentWriterSIDs)(CustodyACLWitness,error){
+ if err:=s.validate();err!=nil{return CustodyACLWitness{},err}
+ if s.Security==""{return CustodyACLWitness{},ErrAccountingAccess}
+ w:=CustodyACLWitness{OwnerSID:localAdminSID,Protected:true}
+ for _,v:=range []struct{sid string;mask uint32}{
+  {localAdminSID,producerReadMask},{localSystemSID,producerReadMask},
+  {s.USN,producerReadMask},{s.Governed,producerReadMask},
+  {rotatingOwnerRightsSID,producerOwnerRightsMask},{StorageAuthorityServiceSID,producerModifyMask},
+ }{w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:producerInheritFlags,Mask:v.mask,SID:v.sid})}
+ return w,nil
+}
+func BoundedRetirementStateSDDL(s IndependentWriterSIDs)(string,error){
+ w,err:=BoundedRetirementStateACL(s)
+ if err!=nil{return "",err}
+ var b strings.Builder
+ b.WriteString("O:BAD:P")
+ for _,a:=range w.Entries{fmt.Fprintf(&b,"(A;OICI;0x%08X;;;%s)",a.Mask,a.SID)}
+ return b.String(),nil
+}
+func exactRetirementACL(actual,want CustodyACLWitness)error{
+ if !actual.Protected||actual.OwnerSID!=want.OwnerSID||len(actual.Entries)!=len(want.Entries){return ErrAccountingAccess}
+ set:=map[CustodyACLEntry]bool{}
+ for _,a:=range want.Entries{set[a]=true}
+ for _,a:=range actual.Entries{if !set[a]{return ErrAccountingAccess};delete(set,a)}
+ if len(set)!=0{return ErrAccountingAccess}
+ return nil
+}
+func ValidateBoundedRetirementStateACL(actual CustodyACLWitness,s IndependentWriterSIDs)error{
+ want,err:=BoundedRetirementStateACL(s)
+ if err!=nil{return err}
+ return exactRetirementACL(actual,want)
+}
+
+// Authority may delete direct child files in the exact native USN queue.
+// It receives no write permission on raw evidence or checkpoint files,
+// and no delete right on the queue itself or other producers' trees.
+func BoundedUSNQueueACL(s IndependentWriterSIDs)(CustodyACLWitness,error){
+ w,err:=IndependentLeafACL(s,USNProducer,ACLProducerCapture)
+ if err!=nil{return w,err}
+ if s.Security==""{return CustodyACLWitness{},ErrAccountingAccess}
+ w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:0x00000040,SID:StorageAuthorityServiceSID})
+ return w,nil
+}
+func BoundedUSNQueueSDDL(s IndependentWriterSIDs)(string,error){
+ if _,err:=BoundedUSNQueueACL(s);err!=nil{return "",err}
+ base,err:=IndependentLeafSDDL(s,USNProducer,ACLProducerCapture)
+ if err!=nil{return "",err}
+ return base+fmt.Sprintf("(A;;0x00000040;;;%s)",StorageAuthorityServiceSID),nil
+}
+func validRetirementScope(scope string)bool{
+ if len(scope)!=39||!strings.HasPrefix(scope,"volume-"){return false}
+ raw,err:=hex.DecodeString(scope[7:])
+ return err==nil&&len(raw)==16&&scope==strings.ToLower(scope)
+}
+func validUSNRetirementName(name string)bool{
+ n:=strings.TrimPrefix(name,"directory-history-")
+ if len(n)!=len("batch-00000000000000000000.json")||!strings.HasPrefix(n,"batch-")||!strings.HasSuffix(n,".json"){return false}
+ digits:=n[6:len(n)-5]
+ v,err:=strconv.ParseUint(digits,10,64)
+ return err==nil&&fmt.Sprintf("%020d",v)==digits
+}
+func InspectBoundedRetirementState(w BoundedRootWitness,s IndependentWriterSIDs)(IndependentObjectWitness,error){
+ if w.Spec.Role!=BoundedWorkingRoot{return IndependentObjectWitness{},ErrAccountingAccess}
+ root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity){return IndependentObjectWitness{},errors.Join(err,ErrReclamationProof)}
+ state,acl,err:=inspectIndependentPath(w.Spec.Path,filepath.Join(w.Spec.Path,BoundedRetirementDirectoryName),true)
+ if err!=nil{return state,err}
+ if err:=ValidateBoundedRetirementStateACL(acl,s);err!=nil{return state,err}
+ if !nativePathMatch(state,w.Identity,strings.TrimRight(w.Identity.FinalPath,"\\")+"\\"+BoundedRetirementDirectoryName){return state,ErrReclamationProof}
+ return state,nil
+}
+
+// withPinnedUSNQueue holds every custody ancestor open without share-delete.
+// The operation must still be called only by the authority after validating
+// the committed retirement record and its exact immutable file membership.
+func withPinnedUSNQueue(w BoundedRootWitness,s IndependentWriterSIDs,scope string,fn func(string,IndependentObjectWitness)error)error{
+ if !validRetirementScope(scope)||fn==nil||w.Spec.Role!=BoundedWorkingRoot{return ErrAccountingAccess}
+ root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity){return errors.Join(err,ErrReclamationProof)}
+ l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if err!=nil{return err}
+ p,err:=l.Producer(USNProducer)
+ if err!=nil{return err}
+ queue:=filepath.Join(p.Capture,scope)
+ actual,acl,err:=inspectIndependentPath(w.Spec.Path,queue,true)
+ if err!=nil{return err}
+ want,err:=BoundedUSNQueueACL(s)
+ if err!=nil{return err}
+ if err:=exactRetirementACL(acl,want);err!=nil{return err}
+ rel,err:=filepath.Rel(w.Spec.Path,queue)
+ if err!=nil||!filepath.IsLocal(rel){return ErrReclamationProof}
+ paths:=[]string{w.Spec.Path}
+ for _,part:=range strings.Split(rel,"\\"){paths=append(paths,filepath.Join(paths[len(paths)-1],part))}
+ var handles []windows.Handle
+ defer func(){for i:=len(handles)-1;i>=0;i--{_ =windows.CloseHandle(handles[i])}}()
+ expected:=w.Identity.FinalPath
+ for i,path:=range paths{
+  h,got,err:=openIndependentObject(path,true,false)
+  if err!=nil{return err}
+  handles=append(handles,h)
+  if i>0{expected=strings.TrimRight(expected,"\\")+"\\"+filepath.Base(path)}
+  if !nativePathMatch(got,w.Identity,expected){return ErrReclamationProof}
+  if i==0&&got.FileIndex!=w.Identity.FileIndex{return ErrReclamationProof}
+  if i==len(paths)-1&&got.FileIndex!=actual.FileIndex{return ErrReclamationProof}
+ }
+ return fn(queue,actual)
+}
+
+// Measure exact logical length and SHA-256 of a single file by native
+// handle. Pin the file against write/delete while reading; reject links,
+// reparse points, alternate paths and native volume drift.
+func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool)(ReclamationFootprint,error){
+ var zero ReclamationFootprint
+ if ctx==nil||!validUSNRetirementName(name)||size==0||size>128<<20||len(sha)!=64{return zero,ErrReclamationProof}
+ if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}
+ if err:=ctx.Err();err!=nil{return zero,err}
+ path:=filepath.Join(queue,name)
+ wide,err:=windows.UTF16PtrFromString(path)
+ if err!=nil{return zero,err}
+ access:=uint32(windows.GENERIC_READ)
+ if remove{access|=windows.DELETE}
+ h,err:=windows.CreateFile(wide,access,windows.FILE_SHARE_READ,nil,windows.OPEN_EXISTING,windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
+ if errors.Is(err,windows.ERROR_FILE_NOT_FOUND){return zero,nil}
+ if err!=nil{return zero,err}
+ f:=os.NewFile(uintptr(h),path)
+ if f==nil{_ =windows.CloseHandle(h);return zero,ErrReclamationProof}
+ defer f.Close()
+ var info windows.ByHandleFileInformation
+ if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return zero,err}
+ gotSize:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
+ if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0||info.NumberOfLinks!=1||info.VolumeSerialNumber!=anchor.VolumeSerial||gotSize!=size{return zero,ErrReclamationProof}
+ buf:=make([]uint16,32768)
+ n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),1)
+ if err!=nil||n==0||n>=uint32(len(buf)){return zero,errors.Join(err,ErrReclamationProof)}
+ final:=windows.UTF16ToString(buf[:n])
+ if !strings.EqualFold(final,strings.TrimRight(anchor.FinalPath,"\\")+"\\"+name){return zero,ErrReclamationProof}
+ hash:=sha256.New()
+ count,err:=io.Copy(hash,io.LimitReader(f,int64(size)+1))
+ if err!=nil||uint64(count)!=size||hex.EncodeToString(hash.Sum(nil))!=sha{return zero,errors.Join(err,ErrReclamationProof)}
+ var after windows.ByHandleFileInformation
+ if err:=windows.GetFileInformationByHandle(h,&after);err!=nil||after!=info{return zero,errors.Join(err,ErrReclamationProof)}
+ id:=sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d:%d:%s",strings.ToLower(final),info.FileIndexHigh,info.FileIndexLow,size,sha)))
+ result:=ReclamationFootprint{Identity:hex.EncodeToString(id[:]),Bytes:size}
+ if !remove{return result,nil}
+ if err:=ctx.Err();err!=nil{return zero,err}
+ // FileDispositionInfo=4; FILE_DISPOSITION_INFO is one BOOLEAN.
+ // Delete the verified handle, not a fresh path lookup.
+ disposition:=byte(1)
+ if err:=windows.SetFileInformationByHandle(h,4,&disposition,1);err!=nil{return zero,err}
+ if err:=f.Close();err!=nil{return zero,err}
+ if _,err:=os.Lstat(path);!errors.Is(err,os.ErrNotExist){return zero,errors.Join(err,ErrReclamationProof)}
+ return result,nil
+}
+func MeasureBoundedUSNRetirementFile(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,scope,name,sha string,size uint64)(ReclamationFootprint,error){
+ var result ReclamationFootprint
+ err:=withPinnedUSNQueue(w,s,scope,func(queue string,a IndependentObjectWitness)error{
+  var err error
+  result,err=boundedUSNFile(ctx,queue,a,name,sha,size,false)
+  return err
+ })
+ return result,err
+}
+func DeleteBoundedUSNRetirementFile(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,scope,name,sha string,size uint64)error{
+ return withPinnedUSNQueue(w,s,scope,func(queue string,a IndependentObjectWitness)error{
+  _,err:=boundedUSNFile(ctx,queue,a,name,sha,size,true)
+  return err
+ })
+}
