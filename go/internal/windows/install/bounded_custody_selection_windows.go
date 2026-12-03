@@ -1,0 +1,28 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package install
+
+import(
+ "errors"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
+)
+
+// Select the bounded custody transaction only from the approved typed
+// configuration and freshly bound AD identities. Never fall through to
+// the legacy single-root path on a failed bounded preflight.
+func provisionApprovedBoundedCustody(report Report,value config.Config,ids IndependentFIIdentities)(func()error,error){
+ if !value.BoundedStorage.Configured(){return nil,errors.New("FI bounded installation selection missing")}
+ w:=ids.Writers()
+ if value.Storage.IndependentWriters!=(config.IndependentWriterSettings{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}){return nil,errors.New("FI bounded custody identity differs from approved configuration")}
+ native,err:=usn.VerifyBoundedFreshSourcePlacement(value)
+ if err!=nil{return nil,err}
+ seed,err:=freshSupportingSIDSeed(report,ids)
+ if err!=nil{return nil,err}
+ _,rollback,err:=provisionBoundedFreshCustodyWithSeed(native.Placement,ids,value.Source.ID,native.SourceGUIDs,&seed)
+ return rollback,err
+}

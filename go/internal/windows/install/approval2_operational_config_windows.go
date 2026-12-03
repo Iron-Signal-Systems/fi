@@ -448,7 +448,11 @@ func createApproval2OperationalConfig(
 	}
 
     var rollbackCustody func()error
-    if value.Storage.Layout==config.IndependentStorageLayout{
+    if value.BoundedStorage.Configured(){
+        rollback,err:=provisionApprovedBoundedCustody(report,value,independent)
+        if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
+        rollbackCustody=rollback
+    }else if value.Storage.Layout==config.IndependentStorageLayout{
         layout,err:=value.IndependentProducerLayout()
         if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
         var source []string

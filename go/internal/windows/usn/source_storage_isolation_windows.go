@@ -33,6 +33,10 @@ type SourceWriterPath struct {
 // capture, verified spool (including parent-derived generation/work dirs),
 // processing state and telemetry, and sender transport staging.
 func VerifyVolumeSourceStorageIsolation(value config.Config) error {
+    if value.BoundedStorage.Configured(){
+        _,err:=VerifyBoundedFreshSourcePlacement(value)
+        return err
+    }
     if value.Collector.USNMode=="volume-source-v1"{
         // Physical NTFS writer-placement preflight alone NEVER grants
         // FI-only exclusion. The collector separately validates live
