@@ -4,6 +4,12 @@ package ficustody
 
 import(
   "strings"
+  "encoding/json"
+  "path/filepath"
+  "crypto/sha256"
+  "encoding/hex"
+
+  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
   "testing"
 
   "github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -97,4 +103,37 @@ func TestDeferredCustodyRejectsUnorderedAndMisboundUSN(t *testing.T){
  if d.VolatileUSN()!="100"||d.DurableUSN()!="100"{
   t.Fatal("rejected batch changed source position")
  }
+}
+
+
+func TestBoundedDeferredCaptureRecoversActualDualRootChain(t *testing.T){
+ volume:=fixtureVolume()
+ scope,err:=usncapture.VolumeCaptureScopeID(volume);if err!=nil{t.Fatal(err)}
+ working,pool:=fixtureIdentity("5"),fixtureIdentity("6")
+ state:=Snapshot{Volume:volume,Root:working,AdditionalRoots:[]records.NTFSObjectIdentity{pool},
+  Directories:[]DirectoryEdge{{fixtureIdentity("10"),working},{fixtureIdentity("11"),pool}}}
+ raw,err:=json.Marshal(state);if err!=nil{t.Fatal(err)}
+ cursor:=usncapture.Cursor{Version:usncapture.SchemaVersion,ScopeID:scope,JournalID:"7",VolumeIdentity:volume,NextUSN:"100"}
+ seed,err:=usncapture.SealBoundedSourceSeed(usncapture.BoundedSourceSeed{Source:cursor,WorkingRoot:working,WorkingRootSHA256:strings.Repeat("a",64),PoolRoot:&pool,PoolRootSHA256:strings.Repeat("b",64),InstalledBoundarySHA256:strings.Repeat("c",64),InitialState:raw})
+ if err!=nil{t.Fatal(err)}
+ dir:=filepath.Join(t.TempDir(),scope)
+ if err:=usncapture.InitializeBoundedSource(dir,seed,usncapture.DefaultMaxPendingBytes);err!=nil{t.Fatal(err)}
+ a:=capturecapacity.Authority{Reserve:func(n uint64)(func(uint64)error,error){return func(uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ store,err:=usncapture.OpenBoundedAccounted(dir,seed,usncapture.DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
+ if _,err:=RecoverDeferredCapture(store);err==nil{t.Fatal("legacy recovery adopted dual root")}
+ d,err:=RecoverBoundedDeferredCapture(store,seed);if err!=nil{t.Fatal(err)}
+ if out,err:=d.Step(deferredRead(d,"200",fixtureChange("20","10","101","2","32"),fixtureChange("21","11","102","2","32")));err!=nil||out!=nil{t.Fatalf("FI-only read: %+v %v",out,err)}
+ if store.CaptureCursor()!=cursor||d.DurableUSN()!="100"{t.Fatal("FI-only work caused durable write")}
+ out,err:=d.Step(deferredRead(d,"300",fixtureChange("40","1","201","256","32")));if err!=nil||out==nil{t.Fatalf("retained read: %+v %v",out,err)}
+ if out.Receipt.Version!=records.USNCustodyExclusionMultiRootVersion||out.Receipt.ExcludedRecordCount!=2||out.Receipt.SenderPoolRootIdentity==nil||*out.Receipt.SenderPoolRootIdentity!=pool{t.Fatal("dual-root receipt lost source evidence")}
+ after,err:=json.Marshal(out.Next);if err!=nil{t.Fatal(err)}
+ before:=sha256.Sum256(raw)
+ if err:=store.AppendNativeAttested(out.Retained,out.Receipt,after,hex.EncodeToString(before[:]));err!=nil{t.Fatal(err)}
+ if err:=d.AckPersisted(out.Receipt);err!=nil{t.Fatal(err)}
+ reopened,err:=usncapture.OpenBoundedAccounted(dir,seed,usncapture.DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
+ recovered,err:=RecoverBoundedDeferredCapture(reopened,seed)
+ if err!=nil||recovered.DurableUSN()!="300"||recovered.VolatileUSN()!="300"{t.Fatalf("restart: %v",err)}
+ if _,err:=recovered.Step(deferredRead(recovered,"400",fixtureChange("6","1","301","2048","16")));err==nil{t.Fatal("protected pool mutation accepted")}
+ bad:=seed;bad.WitnessSHA256=strings.Repeat("f",64)
+ if _,err:=RecoverBoundedDeferredCapture(reopened,bad);err==nil{t.Fatal("wrong original seed accepted")}
 }

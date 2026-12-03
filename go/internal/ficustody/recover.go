@@ -20,17 +20,39 @@ func RecoverDeferredCapture(store *usncapture.Store)(*DeferredCapture,error){
  if store==nil{return nil,errors.New("FI custody native recovery store missing")}
  state,witness,err:=store.RecoverCustodySnapshot()
  if err!=nil{return nil,err}
+ seed,err:=decodeRecoveredSnapshot(state)
+ if err!=nil{return nil,err}
+ cursor:=store.CaptureCursor()
+ return NewDeferredCapture(cursor.ScopeID,cursor.JournalID,cursor.NextUSN,witness,seed)
+}
+
+// RecoverBoundedDeferredCapture requires the exact original bounded
+// seed. Caller must first prove current native ACLs and FILE_IDs, and
+// original journal continuity. No present-day classifier reseed.
+func RecoverBoundedDeferredCapture(store *usncapture.Store,original usncapture.BoundedSourceSeed)(*DeferredCapture,error){
+ if store==nil{return nil,errors.New("FI bounded custody recovery store missing")}
+ state,witness,err:=store.RecoverBoundedSource(original)
+ if err!=nil{return nil,err}
+ seed,err:=decodeRecoveredSnapshot(state)
+ if err!=nil{return nil,err}
+ if witness!=original.WitnessSHA256||seed.Volume!=original.Source.VolumeIdentity||seed.Root!=original.WorkingRoot{return nil,usncapture.ErrConflict}
+ if original.PoolRoot==nil{
+  if len(seed.AdditionalRoots)!=0{return nil,usncapture.ErrConflict}
+ }else if len(seed.AdditionalRoots)!=1||seed.AdditionalRoots[0]!=*original.PoolRoot{return nil,usncapture.ErrConflict}
+ cursor:=store.CaptureCursor()
+ return newDeferredCapture(cursor.ScopeID,cursor.JournalID,cursor.NextUSN,witness,seed)
+}
+
+func decodeRecoveredSnapshot(state []byte)(Snapshot,error){
  var seed Snapshot
  decoder:=json.NewDecoder(bytes.NewReader(state))
  decoder.DisallowUnknownFields()
  if err:=decoder.Decode(&seed);err!=nil{
-  return nil,fmt.Errorf("FI original native source snapshot decode: %w",err)
+  return Snapshot{},fmt.Errorf("FI original native source snapshot decode: %w",err)
  }
  var extra any
  if err:=decoder.Decode(&extra);err!=io.EOF{
-  return nil,errors.New("FI original native source snapshot contains trailing data")
+  return Snapshot{},errors.New("FI original native source snapshot contains trailing data")
  }
- cursor:=store.CaptureCursor()
- return NewDeferredCapture(cursor.ScopeID,cursor.JournalID,cursor.NextUSN,
-  witness,seed)
+ return seed,nil
 }
