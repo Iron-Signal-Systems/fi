@@ -95,6 +95,7 @@ func (s *fiIndependentUSNService) Execute(_ []string,requests <-chan svc.ChangeR
 func runIndependentUSNEngineService()error{
  base,path,err:=config.LoadDefault()
  if err!=nil{return err}
+ if base.BoundedStorage.Configured(){return runBoundedUSNEngineService(base,path)}
  p,err:=prepareIndependentProducerRuntime(base,ficustody.USNProducer)
  if err!=nil{return err}
  owner,err:=runtimeowner.Acquire()
