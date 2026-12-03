@@ -19,6 +19,8 @@ const (
   USNCustodyExclusionVersion = "fi-usn-source-exclusion/1"
   USNCustodyExclusionNone = "None"
   USNCustodyExclusionVerified = "VerifiedNTFSCustodyAncestryV1"
+  USNCustodyExclusionMultiRootVersion = "fi-usn-source-exclusion/2"
+  USNCustodyExclusionMultiRoot = "VerifiedNTFSCustodyAncestryV2"
 )
 
 // Exact original source interval and committed, intentionally omitted facts.
@@ -39,13 +41,16 @@ type USNCustodyExclusionReceipt struct{
   ExcludedRecordCount int `json:"excluded_record_count"`
   Policy string `json:"policy"`
   CustodyRootIdentity *NTFSObjectIdentity `json:"custody_root_identity,omitempty"`
+  // The second independently attested root is the separate sender pool.
+  // The primary root remains the volume-local working root.
+  SenderPoolRootIdentity *NTFSObjectIdentity `json:"sender_pool_root_identity,omitempty"`
   NativeWitnessSHA256 string `json:"native_witness_sha256,omitempty"`
   BeforeStateSHA256 string `json:"before_state_sha256,omitempty"`
   AfterStateSHA256 string `json:"after_state_sha256,omitempty"`
 }
 
 func ValidateUSNCustodyExclusionReceipt(r USNCustodyExclusionReceipt)error{
-  if r.Version!=USNCustodyExclusionVersion{
+  if r.Version!=USNCustodyExclusionVersion&&r.Version!=USNCustodyExclusionMultiRootVersion{
     return errors.New("FI USN exclusion receipt version invalid")
   }
   if err:=ValidateObservedAt(r.ObservedAt);err!=nil{return err}
@@ -81,17 +86,25 @@ func ValidateUSNCustodyExclusionReceipt(r USNCustodyExclusionReceipt)error{
     r.RetainedRecordCount+r.ExcludedRecordCount!=r.OriginalRecordCount{
     return errors.New("FI exclusion receipt original/retained/excluded count mismatch")
   }
+  if r.Version==USNCustodyExclusionMultiRootVersion {
+    if r.Policy!=USNCustodyExclusionMultiRoot||r.SenderPoolRootIdentity==nil{return errors.New("FI multi-root receipt requires explicit pool identity and policy")}
+  }else if r.Policy==USNCustodyExclusionMultiRoot||r.SenderPoolRootIdentity!=nil{return errors.New("FI legacy exclusion receipt cannot attest a second root")}
   switch r.Policy{
   case USNCustodyExclusionNone:
     if r.ExcludedRecordCount!=0||r.CustodyRootIdentity!=nil||
       r.NativeWitnessSHA256!=""||r.BeforeStateSHA256!=""||r.AfterStateSHA256!=""{
       return errors.New("FI None exclusion policy must not hide facts or claim custody")
     }
-  case USNCustodyExclusionVerified:
+  case USNCustodyExclusionVerified,USNCustodyExclusionMultiRoot:
     if r.ExcludedRecordCount==0||r.CustodyRootIdentity==nil{
       return errors.New("FI verified custody policy missing actual exclusion or root")
     }
     if err:=ValidateNTFSObjectIdentity(*r.CustodyRootIdentity);err!=nil{return err}
+    if r.Policy==USNCustodyExclusionMultiRoot{
+      pool:=r.SenderPoolRootIdentity
+      if err:=ValidateNTFSObjectIdentity(*pool);err!=nil{return err}
+      if pool.MethodVersion!=r.CustodyRootIdentity.MethodVersion||pool.FileReferenceNumber==r.CustodyRootIdentity.FileReferenceNumber{return errors.New("FI multi-root receipt aliases or mixes native root identity methods")}
+    }
     if !canonicalSHA256(r.NativeWitnessSHA256)||
        !canonicalSHA256(r.BeforeStateSHA256)||
        !canonicalSHA256(r.AfterStateSHA256){

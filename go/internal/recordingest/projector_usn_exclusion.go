@@ -24,6 +24,9 @@ func projectUSNCustodyExclusion(
         return errors.New("FI USN exclusion scope/source/record identity mismatch")
     }
     if err:=records.ValidateUSNCustodyExclusionReceipt(r);err!=nil{return err}
+    // Fail before any SQL writes until the append-only schema migration
+    // can retain both exact root identities.
+    if r.Policy==records.USNCustodyExclusionMultiRoot{return errors.New("FI multi-root exclusion projection requires schema migration")}
     volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,r.VolumeIdentity)
     if err!=nil{return err}
     observedAt,err:=time.Parse(time.RFC3339Nano,r.ObservedAt)

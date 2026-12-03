@@ -5,6 +5,7 @@ package records
 
 import(
   "crypto/sha256"
+  "encoding/json"
   "encoding/hex"
   "strings"
   "testing"
@@ -75,4 +76,36 @@ func TestUSNCustodyExclusionReceiptVerifiedAttestation(t *testing.T){
       }
     })
   }
+}
+
+func TestMultiRootExclusionWireContract(t *testing.T){
+  r:=exclusionFixture()
+  r.Version=USNCustodyExclusionMultiRootVersion
+  r.Policy=USNCustodyExclusionMultiRoot
+  r.RetainedRecordCount=8
+  r.ExcludedRecordCount=2
+  r.CustodyRootIdentity=&NTFSObjectIdentity{MethodVersion:"windows-file-id-info-ntfs/0.1",FileReferenceNumber:"5",SequenceNumber:"1"}
+  r.SenderPoolRootIdentity=&NTFSObjectIdentity{MethodVersion:r.CustodyRootIdentity.MethodVersion,FileReferenceNumber:"6",SequenceNumber:"1"}
+  r.NativeWitnessSHA256=strings.Repeat("d",64)
+  r.BeforeStateSHA256=strings.Repeat("e",64)
+  r.AfterStateSHA256=strings.Repeat("f",64)
+  if err:=ValidateUSNCustodyExclusionReceipt(r);err!=nil{t.Fatal(err)}
+  raw,err:=json.Marshal(r);if err!=nil{t.Fatal(err)}
+  var got USNCustodyExclusionReceipt
+  if err:=json.Unmarshal(raw,&got);err!=nil{t.Fatal(err)}
+  if err:=ValidateUSNCustodyExclusionReceipt(got);err!=nil{t.Fatal(err)}
+  if *got.SenderPoolRootIdentity!=*r.SenderPoolRootIdentity||*got.CustodyRootIdentity!=*r.CustodyRootIdentity{t.Fatal("root identity lost")}
+  for name,change:=range map[string]func(*USNCustodyExclusionReceipt){
+    "legacy version":func(x *USNCustodyExclusionReceipt){x.Version=USNCustodyExclusionVersion},
+    "legacy policy":func(x *USNCustodyExclusionReceipt){x.Policy=USNCustodyExclusionVerified},
+    "missing pool":func(x *USNCustodyExclusionReceipt){x.SenderPoolRootIdentity=nil},
+    "missing primary":func(x *USNCustodyExclusionReceipt){x.CustodyRootIdentity=nil},
+    "same root":func(x *USNCustodyExclusionReceipt){x.SenderPoolRootIdentity=x.CustodyRootIdentity},
+    "same record different sequence":func(x *USNCustodyExclusionReceipt){p:=*x.CustodyRootIdentity;p.SequenceNumber="2";x.SenderPoolRootIdentity=&p},
+    "missing witness":func(x *USNCustodyExclusionReceipt){x.NativeWitnessSHA256=""},
+    "count mismatch":func(x *USNCustodyExclusionReceipt){x.ExcludedRecordCount++},
+  }{t.Run(name,func(t *testing.T){bad:=r;change(&bad);if err:=ValidateUSNCustodyExclusionReceipt(bad);err==nil{t.Fatal("invalid multi-root receipt admitted")}})}
+  legacy:=r;legacy.Version=USNCustodyExclusionVersion;legacy.Policy=USNCustodyExclusionVerified;legacy.SenderPoolRootIdentity=nil
+  if err:=ValidateUSNCustodyExclusionReceipt(legacy);err!=nil{t.Fatal(err)}
+  raw,err=json.Marshal(legacy);if err!=nil||strings.Contains(string(raw),"sender_pool_root_identity"){t.Fatal("legacy wire shape changed")}
 }
