@@ -30,3 +30,18 @@ func TestBoundedFrozenAuthorityGrantDoesNotExtendToProducerStorage(t *testing.T)
   if role!=ACLSenderFrozen&&count!=0{t.Fatal("authority granted producer access")}
  }
 }
+
+func TestSecurityWorkingCleanupGrantIsDirectChildOnly(t *testing.T){
+ s:=independentACLFixture()
+ s.Security="S-1-5-21-111111111-222222222-333333333-1005"
+ for _,role:=range []IndependentACLRole{ACLProducerState,ACLProducerCapture,ACLProducerSpool}{
+  w,err:=BoundedLeafACL(s,SecurityProducer,role)
+  if err!=nil{t.Fatal(err)}
+  n:=0
+  for _,a:=range w.Entries{if a.SID==StorageAuthorityServiceSID{n++;if role!=ACLProducerCapture||a.Flags!=0||a.Mask!=0x40{t.Fatal("excess Security authority grant")}}}
+  if role==ACLProducerCapture&&n!=1||role!=ACLProducerCapture&&n!=0{t.Fatal("unexpected grant inventory")}
+  if err:=ValidateBoundedLeafACL(w,s,SecurityProducer,role);err!=nil{t.Fatal(err)}
+ }
+ for _,name:=range []string{"segment-00000000000000000001.json","segment-00000000000000000001.json.gz"}{if !validSecurityWorkingName(name){t.Fatal(name)}}
+ for _,name:=range []string{"anchor.json","segment-00000000000000000000.json","../segment-00000000000000000001.json","segment-00000000000000000001.json:ads"}{if validSecurityWorkingName(name){t.Fatal("unapproved file name",name)}}
+}

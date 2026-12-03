@@ -83,12 +83,19 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
  // The approved installer owns the original anchor. The store's local
  // maximum is an additional ceiling, not an independent allocation
  // ledger. Every subsequent compressed raw append uses the broker.
- store,err:=securitycapture.OpenExistingCompressed(paths.Capture,securitycapture.NewAnchor(base.Source.ID,"",true),lane.Witness.Root.Spec.MaxBytes)
+ guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,lane.Witness.Root,startup.Writers)
+ if err!=nil{return err}
+ defer func(){if guard!=nil{retErr=errors.Join(retErr,guard.Close())}}()
+ anchor:=securitycapture.NewAnchor(base.Source.ID,"",true)
+ floor,err:=storagebroker.ReadSecurityWorkingCleanup(lane.Witness.Root,startup.Writers,paths.Capture,anchor)
+ if err!=nil{return err}
+ store,err:=securitycapture.OpenExistingCompressedAtWorkingCleanup(paths.Capture,anchor,lane.Witness.Root.Spec.MaxBytes,floor)
  if err!=nil{return err}
  a:=capturecapacity.Authority{Reserve:lane.Capacity.Reserve,Poison:lane.Capacity.Poison}
  if err:=store.SetCapacityAuthority(a);err!=nil{return err}
  processor,err:=securityevent.OpenAccountedCaptureProcessor(store,filepath.Join(paths.State,"security-processing.json"),store.Cursor().Sequence==0,lane.Spool,a)
  if err!=nil{return err}
+ if err:=guard.Close();err!=nil{guard=nil;return err};guard=nil
  if err:=ctx.Err();err!=nil{return err}
  if err:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"BoundedSecurityStarted",ObservedAt:serviceNow(),Outcome:serviceOutcomeComplete});err!=nil{return err}
  return superviseSecurityLanes(ctx,
@@ -96,6 +103,14 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
   func(ctx context.Context)error{
    scopes,err:=securityevent.ExpandGovernedScopes(configuredSecurityScopes(base.GovernedRoots))
    if err!=nil{return err}
-   return runIndependentSecurityProcessing(ctx,processor,controller,sampler.Sample,scopes,collector,base.Collector.WindowsSecurityEvery)
+   return runIndependentSecurityProcessing(ctx,processor,controller,sampler.Sample,scopes,collector,base.Collector.WindowsSecurityEvery,func(ctx context.Context,next func()(bool,error))(bool,error){
+    g,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,lane.Witness.Root,startup.Writers)
+    if err!=nil{return false,err}
+    f,err:=storagebroker.ReadSecurityWorkingCleanup(lane.Witness.Root,startup.Writers,paths.Capture,anchor)
+    if err==nil&&f!=nil{err=store.AdoptWorkingCleanup(*f,processor.Cursor())}
+    if err!=nil{return false,errors.Join(err,g.Close())}
+    worked,err:=next()
+    return worked,errors.Join(err,g.Close())
+   })
   },report,ready)
 }

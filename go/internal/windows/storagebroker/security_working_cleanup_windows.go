@@ -1,0 +1,167 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import(
+ "bytes"
+ "context"
+ "errors"
+ "fmt"
+ "io"
+ "os"
+ "path/filepath"
+ "strings"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/securityevent"
+ "golang.org/x/sys/windows"
+)
+
+const securityCleanupName="security-floor.json"
+const securityCleanupStage=".security-floor-stage"
+
+type securityWorkingCleanup struct{
+ a *ficustody.StorageAccounting
+ scope poolReclaimScope
+ source,state string
+ anchor securitycapture.Anchor
+}
+func newSecurityWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness)(*securityWorkingCleanup,error){
+ if a==nil{return nil,ficustody.ErrAccountingAccess}
+ for _,l:=range c.Placement.Lanes{
+  if l.Producer.ID!=ficustody.SecurityProducer{continue}
+  if l.WorkingRoot!=c.Placement.Anchor{return nil,ficustody.ErrAccountingAccess}
+  s,err:=newPoolReclaimScope(c,roots,c.SourceID,l.Drive+"-"+string(ficustody.SecurityProducer))
+  if err!=nil{return nil,err}
+  anchor:=securitycapture.NewAnchor(c.SourceID,"",true)
+  if _,err:=securitycapture.ReadWorkingAnchor(l.Producer.Capture,anchor);err!=nil{return nil,err}
+  return &securityWorkingCleanup{a:a,scope:s,source:l.Producer.Capture,state:filepath.Join(l.Producer.State,"security-processing.json"),anchor:anchor},nil
+ }
+ return nil,ficustody.ErrAccountingAccess
+}
+func(t *securityWorkingCleanup)rootID()string{return strings.ToLower(t.scope.working.Identity.FinalPath)}
+
+func(t *securityWorkingCleanup)read(dir string)(*securitycapture.WorkingCleanup,[]byte,error){
+ if _,err:=os.Lstat(filepath.Join(dir,securityCleanupStage));!errors.Is(err,os.ErrNotExist){return nil,nil,errors.Join(err,ficustody.ErrReclamationProof)}
+ r,err:=securitycapture.ReadWorkingCleanup(t.source,t.anchor,filepath.Join(dir,securityCleanupName))
+ if err!=nil||r==nil{return r,nil,err}
+ raw,err:=r.Encoded()
+ return r,raw,err
+}
+
+func(t *securityWorkingCleanup)publish(dir string,old []byte,r securitycapture.WorkingCleanup)error{
+ raw,err:=r.Encoded()
+ if err!=nil{return err}
+ reservation,err:=t.a.ReserveRetirementMetadata(t.rootID(),strings.ToLower(t.scope.working.VolumeGUID),uint64(len(raw)))
+ if err!=nil{return err}
+ poison:=func(e error)error{return errors.Join(e,t.a.PoisonVolume(t.rootID()))}
+ stage,path:=filepath.Join(dir,securityCleanupStage),filepath.Join(dir,securityCleanupName)
+ f,err:=os.OpenFile(stage,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
+ if err!=nil{return poison(err)}
+ n,e:=f.Write(raw)
+ if err:=errors.Join(e,f.Sync(),f.Close());err!=nil{return poison(err)}
+ if n!=len(raw){return poison(io.ErrShortWrite)}
+ from,err:=windows.UTF16PtrFromString(stage);if err!=nil{return poison(err)}
+ to,err:=windows.UTF16PtrFromString(path);if err!=nil{return poison(err)}
+ flags:=uint32(windows.MOVEFILE_WRITE_THROUGH)
+ if len(old)>0{flags|=windows.MOVEFILE_REPLACE_EXISTING}
+ if err:=windows.MoveFileEx(from,to,flags);err!=nil{return poison(err)}
+ got,actual,err:=t.read(dir)
+ if err!=nil||got==nil||got.SHA256!=r.SHA256||!bytes.Equal(actual,raw){return poison(errors.Join(err,ficustody.ErrReclamationProof))}
+ if err:=reservation.Finish(uint64(len(raw)));err!=nil{return poison(err)}
+ if len(old)>0{if err:=t.a.CreditVerifiedReclamation(t.rootID(),uint64(len(old)));err!=nil{return poison(err)}}
+ return nil
+}
+func(t *securityWorkingCleanup)remove(ctx context.Context,r securitycapture.WorkingCleanup)error{
+ files,err:=r.Remaining(t.source)
+ if err!=nil{return err}
+ w,s:=t.scope.working,t.scope.writers
+ for _,f:=range files{
+  if err:=ctx.Err();err!=nil{return err}
+  _,err:=t.a.ReclaimVerifiedObject(ctx,t.rootID(),f.Name,ficustody.VerifiedReclamation{
+   Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+    if root!=t.rootID()||id!=f.Name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+    return ficustody.MeasureBoundedSecurityWorkingFile(ctx,w,s,f.Name,f.SHA256,f.Bytes)
+   },
+   Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
+    if root!=t.rootID()||id!=f.Name{return ficustody.ErrAccountingAccess}
+    return ficustody.DeleteBoundedSecurityWorkingFile(ctx,w,s,f.Name,f.SHA256,f.Bytes,before)
+   },
+  })
+  if err!=nil{return err}
+ }
+ left,err:=r.Remaining(t.source)
+ if err!=nil||len(left)!=0{return errors.Join(err,ficustody.ErrReclamationProof)}
+ return nil
+}
+func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
+ guard,err:=ficustody.TryBoundedCleanupGuard(t.scope.working,t.scope.writers,true)
+ if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return nil}
+ if err!=nil{return err}
+ err=ficustody.WithPinnedBoundedRetirementState(t.scope.working,t.scope.writers,func(dir string)error{
+  prior,old,err:=t.read(dir)
+  if err!=nil{return err}
+  if prior!=nil{if err:=t.remove(ctx,*prior);err!=nil{return err}}
+  if recoveryOnly{return nil}
+  initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
+  if err!=nil{return err}
+  before:=initial
+  if prior!=nil{before=prior.After()}
+  receipt,ok,err:=securityevent.NextWorkingCleanupReceipt(t.state,initial,before)
+  if err!=nil||!ok{return err}
+  verify:=func(ctx context.Context,b,e securitycapture.Cursor,segs []securitycapture.Segment)(string,bool,error){
+   return securityevent.VerifyWorkingCleanupSource(ctx,receipt,b,e,segs,func(ctx context.Context,m []spool.ReleasedBatch)(string,bool,error){
+    if err:=t.scope.verifyRetentionRoots();err!=nil{return "",false,err}
+    covered,err:=transportsender.VerifyPoolCheckpointCoverage(ctx,t.scope.route.Spool,t.scope.route.ClaimRoot,t.scope.pool.Spec.Path,t.scope.source,m)
+    if err!=nil{return "",false,err}
+    if err:=t.scope.verifyRetentionRoots();err!=nil{return "",false,err}
+    return covered.ProofSHA256,covered.Complete,nil
+   })
+  }
+  next,ok,err:=securitycapture.PrepareWorkingCleanup(ctx,t.source,t.anchor,prior,before,receipt.After,verify)
+  if err!=nil||!ok{return err}
+  if err:=t.publish(dir,old,next);err!=nil{return err}
+  return t.remove(ctx,next)
+ })
+ return errors.Join(err,guard.Close())
+}
+func(t *securityWorkingCleanup)run(ctx context.Context){
+ ticker:=time.NewTicker(5*time.Second)
+ defer ticker.Stop()
+ last:=time.Time{}
+ for{
+  select{case <-ctx.Done():return;case <-ticker.C:}
+  if err:=t.step(ctx,false);err!=nil&&ctx.Err()==nil&&time.Since(last)>=30*time.Second{
+   fmt.Fprintf(os.Stderr,"FI Security working cleanup: %v\n",err)
+   last=time.Now()
+  }
+ }
+}
+
+// The processing owner holds the existing per-volume read guard while
+// validating and consuming the current cleanup checkpoint. Raw capture
+// continues independently and never acquires the guard.
+func ReadSecurityWorkingCleanup(w ficustody.BoundedRootWitness,s ficustody.IndependentWriterSIDs,source string,anchor securitycapture.Anchor)(*securitycapture.WorkingCleanup,error){
+ l,err:=ficustody.NewFourProducerWindowsLayout(w.Spec.Path)
+ if err!=nil{return nil,err}
+ p,err:=l.Producer(ficustody.SecurityProducer)
+ if err!=nil||source!=p.Capture{return nil,errors.Join(err,ficustody.ErrAccountingAccess)}
+ var r *securitycapture.WorkingCleanup
+ err=ficustody.WithPinnedBoundedRetirementState(w,s,func(dir string)error{
+  if _,err:=os.Lstat(filepath.Join(dir,securityCleanupStage));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ficustody.ErrReclamationProof)}
+  var err error
+  r,err=securitycapture.ReadWorkingCleanup(source,anchor,filepath.Join(dir,securityCleanupName))
+  if err!=nil||r==nil{return err}
+  files,err:=r.Remaining(source)
+  if err!=nil||len(files)!=0{return errors.Join(err,ficustody.ErrReclamationProof)}
+  return nil
+ })
+ return r,err
+}

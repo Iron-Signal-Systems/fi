@@ -190,12 +190,17 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   if err:=t.recoverCommitted(ctx);err!=nil{return err}
   cleanup=append(cleanup,t)
  }
+ securityCleanup,err:=newSecurityWorkingCleanup(a,c,roots)
+ if err!=nil{return err}
+ if err:=securityCleanup.step(ctx,true);err!=nil{return err}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
  child,cancel:=context.WithCancel(ctx)
  var joined sync.WaitGroup
  defer func(){cancel();joined.Wait()}()
  err=serveWithReclamation(child,sessions,storageWriterRoles[:],func(){
   ready()
+  joined.Add(1)
+  go func(){defer joined.Done();securityCleanup.run(child)}()
   for _,t:=range cleanup{joined.Add(1);go func(t *usnRetirementTransaction){defer joined.Done();t.run(child)}(t)}
  },reclaim,workingReclaim)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}

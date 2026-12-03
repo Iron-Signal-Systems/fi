@@ -120,7 +120,7 @@ func runIndependentSecurityEngineService()error{
 
 func runIndependentSecurityProcessing(ctx context.Context,p *securityevent.CaptureProcessor,
  controller *adaptivework.Controller,sample adaptivework.Sample,scopes []securityevent.GovernedScope,
- collector spool.CollectorIdentity,refresh time.Duration)error{
+ collector spool.CollectorIdentity,refresh time.Duration,guard ...func(context.Context,func()(bool,error))(bool,error))error{
  if refresh<=0{return errors.New("FI Security coverage refresh interval missing")}
  var coverage records.WindowsSecurityCoverageObservation
  var sampled time.Time
@@ -135,7 +135,10 @@ func runIndependentSecurityProcessing(ctx context.Context,p *securityevent.Captu
   return coverage,nil
  }
  for ctx.Err()==nil{
-  ok,err:=p.ProcessNextVerifiedGroup(ctx,controller,sample,scopes,configuredSecurityScopeID,collector,observe)
+  next:=func()(bool,error){return p.ProcessNextVerifiedGroup(ctx,controller,sample,scopes,configuredSecurityScopeID,collector,observe)}
+  var ok bool
+  var err error
+  if len(guard)>0{ok,err=guard[0](ctx,next)}else{ok,err=next()}
   if err!=nil{return err}
   if ok{continue}
   cpu,valid:=sample()
