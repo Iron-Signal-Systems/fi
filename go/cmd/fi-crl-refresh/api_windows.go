@@ -14,6 +14,7 @@ import (
  "fmt"
  "net"
  "net/http"
+ "sync"
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
@@ -33,6 +34,12 @@ func explicitEKU(c *x509.Certificate,role x509.ExtKeyUsage)bool{
 // the other engine. Disabled API is the compatibility state.
 func runCombinedCRLRuntime(ctx context.Context,c runtimeConfig,d runtimeDependencies)error{
  own,cancel:=context.WithCancel(ctx);defer cancel()
+ // Windows journal handles deny concurrent writers. Serialize just the
+ // durable append, never LDAP acquisition or HTTPS request handling.
+ appendJournal:=d.appendJournal
+ if appendJournal==nil{return errors.New("CRL journal dependency required")}
+ var journalMu sync.Mutex
+ d.appendJournal=func(path string,record refreshJournalRecord)error{journalMu.Lock();defer journalMu.Unlock();return appendJournal(path,record)}
  done:=make(chan struct{})
  go func(){defer close(done);runAPIController(own,c,d)}()
  err:=runRefreshLoop(own,c,d)
@@ -44,7 +51,7 @@ func runAPIController(ctx context.Context,c runtimeConfig,d runtimeDependencies)
  for ctx.Err()==nil{
   operational,_,err:=config.LoadDefault()
   if err==nil&&!operational.CRLAPI.Configured(){return}
-  if err==nil{err=serveCRLAPI(ctx,c,operational)}
+  if err==nil{err=serveCRLAPI(ctx,c,operational,d)}
   if ctx.Err()!=nil{return}
   if err==nil{err=errors.New("CRL API stopped unexpectedly")}
   at:=time.Now().UTC()
@@ -59,7 +66,7 @@ func runAPIController(ctx context.Context,c runtimeConfig,d runtimeDependencies)
  }
 }
 
-func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config)error{
+func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config,d runtimeDependencies)error{
  settings:=operational.CRLAPI
  if err:=settings.Validate();err!=nil{return err}
  trust,err:=config.LoadTransportTrust(c.TrustConfigPath);if err!=nil{return err}
@@ -121,11 +128,42 @@ func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config)e
  server:=&http.Server{TLSConfig:tlsConfig,Handler:handler,ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:10*time.Second,IdleTimeout:5*time.Second,MaxHeaderBytes:8192}
  server.SetKeepAlivesEnabled(false)
  listener,err:=net.Listen("tcp",settings.Bind);if err!=nil{return err};defer listener.Close()
+ at:=time.Now().UTC()
+ if err=d.appendJournal(c.JournalPath,refreshJournalRecord{RecordKind:"CRLAPIListening",Outcome:"Started",Service:windowsCRLRefresherServiceName,Timestamp:at.Format(time.RFC3339Nano),TransactionID:refreshTransactionID(at),Source:settings.Bind});err!=nil{return err}
+ bounded:=&limitedCRLListener{Listener:listener,slots:make(chan struct{},16),closed:make(chan struct{})}
  own,cancel:=context.WithCancel(ctx)
  done:=make(chan struct{})
  go func(){defer close(done);<-own.Done();_ = server.Close()}()
- err=server.ServeTLS(listener,"","")
+ err=server.ServeTLS(bounded,"","")
  cancel();<-done
  if ctx.Err()!=nil{return nil}
+ return err
+}
+
+// Limit admitted TLS sockets, including clients that never complete a
+// handshake. Closing the server unblocks both Accept and slot admission.
+type limitedCRLListener struct{
+ net.Listener
+ slots chan struct{}
+ closed chan struct{}
+ once sync.Once
+}
+func(l *limitedCRLListener)Accept()(net.Conn,error){
+ select{case l.slots<-struct{}{}:case <-l.closed:return nil,net.ErrClosed}
+ conn,err:=l.Listener.Accept();if err!=nil{<-l.slots;return nil,err}
+ return &limitedCRLConn{Conn:conn,release:func(){<-l.slots}},nil
+}
+func(l *limitedCRLListener)Close()error{
+ l.once.Do(func(){close(l.closed)})
+ return l.Listener.Close()
+}
+type limitedCRLConn struct{
+ net.Conn
+ once sync.Once
+ release func()
+}
+func(c *limitedCRLConn)Close()error{
+ err:=c.Conn.Close()
+ c.once.Do(c.release)
  return err
 }
