@@ -75,6 +75,7 @@ func superviseSecurityLanes(ctx context.Context,capture func(context.Context,fun
 func runIndependentSecurityEngineService()error{
  base,_,err:=config.LoadDefault()
  if err!=nil{return err}
+ if base.BoundedStorage.Configured(){return runBoundedSecurityEngineService(base)}
  if !base.ProducerResources.Configured(){return errors.New("FI Security requires explicit four-producer configuration")}
  p,err:=prepareIndependentProducerRuntime(base,ficustody.SecurityProducer)
  if err!=nil{return err}

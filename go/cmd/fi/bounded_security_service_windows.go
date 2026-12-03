@@ -1,0 +1,101 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package main
+
+import (
+ "context"
+ "errors"
+ "fmt"
+ "os"
+ "path/filepath"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/runtimeidentity"
+ "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/runtimeowner"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/securityevent"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/storagebroker"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
+ "golang.org/x/sys/windows/svc"
+)
+
+func runBoundedSecurityEngineService(base config.Config)error{
+ if !base.BoundedStorage.Configured()||!base.ProducerResources.Configured(){return ficustody.ErrAccountingAccess}
+ // Until the accounted operational diagnostics journal is implemented,
+ // do not append unbounded runtime logs inside the working root.
+ report:=func(r serviceRuntimeRecord)error{
+  _,err:=fmt.Fprintf(os.Stderr,"FI Security %s %s %s\n",r.RecordKind,r.Outcome,r.Error)
+  return err
+ }
+ return svc.Run(independentSecurityServiceName,&fiIndependentUSNService{
+  failureKind:"IndependentSecurityEngineFailed",appendRecord:report,
+  run:func(ctx context.Context,ready func())error{return runBoundedSecurityEngine(ctx,base,report,ready)},
+ })
+}
+
+func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serviceAppendRecordFunc,ready func())(retErr error){
+ if ctx==nil||report==nil||ready==nil{return ficustody.ErrAccountingAccess}
+ settings:=base.ProducerResources.Security
+ if err:=settings.Validate();err!=nil{return err}
+ inventory,err:=volumeinventory.Discover(ctx)
+ if err!=nil{return err}
+ plan,err:=volumecoverage.Build(inventory)
+ if err!=nil{return err}
+ startup,err:=storagebroker.StartupConfigFromSources(base,plan.Sources)
+ if err!=nil{return err}
+ capacityCtx,cancel:=context.WithCancel(context.WithoutCancel(ctx))
+ defer cancel()
+ runtime,err:=storagebroker.OpenProducerRuntime(capacityCtx,startup,ficustody.SecurityProducer,spool.ReplayLimits{
+  MaxBatchRecords:base.Spool.MaxBatchRecords,MaxRecordBytes:base.Spool.MaxRecordBytes,TargetBatchBytes:base.Spool.TargetBatchBytes,
+ })
+ if err!=nil{return err}
+ defer func(){retErr=errors.Join(retErr,runtime.Close())}()
+ drives:=runtime.Drives()
+ if len(drives)!=1{return ficustody.ErrAccountingAccess}
+ lane,err:=runtime.Lane(drives[0])
+ if err!=nil{return err}
+ if lane.Witness.Lane.WorkingRoot!=startup.Placement.Anchor{return ficustody.ErrAccountingAccess}
+ paths:=lane.Witness.Lane.Producer
+ // The state directory was admitted natively before acquiring this
+ // zero-length exclusive ownership lock. No process-wide state override.
+ owner,err:=runtimeowner.AcquirePath(filepath.Join(paths.State,runtimeowner.DefaultLockFileName))
+ if err!=nil{return err}
+ defer func(){retErr=errors.Join(retErr,owner.Close())}()
+ if err:=process.InstallProducerCPUJob(settings.MaxCPUPercent);err!=nil{return err}
+ sampler,err:=process.NewProducerCPUSampler(settings.MaxCPUPercent)
+ if err!=nil{return err}
+ controller,err:=adaptivework.New(settings)
+ if err!=nil{return err}
+ identity,err:=runtimeidentity.CurrentExecutable()
+ if err!=nil{return err}
+ collector:=spool.CollectorIdentity{ExecutablePath:identity.Path,ExecutableSHA256:identity.SHA256}
+ if err:=runtime.BindSpoolRouting();err!=nil{return err}
+ if _,err:=lane.Spool.RecoverPrepared();err!=nil{return err}
+ // The approved installer owns the original anchor. The store's local
+ // maximum is an additional ceiling, not an independent allocation
+ // ledger. Every subsequent compressed raw append uses the broker.
+ store,err:=securitycapture.OpenExistingCompressed(paths.Capture,securitycapture.NewAnchor(base.Source.ID,"",true),lane.Witness.Root.Spec.MaxBytes)
+ if err!=nil{return err}
+ a:=capturecapacity.Authority{Reserve:lane.Capacity.Reserve,Poison:lane.Capacity.Poison}
+ if err:=store.SetCapacityAuthority(a);err!=nil{return err}
+ processor,err:=securityevent.OpenAccountedCaptureProcessor(store,filepath.Join(paths.State,"security-processing.json"),store.Cursor().Sequence==0,lane.Spool,a)
+ if err!=nil{return err}
+ if err:=ctx.Err();err!=nil{return err}
+ if err:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"BoundedSecurityStarted",ObservedAt:serviceNow(),Outcome:serviceOutcomeComplete});err!=nil{return err}
+ return superviseSecurityLanes(ctx,
+  func(ctx context.Context,admitted func())error{return securityevent.CaptureSecurityToStoreReady(ctx,store,true,admitted)},
+  func(ctx context.Context)error{
+   scopes,err:=securityevent.ExpandGovernedScopes(configuredSecurityScopes(base.GovernedRoots))
+   if err!=nil{return err}
+   return runIndependentSecurityProcessing(ctx,processor,controller,sampler.Sample,scopes,collector,base.Collector.WindowsSecurityEvery)
+  },report,ready)
+}
