@@ -36,7 +36,7 @@ func BoundedRootInstallPlan(working []BoundedRootSpec,pool BoundedRootSpec,s Ind
   var sddl string
   switch spec.Role{
   case BoundedWorkingRoot:sddl,err=IndependentParentSDDL(s,"",ACLAnchorParent)
-  case BoundedSenderPool:sddl,err=IndependentLeafSDDL(s,ServerProducer,ACLSenderStage)
+  case BoundedSenderPool:sddl,err=BoundedPoolSDDL(s)
   default:return nil,errors.New("FI bounded root role invalid")
   }
   if err!=nil{return nil,err}
@@ -102,7 +102,7 @@ func InspectBoundedRootInventory(working []BoundedRootSpec,pool BoundedRootSpec,
    if workingGUIDs[guid]{return nil,errors.New("FI working drive aliases another configured physical volume")}
    workingGUIDs[guid]=true
   case BoundedSenderPool:
-   if err:=ValidateIndependentLeafACL(acl,s,ServerProducer,ACLSenderStage);err!=nil{return nil,err}
+   if err:=ValidateBoundedPoolACL(acl,s);err!=nil{return nil,err}
   }
   for _,prior:=range out{
    if prior.VolumeGUID!=guid{continue}
@@ -131,9 +131,51 @@ func AdmitBoundedAccountingRoot(spec BoundedRootSpec,s IndependentWriterSIDs,exp
  if !strings.EqualFold(expectedGUID,guid){return zero,ErrAccountingAccess}
  switch spec.Role{
  case BoundedWorkingRoot:err=ValidateIndependentParentACL(acl,s,"",ACLAnchorParent)
- case BoundedSenderPool:err=ValidateIndependentLeafACL(acl,s,ServerProducer,ACLSenderStage)
+ case BoundedSenderPool:err=ValidateBoundedPoolACL(acl,s)
  default:return zero,ErrAccountingAccess
  }
  if err!=nil{return zero,err}
  return BoundedRootWitness{Spec:spec,Identity:w,VolumeGUID:guid},nil
+}
+
+// StorageAuthorityServiceSID is the Windows service SID for the fixed
+// name FIStorageAuthority (the OS service-name SID derivation). It is
+// usable in the fresh ACL plan before SCM registration. Runtime must
+// independently resolve the installed service SID and verify equality.
+const StorageAuthorityServiceSID="S-1-5-80-824950678-2705083335-1964431995-2349219801-725571195"
+
+// BoundedPoolACL preserves the original sender/private pool ACL and
+// grants the authority only the rights needed for ACK-gated retirement:
+// FILE_ADD_SUBDIRECTORY on the pool root for same-parent rename and
+// DELETE on descendants, not on the pool root. LocalSystem already
+// has read/traverse via the existing ACE. No WRITE_DATA, WRITE_DAC,
+// WRITE_OWNER or DELETE_CHILD is granted to the authority service SID.
+func BoundedPoolACL(s IndependentWriterSIDs)(CustodyACLWitness,error){
+ w,err:=IndependentLeafACL(s,ServerProducer,ACLSenderStage)
+ if err!=nil{return w,err}
+ if s.Security==""{return CustodyACLWitness{},ErrAccountingAccess}
+ w.Entries=append(w.Entries,
+  CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:0x00000004,SID:StorageAuthorityServiceSID},
+  CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:producerInheritFlags|0x08,Mask:0x00010000,SID:StorageAuthorityServiceSID},
+ )
+ return w,nil
+}
+func BoundedPoolSDDL(s IndependentWriterSIDs)(string,error){
+ if _,err:=BoundedPoolACL(s);err!=nil{return "",err}
+ base,err:=IndependentLeafSDDL(s,ServerProducer,ACLSenderStage)
+ if err!=nil{return "",err}
+ return base+fmt.Sprintf("(A;;0x00000004;;;%s)(A;OICIIO;0x00010000;;;%s)",StorageAuthorityServiceSID,StorageAuthorityServiceSID),nil
+}
+func ValidateBoundedPoolACL(actual CustodyACLWitness,s IndependentWriterSIDs)error{
+ want,err:=BoundedPoolACL(s)
+ if err!=nil{return err}
+ if !actual.Protected||actual.OwnerSID!=want.OwnerSID||len(actual.Entries)!=len(want.Entries){return ErrAccountingAccess}
+ expected:=map[CustodyACLEntry]int{}
+ for _,ace:=range want.Entries{expected[ace]++}
+ for _,ace:=range actual.Entries{
+  if expected[ace]!=1{return fmt.Errorf("FI bounded pool ACL unreviewed ACE for %s",ace.SID)}
+  delete(expected,ace)
+ }
+ if len(expected)!=0{return ErrAccountingAccess}
+ return nil
 }

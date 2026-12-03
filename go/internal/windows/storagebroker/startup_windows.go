@@ -111,7 +111,15 @@ func verifyAuthorityProcess()error{
  user,err:=windows.GetCurrentProcessToken().GetTokenUser()
  if err!=nil{return err}
  if user.User.Sid==nil||user.User.Sid.String()!="S-1-5-18"{return ficustody.ErrAccountingAccess}
- return nil
+ sid,_,_,err:=windows.LookupSID("",`NT SERVICE\`+AuthorityServiceName)
+ if err!=nil{return err}
+ if sid==nil||sid.String()!=ficustody.StorageAuthorityServiceSID{return ficustody.ErrAccountingAccess}
+ groups,err:=windows.GetCurrentProcessToken().GetTokenGroups()
+ if err!=nil{return err}
+ for _,g:=range groups.AllGroups(){
+  if g.Sid!=nil&&g.Sid.String()==sid.String()&&g.Attributes&windows.SE_GROUP_ENABLED!=0&&g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY==0{return nil}
+ }
+ return ficustody.ErrAccountingAccess
 }
 
 // Start reconciles and serves one authority. It must be called by the
