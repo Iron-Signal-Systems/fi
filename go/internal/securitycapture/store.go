@@ -80,6 +80,9 @@ type Store struct {
 	poisoned bool
 	compress bool
 	retainedBytes uint64
+	retentionMu sync.Mutex
+	floor *retentionFloor
+	floorBytes uint64
 }
 
 func NewAnchor(sourceID, bookmark string, explicitOldest bool) Anchor {
@@ -254,11 +257,19 @@ func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap,compress bool)
 	if anchor.BookmarkXML!=""{c.RecordID,err=bookmarkID(anchor.BookmarkXML);if err!=nil{return nil,err}}
 	initial:=c
 	retained:=c.Bytes
+	floor,floorBytes,err:=loadRetentionFloor(dir,initial)
+	if err!=nil{return nil,err}
+	if floor!=nil{
+		if err:=cleanupRetiredFiles(dir,*floor,nil);err!=nil{return nil,err}
+		c=floor.After
+		if floorBytes>^uint64(0)-retained{return nil,ErrCapacity}
+		retained+=floorBytes
+	}
 	if retained>maxBytes{return nil,ErrCapacity}
 	entries,err:=os.ReadDir(dir)
 	if err!=nil{return nil,err}
 	for _,e:=range entries{
-		if e.Name()=="anchor.json"{continue}
+		if e.Name()=="anchor.json"||e.Name()==securityRetentionFloorName{continue}
 		// A crash before atomic commit can leave an uncommitted temporary
 		// file. Never adopt it or silently remove it; include in capacity.
 		if strings.HasPrefix(e.Name(),".security-capture-")&&strings.HasSuffix(e.Name(),".tmp"){
@@ -281,7 +292,7 @@ func open(dir string,anchor Anchor,maxBytes uint64,allowBootstrap,compress bool)
 		c=next
 	}
 	if retained>maxBytes{return nil,ErrCapacity}
-	return &Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c,initial:initial,compress:compress,retainedBytes:retained},nil
+	return &Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c,initial:initial,compress:compress,retainedBytes:retained,floor:floor,floorBytes:floorBytes},nil
 }
 
 func advance(c Cursor, s Segment, size uint64)(Cursor,error){
@@ -292,6 +303,7 @@ func advance(c Cursor, s Segment, size uint64)(Cursor,error){
 	if err!=nil||want!=s.SHA256{return Cursor{},fmt.Errorf("%w: Security segment digest",ErrCorrupt)}
 	id,err:=validateBatch(s.Batch,c.RecordID)
 	if err!=nil{return Cursor{},fmt.Errorf("%w: %v",ErrCorrupt,err)}
+	if size>^uint64(0)-c.Bytes||uint64(len(s.Batch.Events))>^uint64(0)-c.Records{return Cursor{},ErrCorrupt}
 	return Cursor{s.Sequence,s.Batch.BookmarkXML,id,s.SHA256,c.Bytes+size,c.Records+uint64(len(s.Batch.Events))},nil
 }
 
@@ -351,11 +363,18 @@ func (s *Store) InitialCursor() Cursor {
 // cursor. Capture holds its mutex only for the snapshot; immutable segment
 // reads, decoding and validation do not hold the capture lock.
 func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
-	high:=s.Cursor()
+	s.mu.Lock()
+	high,floor:=s.cursor,s.floor
+	s.mu.Unlock()
+	if floor!=nil&&previous.Sequence<floor.After.Sequence{
+		return Segment{},previous,false,fmt.Errorf("%w: processing cursor precedes retired Security source",ErrCorrupt)
+	}
 	if previous.Sequence>high.Sequence {
 		return Segment{},previous,false,fmt.Errorf("%w: processing cursor beyond capture",ErrCorrupt)
 	}
-	if previous.Sequence==0 {
+	if floor!=nil&&previous.Sequence==floor.After.Sequence{
+		if previous!=floor.After{return Segment{},previous,false,fmt.Errorf("%w: Security retention boundary differs",ErrCorrupt)}
+	} else if previous.Sequence==0 {
 		if previous!=s.initial{return Segment{},previous,false,fmt.Errorf("%w: processing anchor differs",ErrCorrupt)}
 	} else {
 		raw,_,err:=readStoredSegment(s.dir,previous.Sequence)
