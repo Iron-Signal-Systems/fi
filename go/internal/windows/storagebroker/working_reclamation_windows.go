@@ -76,3 +76,30 @@ func reclaimTransferredWorking(ctx context.Context,a *ficustody.StorageAccountin
   },
  })
 }
+
+// Select only installed sender lanes and their exact working roots. The
+// pool policy cannot be selected with a working request or vice versa.
+func newWorkingReclamationHandler(ctx context.Context,a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness,source,senderSID string)(ficustody.PoolReclamationHandler,error){
+ if ctx==nil||a==nil||senderSID==""||source==""{return nil,ficustody.ErrAccountingAccess}
+ routes,err:=senderScheduleLanes(c.Placement)
+ if err!=nil||len(routes)==0{return nil,errors.Join(err,ficustody.ErrAccountingAccess)}
+ scopes:=map[string]poolReclaimScope{}
+ for _,route:=range routes{
+  scope,err:=newPoolReclaimScope(c,roots,source,route.ID)
+  if err!=nil{return nil,err}
+  if scope.pool.Identity.FinalPath==""||scope.working.Identity.FinalPath==""{return nil,ficustody.ErrAccountingAccess}
+  // Startup independently proves the new frozen ACL on every lane,
+  // before any writer is enabled. A root inventory alone is not enough.
+  layout,err:=ficustody.NewFourProducerWindowsLayout(scope.lane.WorkingRoot)
+  if err!=nil{return nil,err}
+  if _,err:=ficustody.InspectBoundedLeaf(layout,c.Writers,scope.lane.Producer.ID,ficustody.ACLSenderFrozen);err!=nil{return nil,err}
+  scopes[route.ID]=scope
+ }
+ return func(principal,root,lane,id string)error{
+  if principal!=senderSID{return ficustody.ErrAccountingAccess}
+  scope,ok:=scopes[lane]
+  if !ok||root!=strings.ToLower(scope.working.Identity.FinalPath){return ficustody.ErrAccountingAccess}
+  _,err:=reclaimTransferredWorking(ctx,a,scope,id)
+  return err
+ },nil
+}

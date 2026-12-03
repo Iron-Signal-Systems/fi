@@ -106,6 +106,13 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
     return finish,err
    },
    Poison:cap.Poison,
+   ReclaimWorking:func(ctx context.Context,id string)error{
+    if ctx==nil{return ficustody.ErrAccountingAccess}
+    client,err:=Connect(ctx,AuthorityServiceName)
+    if err!=nil{return err}
+    err=client.ReclaimWorking(cap.root,lane.Schedule.ID,id)
+    return errors.Join(err,client.Close())
+   },
   }
  }
  return out,nil

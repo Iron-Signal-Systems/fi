@@ -121,3 +121,26 @@ func TestAccountingWireReclaimDisabledByDefault(t *testing.T){
  if err:=c.Close();err!=nil{t.Fatal(err)}
  if err:=<-done;err!=nil{t.Fatal(err)}
 }
+
+func TestAccountingWireSeparatesPoolAndWorkingReclamation(t *testing.T){
+ _,b:=sessionFixture(t)
+ server,peer:=net.Pipe()
+ defer peer.Close()
+ defer server.Close()
+ for _,c:=range []net.Conn{server,peer}{if err:=c.SetDeadline(time.Now().Add(5*time.Second));err!=nil{t.Fatal(err)}}
+ done:=make(chan error,1)
+ poolCalls,workingCalls:=0,0
+ go func(){
+  defer server.Close()
+  done<-ServeAccountingConnectionWithReclamation(server,b,func()(string,error){return "sender",nil},
+   func(principal,root,lane,id string)error{poolCalls++;return nil},
+   func(principal,root,lane,id string)error{workingCalls++;return ErrAccountingAccess})
+ }()
+ c,err:=NewAccountingClient(peer);if err!=nil{t.Fatal(err)}
+ if err:=c.ReclaimWorking("pool","G-usn","generation-1");!errors.Is(err,ErrAccountingAccess){t.Fatalf("working scope: %v",err)}
+ if err:=c.ReclaimPool("pool","G-usn","generation-1");err!=nil{t.Fatal(err)}
+ if err:=c.Close();err!=nil{t.Fatal(err)}
+ if err:=<-done;err!=nil{t.Fatal(err)}
+ if poolCalls!=1||workingCalls!=1{t.Fatalf("mixed dispatch %d %d",poolCalls,workingCalls)}
+ if validAccountingRequest(accountingRequest{Version:1,Op:"reclaim-working",Root:"pool",Lane:"G-usn",ID:"gen",Bytes:1}){t.Fatal("working credit bytes accepted")}
+}

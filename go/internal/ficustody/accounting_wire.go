@@ -65,12 +65,12 @@ func validAccountingID(id string)bool{
 }
 func validAccountingRequest(q accountingRequest)bool{
  if q.Version!=accountingWireVersion||len(q.Root)>256{return false}
- if q.Op!="reclaim-pool"&&q.Lane!=""{return false}
+ if q.Op!="reclaim-pool"&&q.Op!="reclaim-working"&&q.Lane!=""{return false}
  switch q.Op{
  case "reserve":return q.Root!=""&&q.ID==""&&q.Bytes>0
  case "finish":return q.Root==""&&validAccountingID(q.ID)
  case "usage","poison":return q.Root!=""&&q.ID==""&&q.Bytes==0
- case "reclaim-pool":return q.Root!=""&&q.Bytes==0&&len(q.Lane)<=80&&validReclamationObjectID(q.Lane)&&len(q.ID)<=160&&validReclamationObjectID(q.ID)
+ case "reclaim-pool","reclaim-working":return q.Root!=""&&q.Bytes==0&&len(q.Lane)<=80&&validReclamationObjectID(q.Lane)&&len(q.ID)<=160&&validReclamationObjectID(q.ID)
  case "close":return q.Root==""&&q.ID==""&&q.Bytes==0
  default:return false
  }
@@ -114,7 +114,10 @@ func ServeAccountingConnection(rw io.ReadWriter,b *AccountingSessions,authentica
 // accepted from a client or returned as an allocation credit.
 type PoolReclamationHandler func(principal,root,lane,generation string)error
 
-func ServeAccountingConnectionWithPoolReclamation(rw io.ReadWriter,b *AccountingSessions,authenticate func()(string,error),reclaim PoolReclamationHandler)(retErr error){
+func ServeAccountingConnectionWithPoolReclamation(rw io.ReadWriter,b *AccountingSessions,authenticate func()(string,error),reclaim PoolReclamationHandler)error{
+ return ServeAccountingConnectionWithReclamation(rw,b,authenticate,reclaim,nil)
+}
+func ServeAccountingConnectionWithReclamation(rw io.ReadWriter,b *AccountingSessions,authenticate func()(string,error),pool,working PoolReclamationHandler)(retErr error){
  if rw==nil||b==nil||authenticate==nil{return ErrAccountingAccess}
  var session *AccountingSession
  var principal string
@@ -139,7 +142,8 @@ func ServeAccountingConnectionWithPoolReclamation(rw io.ReadWriter,b *Accounting
   case "finish":err=session.Finish(q.ID,q.Bytes)
   case "usage":reply.Usage,err=session.Usage(q.Root)
   case "poison":err=session.Poison(q.Root)
-  case "reclaim-pool":err=session.reclaimPool(q.Root,q.Lane,q.ID,principal,reclaim)
+  case "reclaim-pool":err=session.reclaimPool(q.Root,q.Lane,q.ID,principal,pool)
+  case "reclaim-working":err=session.reclaimPool(q.Root,q.Lane,q.ID,principal,working)
   case "close":err=session.Close()
   }
   reply.Code=accountingCode(err)
@@ -204,5 +208,10 @@ func(c *AccountingClient) Close()error{
 
 func(c *AccountingClient) ReclaimPool(root,lane,generation string)error{
  _,err:=c.call(accountingRequest{Op:"reclaim-pool",Root:root,Lane:lane,ID:generation})
+ return err
+}
+
+func(c *AccountingClient) ReclaimWorking(root,lane,generation string)error{
+ _,err:=c.call(accountingRequest{Op:"reclaim-working",Root:root,Lane:lane,ID:generation})
  return err
 }

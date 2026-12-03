@@ -172,7 +172,9 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  // and sender SID are the only inputs to the native policy factory.
  reclaim,err:=newPoolReclamationHandler(ctx,a,c,roots,c.SourceID,principals["FISender"])
  if err!=nil{return err}
- err=serveWithPoolReclamation(ctx,sessions,storageWriterRoles[:],ready,reclaim)
+ workingReclaim,err:=newWorkingReclamationHandler(ctx,a,c,roots,c.SourceID,principals["FISender"])
+ if err!=nil{return err}
+ err=serveWithReclamation(ctx,sessions,storageWriterRoles[:],ready,reclaim,workingReclaim)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
  return err
 }
