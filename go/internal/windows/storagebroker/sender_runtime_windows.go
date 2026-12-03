@@ -1,0 +1,91 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import (
+ "context"
+ "errors"
+ "fmt"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
+)
+
+// SenderRuntimeLane binds the native producer spool and same-volume claim
+// root to a working-capacity capability. It grants no private producer
+// state, work, or capture access.
+type SenderRuntimeLane struct{
+ Witness ficustody.BoundedRuntimeLaneWitness
+ Schedule transportsender.IndependentPoolLane
+ Capacity *RootCapacity
+}
+type SenderRuntime struct{
+ session *CapacitySession
+ State ficustody.BoundedRootWitness
+ StateCapacity *RootCapacity
+ Pool ficustody.BoundedRootWitness
+ PoolCapacity *RootCapacity
+ Lanes []SenderRuntimeLane
+}
+
+// OpenSenderRuntime verifies the shared sender state, single pool, and
+// every producer lane before constructing the delivery scheduler. A
+// separate native source attestation and ACK-gated reclamation policy
+// are required before starting the scheduler. No legacy sender stage or
+// process-local fallback ledger is created.
+func OpenSenderRuntime(ctx context.Context,c StartupConfig,poolGUID string)(*SenderRuntime,error){
+ if ctx==nil||poolGUID==""||len(c.Placement.Anchor)<3||len(c.Placement.Lanes)==0{return nil,ficustody.ErrAccountingAccess}
+ state,err:=ficustody.AdmitBoundedSenderState(c.Placement,c.Writers,c.SourceGUIDs[c.Placement.Anchor[:1]])
+ if err!=nil{return nil,err}
+ pool,err:=ficustody.AdmitBoundedAccountingRoot(c.Placement.SenderPool,c.Writers,poolGUID)
+ if err!=nil{return nil,err}
+ routes,err:=senderScheduleLanes(c.Placement)
+ if err!=nil{return nil,err}
+ var witnesses []ficustody.BoundedRuntimeLaneWitness
+ for _,lane:=range c.Placement.Lanes{
+  w,err:=ficustody.AdmitBoundedRuntimeLane(c.Placement,c.Writers,lane.Drive,ficustody.IndependentRuntimeRole{Producer:lane.Producer.ID,Sender:true},c.SourceGUIDs[lane.Drive])
+  if err!=nil{return nil,err}
+  witnesses=append(witnesses,w)
+ }
+ session,err:=OpenCapacitySession(ctx)
+ if err!=nil{return nil,err}
+ fail:=func(err error)(*SenderRuntime,error){return nil,errors.Join(err,session.Close())}
+ stateCap,err:=session.bindAdmittedRoot(state)
+ if err!=nil{return fail(err)}
+ poolCap,err:=session.bindAdmittedRoot(pool)
+ if err!=nil{return fail(err)}
+ out:=&SenderRuntime{session:session,State:state,StateCapacity:stateCap,Pool:pool,PoolCapacity:poolCap}
+ // Several producers may share the same native working root. Reuse the
+ // connection-bound root capability; never create another ledger.
+ caps:=map[string]*RootCapacity{state.Identity.FinalPath:stateCap}
+ for i,w:=range witnesses{
+  cap:=caps[w.Root.Identity.FinalPath]
+  if cap==nil{
+   cap,err=session.bindAdmittedRoot(w.Root)
+   if err!=nil{return fail(err)}
+   caps[w.Root.Identity.FinalPath]=cap
+  }
+  out.Lanes=append(out.Lanes,SenderRuntimeLane{Witness:w,Schedule:routes[i],Capacity:cap})
+ }
+ return out,nil
+}
+
+func senderScheduleLanes(p ficustody.BoundedPlacement)([]transportsender.IndependentPoolLane,error){
+ var out []transportsender.IndependentPoolLane
+ seen:=map[string]bool{}
+ for _,l:=range p.Lanes{
+  if l.Producer.Spool==""||l.Producer.FrozenRaw==""||l.Producer.SenderStage!=""||roleForProducer(l.Producer.ID)==""||len(l.Drive)!=1{return nil,ficustody.ErrAccountingAccess}
+  id:=fmt.Sprintf("%s-%s",l.Drive,l.Producer.ID)
+  if seen[id]{return nil,ficustody.ErrAccountingAccess}
+  seen[id]=true
+  out=append(out,transportsender.IndependentPoolLane{ID:id,Spool:l.Producer.Spool,ClaimRoot:l.Producer.FrozenRaw})
+ }
+ return out,nil
+}
+func(s *SenderRuntime) Close()error{
+ if s==nil||s.session==nil{return ficustody.ErrAccountingAccess}
+ return s.session.Close()
+}
