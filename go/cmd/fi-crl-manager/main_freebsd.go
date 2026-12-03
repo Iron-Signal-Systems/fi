@@ -18,6 +18,7 @@ import (
  "os/signal"
  "path/filepath"
  "syscall"
+ "golang.org/x/sys/unix"
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/crlpublish"
@@ -124,7 +125,16 @@ func cycle(ctx context.Context,c settings)error{
  if err:=ctx.Err();err!=nil{return err}
  // Recheck enrollment immediately before activation; do not accept a
  // candidate from a removed, disabled or re-pinned source.
+ if err:=secureDir(registryDir);err!=nil{return err}
+ latestEntries,err:=os.ReadDir(registryDir);if err!=nil{return err}
+ for _,entry:=range latestEntries{if err=protectedFile(filepath.Join(registryDir,entry.Name()),false);err!=nil{return err}}
  latest,err:=receivertrust.LoadSourceRegistry(registryDir,issuer,batch);if err!=nil{return err}
+ // Reject any authority change, not only changes to the selected source:
+ // a new or re-pinned peer may alter the signed conflict decision.
+ if latest.Len()!=registry.Len(){return errors.New("source registry changed during poll")}
+ for _,entry:=range registry.Authorizations(){v,ok:=latest.Lookup(entry.SourceID);if !ok||v!=entry{return errors.New("source registry changed during poll")}}
+ latestRoot,latestIssuer,latestBatch,err:=issuers(c);if err!=nil{return err}
+ if !root.Equal(latestRoot)||!issuer.Equal(latestIssuer)||!batch.Equal(latestBatch){return errors.New("issuing trust changed during poll")}
  before,ok:=registry.Lookup(result.Newest.SourceID);if !ok{return errors.New("candidate not in original registry")}
  after,ok:=latest.Lookup(result.Newest.SourceID);if !ok||!after.Enabled||after!=before{return errors.New("candidate enrollment changed during poll")}
  if err=activate(path,next,current,issuer);err!=nil{return err}
@@ -151,6 +161,8 @@ func run()error{
  offline:=c.seed!=""||c.recover!=""
  if flag.NArg()!=0||c.seed!=""&&c.recover!=""||offline&&c.watch||!offline&&(c.cert==""||c.key=="")||c.interval<time.Minute||c.retry<time.Minute||c.watch&&!c.apply{return errors.New("explicit config/store/client identity or one offline operation and valid intervals required; watch requires apply")}
  if os.Geteuid()!=0{return errors.New("host root required")}
+ jailed,err:=unix.SysctlUint32("security.jail.jailed");if err!=nil{return fmt.Errorf("host jail status: %w",err)}
+ if jailed!=0{return errors.New("CRL manager must run on the physical FreeBSD host")}
  if err:=secureDir(c.configRoot);err!=nil{return err}
  if err:=secureDir(c.store);err!=nil{return err}
  rel,err:=filepath.Rel(c.configRoot,c.store);if err!=nil{return err}
