@@ -173,8 +173,8 @@ func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) e
 	if cursor!=t.After.Cursor||t.Selected<0||t.Selected>count{
 		return errors.New("Security processing transaction differs from exact raw group")
 	}
-	if p.capacity!=nil&&(t.GroupSegments==0||len(t.RawMembers)==0){return errors.New("bounded Security processing requires exact raw publication membership")}
-	if p.capacity==nil&&len(t.RawMembers)!=0{return errors.New("unexpected raw membership")}
+	if p.capacity!=nil&&p.verified&&(t.GroupSegments==0||len(t.RawMembers)==0){return errors.New("bounded Security processing requires exact raw publication membership")}
+	if (p.capacity==nil||!p.verified)&&len(t.RawMembers)!=0{return errors.New("unexpected raw membership")}
 	if len(t.Members) == 0 || len(t.Members)+len(t.RawMembers) > spool.MaxCheckpointReleaseMembers {
 		return errors.New("Security processing transaction missing verified membership")
 	}
@@ -249,7 +249,7 @@ type StageCapturedSecurity func(context.Context, PreparedSecuritySegment) ([]spo
 // It never admits a later segment while an earlier release is pending.
 func (p *CaptureProcessor) ProcessNext(ctx context.Context, controller *adaptivework.Controller,
 	sample adaptivework.Sample, scopes []GovernedScope, stage StageCapturedSecurity) (bool, error) {
-	if p.capacity!=nil{return false,errors.New("bounded Security runtime requires grouped raw-preserving publication")}
+	if p.capacity!=nil&&p.verified{return false,errors.New("bounded Security runtime requires grouped raw-preserving publication")}
 	if ctx == nil || stage == nil { return false, errors.New("Security processing requires context and verified staging") }
 	if err := ctx.Err(); err != nil { return false, err }
 	// Recover even when the previous attempt failed after committing the
