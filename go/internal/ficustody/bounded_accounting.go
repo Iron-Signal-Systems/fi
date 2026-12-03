@@ -137,3 +137,15 @@ func (a *StorageAccounting) Usage(rootID string)(StorageUsage,error){
  return StorageUsage{UsedBytes:r.used,ReservedBytes:r.reserved,LimitBytes:r.limit,
   VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,Poisoned:v.poisoned},nil
 }
+
+// PoisonVolume prevents new allocations on the exact physical volume after
+// an interrupted or unmeasurable transaction. Do not reset the flag in
+// place; replace the accounting authority only after exclusive readback.
+func (a *StorageAccounting) PoisonVolume(rootID string)error{
+ v:=a.roots[rootID]
+ if v==nil{return errors.New("FI storage accounting root unknown")}
+ v.mu.Lock()
+ defer v.mu.Unlock()
+ v.poisoned=true
+ return ErrStorageAccountingPoisoned
+}

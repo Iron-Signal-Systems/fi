@@ -28,6 +28,9 @@ type IndependentPoolSchedule struct{
  RolloverInterval,PollInterval,RetryBackoff time.Duration
  DeliveryWorkers int
  Lanes []IndependentPoolLane
+ // Accounting, when provided, replaces pool-local reservations with the
+ // admitted physical-volume authority. Production activation must supply it.
+ Accounting *IndependentPoolAccounting
  // Seal owns its signing identity for this call only.
  Seal func(context.Context,IndependentPoolLane)(TransportGeneration,error)
  // Deliver must return only after exact durable ACK persistence or an error.
@@ -115,10 +118,14 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
    if g.GenerationID!=claim.GenerationID{return errors.New("FI rollover seal changed claim identity")}
    size,err:=poolGenerationSize(g)
    if err!=nil{return err}
-   release,err:=p.reserve(size)
-   if err!=nil{return err}
-   _,err=StageIndependentPoolGeneration(ctx,lane.ClaimRoot,c.Pool,c.SourceID,size)
-   release()
+   if c.Accounting!=nil{
+    err=stageAccountedPoolGeneration(ctx,c,lane,claim.GenerationID,size)
+   }else{
+    release,e:=p.reserve(size)
+    if e!=nil{return e}
+    _,err=StageIndependentPoolGeneration(ctx,lane.ClaimRoot,c.Pool,c.SourceID,size)
+    release()
+   }
    if err!=nil{return err}
   }else if err!=nil{return err}
   if _,err:=CloseIndependentPoolClaim(ctx,lane.Spool,lane.ClaimRoot,c.Pool,c.SourceID);err!=nil{return err}
@@ -168,7 +175,10 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
   c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||c.Seal==nil||c.Deliver==nil||c.Retryable==nil||c.Report==nil{
   return errors.New("invalid FI independent pool schedule")
  }
- ids,spools,claims:=map[string]bool{},map[string]bool{},map[string]bool{}
+ if c.Accounting!=nil{
+  if err:=c.Accounting.validate();err!=nil{return err}
+ }
+ ids,spools,claims:=map[string]bool{},map[string]bool{},map[string]bool{} 
  for _,l:=range c.Lanes{
   if l.ID==""||ids[l.ID]||spools[l.Spool]||claims[l.ClaimRoot]{return errors.New("FI duplicate or missing producer lane")}
   ids[l.ID],spools[l.Spool],claims[l.ClaimRoot]=true,true,true
@@ -187,8 +197,12 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
 func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)error{
  if ctx==nil{return errors.New("FI pool scheduler requires context")}
  if err:=validateIndependentPoolSchedule(c);err!=nil{return err}
- p,err:=NewPoolReservation(c.Pool,c.MaxPoolBytes)
- if err!=nil{return err}
+ var p *PoolReservation
+ if c.Accounting==nil{
+  var err error
+  p,err=NewPoolReservation(c.Pool,c.MaxPoolBytes)
+  if err!=nil{return err}
+ }
  slots:=make(chan struct{},c.DeliveryWorkers)
  var wg sync.WaitGroup
  // Report callbacks may be non-concurrent; never hold this lock over I/O
@@ -240,7 +254,9 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
       continue
      }
     }
-    if err:=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,w);err!=nil{
+    var reclaimErr error
+    if c.Accounting!=nil{reclaimErr=reclaimAccountedPoolGeneration(ctx,c,w)}else{reclaimErr=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,w)}
+    if err:=reclaimErr;err!=nil{
      if ctx.Err()==nil{report(lane.ID,"delivery reclamation",err)}
      return
     }
