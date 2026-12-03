@@ -110,3 +110,33 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
  }
  return out,nil
 }
+
+// PoolAccounting constructs the shared compressed pool adapter without
+// granting the sender a general byte-credit capability. Reclamation uses
+// a separate authenticated connection so hashing/deletion cannot block
+// the shared reservation connection. A lost reply is not retried here.
+func(s *SenderRuntime) PoolAccounting()(*transportsender.IndependentPoolAccounting,error){
+ if s==nil||s.PoolCapacity==nil||len(s.Lanes)==0{return nil,ficustody.ErrAccountingAccess}
+ lanes:=map[string]string{}
+ for _,lane:=range s.Lanes{
+  if lane.Schedule.ClaimRoot==""||lane.Schedule.ID==""||lanes[lane.Schedule.ClaimRoot]!=""{return nil,ficustody.ErrAccountingAccess}
+  lanes[lane.Schedule.ClaimRoot]=lane.Schedule.ID
+ }
+ cap:=s.PoolCapacity
+ return &transportsender.IndependentPoolAccounting{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   finish,err:=cap.Reserve(n)
+   if errors.Is(err,ficustody.ErrWorkingCapacity)||errors.Is(err,ficustody.ErrVolumeReserve){return nil,errors.Join(transportsender.ErrIndependentPoolCapacity,err)}
+   return finish,err
+  },
+  Poison:cap.Poison,
+  ReclaimGeneration:func(ctx context.Context,w transportsender.IndependentPoolWork)error{
+   lane:=lanes[w.ClaimRoot]
+   if ctx==nil||lane==""{return ficustody.ErrAccountingAccess}
+   c,err:=Connect(ctx,AuthorityServiceName)
+   if err!=nil{return err}
+   err=c.ReclaimPool(cap.root,lane,w.GenerationID)
+   return errors.Join(err,c.Close())
+  },
+ },nil
+}

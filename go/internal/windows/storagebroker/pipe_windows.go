@@ -182,6 +182,12 @@ func authenticate(h windows.Handle,clients map[string]*windows.SID)(string,error
 // must already have completed exclusive measured startup reconciliation.
 // Grants must use the exact SID strings resolved from the installed roles.
 func Serve(ctx context.Context,b *ficustody.AccountingSessions,roles []string,ready func())error{
+ return serveWithPoolReclamation(ctx,b,roles,ready,nil)
+}
+
+// Keep handler activation explicit. The caller must have verified the
+// dedicated authority's native deletion permissions and installed scopes.
+func serveWithPoolReclamation(ctx context.Context,b *ficustody.AccountingSessions,roles []string,ready func(),reclaim ficustody.PoolReclamationHandler)error{
  if ctx==nil||b==nil{return ficustody.ErrAccountingAccess}
  clients,err:=resolveClients(roles);if err!=nil{return err}
  sa,err:=pipeSecurity(clients);if err!=nil{return err}
@@ -206,7 +212,7 @@ func Serve(ctx context.Context,b *ficustody.AccountingSessions,roles []string,re
    defer windows.CloseHandle(client)
    // No FlushFileBuffers: it can block indefinitely on an unresponsive
    // peer. The synchronous protocol reads each response before proceeding.
-   _=ficustody.ServeAccountingConnection(&stream{ctx:ctx,h:client},b,func()(string,error){return authenticate(client,clients)})
+   _=ficustody.ServeAccountingConnectionWithPoolReclamation(&stream{ctx:ctx,h:client},b,func()(string,error){return authenticate(client,clients)},reclaim)
   }()
  }
 }

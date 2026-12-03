@@ -20,12 +20,15 @@ import (
 // No callback may grant access to another producer's private evidence.
 type IndependentPoolAccounting struct{
  Reserve func(bytes uint64)(finish func(actualGrowth uint64)error,err error)
- CreditReclamation func(bytes uint64)error
+ CreditReclamation func(bytes uint64)error // legacy in-process tests only
+ // ReclaimGeneration delegates the complete verified deletion and credit
+ // transaction to the authority. No local deletion or byte credit follows.
+ ReclaimGeneration func(context.Context,IndependentPoolWork)error
  Poison func()error
 }
 
 func (a *IndependentPoolAccounting)validate()error{
- if a==nil||a.Reserve==nil||a.CreditReclamation==nil||a.Poison==nil{
+ if a==nil||a.Reserve==nil||a.Poison==nil||(a.CreditReclamation==nil)==(a.ReclaimGeneration==nil){
   return errors.New("FI pool accounting requires complete capacity authority")
  }
  return nil
@@ -90,6 +93,7 @@ func stageAccountedPoolGeneration(ctx context.Context,c IndependentPoolSchedule,
 func reclaimAccountedPoolGeneration(ctx context.Context,c IndependentPoolSchedule,w IndependentPoolWork)error{
  a:=c.Accounting
  if err:=a.validate();err!=nil{return err}
+ if a.ReclaimGeneration!=nil{return a.ReclaimGeneration(ctx,w)}
  before,err:=poolGenerationOccupancy(c.Pool,w.GenerationID)
  if err!=nil{return errors.Join(err,a.Poison())}
  reclaimErr:=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,w)

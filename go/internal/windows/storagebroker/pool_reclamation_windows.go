@@ -92,3 +92,27 @@ func reclaimAcknowledgedPool(ctx context.Context,a *ficustody.StorageAccounting,
   },
  })
 }
+
+// newPoolReclamationHandler builds a closed native scope table at
+// authority startup. The sender SID is supplied by the installed SCM
+// service lookup, not by the request. This factory is not an activation
+// gate: startup must verify deletion permissions before serving it.
+func newPoolReclamationHandler(ctx context.Context,a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness,source,senderSID string)(ficustody.PoolReclamationHandler,error){
+ if ctx==nil||a==nil||senderSID==""||source==""{return nil,ficustody.ErrAccountingAccess}
+ routes,err:=senderScheduleLanes(c.Placement)
+ if err!=nil||len(routes)==0{return nil,errors.Join(err,ficustody.ErrAccountingAccess)}
+ scopes:=map[string]poolReclaimScope{}
+ for _,route:=range routes{
+  scope,err:=newPoolReclaimScope(c,roots,source,route.ID)
+  if err!=nil{return nil,err}
+  if scope.pool.Identity.FinalPath==""||scope.working.Identity.FinalPath==""{return nil,ficustody.ErrAccountingAccess}
+  scopes[route.ID]=scope
+ }
+ return func(principal,root,lane,id string)error{
+  if principal!=senderSID{return ficustody.ErrAccountingAccess}
+  scope,ok:=scopes[lane]
+  if !ok||root!=strings.ToLower(scope.pool.Identity.FinalPath){return ficustody.ErrAccountingAccess}
+  _,err:=reclaimAcknowledgedPool(ctx,a,scope,id)
+  return err
+ },nil
+}

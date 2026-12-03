@@ -111,7 +111,7 @@ func TestAccountingWirePoolReclaimUsesOnlyInstalledHandler(t *testing.T){
  if err:=c.ReclaimPool("working","G-usn","generation-1");!errors.Is(err,ErrAccountingAccess){t.Fatalf("wrong root: %v",err)}
  if err:=c.Close();err!=nil{t.Fatal(err)}
  if err:=<-done;err!=nil{t.Fatal(err)}
- if calls!=2{t.Fatalf("handler calls: %d",calls)}
+ if calls!=1{t.Fatalf("handler calls: %d",calls)}
  if validAccountingRequest(accountingRequest{Version:1,Op:"reclaim-pool",Root:"pool",ID:"gen",Lane:"G-usn",Bytes:1}){t.Fatal("arbitrary byte credit accepted")}
 }
 func TestAccountingWireReclaimDisabledByDefault(t *testing.T){

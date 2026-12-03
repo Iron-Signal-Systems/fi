@@ -80,3 +80,23 @@ func TestPoolOccupancyIncludesInterruptedStages(t *testing.T){
  got,err:=poolGenerationOccupancy(root,"target")
  if err!=nil||got!=64{t.Fatalf("partial stages were not charged: %d %v",got,err)}
 }
+
+func TestPoolReclamationDelegatesWithoutLocalDeletion(t *testing.T){
+ root:=t.TempDir()
+ generation:=filepath.Join(root,"generation-fixture")
+ if err:=os.Mkdir(generation,0700);err!=nil{t.Fatal(err)}
+ path:=filepath.Join(generation,"payload")
+ if err:=os.WriteFile(path,[]byte("retain"),0600);err!=nil{t.Fatal(err)}
+ called:=0
+ w:=IndependentPoolWork{ClaimRoot:filepath.Join(root,"claims"),GenerationID:"fixture"}
+ c:=IndependentPoolSchedule{Pool:root,Accounting:&IndependentPoolAccounting{
+  Reserve:func(uint64)(func(uint64)error,error){t.Fatal("unexpected reserve");return nil,nil},
+  Poison:func()error{t.Fatal("unexpected poison");return nil},
+  ReclaimGeneration:func(_ context.Context,got IndependentPoolWork)error{called++;if got!=w{t.Fatal("wrong work")};return nil},
+ }}
+ if err:=reclaimAccountedPoolGeneration(context.Background(),c,w);err!=nil{t.Fatal(err)}
+ if called!=1{t.Fatal("authority not invoked")}
+ if _,err:=os.Stat(path);err!=nil{t.Fatal("local sender removed payload")}
+ c.Accounting.CreditReclamation=func(uint64)error{return nil}
+ if err:=c.Accounting.validate();err==nil{t.Fatal("mixed authority and arbitrary credit accepted")}
+}
