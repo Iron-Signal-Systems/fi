@@ -204,6 +204,48 @@ RETURNING source_record_id
  if err:=projectUSNCustodyExclusion(ctx,tx,sourceID,receiptRecord,
     h.CaptureScopeID,receipt);err!=nil{t.Fatalf("disposable v1 receipt: %v",err)}
  readAttestation("RetainedCompleteReceiptAttested",true)
+ // Check the legacy row receives no second root and keeps the v1
+ // receipt version. The live projector can still use its old INSERT.
+ var legacyVersion string
+ var poolAbsent bool
+ err=tx.QueryRow(ctx,`SELECT receipt_version,
+ sender_pool_root_identity_method IS NULL AND sender_pool_root_file_reference_number IS NULL
+ AND sender_pool_root_file_sequence_number IS NULL
+ FROM fi.usn_custody_exclusion WHERE source_record_id=$1`,receiptRecord).Scan(&legacyVersion,&poolAbsent)
+ if err!=nil||legacyVersion!=records.USNCustodyExclusionVersion||!poolAbsent{t.Fatalf("legacy receipt changed: %q %t %v",legacyVersion,poolAbsent,err)}
+ // Only the disposable fixture is temporarily substituted under a
+ // savepoint. Production migration 0013 never updates a signed row.
+ if _,err:=tx.Exec(ctx,"SAVEPOINT fi_multi_root_receipt");err!=nil{t.Fatal(err)}
+ if _,err:=tx.Exec(ctx,`DELETE FROM fi.usn_custody_exclusion WHERE source_record_id=$1`,receiptRecord);err!=nil{t.Fatal(err)}
+ multi:=receipt
+ multi.Version=records.USNCustodyExclusionMultiRootVersion
+ multi.Policy=records.USNCustodyExclusionMultiRoot
+ multi.SenderPoolRootIdentity=&records.NTFSObjectIdentity{MethodVersion:receipt.CustodyRootIdentity.MethodVersion,FileReferenceNumber:"6",SequenceNumber:"2"}
+ if err:=projectUSNCustodyExclusion(ctx,tx,sourceID,receiptRecord,h.CaptureScopeID,multi);err!=nil{t.Fatalf("native multi-root projection: %v",err)}
+ var version,policy,primary,poolMethod,poolNumber string
+ var poolSequence int
+ err=tx.QueryRow(ctx,`SELECT receipt_version,policy,custody_root_file_reference_number::text,
+ sender_pool_root_identity_method,sender_pool_root_file_reference_number::text,
+ sender_pool_root_file_sequence_number
+ FROM fi.usn_custody_exclusion WHERE source_record_id=$1`,receiptRecord).
+ Scan(&version,&policy,&primary,&poolMethod,&poolNumber,&poolSequence)
+ if err!=nil||version!=multi.Version||policy!=multi.Policy||primary!="5"||poolMethod!=multi.SenderPoolRootIdentity.MethodVersion||poolNumber!="6"||poolSequence!=2{
+  t.Fatalf("multi-root identity readback: %q %q %q %q %q %d %v",version,policy,primary,poolMethod,poolNumber,poolSequence,err)
+ }
+ readAttestation("RetainedCompleteReceiptAttested",true)
+ for _,clause:=range []string{
+  "sender_pool_root_file_reference_number=custody_root_file_reference_number",
+  "sender_pool_root_file_sequence_number=NULL",
+  "receipt_version='fi-usn-source-exclusion/1'",
+  "native_witness_sha256=NULL",
+ }{
+  if _,err:=tx.Exec(ctx,"SAVEPOINT fi_invalid_multi_root");err!=nil{t.Fatal(err)}
+  if _,err:=tx.Exec(ctx,"UPDATE fi.usn_custody_exclusion SET "+clause+" WHERE source_record_id=$1",receiptRecord);err==nil{t.Fatalf("SQL accepted invalid dual-root receipt: %s",clause)}
+  if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_invalid_multi_root");err!=nil{t.Fatal(err)}
+  if _,err:=tx.Exec(ctx,"RELEASE SAVEPOINT fi_invalid_multi_root");err!=nil{t.Fatal(err)}
+ }
+ if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_multi_root_receipt");err!=nil{t.Fatal(err)}
+ readAttestation("RetainedCompleteReceiptAttested",true)
  // The SQL view must fail closed if a matching receipt contradicts the
  // retained source count, even though its own arithmetic remains valid.
  if _,err:=tx.Exec(ctx,"SAVEPOINT fi_v1_receipt_mismatch");err!=nil{t.Fatal(err)}

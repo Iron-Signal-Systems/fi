@@ -130,10 +130,10 @@ func TestMultiRootExclusionHeaderBindingAndProjectionGate(t *testing.T){
  if err:=validateUSNVolumeExclusionBinding(h,r);err!=nil{t.Fatal(err)}
  wrong:=h;wrong.SourceRecordCount=r.OriginalRecordCount
  if err:=validateUSNVolumeExclusionBinding(wrong,r);err==nil{t.Fatal("multi-root receipt concealed missing retained records")}
- // nil SQL transaction is intentional: the gate MUST reject this
- // valid wire receipt before any volume lookup or relational write.
+ // nil SQL transaction is intentional: even a valid receipt cannot
+ // invoke a projector outside its owning SQL transaction.
  err:=projectUSNCustodyExclusion(context.Background(),nil,"source",1,h.CaptureScopeID,r)
- if err==nil||!strings.Contains(err.Error(),"requires schema migration"){t.Fatalf("projection gate: %v",err)}
+ if err==nil||!strings.Contains(err.Error(),"requires owning SQL transaction"){t.Fatalf("projection gate: %v",err)}
 }
 
 func TestActualWindowsMultiRootExclusionWireFixture(t *testing.T){

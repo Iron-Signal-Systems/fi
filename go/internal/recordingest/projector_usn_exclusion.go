@@ -24,9 +24,7 @@ func projectUSNCustodyExclusion(
         return errors.New("FI USN exclusion scope/source/record identity mismatch")
     }
     if err:=records.ValidateUSNCustodyExclusionReceipt(r);err!=nil{return err}
-    // Fail before any SQL writes until the append-only schema migration
-    // can retain both exact root identities.
-    if r.Policy==records.USNCustodyExclusionMultiRoot{return errors.New("FI multi-root exclusion projection requires schema migration")}
+    if ctx==nil||tx==nil{return errors.New("FI USN exclusion requires owning SQL transaction")}
     volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,r.VolumeIdentity)
     if err!=nil{return err}
     observedAt,err:=time.Parse(time.RFC3339Nano,r.ObservedAt)
@@ -35,7 +33,7 @@ func projectUSNCustodyExclusion(
     retained,_:=hex.DecodeString(r.RetainedBatchSHA256)
     omitted,_:=hex.DecodeString(r.ExcludedRecordsSHA256)
     var rootMethod,rootNumber,rootSequence,native,before,after any
-    if r.Policy==records.USNCustodyExclusionVerified{
+    if r.Policy==records.USNCustodyExclusionVerified||r.Policy==records.USNCustodyExclusionMultiRoot{
         rootMethod=r.CustodyRootIdentity.MethodVersion
         rootNumber=r.CustodyRootIdentity.FileReferenceNumber
         parsed,parseErr:=strconv.ParseInt(r.CustodyRootIdentity.SequenceNumber,10,32)
@@ -44,6 +42,35 @@ func projectUSNCustodyExclusion(
         native,_=hex.DecodeString(r.NativeWitnessSHA256)
         before,_=hex.DecodeString(r.BeforeStateSHA256)
         after,_=hex.DecodeString(r.AfterStateSHA256)
+    }
+    // Legacy INSERT remains compatible with schema 0010 through 0012.
+    // The v2 path requires 0013; a missing column or constraint fails
+    // the owning transaction instead of losing the second root identity.
+    if r.Policy==records.USNCustodyExclusionMultiRoot{
+        pool:=r.SenderPoolRootIdentity
+        poolSequence,parseErr:=strconv.ParseInt(pool.SequenceNumber,10,32)
+        if parseErr!=nil{return fmt.Errorf("FI sender pool root sequence: %w",parseErr)}
+        _,err=tx.Exec(ctx,`
+INSERT INTO fi.usn_custody_exclusion (
+ source_record_id,source_id,observed_at,capture_scope_id,ntfs_volume_id,
+ journal_id,start_usn,next_usn,original_read_sha256,retained_batch_sha256,
+ excluded_records_sha256,original_record_count,retained_record_count,
+ excluded_record_count,policy,custody_root_identity_method,
+ custody_root_file_reference_number,custody_root_file_sequence_number,
+ native_witness_sha256,before_state_sha256,after_state_sha256,
+ receipt_version,sender_pool_root_identity_method,
+ sender_pool_root_file_reference_number,sender_pool_root_file_sequence_number
+) VALUES (
+ $1,$2,$3,$4,$5,$6::numeric,$7::numeric,$8::numeric,$9,$10,
+ $11,$12,$13,$14,$15,$16,$17::numeric,$18,$19,$20,$21,
+ $22,$23,$24::numeric,$25
+)`,sourceRecordID,sourceID,observedAt,scope,volumeID,r.JournalID,
+        r.StartUSN,r.NextUSN,original,retained,omitted,
+        r.OriginalRecordCount,r.RetainedRecordCount,r.ExcludedRecordCount,
+        r.Policy,rootMethod,rootNumber,rootSequence,native,before,after,
+        r.Version,pool.MethodVersion,pool.FileReferenceNumber,poolSequence)
+        if err!=nil{return fmt.Errorf("FI signed multi-root custody exclusion SQL projection (requires 0013): %w",err)}
+        return nil
     }
     _,err=tx.Exec(ctx,`
 INSERT INTO fi.usn_custody_exclusion (
