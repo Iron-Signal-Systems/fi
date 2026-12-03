@@ -178,7 +178,7 @@ func baselineDirectoryDiscovery(j *rooteval.Journal,minFreeBytes uint64)baseline
  return func(discoveryCtx context.Context,task baselineQueuedTask,result baselineTaskObservation)(*rooteval.ChildStage,int,error){
    // Directory workers independently prove the directory identity and
    // enumerate into a private buffered file. Publisher never enumerates.
-   stage,err:=rooteval.NewChildStage(j.Dir())
+   stage,err:=j.NewChildStage()
    if err!=nil{return nil,0,err}
    childCount:=0
    enumerateErr:=ntfs.EnumerateObservedDirectory(discoveryCtx,task.Path,result.Value,func(child string)error{
