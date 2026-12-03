@@ -52,3 +52,23 @@ func TestWorkingClaimAndSealCapacityDenialPreservesEvidence(t *testing.T){
  if err!=nil||used!=after||after<=before{t.Fatalf("seal growth: %d %d %v",used,after,err)}
  if _,err:=os.Stat(w.FinalizedBatches()[0].DataPath);err!=nil{t.Fatal("source removed before pool handoff")}
 }
+
+func TestAccountedSenderReceiptCapacityAndReplay(t *testing.T){
+ dir:=t.TempDir()
+ deny:=true
+ calls:=0
+ var used uint64
+ denied:=errors.New("receipt capacity denied")
+ a:=&IndependentWorkingAccounting{Reserve:func(n uint64)(func(uint64)error,error){
+  calls++
+  if deny{return nil,denied}
+  return func(actual uint64)error{if actual!=n{t.Fatal("receipt settlement differs")};used+=actual;return nil},nil
+ },Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ receipt:=independentPoolHandoff{Version:independentPoolHandoffVersion,ClaimSHA256:strings.Repeat("a",64)}
+ if err:=persistPoolHandoffAccounted(dir,poolHandoffName,receipt,a);!errors.Is(err,denied){t.Fatalf("denial: %v",err)}
+ entries,err:=os.ReadDir(dir);if err!=nil||len(entries)!=0{t.Fatal("denied receipt mutated namespace")}
+ deny=false
+ if err:=persistPoolHandoffAccounted(dir,poolHandoffName,receipt,a);err!=nil{t.Fatal(err)}
+ info,err:=os.Stat(filepath.Join(dir,poolHandoffName));if err!=nil||used!=uint64(info.Size()){t.Fatalf("receipt charge %d %v",used,err)}
+ if err:=persistPoolHandoffAccounted(dir,poolHandoffName,receipt,a);err!=nil||calls!=2{t.Fatalf("receipt replay charged: %d %v",calls,err)}
+}

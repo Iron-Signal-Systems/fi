@@ -89,3 +89,24 @@ func(s *SenderRuntime) Close()error{
  if s==nil||s.session==nil{return ficustody.ErrAccountingAccess}
  return s.session.Close()
 }
+
+// WorkingAccounting adapts authenticated per-volume root capabilities to
+// scheduler admission. A normal capacity denial is retryable; missing or
+// poisoned authority remains fatal. This supplies no reclamation credits.
+func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.IndependentWorkingAccounting,error){
+ if s==nil||len(s.Lanes)==0{return nil,ficustody.ErrAccountingAccess}
+ out:=map[string]*transportsender.IndependentWorkingAccounting{}
+ for _,lane:=range s.Lanes{
+  cap:=lane.Capacity
+  if cap==nil||lane.Schedule.ID==""||out[lane.Schedule.ID]!=nil{return nil,ficustody.ErrAccountingAccess}
+  out[lane.Schedule.ID]=&transportsender.IndependentWorkingAccounting{
+   Reserve:func(n uint64)(func(uint64)error,error){
+    finish,err:=cap.Reserve(n)
+    if errors.Is(err,ficustody.ErrWorkingCapacity)||errors.Is(err,ficustody.ErrVolumeReserve){return nil,errors.Join(transportsender.ErrIndependentPoolCapacity,err)}
+    return finish,err
+   },
+   Poison:cap.Poison,
+  }
+ }
+ return out,nil
+}

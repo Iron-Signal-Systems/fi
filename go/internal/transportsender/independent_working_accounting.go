@@ -6,6 +6,7 @@ import (
  "context"
  "errors"
  "fmt"
+ "io"
  "os"
  "path/filepath"
 )
@@ -94,4 +95,40 @@ func sealAccountedWorkingClaim(ctx context.Context,c IndependentPoolSchedule,lan
  g,err=c.Seal(ctx,lane)
  err=settleSenderWorking(a,finish,before,peak,func()(uint64,error){return senderPrivateFootprint(active)},err)
  return g,err
+}
+
+// The caller has already checked for a durable, exact existing receipt.
+// This helper owns only the new temporary and final file. It never
+// scans peer claims and never credits previously accounted bytes.
+func persistAccountedSenderReceipt(dir,name,prefix string,raw []byte,a *IndependentWorkingAccounting)(retErr error){
+ if err:=a.validate();err!=nil{return err}
+ if len(raw)==0||len(raw)>1<<20{return errors.New("FI sender receipt exceeds bound")}
+ path:=filepath.Join(dir,name)
+ if _,err:=os.Lstat(path);!errors.Is(err,os.ErrNotExist){return errors.Join(err,errors.New("FI receipt appeared before reservation"))}
+ peak:=uint64(len(raw))
+ finish,err:=a.Reserve(peak)
+ if err!=nil{return err}
+ if finish==nil{return errors.Join(errors.New("FI receipt reservation missing settlement"),a.Poison())}
+ var temporary string
+ defer func(){
+  retErr=settleSenderWorking(a,finish,0,peak,func()(uint64,error){
+   var used uint64
+   for _,p:=range []string{temporary,path}{
+    if p==""{continue}
+    info,err:=os.Lstat(p)
+    if errors.Is(err,os.ErrNotExist){continue}
+    if err!=nil{return 0,err}
+    if !info.Mode().IsRegular()||info.Size()<0||uint64(info.Size())>^uint64(0)-used{return 0,errors.New("FI receipt footprint invalid")}
+    used+=uint64(info.Size())
+   }
+   return used,nil
+  },retErr)
+ }()
+ f,err:=os.CreateTemp(dir,prefix)
+ if err!=nil{return err}
+ temporary=f.Name()
+ n,err:=f.Write(raw)
+ if err!=nil||n!=len(raw){return errors.Join(err,io.ErrShortWrite,f.Close())}
+ if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
+ return publishGenerationDirectory(temporary,path)
 }

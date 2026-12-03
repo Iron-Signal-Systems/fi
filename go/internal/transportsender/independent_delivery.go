@@ -127,6 +127,9 @@ func readIndependentDelivery(dir string,c IndependentClaim)(independentDelivery,
  return d,validateIndependentDelivery(c,d)
 }
 func persistIndependentDelivery(dir string,c IndependentClaim,d independentDelivery)error{
+ return persistIndependentDeliveryAccounted(dir,c,d,nil)
+}
+func persistIndependentDeliveryAccounted(dir string,c IndependentClaim,d independentDelivery,a *IndependentWorkingAccounting)error{
  if err:=validateIndependentDelivery(c,d);err!=nil{return err}
  if prior,err:=readIndependentDelivery(dir,c);err==nil{
   if prior!=d{return errors.New("FI independent delivery receipt conflict")}
@@ -134,6 +137,8 @@ func persistIndependentDelivery(dir string,c IndependentClaim,d independentDeliv
  }else if !errors.Is(err,os.ErrNotExist){return err}
  raw,err:=json.Marshal(d)
  if err!=nil{return err}
+ if len(raw)>1<<20{return errors.New("FI independent delivery receipt exceeds bound")}
+ if a!=nil{return persistAccountedSenderReceipt(dir,"acknowledgement.json",".acknowledgement-open-",raw,a)}
  f,err:=os.CreateTemp(dir,".acknowledgement-open-")
  if err!=nil{return err}
  n,err:=f.Write(raw)

@@ -72,8 +72,11 @@ func verifyClosedPoolWork(w IndependentPoolWork,sourceID string)(string,Independ
 // before that rename resumes the active claim, including partial cleanup.
 // Delivery workers must never select pool objects by payload existence alone.
 func CloseIndependentPoolClaim(ctx context.Context,source,claimRoot,pool,sourceID string)(IndependentPoolWork,error){
+ return closeIndependentPoolClaimAccounted(ctx,source,claimRoot,pool,sourceID,nil)
+}
+func closeIndependentPoolClaimAccounted(ctx context.Context,source,claimRoot,pool,sourceID string,a *IndependentWorkingAccounting)(IndependentPoolWork,error){
  var zero IndependentPoolWork
- g,err:=CommitIndependentPoolHandoff(ctx,source,claimRoot,pool,sourceID)
+ g,err:=commitIndependentPoolHandoffAccounted(ctx,source,claimRoot,pool,sourceID,a)
  if err!=nil{return zero,err}
  dir:=independentClaimDir(claimRoot)
  c,err:=loadIndependentClaimIntent(dir)
@@ -135,6 +138,15 @@ func ListIndependentPoolWork(claimRoot,sourceID string)([]IndependentPoolWork,er
 // ACK is persisted before reclamation. Already recorded ACKs can resume
 // without a connection, including after the payload was retired.
 func DeliverClosedPoolGeneration(ctx context.Context,pool,sourceID string,w IndependentPoolWork,stream io.ReadWriter)(GenerationTransportTransactionResult,error){
+ return deliverClosedPoolGenerationAccounted(ctx,pool,sourceID,w,stream,nil)
+}
+// DeliverClosedPoolGenerationAccounted requires the working-root capability
+// for the closed claim's ACK, not the compressed pool's capacity capability.
+func DeliverClosedPoolGenerationAccounted(ctx context.Context,pool,sourceID string,w IndependentPoolWork,stream io.ReadWriter,a *IndependentWorkingAccounting)(GenerationTransportTransactionResult,error){
+ if err:=a.validate();err!=nil{return GenerationTransportTransactionResult{},err}
+ return deliverClosedPoolGenerationAccounted(ctx,pool,sourceID,w,stream,a)
+}
+func deliverClosedPoolGenerationAccounted(ctx context.Context,pool,sourceID string,w IndependentPoolWork,stream io.ReadWriter,a *IndependentWorkingAccounting)(GenerationTransportTransactionResult,error){
  var zero GenerationTransportTransactionResult
  if ctx==nil{return zero,errors.New("FI pool delivery context required")}
  if err:=ctx.Err();err!=nil{return zero,err}
@@ -155,7 +167,7 @@ func DeliverClosedPoolGeneration(ctx context.Context,pool,sourceID string,w Inde
  if err!=nil{return result,err}
  if result.Transfer!=receipt.Transfer{return result,errors.New("FI pool delivery changed transfer identity")}
  d:=independentDelivery{Version:independentDeliveryVersion,ClaimSHA256:receipt.ClaimSHA256,Transfer:result.Transfer,Acknowledgement:result.Acknowledgement}
- if err:=persistIndependentDelivery(dir,c,d);err!=nil{return result,err}
+ if err:=persistIndependentDeliveryAccounted(dir,c,d,a);err!=nil{return result,err}
  return result,nil
 }
 

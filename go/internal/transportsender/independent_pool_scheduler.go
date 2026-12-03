@@ -38,6 +38,8 @@ type IndependentPoolSchedule struct{
  Seal func(context.Context,IndependentPoolLane)(TransportGeneration,error)
  // Deliver must return only after exact durable ACK persistence or an error.
  Deliver func(context.Context,IndependentPoolWork)error
+ // Required with Working. The runtime must use the accounted ACK path.
+ DeliverAccounted func(context.Context,IndependentPoolWork,*IndependentWorkingAccounting)error
  Retryable func(error)bool
  Report func(lane,stage string,err error)
 }
@@ -133,7 +135,7 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
    }
    if err!=nil{return err}
   }else if err!=nil{return err}
-  if _,err:=CloseIndependentPoolClaim(ctx,lane.Spool,lane.ClaimRoot,c.Pool,c.SourceID);err!=nil{return err}
+  if _,err:=closeIndependentPoolClaimAccounted(ctx,lane.Spool,lane.ClaimRoot,c.Pool,c.SourceID,c.Working[lane.ID]);err!=nil{return err}
   // Any newly published batch is excluded even if sealing crossed another
   // timer boundary. Already retired claim members cannot be selected again.
  }
@@ -177,7 +179,7 @@ func poolWorkHasAcknowledgement(w IndependentPoolWork,sourceID string)(bool,erro
 
 func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
  if c.SourceID==""||c.MaxPoolBytes==0||c.MaxGenerationBytes==0||c.RolloverInterval<=0||c.PollInterval<=0||c.RetryBackoff<=0||
-  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||c.Seal==nil||c.Deliver==nil||c.Retryable==nil||c.Report==nil{
+  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||c.Seal==nil||(c.Working==nil&&c.Deliver==nil)||(c.Working!=nil&&c.DeliverAccounted==nil)||c.Retryable==nil||c.Report==nil{
   return errors.New("invalid FI independent pool schedule")
  }
  if c.Accounting!=nil{
@@ -251,12 +253,12 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
     if err!=nil{report(lane.ID,"delivery acknowledgement",err);return}
     if !acked{
      select{case <-ctx.Done():return;case slots<-struct{}{}:}
-     err=c.Deliver(ctx,w)
+     if a:=c.Working[lane.ID];a!=nil{err=c.DeliverAccounted(ctx,w,a)}else{err=c.Deliver(ctx,w)}
      <-slots
      if ctx.Err()!=nil{return}
      if err!=nil{
       report(lane.ID,"delivery",err)
-      if !c.Retryable(err){return}
+      if !errors.Is(err,ErrIndependentPoolCapacity)&&!c.Retryable(err){return}
       if !waitPoolSchedule(ctx,c.RetryBackoff){return}
       continue
      }

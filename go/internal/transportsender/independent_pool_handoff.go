@@ -42,6 +42,9 @@ func readPoolHandoff(path string)(independentPoolHandoff,error){
 }
 
 func persistPoolHandoff(dir,name string,want independentPoolHandoff)error{
+ return persistPoolHandoffAccounted(dir,name,want,nil)
+}
+func persistPoolHandoffAccounted(dir,name string,want independentPoolHandoff,a *IndependentWorkingAccounting)error{
  path:=filepath.Join(dir,name)
  if prior,err:=readPoolHandoff(path);err==nil{
   if prior!=want{return errors.New("FI pool custody receipt conflict")}
@@ -49,6 +52,8 @@ func persistPoolHandoff(dir,name string,want independentPoolHandoff)error{
  }else if !errors.Is(err,os.ErrNotExist){return err}
  raw,err:=json.Marshal(want)
  if err!=nil{return err}
+ if len(raw)>1<<20{return errors.New("FI pool receipt exceeds bound")}
+ if a!=nil{return persistAccountedSenderReceipt(dir,name,".pool-receipt-open-",raw,a)}
  f,err:=os.CreateTemp(dir,".pool-receipt-open-")
  if err!=nil{return err}
  defer os.Remove(f.Name())
@@ -135,6 +140,9 @@ func reclaimPoolOriginalDirectory(dir string,artifacts []poolOriginalArtifact)er
 // verifies the same pool bytes and resumes exactly the same claim; missing
 // retired originals are permitted only after source-retired is committed.
 func CommitIndependentPoolHandoff(ctx context.Context,source,claimRoot,pool,sourceID string)(TransportGeneration,error){
+ return commitIndependentPoolHandoffAccounted(ctx,source,claimRoot,pool,sourceID,nil)
+}
+func commitIndependentPoolHandoffAccounted(ctx context.Context,source,claimRoot,pool,sourceID string,accounting *IndependentWorkingAccounting)(TransportGeneration,error){
  var zero TransportGeneration
  if ctx==nil||sourceID==""{return zero,errors.New("FI pool handoff requires context and source")}
  if err:=ctx.Err();err!=nil{return zero,err}
@@ -180,7 +188,7 @@ func CommitIndependentPoolHandoff(ctx context.Context,source,claimRoot,pool,sour
    if err:=ctx.Err();err!=nil{return zero,err}
    if _,err:=verifyPoolOriginal(filepath.Join(source,a.name),a);err!=nil{return zero,err}
   }
-  if err:=persistPoolHandoff(dir,poolHandoffName,receipt);err!=nil{return zero,err}
+  if err:=persistPoolHandoffAccounted(dir,poolHandoffName,receipt,accounting);err!=nil{return zero,err}
  }
  if !retired{
   if err:=os.MkdirAll(retiredDir,0700);err!=nil{return zero,err}
@@ -202,7 +210,7 @@ func CommitIndependentPoolHandoff(ctx context.Context,source,claimRoot,pool,sour
    }()
    if err:=errors.Join(err,guard.Close());err!=nil{return zero,err}
   }
-  if err:=persistPoolHandoff(dir,poolSourceRetiredName,receipt);err!=nil{return zero,err}
+  if err:=persistPoolHandoffAccounted(dir,poolSourceRetiredName,receipt,accounting);err!=nil{return zero,err}
  }
  // A surviving producer original after the durable namespace transition
  // is contradictory state, never grounds for a second deletion.
