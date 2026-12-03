@@ -68,6 +68,7 @@ jobs:
         working-directory: go
         run: GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/fi-crl-manager ./cmd/fi-crl-manager
       - name: CRL deployment shell syntax
+        working-directory: .
         run: |
           sh -n tools/deployment/freebsd/runtime.d/fi-crl-manager.rc.d
           sh -n tools/deployment/freebsd/operations/fi_crl_c220_prepare.sh
