@@ -1,0 +1,268 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package transportsender
+
+import (
+ "context"
+ "errors"
+ "fmt"
+ "io"
+ "os"
+ "path/filepath"
+ "sync"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
+)
+
+// IndependentPoolLane binds one producer's admitted spool and working claim
+// root. Both must be on the same native volume. The common pool may be on
+// another volume. Native identity/ACL admission remains a runtime obligation.
+type IndependentPoolLane struct{
+ ID,Spool,ClaimRoot string
+}
+
+type IndependentPoolSchedule struct{
+ Pool,SourceID string
+ MaxPoolBytes,MaxGenerationBytes uint64
+ RolloverInterval,PollInterval,RetryBackoff time.Duration
+ DeliveryWorkers int
+ Lanes []IndependentPoolLane
+ // Seal owns its signing identity for this call only.
+ Seal func(context.Context,IndependentPoolLane)(TransportGeneration,error)
+ // Deliver must return only after exact durable ACK persistence or an error.
+ Deliver func(context.Context,IndependentPoolWork)error
+ Retryable func(error)bool
+ Report func(lane,stage string,err error)
+}
+
+// PoolReservation tracks conservative physical file-length occupancy and
+// in-flight reservations. Only the small admission section is serialized;
+// compression, copying, verification and delivery never hold this lock.
+// Reservations intentionally double-count bytes already being written until
+// release, avoiding optimistic admission during concurrent staging.
+type PoolReservation struct{
+ root string
+ limit,reserved uint64
+ mu sync.Mutex
+}
+
+func NewPoolReservation(root string,limit uint64)(*PoolReservation,error){
+ if !filepath.IsAbs(root)||limit==0{return nil,errors.New("FI pool reservation requires absolute root and positive bound")}
+ info,err:=os.Lstat(root)
+ if err!=nil{return nil,err}
+ if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,errors.New("FI pool root is not a real directory")}
+ return &PoolReservation{root:root,limit:limit},nil
+}
+
+func (p *PoolReservation) reserve(bytes uint64)(func(),error){
+ if bytes==0{return nil,errors.New("FI pool reservation cannot be empty")}
+ p.mu.Lock()
+ defer p.mu.Unlock()
+ var used uint64
+ err:=filepath.WalkDir(p.root,func(path string,e os.DirEntry,err error)error{
+  if err!=nil{
+   // An independent delivery worker may have just reclaimed this entry.
+   if errors.Is(err,os.ErrNotExist)&&path!=p.root{return nil}
+   return err
+  }
+  if e.Type()&os.ModeSymlink!=0{return errors.New("FI pool contains reparse/symlink entry")}
+  if e.IsDir(){return nil}
+  info,err:=e.Info()
+  if errors.Is(err,os.ErrNotExist){return nil}
+  if err!=nil{return err}
+  if !info.Mode().IsRegular()||info.Size()<0{return errors.New("FI pool contains nonregular artifact")}
+  n:=uint64(info.Size())
+  if n>^uint64(0)-used{return errors.New("FI pool byte count overflow")}
+  used+=n
+  return nil
+ })
+ if err!=nil{return nil,err}
+ if used>p.limit||p.reserved>p.limit-used||bytes>p.limit-used-p.reserved{return nil,ErrIndependentPoolCapacity}
+ p.reserved+=bytes
+ var once sync.Once
+ return func(){once.Do(func(){p.mu.Lock();p.reserved-=bytes;p.mu.Unlock()})},nil
+}
+
+func poolGenerationSize(g TransportGeneration)(uint64,error){
+ var n uint64
+ for _,path:=range []string{g.Published.MetadataPath,g.Published.PayloadPath}{
+  info,err:=os.Lstat(path)
+  if err!=nil{return 0,err}
+  if !info.Mode().IsRegular()||info.Size()<=0{return 0,errors.New("FI pool reservation source is not regular")}
+  size:=uint64(info.Size())
+  if size>^uint64(0)-n{return 0,errors.New("FI pool generation size overflow")}
+  n+=size
+ }
+ return n,nil
+}
+
+// rolloverIndependentPoolLane snapshots the released membership once per
+// invocation, drains only that membership, and splits it at the existing
+// generation envelope limit. A surviving claim is always recovered first.
+// Pool exhaustion defers ownership transfer without deleting source data.
+func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,lane IndependentPoolLane,p *PoolReservation)error{
+ eligible,err:=snapshotIndependentRollover(lane.Spool)
+ if err!=nil{return err}
+ for ctx.Err()==nil{
+  claim,found,err:=nextIndependentClaim(ctx,lane.Spool,lane.ClaimRoot,c.SourceID,c.MaxGenerationBytes,eligible)
+  if err!=nil{return err}
+  if !found{return nil}
+  staged:=filepath.Join(c.Pool,"generation-"+claim.GenerationID)
+  if _,err:=os.Lstat(staged);errors.Is(err,os.ErrNotExist){
+   g,err:=c.Seal(ctx,lane)
+   if err!=nil{return err}
+   if g.GenerationID!=claim.GenerationID{return errors.New("FI rollover seal changed claim identity")}
+   size,err:=poolGenerationSize(g)
+   if err!=nil{return err}
+   release,err:=p.reserve(size)
+   if err!=nil{return err}
+   _,err=StageIndependentPoolGeneration(ctx,lane.ClaimRoot,c.Pool,c.SourceID,size)
+   release()
+   if err!=nil{return err}
+  }else if err!=nil{return err}
+  if _,err:=CloseIndependentPoolClaim(ctx,lane.Spool,lane.ClaimRoot,c.Pool,c.SourceID);err!=nil{return err}
+  // Any newly published batch is excluded even if sealing crossed another
+  // timer boundary. Already retired claim members cannot be selected again.
+ }
+ return ctx.Err()
+}
+
+func waitPoolSchedule(ctx context.Context,d time.Duration)bool{
+ timer:=time.NewTimer(d)
+ defer timer.Stop()
+ select{case <-ctx.Done():return false;case <-timer.C:return true}
+}
+
+func nextPendingPoolWork(pool,sourceID,claimRoot string)(IndependentPoolWork,bool,error){
+ var zero IndependentPoolWork
+ works,err:=ListIndependentPoolWork(claimRoot,sourceID)
+ if err!=nil{return zero,false,err}
+ for _,w:=range works{
+  dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
+  if err!=nil{return zero,false,err}
+  ack,err:=readIndependentDelivery(dir,c)
+  if errors.Is(err,os.ErrNotExist){return w,true,nil}
+  if err!=nil{return zero,false,err}
+  if ack.Transfer!=receipt.Transfer{return zero,false,errors.New("FI queued ACK differs from admitted transfer")}
+  for _,name:=range []string{"generation-"+w.GenerationID,poolDeliveredPrefix+w.GenerationID}{
+   if _,err:=os.Lstat(filepath.Join(pool,name));err==nil{return w,true,nil}else if !errors.Is(err,os.ErrNotExist){return zero,false,err}
+  }
+  // Compact receipts survive reclamation for now. Never send them again.
+ }
+ return zero,false,nil
+}
+
+func poolWorkHasAcknowledgement(w IndependentPoolWork,sourceID string)(bool,error){
+ dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
+ if err!=nil{return false,err}
+ d,err:=readIndependentDelivery(dir,c)
+ if errors.Is(err,os.ErrNotExist){return false,nil}
+ if err!=nil{return false,err}
+ if d.Transfer!=receipt.Transfer{return false,errors.New("FI pool ACK does not match closed transfer")}
+ return true,nil
+}
+
+func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
+ if c.SourceID==""||c.MaxPoolBytes==0||c.MaxGenerationBytes==0||c.RolloverInterval<=0||c.PollInterval<=0||c.RetryBackoff<=0||
+  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||c.Seal==nil||c.Deliver==nil||c.Retryable==nil||c.Report==nil{
+  return errors.New("invalid FI independent pool schedule")
+ }
+ ids,spools,claims:=map[string]bool{},map[string]bool{},map[string]bool{}
+ for _,l:=range c.Lanes{
+  if l.ID==""||ids[l.ID]||spools[l.Spool]||claims[l.ClaimRoot]{return errors.New("FI duplicate or missing producer lane")}
+  ids[l.ID],spools[l.Spool],claims[l.ClaimRoot]=true,true,true
+  if err:=verifyIndependentClaimRoots(l.Spool,l.ClaimRoot);err!=nil{return err}
+  for _,local:=range []string{l.Spool,l.ClaimRoot}{if err:=verifyIndependentPoolRoots(local,c.Pool);err!=nil{return err}}
+ }
+ return nil
+}
+
+// RunIndependentPoolSchedule gives each producer its own periodic rollover
+// and ordered delivery loop. The shared semaphore caps concurrent transport
+// connections but is never acquired by rollover or sealing. A failed lane
+// reports its own failure and does not cancel healthy producers. The caller
+// must have exclusive native sender ownership of every supplied directory.
+// No installer/runtime activation is performed by this portable primitive.
+func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)error{
+ if ctx==nil{return errors.New("FI pool scheduler requires context")}
+ if err:=validateIndependentPoolSchedule(c);err!=nil{return err}
+ p,err:=NewPoolReservation(c.Pool,c.MaxPoolBytes)
+ if err!=nil{return err}
+ slots:=make(chan struct{},c.DeliveryWorkers)
+ var wg sync.WaitGroup
+ // Report callbacks may be non-concurrent; never hold this lock over I/O
+ // except the reporting callback itself.
+ var reportMu sync.Mutex
+ report:=func(lane,stage string,err error){
+  reportMu.Lock();defer reportMu.Unlock();c.Report(lane,stage,err)
+ }
+ start:=time.Now()
+ for _,lane:=range c.Lanes{
+  lane:=lane
+  wg.Add(2)
+  go func(){
+   defer wg.Done()
+   // First rollover is on the configured boundary, not a send retry.
+   next:=start.Add(c.RolloverInterval)
+   for ctx.Err()==nil{
+    delay:=time.Until(next)
+    if delay>0&&!waitPoolSchedule(ctx,delay){return}
+    err:=rolloverIndependentPoolLane(ctx,c,lane,p)
+    if ctx.Err()!=nil{return}
+    if err!=nil{
+     report(lane.ID,"rollover",err)
+     if !errors.Is(err,ErrIndependentPoolCapacity){return}
+    }
+    // Skip elapsed timer ticks; no concurrent claim owner per lane.
+    next=next.Add(c.RolloverInterval)
+    now:=time.Now()
+    if !next.After(now){next=next.Add((now.Sub(next)/c.RolloverInterval+1)*c.RolloverInterval)}
+   }
+  }()
+  go func(){
+   defer wg.Done()
+   for ctx.Err()==nil{
+    w,found,err:=nextPendingPoolWork(c.Pool,c.SourceID,lane.ClaimRoot)
+    if err!=nil{report(lane.ID,"delivery discovery",err);return}
+    if !found{if !waitPoolSchedule(ctx,c.PollInterval){return};continue}
+    acked,err:=poolWorkHasAcknowledgement(w,c.SourceID)
+    if err!=nil{report(lane.ID,"delivery acknowledgement",err);return}
+    if !acked{
+     select{case <-ctx.Done():return;case slots<-struct{}{}:}
+     err=c.Deliver(ctx,w)
+     <-slots
+     if ctx.Err()!=nil{return}
+     if err!=nil{
+      report(lane.ID,"delivery",err)
+      if !c.Retryable(err){return}
+      if !waitPoolSchedule(ctx,c.RetryBackoff){return}
+      continue
+     }
+    }
+    if err:=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,w);err!=nil{
+     if ctx.Err()==nil{report(lane.ID,"delivery reclamation",err)}
+     return
+    }
+   }
+  }()
+ }
+ wg.Wait()
+ if ctx.Err()!=nil{return ctx.Err()}
+ return fmt.Errorf("FI independent pool scheduler: all lanes stopped")
+}
+
+// ExactPoolTransfer is useful to a runtime's transport admission tests.
+// It verifies the closed payload against its persisted transfer identity
+// without opening a producer spool or rebuilding a generation.
+func ExactPoolTransfer(pool,sourceID string,w IndependentPoolWork)(transportgeneration.TransferResult,error){
+ var zero transportgeneration.TransferResult
+ _,_,receipt,err:=verifyClosedPoolWork(w,sourceID)
+ if err!=nil{return zero,err}
+ p,err:=transportgeneration.LoadSealedGeneration(filepath.Join(pool,"generation-"+w.GenerationID))
+ if err!=nil{return zero,err}
+ got,err:=transportgeneration.WritePublishedGeneration(io.Discard,p)
+ if err!=nil{return zero,err}
+ if got!=receipt.Transfer{return zero,errors.New("FI pool exact transfer mismatch")}
+ return got,nil
+}

@@ -20,6 +20,25 @@ import (
 // never splits a published batch. The caller must own the admitted lane.
 // No producer publication lock is held during discovery or manifest hashing.
 func NextIndependentClaim(ctx context.Context, source, root, sourceID string, limit uint64) (IndependentClaim, bool, error) {
+ return nextIndependentClaim(ctx,source,root,sourceID,limit,nil)
+}
+
+// snapshotIndependentRollover admits only the released membership visible
+// at this rollover. Subsequent releases wait for the next interval.
+func snapshotIndependentRollover(source string)(map[string]bool,error){
+ released,err:=spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(source),"release"))
+ if err!=nil{return nil,err}
+ paths,err:=scanPublishedBatchManifests(source)
+ if err!=nil{return nil,err}
+ ids:=map[string]bool{}
+ for _,path:=range paths{
+  id:=strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path),publishedBatchPrefix),publishedBatchManifestSuffix))
+  if _,ok:=released[id];ok{ids[id]=true}
+ }
+ return ids,nil
+}
+
+func nextIndependentClaim(ctx context.Context, source, root, sourceID string, limit uint64, eligible map[string]bool) (IndependentClaim, bool, error) {
 	if ctx == nil || sourceID == "" {
 		return IndependentClaim{}, false, errors.New("FI independent queue requires context and source")
 	}
@@ -54,6 +73,7 @@ func NextIndependentClaim(ctx context.Context, source, root, sourceID string, li
 			return IndependentClaim{}, false, err
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), publishedBatchPrefix), publishedBatchManifestSuffix)
+        if eligible!=nil&&!eligible[strings.ToLower(id)]{continue}
 		proof, ok := released[strings.ToLower(id)]
 		if !ok {
 			continue

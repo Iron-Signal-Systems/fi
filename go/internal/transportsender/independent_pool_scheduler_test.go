@@ -1,0 +1,82 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package transportsender
+
+import (
+ "context"
+ "errors"
+ "os"
+ "path/filepath"
+ "strings"
+ "testing"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+func TestPoolReservationEnforcesSharedBound(t *testing.T){
+ root:=t.TempDir()
+ p,err:=NewPoolReservation(root,100)
+ if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(filepath.Join(root,"queued"),make([]byte,30),0600);err!=nil{t.Fatal(err)}
+ release,err:=p.reserve(50)
+ if err!=nil{t.Fatal(err)}
+ if _,err:=p.reserve(21);!errors.Is(err,ErrIndependentPoolCapacity){t.Fatalf("shared reservation exceeded: %v",err)}
+ release();release()
+ second,err:=p.reserve(70)
+ if err!=nil{t.Fatal(err)}
+ second()
+}
+
+func TestPoolRolloverContinuesWhileDeliveryBlocked(t *testing.T){
+ root:=t.TempDir()
+ lane:=IndependentPoolLane{ID:"collector",Spool:filepath.Join(root,"producer","spool"),ClaimRoot:filepath.Join(root,"claims")}
+ pool:=filepath.Join(root,"pool")
+ for _,p:=range []string{lane.ClaimRoot,pool}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ const sourceID="iss-fs-01.iss.local"
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ publish:=func(i int){
+  t.Helper()
+  w,err:=spool.NewWriter(lane.Spool,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+  if err!=nil{t.Fatal(err)}
+  if err:=w.Append("Fixture","scope",map[string]int{"i":i});err!=nil{t.Fatal(err)}
+  if err:=w.Close();err!=nil{t.Fatal(err)}
+  releaseClaimFixtures(t,lane.Spool,w.FinalizedBatches())
+ }
+ publish(1)
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ entered:=make(chan struct{},1)
+ failures:=make(chan error,8)
+ done:=make(chan error,1)
+ c:=IndependentPoolSchedule{Pool:pool,SourceID:sourceID,MaxPoolBytes:8<<20,MaxGenerationBytes:1<<20,
+  RolloverInterval:100*time.Millisecond,PollInterval:10*time.Millisecond,RetryBackoff:10*time.Millisecond,DeliveryWorkers:4,Lanes:[]IndependentPoolLane{lane},
+  Seal:func(ctx context.Context,l IndependentPoolLane)(TransportGeneration,error){
+   return SealIndependentClaim(ctx,l.Spool,l.ClaimRoot,GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:1<<20,MaxEncodedBytes:1<<20})
+  },
+  Deliver:func(ctx context.Context,w IndependentPoolWork)error{
+   select{case entered<-struct{}{}:default:}
+   <-ctx.Done()
+   return ctx.Err()
+  },Retryable:func(error)bool{return true},Report:func(_, _ string,err error){select{case failures<-err:default:}},
+ }
+ go func(){done<-RunIndependentPoolSchedule(ctx,c)}()
+ defer func(){cancel();select{case <-done:case <-time.After(10*time.Second):t.Error("scheduler failed to stop")}}()
+ select{
+ case <-entered:
+ case err:=<-failures:t.Fatal(err)
+ case <-time.After(10*time.Second):t.Fatal("first generation did not reach delivery")
+ }
+ publish(2)
+ deadline:=time.After(10*time.Second)
+ ticker:=time.NewTicker(20*time.Millisecond);defer ticker.Stop()
+ for{
+  works,err:=ListIndependentPoolWork(lane.ClaimRoot,sourceID)
+  if err!=nil{t.Fatal(err)}
+  if len(works)==2{
+   for _,w:=range works{if _,err:=ExactPoolTransfer(pool,sourceID,w);err!=nil{t.Fatal(err)}}
+   break
+  }
+  select{case err:=<-failures:t.Fatal(err);case <-deadline:t.Fatal("blocked delivery prevented second rollover");case <-ticker.C:}
+ }
+}
