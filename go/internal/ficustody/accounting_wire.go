@@ -23,6 +23,7 @@ type accountingRequest struct{
  Root string
  ID string
  Bytes uint64
+ Lane string `json:",omitempty"`
 }
 type accountingResponse struct{
  Version int
@@ -64,10 +65,12 @@ func validAccountingID(id string)bool{
 }
 func validAccountingRequest(q accountingRequest)bool{
  if q.Version!=accountingWireVersion||len(q.Root)>256{return false}
+ if q.Op!="reclaim-pool"&&q.Lane!=""{return false}
  switch q.Op{
  case "reserve":return q.Root!=""&&q.ID==""&&q.Bytes>0
  case "finish":return q.Root==""&&validAccountingID(q.ID)
  case "usage","poison":return q.Root!=""&&q.ID==""&&q.Bytes==0
+ case "reclaim-pool":return q.Root!=""&&q.Bytes==0&&len(q.Lane)<=80&&validReclamationObjectID(q.Lane)&&len(q.ID)<=160&&validReclamationObjectID(q.ID)
  case "close":return q.Root==""&&q.ID==""&&q.Bytes==0
  default:return false
  }
@@ -101,7 +104,17 @@ func accountingRemoteError(code string)error{
 // the first request is read (required for named-pipe impersonation). The
 // request cannot contain credentials, volume identities or arbitrary credit.
 // Native transport must enforce connection limits, cancellation and timeouts.
-func ServeAccountingConnection(rw io.ReadWriter,b *AccountingSessions,authenticate func()(string,error))(retErr error){
+func ServeAccountingConnection(rw io.ReadWriter,b *AccountingSessions,authenticate func()(string,error))error{
+ return ServeAccountingConnectionWithPoolReclamation(rw,b,authenticate,nil)
+}
+
+// PoolReclamationHandler is installed by trusted authority code only.
+// It must independently authorize the principal, exact pool and lane,
+// and verify native custody before removing anything. No byte count is
+// accepted from a client or returned as an allocation credit.
+type PoolReclamationHandler func(principal,root,lane,generation string)error
+
+func ServeAccountingConnectionWithPoolReclamation(rw io.ReadWriter,b *AccountingSessions,authenticate func()(string,error),reclaim PoolReclamationHandler)(retErr error){
  if rw==nil||b==nil||authenticate==nil{return ErrAccountingAccess}
  var session *AccountingSession
  var principal string
@@ -126,6 +139,7 @@ func ServeAccountingConnection(rw io.ReadWriter,b *AccountingSessions,authentica
   case "finish":err=session.Finish(q.ID,q.Bytes)
   case "usage":reply.Usage,err=session.Usage(q.Root)
   case "poison":err=session.Poison(q.Root)
+  case "reclaim-pool":err=session.reclaimPool(q.Root,q.Lane,q.ID,principal,reclaim)
   case "close":err=session.Close()
   }
   reply.Code=accountingCode(err)
@@ -186,4 +200,9 @@ func(c *AccountingClient) Poison(root string)error{
 }
 func(c *AccountingClient) Close()error{
  _,err:=c.call(accountingRequest{Op:"close"});return err
+}
+
+func(c *AccountingClient) ReclaimPool(root,lane,generation string)error{
+ _,err:=c.call(accountingRequest{Op:"reclaim-pool",Root:root,Lane:lane,ID:generation})
+ return err
 }

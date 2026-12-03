@@ -152,3 +152,25 @@ func(s *AccountingSession) end(abort bool)error{
 // No client credit operation is exposed here. Reclamation must enter
 // through a separately verified, exactly-once native authority operation;
 // accepting an arbitrary byte count from a service would bypass limits.
+
+// reclaimPool marks the admitted root before invoking the server-owned
+// policy. It never permits client byte credits. The connection owns
+// this session serially, so no mutex is held during filesystem I/O.
+func(s *AccountingSession) reclaimPool(root,lane,id,principal string,handler PoolReclamationHandler)error{
+ if handler==nil{return ErrAccountingAccess}
+ s.mu.Lock()
+ if s.closed{s.mu.Unlock();return ErrAccountingSessionClosed}
+ if s.allowed[root]==""{s.mu.Unlock();return ErrAccountingAccess}
+ s.mu.Unlock()
+ // The handler must verify the role and exact installed lane before
+ // mutating storage. The core transaction poisons uncertain deletion.
+ // A lost response after a successful transaction is conservatively
+ // handled like all other uncertain accounting operations.
+ err:=handler(principal,root,lane,id)
+ if err==nil||errors.Is(err,ErrStorageAccountingPoisoned){
+  s.mu.Lock()
+  s.touched[root]=true
+  s.mu.Unlock()
+ }
+ return err
+}

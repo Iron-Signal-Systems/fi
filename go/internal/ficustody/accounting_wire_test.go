@@ -88,3 +88,36 @@ func TestAccountingWireRejectsChangedConnectionIdentity(t *testing.T){
  u,err:=a.Usage("working")
  if err!=nil||!u.Poisoned||u.ReservedBytes!=100{t.Fatalf("changed token lost reservation: %+v %v",u,err)}
 }
+
+func TestAccountingWirePoolReclaimUsesOnlyInstalledHandler(t *testing.T){
+ _,b:=sessionFixture(t)
+ server,peer:=net.Pipe()
+ defer peer.Close()
+ defer server.Close()
+ for _,c:=range []net.Conn{server,peer}{if err:=c.SetDeadline(time.Now().Add(5*time.Second));err!=nil{t.Fatal(err)}}
+ done:=make(chan error,1)
+ calls:=0
+ go func(){
+  defer server.Close()
+  done<-ServeAccountingConnectionWithPoolReclamation(server,b,func()(string,error){return "sender",nil},func(principal,root,lane,id string)error{
+   calls++
+   if principal!="sender"||root!="pool"||lane!="G-usn"||id!="generation-1"{return ErrAccountingAccess}
+   return nil
+  })
+ }()
+ c,err:=NewAccountingClient(peer);if err!=nil{t.Fatal(err)}
+ if err:=c.ReclaimPool("pool","../peer","generation-1");!errors.Is(err,ErrAccountingWire){t.Fatalf("path: %v",err)}
+ if err:=c.ReclaimPool("pool","G-usn","generation-1");err!=nil{t.Fatal(err)}
+ if err:=c.ReclaimPool("working","G-usn","generation-1");!errors.Is(err,ErrAccountingAccess){t.Fatalf("wrong root: %v",err)}
+ if err:=c.Close();err!=nil{t.Fatal(err)}
+ if err:=<-done;err!=nil{t.Fatal(err)}
+ if calls!=2{t.Fatalf("handler calls: %d",calls)}
+ if validAccountingRequest(accountingRequest{Version:1,Op:"reclaim-pool",Root:"pool",ID:"gen",Lane:"G-usn",Bytes:1}){t.Fatal("arbitrary byte credit accepted")}
+}
+func TestAccountingWireReclaimDisabledByDefault(t *testing.T){
+ _,b:=sessionFixture(t)
+ c,_,done:=accountingWireFixture(t,b,"sender")
+ if err:=c.ReclaimPool("pool","G-usn","gen");!errors.Is(err,ErrAccountingAccess){t.Fatalf("disabled: %v",err)}
+ if err:=c.Close();err!=nil{t.Fatal(err)}
+ if err:=<-done;err!=nil{t.Fatal(err)}
+}
