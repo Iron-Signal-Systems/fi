@@ -126,3 +126,34 @@ func TestDirectoryHistorySourceCorruptionAndWrongJournalFailClosed(t *testing.T)
         t.Fatalf("corrupt historical evidence was accepted: %v",err)
     }
 }
+
+func TestGovernedReadOnlyHistoryNeverWritesSource(t *testing.T){
+ anchor,seg,root,events:=nativeHistorySource(t)
+ dir:=t.TempDir()
+ if err:=atomicWrite(filepath.Join(dir,seg.Name),mustJSON(Envelope{Version:SchemaVersion,Batch:seg.Batch,Work:DistinctWork(seg.Batch),SHA256:seg.SHA256}));err!=nil{t.Fatal(err)}
+ reader,err:=OpenReadOnlyDirectoryHistoryIndex(dir,anchor)
+ if err!=nil{t.Fatal(err)}
+ if err:=reader.AddSegment(seg);err==nil{t.Fatal("read-only index wrote history")}
+ path:=historyPath(dir,seg)
+ if _,err:=os.Stat(path);!errors.Is(err,os.ErrNotExist){t.Fatal("read-only source mutated")}
+ if err:=reader.AcceptCommittedSegment(seg);!errors.Is(err,os.ErrNotExist){t.Fatal("missing source-owned history accepted",err)}
+ writer,err:=OpenDirectoryHistoryIndex(dir,anchor)
+ if err!=nil{t.Fatal(err)}
+ if err:=writer.AddSegment(seg);err!=nil{t.Fatal(err)}
+ raw,err:=os.ReadFile(path)
+ if err!=nil{t.Fatal(err)}
+ // Use the fully verified source envelope, exactly as a committed handoff.
+ actual,err:=loadSegmentAt(dir,seg.Name,anchor)
+ if err!=nil{t.Fatal(err)}
+ if err:=reader.AcceptCommittedSegment(actual);err!=nil{t.Fatal(err)}
+ if err:=reader.AcceptCommittedSegment(actual);err!=nil{t.Fatal("duplicate handoff",err)}
+ proof,err:=reader.Resolver("governed-root",anchor.JournalID,root)(events[2])
+ if err!=nil||proof.Class!=ScopeGoverned{t.Fatal("source history lost",err)}
+ after,err:=os.ReadFile(path)
+ if err!=nil||string(after)!=string(raw){t.Fatal("observer changed immutable source history")}
+ forged,err:=readHistoryFile(path)
+ if err!=nil{t.Fatal(err)}
+ forged.Changes[0].Parent=scopeTestIdentity("777")
+ if err:=atomicWrite(path,mustJSON(forged));err!=nil{t.Fatal(err)}
+ if err:=reader.AcceptCommittedSegment(actual);!errors.Is(err,ErrCorrupt){t.Fatal("changed historical receipt accepted",err)}
+}

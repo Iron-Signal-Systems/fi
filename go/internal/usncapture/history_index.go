@@ -65,6 +65,8 @@ type DirectoryHistoryIndex struct {
     seen map[string]string
     transitions map[records.NTFSObjectIdentity][]indexedDirectoryTransition
     capacity *capturecapacity.Authority
+    readOnly bool
+    readWitnesses map[string]string
 }
 
 func historyPath(dir string,seg Segment)string{
@@ -77,6 +79,14 @@ func historyPath(dir string,seg Segment)string{
 func OpenDirectoryHistoryIndex(dir string,anchor Cursor)(*DirectoryHistoryIndex,error){
  return openDirectoryHistoryIndex(dir,anchor,nil)
 }
+// OpenReadOnlyDirectoryHistoryIndex permits the governed observer to validate
+// source-owned history but never to create or repair a source object.
+func OpenReadOnlyDirectoryHistoryIndex(dir string,anchor Cursor)(*DirectoryHistoryIndex,error){
+ h,err:=openDirectoryHistoryIndex(dir,anchor,nil)
+ if err!=nil{return nil,err}
+ h.readOnly=true
+ return h,nil
+}
 func OpenAccountedDirectoryHistoryIndex(dir string,anchor Cursor,a capturecapacity.Authority)(*DirectoryHistoryIndex,error){
  if !a.Valid(){return nil,capturecapacity.ErrAuthority}
  return openDirectoryHistoryIndex(dir,anchor,&a)
@@ -87,6 +97,7 @@ func openDirectoryHistoryIndex(dir string,anchor Cursor,capacity *capturecapacit
     h:=&DirectoryHistoryIndex{
         dir:dir,anchor:anchor,capacity:capacity,
         seen:make(map[string]string),
+        readWitnesses:make(map[string]string),
         transitions:make(map[records.NTFSObjectIdentity][]indexedDirectoryTransition),
     }
     entries,err:=os.ReadDir(dir)
@@ -184,6 +195,7 @@ func (h *DirectoryHistoryIndex) AddSegment(seg Segment)error{
     if h==nil{return errors.New("FI directory history must be open")}
     h.mu.Lock()
     defer h.mu.Unlock()
+    if h.readOnly{return errors.New("FI read-only history cannot publish source metadata")}
     if seg.SHA256=="" || !matchesBatch(h.anchor,seg.Batch)||
         seg.Name!=segmentNameMust(seg.Batch.StartUSN){
         return fmt.Errorf("%w: unverified or foreign original source history",ErrConflict)
@@ -260,6 +272,9 @@ func (h *DirectoryHistoryIndex) applyLocked(v directorySegmentHistory)error{
             usn:n,parent:change.Parent,known:change.LinkKnown,
         })
     }
+    raw,err:=json.Marshal(v)
+    if err!=nil{return err}
+    h.readWitnesses[v.StartUSN]=retentionHash(raw)
     h.seen[v.StartUSN]=v.SourceBatchSHA256
     return nil
 }
@@ -306,4 +321,35 @@ func (h *DirectoryHistoryIndex) ancestorLocked(
         current=edge.parent
     }
     return false
+}
+
+// AcceptCommittedSegment extends a governed reader's in-memory index using
+// the immutable USN source-owned history object. It never writes that object.
+// Call only with segments returned by ReadCommittedObservationGroup.
+// Duplicate delivery is harmless; conflicting source bytes fail closed.
+func(h *DirectoryHistoryIndex) AcceptCommittedSegment(seg Segment)error{
+ if h==nil{return ErrConflict}
+ h.mu.Lock()
+ defer h.mu.Unlock()
+ if !h.readOnly||!matchesBatch(h.anchor,seg.Batch)||seg.Name!=segmentNameMust(seg.Batch.StartUSN)||!validCaptureSHA256(seg.SHA256){return ErrConflict}
+ actual,err:=loadSegmentAt(h.dir,seg.Name,h.anchor)
+ if err!=nil{return err}
+ if !reflect.DeepEqual(actual,seg){return ErrCorrupt}
+ stored,err:=readHistoryFile(historyPath(h.dir,seg))
+ if err!=nil{return err}
+ if !historyMatchesAnchor(h.anchor,stored)||stored.StartUSN!=seg.Batch.StartUSN||stored.NextUSN!=seg.Batch.NextUSN||stored.SourceBatchSHA256!=seg.SHA256{return ErrCorrupt}
+ if prior,ok:=h.seen[stored.StartUSN];ok{
+  if prior!=stored.SourceBatchSHA256{return ErrCorrupt}
+  // The historical transition was already verified on initial replay or
+  // admission. Rebuilding against a later index can change inferred
+  // prior-link state, so compare the exact cached immutable witness.
+  raw,err:=json.Marshal(stored)
+  if err!=nil{return err}
+  if h.readWitnesses[stored.StartUSN]!=retentionHash(raw){return ErrCorrupt}
+  return nil
+ }
+ expected,err:=h.buildHistory(seg)
+ if err!=nil{return err}
+ if !reflect.DeepEqual(expected,stored){return ErrCorrupt}
+ return h.applyLocked(stored)
 }
