@@ -121,6 +121,7 @@ func verifyAuthorityProcess()error{
 func Start(ctx context.Context,c StartupConfig,ready func())error{
  if ctx==nil||ready==nil||c.MaxInventoryNodes==0{return ficustody.ErrAccountingAccess}
  if err:=verifyAuthorityProcess();err!=nil{return err}
+ if err:=VerifyStorageSCMContracts();err!=nil{return err}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
  // Fresh installer readback is not appropriate for rotated spool ACLs.
  // Startup validates the stable root witnesses; runtime lane admission
@@ -155,6 +156,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  sessions,err:=ficustody.NewAccountingSessions(a,grants)
  if err!=nil{return err}
  if err:=verifyAuthorityProcess();err!=nil{return err}
+ if err:=VerifyStorageSCMContracts();err!=nil{return err}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
  err=Serve(ctx,sessions,storageWriterRoles[:],ready)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
