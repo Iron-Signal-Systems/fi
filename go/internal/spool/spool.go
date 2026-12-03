@@ -158,6 +158,9 @@ type Writer struct {
 	pending          *preparedBatch
 	closed           bool
 	finalized        []FinalizedBatch
+	capacity *BatchCapacityAuthority
+	allocation *batchAllocation
+	capacityFailed bool
 }
 
 func DefaultDir() (string, error) {
@@ -253,6 +256,7 @@ func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer,
 		maxBatchBytes:    maxRecordBytes,
 		collector:        collector,
 		finalized:        []FinalizedBatch{},
+		capacity: currentBatchCapacity(),
 	}, nil
 }
 
@@ -260,6 +264,7 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 	if w == nil || w.closed {
 		return ErrWriterClosed
 	}
+	if w.capacityFailed{return ErrBatchCapacityAuthority}
 	if w.pending != nil {
 		return ErrWriterPendingFinalization
 	}
@@ -295,7 +300,7 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 	}
 
 	if w.file == nil {
-		if err := w.openBatch(); err != nil {
+		if err := w.openBatchForRecord(encodedBytes); err != nil {
 			return err
 		}
 	}
@@ -305,7 +310,7 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 		if err := w.finalizeCurrent(); err != nil {
 			return err
 		}
-		if err := w.openBatch(); err != nil {
+		if err := w.openBatchForRecord(encodedBytes); err != nil {
 			return err
 		}
 	}
@@ -361,14 +366,15 @@ func (w *Writer) Abandon() error {
     }
     w.closed=true
     if w.file==nil{
-        return nil
+        return w.settleBatchAllocation()
     }
     file:=w.file
     w.file=nil
     // Preserve accepted open-work bytes for quarantine; never publish them.
     var flushErr error
     if w.buffer!=nil{flushErr=w.buffer.Flush();w.buffer=nil}
-    return errors.Join(flushErr,file.Close())
+    closeErr:=file.Close()
+    return errors.Join(flushErr,closeErr,w.settleBatchAllocation())
 }
 
 func (w *Writer) FinalizedBatches() []FinalizedBatch {
@@ -378,6 +384,12 @@ func (w *Writer) FinalizedBatches() []FinalizedBatch {
 	result := make([]FinalizedBatch, len(w.finalized))
 	copy(result, w.finalized)
 	return result
+}
+
+func (w *Writer) openBatchForRecord(first int64) error {
+ if w.capacity==nil{return w.openBatch()}
+ if w.capacityFailed||w.allocation!=nil{return ErrBatchCapacityAuthority}
+ return w.openAccountedBatch(first)
 }
 
 func (w *Writer) openBatch() error {
@@ -415,6 +427,7 @@ func (w *Writer) openBatch() error {
 }
 
 func (w *Writer) finalizeCurrent() error {
+ if w.capacityFailed{return ErrBatchCapacityAuthority}
 	if w.pending != nil {
 		return w.finishPendingBatch()
 	}
@@ -430,15 +443,13 @@ func (w *Writer) finalizeCurrent() error {
 			w.file.Close()
 
 		w.file = nil
-		w.resetCurrent()
 
 		removeErr :=
 			os.Remove(name)
 
-		return errors.Join(
-			closeErr,
-			removeErr,
-		)
+		settleErr:=w.settleBatchAllocation()
+		w.resetCurrent()
+		return errors.Join(closeErr,removeErr,settleErr)
 	}
 
 	if w.dataHasher == nil {
@@ -490,6 +501,12 @@ func (w *Writer) finalizeCurrent() error {
 			CreatedAt:       w.createdAt,
 			CompletedAt:     canonicalNow(),
 		}
+
+	if w.allocation!=nil{
+		raw,err:=json.MarshalIndent(manifest,"","  ")
+		if err!=nil{return err}
+		if len(raw)+1>maxAccountedManifestBytes{return errors.New("FI accounted manifest exceeds reserved bound")}
+	}
 
 	manifestName :=
 		"batch-" +

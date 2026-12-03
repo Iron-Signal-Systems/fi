@@ -180,6 +180,7 @@ func (w *Writer) finishPendingBatch() error {
 	}
 
 	if len(pending.manifestSHA256)!=64{return errors.New("FI batch publication lacks verified manifest digest")}
+	if err:=w.settleBatchAllocation();err!=nil{return err}
 	w.finalized =
 		append(
 			w.finalized,
