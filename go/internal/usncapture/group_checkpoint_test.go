@@ -5,11 +5,14 @@ package usncapture
 
 import (
  "context"
+ "errors"
+ "os"
  "path/filepath"
  "reflect"
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
 func TestGroupCheckpointCommitsAllIntervalsAndRecoversRelease(t *testing.T){
@@ -67,4 +70,42 @@ func TestPublicationWindowReadsOnlyNewDurableSuffix(t *testing.T){
  if err:=store.BeginPublicationGroup(selected);err!=nil{t.Fatal(err)}
  resumed,recovery,full,err:=new(PublicationWindow).Poll(store)
  if err!=nil||!recovery||!full||!reflect.DeepEqual(groupIDs(resumed),groupIDs(selected)){t.Fatalf("intent must recover immediately: %v",err)}
+}
+
+func TestAccountedUSNGroupAndRecoveryReserveBeforeMetadata(t *testing.T){
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ dir:=filepath.Join(t.TempDir(),"capture")
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+ store,err:=Open(dir,DefaultMaxPendingBytes);if err!=nil{t.Fatal(err)}
+ for _,x:=range intervals{if err:=store.Append(x.Segment.Batch);err!=nil{t.Fatal(err)}}
+ denied:=errors.New("capacity denied")
+ deny:=true
+ calls:=0
+ a:=capturecapacity.Authority{Reserve:func(n uint64)(func(uint64)error,error){
+  calls++
+  if deny{return nil,denied}
+  return func(growth uint64)error{if growth>n{t.Fatal("reservation exceeded")};return nil},nil
+ },Poison:func()error{t.Fatal("ordinary denial poisoned");return nil}}
+ store,err=OpenAccounted(dir,DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
+ selected,_,err:=store.NextPublicationGroup();if err!=nil{t.Fatal(err)}
+ if err:=store.BeginPublicationGroup(selected);!errors.Is(err,denied){t.Fatalf("intent denial: %v",err)}
+ if _,err:=os.Stat(groupIntentPath(dir,anchor.NextUSN));!errors.Is(err,os.ErrNotExist){t.Fatal("denied intent created")}
+ deny=false
+ if err:=store.BeginPublicationGroup(selected);err!=nil{t.Fatal(err)}
+ proof,err:=VerifyVolumePublicationGroup(context.Background(),intervals,writeGroupFixture(t,intervals,false));if err!=nil{t.Fatal(err)}
+ deny=true
+ if err:=store.CommitPublicationGroup(proof);!errors.Is(err,denied){t.Fatalf("receipt denial: %v",err)}
+ if store.ProcessingCursor()!=anchor{t.Fatal("denied receipt advanced cursor")}
+ deny=false
+ if err:=store.CommitPublicationGroup(proof);err!=nil{t.Fatal(err)}
+ if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(anchor));err!=nil{t.Fatal(err)}
+ deny=true
+ if _,err:=OpenAccounted(dir,DefaultMaxPendingBytes,a);!errors.Is(err,denied){t.Fatalf("recovery denial: %v",err)}
+ disk,err:=readCursor(filepath.Join(dir,processedName))
+ if err!=nil||disk!=anchor{t.Fatal("denied recovery mutated cursor")}
+ deny=false
+ reopened,err:=OpenAccounted(dir,DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
+ if reopened.ProcessingCursor()!=store.ProcessingCursor()||calls!=7{t.Fatalf("recovery mismatch or duplicate reservation: %d",calls)}
 }

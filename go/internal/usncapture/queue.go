@@ -107,7 +107,19 @@ type Store struct {
 // Open recovers after a crash, including the case in which a segment was
 // published but the independent capture cursor wasn't advanced. Both cursors
 // must have been explicitly initialized at an established source boundary.
-func Open(dir string, maxPendingBytes uint64) (*Store, error) {
+func Open(dir string,maxPendingBytes uint64)(*Store,error){
+ return openStore(dir,maxPendingBytes,nil)
+}
+
+// OpenAccounted binds capacity before recovery may replace either
+// durable cursor. Startup must already have measured this root while
+// writers were stopped. Existing bytes must not be charged again.
+func OpenAccounted(dir string,maxPendingBytes uint64,a capturecapacity.Authority)(*Store,error){
+ if !a.Valid(){return nil,capturecapacity.ErrAuthority}
+ return openStore(dir,maxPendingBytes,&a)
+}
+
+func openStore(dir string,maxPendingBytes uint64,capacity *capturecapacity.Authority)(*Store,error){
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) == "." {
 		return nil, errors.New("FI USN capture directory must be absolute")
 	}
@@ -121,7 +133,7 @@ func Open(dir string, maxPendingBytes uint64) (*Store, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("FI USN capture root must be a real directory")
 	}
-	s := &Store{dir: dir, maxBytes: maxPendingBytes}
+	s := &Store{dir: dir, maxBytes: maxPendingBytes, capacity:capacity}
 	s.capture, err = readCursor(filepath.Join(dir, captureName))
 	if err != nil {
 		return nil, fmt.Errorf("load capture cursor: %w", err)
@@ -536,10 +548,10 @@ func (s *Store) commitProcessed(seg Segment,publishedProof ScopedPublicationProo
         receipt.ReleaseMembers=publishedProof.ReleaseMembers()
         if err:=validateProcessingRelease(receipt);err!=nil{return err}
     }
-	if err := atomicWrite(filepath.Join(s.dir, "receipt-"+seg.Name), mustJSON(receipt)); err != nil {
+	if err := s.writeAccountedMetadata(filepath.Join(s.dir, "receipt-"+seg.Name), mustJSON(receipt)); err != nil {
 		return err
 	}
-	if err := atomicWrite(filepath.Join(s.dir, processedName), mustJSON(next)); err != nil {
+	if err := s.writeAccountedMetadata(filepath.Join(s.dir, processedName), mustJSON(next)); err != nil {
 		return err
 	}
 	s.processed = next
@@ -702,7 +714,7 @@ func (s *Store) recoverLocked() error {
 	if position > capture {
 		updated := s.capture
 		updated.NextUSN = strconv.FormatUint(position, 10)
-		if err := atomicWrite(filepath.Join(s.dir, captureName), mustJSON(updated)); err != nil {
+		if err := s.writeAccountedMetadata(filepath.Join(s.dir, captureName), mustJSON(updated)); err != nil {
 			return err
 		}
 		s.capture = updated
@@ -776,7 +788,7 @@ func (s *Store) recoverProcessedReceiptsLocked() error {
         }
         next:=s.processed
         next.NextUSN=receipt.NextUSN
-        if err:=atomicWrite(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return err}
+        if err:=s.writeAccountedMetadata(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return err}
         s.processed=next
     }
     return nil

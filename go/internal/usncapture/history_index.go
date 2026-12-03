@@ -19,6 +19,7 @@ import (
     "sync"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
 const (
@@ -63,6 +64,7 @@ type DirectoryHistoryIndex struct {
     anchor Cursor
     seen map[string]string
     transitions map[records.NTFSObjectIdentity][]indexedDirectoryTransition
+    capacity *capturecapacity.Authority
 }
 
 func historyPath(dir string,seg Segment)string{
@@ -73,10 +75,17 @@ func historyPath(dir string,seg Segment)string{
 // not all historical file changes. Large 20M-file source workloads therefore
 // do not require keeping every original USN event in the correlation index.
 func OpenDirectoryHistoryIndex(dir string,anchor Cursor)(*DirectoryHistoryIndex,error){
+ return openDirectoryHistoryIndex(dir,anchor,nil)
+}
+func OpenAccountedDirectoryHistoryIndex(dir string,anchor Cursor,a capturecapacity.Authority)(*DirectoryHistoryIndex,error){
+ if !a.Valid(){return nil,capturecapacity.ErrAuthority}
+ return openDirectoryHistoryIndex(dir,anchor,&a)
+}
+func openDirectoryHistoryIndex(dir string,anchor Cursor,capacity *capturecapacity.Authority)(*DirectoryHistoryIndex,error){
     if !filepath.IsAbs(dir){return nil,errors.New("history index needs absolute original source custody path")}
     if err:=validateCursor(anchor);err!=nil{return nil,err}
     h:=&DirectoryHistoryIndex{
-        dir:dir,anchor:anchor,
+        dir:dir,anchor:anchor,capacity:capacity,
         seen:make(map[string]string),
         transitions:make(map[records.NTFSObjectIdentity][]indexedDirectoryTransition),
     }
@@ -199,7 +208,7 @@ func (h *DirectoryHistoryIndex) AddSegment(seg Segment)error{
     raw,err:=json.Marshal(v)
     if err!=nil{return err}
     if len(raw)>int(maxEnvelopeBytes){return fmt.Errorf("%w: directory history segment too large",ErrCapacity)}
-    if err:=atomicWrite(path,raw);err!=nil{return err}
+    if err:=writeAccountedUSNMetadata(path,raw,h.capacity);err!=nil{return err}
     return h.applyLocked(v)
 }
 

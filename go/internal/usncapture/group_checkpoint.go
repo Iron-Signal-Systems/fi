@@ -54,6 +54,9 @@ func readGroupJSON(path string,value any)error{
  return nil
 }
 func writeExactGroupJSON(path string,value any)error{
+ return writeExactGroupJSONWith(path,value,atomicWrite)
+}
+func writeExactGroupJSONWith(path string,value any,write func(string,[]byte)error)error{
  raw,err:=json.Marshal(value)
  if err!=nil{return err}
  if len(raw)>maxGroupCheckpointBytes{return errors.New("FI group checkpoint exceeds byte bound")}
@@ -63,7 +66,7 @@ func writeExactGroupJSON(path string,value any)error{
   if !bytes.Equal(bytes.TrimSpace(prior),raw){return fmt.Errorf("%w: group checkpoint identity conflict",ErrConflict)}
   return nil
  }else if !errors.Is(err,os.ErrNotExist){return err}
- return atomicWrite(path,raw)
+ return write(path,raw)
 }
 
 func groupIDs(segments []Segment)[]publicationIntervalIdentity{
@@ -218,7 +221,7 @@ func (s *Store) BeginPublicationGroup(segments []Segment)error{
  for _,seg:=range segments{
   if err:=s.blockUnresolvedPublicationLocked(seg);err!=nil{return err}
  }
- return writeExactGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),intent)
+ return writeExactGroupJSONWith(groupIntentPath(s.dir,anchor.NextUSN),intent,s.writeAccountedMetadata)
 }
 
 // CommitPublicationGroup persists the full verified membership, then moves
@@ -242,9 +245,9 @@ func (s *Store) CommitPublicationGroup(proof GroupPublicationProof)error{
  s.mu.Lock()
  defer s.mu.Unlock()
  if s.processed!=anchor{return fmt.Errorf("%w: group cursor changed before commit",ErrConflict)}
- if err:=writeExactGroupJSON(groupReceiptPath(s.dir,anchor.NextUSN),r);err!=nil{return err}
+ if err:=writeExactGroupJSONWith(groupReceiptPath(s.dir,anchor.NextUSN),r,s.writeAccountedMetadata);err!=nil{return err}
  next:=anchor;next.NextUSN=intent.Intervals[len(intent.Intervals)-1].Next
- if err:=atomicWrite(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return err}
+ if err:=s.writeAccountedMetadata(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return err}
  s.processed=next
  return nil
 }
@@ -262,7 +265,7 @@ func(s *Store)recoverGroupReceiptLocked()(bool,error){
  if !reflect.DeepEqual(intent,r.Intent){return false,fmt.Errorf("%w: group receipt intent changed",ErrCorrupt)}
  if _,err:=readExactGroupSegments(s.dir,s.processed,s.capture,intent);err!=nil{return false,err}
  next:=s.processed;next.NextUSN=intent.Intervals[len(intent.Intervals)-1].Next
- if err:=atomicWrite(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return false,err}
+ if err:=s.writeAccountedMetadata(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return false,err}
  s.processed=next
  return true,nil
 }
