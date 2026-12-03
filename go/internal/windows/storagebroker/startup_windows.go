@@ -104,6 +104,7 @@ type StartupConfig struct{
  Writers ficustody.IndependentWriterSIDs
  SourceGUIDs map[string]string
  SourceScopes map[string]string // drive -> exact native capture scope
+ GovernedRoots []string
  MaxInventoryNodes uint64
  TransactionHeadroom map[string]uint64 // configured drive -> protected bytes
 }
@@ -193,6 +194,8 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  securityCleanup,err:=newSecurityWorkingCleanup(a,c,roots)
  if err!=nil{return err}
  if err:=securityCleanup.step(ctx,true);err!=nil{return err}
+ baselineCleanup,err:=newBaselineWorkingCleanup(a,c,roots)
+ if err!=nil{return err}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
  child,cancel:=context.WithCancel(ctx)
  var joined sync.WaitGroup
@@ -201,6 +204,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   ready()
   joined.Add(1)
   go func(){defer joined.Done();securityCleanup.run(child)}()
+  for _,b:=range baselineCleanup{joined.Add(1);go func(b *baselineWorkingCleanup){defer joined.Done();b.run(child)}(b)}
   for _,t:=range cleanup{joined.Add(1);go func(t *usnRetirementTransaction){defer joined.Done();t.run(child)}(t)}
  },reclaim,workingReclaim)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
