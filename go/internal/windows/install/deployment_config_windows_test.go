@@ -358,3 +358,49 @@ func TestFreshFourProducerProposalAndInstalledConfigRoundTrip(t *testing.T){
  value.Storage.IndependentWriters.Security=""
  if _,err:=renderApproval2OperationalConfig(value);err==nil{t.Fatal("installed config without Security SID accepted")}
 }
+
+func TestBoundedFreshProposalPreservesApprovedStorageWithoutActivation(t *testing.T){
+ report:=deploymentConfigTestReport()
+ inputs:=deploymentConfigTestInputs()
+ inputs.IndependentCustody=true
+ inputs.BaselineMaxCPUPercent=100
+ inputs.USNMode="volume-source-v1"
+ inputs.CustodyRoot=`C:\ProgramData\FI\custody`
+ inputs.USNCaptureDir=inputs.CustodyRoot+`\usn\capture`
+ inputs.SpoolDir=inputs.CustodyRoot+`\collector\spool`
+ inputs.StateDir=inputs.CustodyRoot+`\collector\state`
+ inputs.StageDir=inputs.CustodyRoot+`\sender\stage`
+ inputs.USNCaptureEvery=250*time.Millisecond
+ inputs.USNProcessingEvery=time.Second
+ inputs.USNCaptureMaxBytes=64<<30
+ inputs.USNCaptureMinFreeBytes=8<<30
+ inputs.USNObservationEvery=2*time.Second
+ inputs.USNObservationMaxObjectsPerSegment=2048
+ d:=adaptivework.DefaultSettings()
+ inputs.ProducerResources=config.ProducerResourceSettings{Collector:d,Governed:d,USN:d,Security:d}
+ inputs.GovernedRoots=[]string{`G:\FI-Test`}
+ inputs.BoundedStorage=config.BoundedStorageSettings{
+  WorkingMultiplier:3,PoolPath:`G:\FI-Pool`,PoolMode:"time",PoolMaxSize:50<<30,PoolOutageWindow:24*time.Hour,DeliveryWorkers:4,
+  Volumes:[]config.WorkingVolumeSettings{{Drive:"G",Root:`G:\FI-Work`,RolloverSize:500<<20,MinFree:8<<30},{Drive:"C",Root:inputs.CustodyRoot,RolloverSize:500<<20,MinFree:8<<30}},
+ }
+ contractOnly:=func(config.Config)error{return nil}
+ proposal,err:=buildDeploymentConfigProposalWithIsolation(report,inputs,deploymentConfigSourceManual,"","",contractOnly)
+ if err!=nil{t.Fatal(err)}
+ if inputs.BoundedStorage.Volumes[0].Drive!="G"{t.Fatal("approval mutated caller inventory")}
+ path:=filepath.Join(t.TempDir(),"bounded.conf")
+ if err:=os.WriteFile(path,proposal.Normalized,0600);err!=nil{t.Fatal(err)}
+ loaded,err:=loadDeploymentConfigProposalWithIsolation(report,path,contractOnly)
+ if err!=nil{t.Fatal(err)}
+ if !sameApprovedBoundedStorage(loaded.Inputs.BoundedStorage,cloneApprovedBoundedStorage(inputs.BoundedStorage))||loaded.NormalizedSHA256!=proposal.NormalizedSHA256{t.Fatal("bounded approval round trip changed")}
+ changed:=inputs
+ changed.BoundedStorage=cloneApprovedBoundedStorage(inputs.BoundedStorage)
+ changed.BoundedStorage.DeliveryWorkers=3
+ different,err:=buildDeploymentConfigProposalWithIsolation(report,changed,deploymentConfigSourceManual,"","",contractOnly)
+ if err!=nil||different.DigestSHA256==proposal.DigestSHA256{t.Fatal("delivery workers not bound to approval",err)}
+ changed.BoundedStorage.Volumes[0].Root+="\nforeign=value"
+ if _,err:=buildDeploymentConfigProposalWithIsolation(report,changed,deploymentConfigSourceManual,"","",contractOnly);err==nil{t.Fatal("invalid bounded path accepted")}
+ value,err:=config.ParseDeploymentProposal(strings.NewReader(string(loaded.Normalized)))
+ if err!=nil{t.Fatal(err)}
+ value.Storage.IndependentWriters=config.IndependentWriterSettings{Server:"S-1-5-21-111-222-333-1001",Governed:"S-1-5-21-111-222-333-1002",USN:"S-1-5-21-111-222-333-1003",Sender:"S-1-5-21-111-222-333-1004",Security:"S-1-5-21-111-222-333-1005"}
+ if _,err:=renderApproval2OperationalConfig(value);err==nil||!strings.Contains(err.Error(),"not yet admitted"){t.Fatal("bounded activation gate opened",err)}
+}

@@ -142,6 +142,7 @@ func loadDeploymentConfigProposalWithIsolation(
 	inputs := PlanInputs{
         IndependentCustody:parsed.Storage.Layout==config.IndependentStorageLayout,
         ProducerResources:parsed.ProducerResources,
+        BoundedStorage:cloneApprovedBoundedStorage(parsed.BoundedStorage),
         CRLAPI:parsed.CRLAPI,
 		GovernedRoots: append(
 			[]string(nil),
@@ -202,6 +203,7 @@ func loadDeploymentConfigProposalWithIsolation(
             USNObservationEvery:inputs.USNObservationEvery,
             USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
             ProducerResources:inputs.ProducerResources,
+            BoundedStorage:cloneApprovedBoundedStorage(inputs.BoundedStorage),
             CRLAPI:inputs.CRLAPI,
             BaselineMaxCPUPercent:inputs.BaselineMaxCPUPercent,
             BaselineWorkers:inputs.BaselineWorkers,
@@ -350,6 +352,7 @@ func buildDeploymentConfigProposalWithIsolation(
 		)
 	}
 
+	inputs.BoundedStorage=cloneApprovedBoundedStorage(inputs.BoundedStorage)
 	working := report
 	var plan InstallPlan
 	planConfiguration(&plan, &working, inputs)

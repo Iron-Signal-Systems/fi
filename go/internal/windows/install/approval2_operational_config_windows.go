@@ -189,6 +189,7 @@ func approval2OperationalConfigValue(
 	value := config.Config{
 		VersionID: config.Version11,
         ProducerResources:proposal.ProducerResources,
+        BoundedStorage:cloneApprovedBoundedStorage(proposal.BoundedStorage),
         CRLAPI:proposal.CRLAPI,
         Baseline: config.BaselineSettings{
             MaxCPUPercent:proposal.BaselineMaxCPUPercent,
@@ -984,6 +985,9 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
 		value.Receiver.Name,
 		value.Receiver.Timeout,
 	)
+    if value.BoundedStorage.Configured(){
+        if err:=renderApprovedBoundedStorage(&builder,value.BoundedStorage);err!=nil{return nil,err}
+    }
 	if value.CRLAPI.Configured(){
 		fmt.Fprintf(&builder,"\ncrl.api_bind = %s\ncrl.api_backend_address = %s\ncrl.api_server_cert_sha256 = %s\ncrl.api_backend_client_cert_sha256 = %s\n",value.CRLAPI.Bind,value.CRLAPI.BackendAddress,value.CRLAPI.ServerCertificateSHA256,value.CRLAPI.BackendClientCertificateSHA256)
 	}
@@ -1036,7 +1040,7 @@ func sameApproval2OperationalConfig(
     for index:=range left.RootBaselines{
         if left.RootBaselines[index]!=right.RootBaselines[index]{return false}
     }
-	return left.ProducerResources == right.ProducerResources &&
+	return sameApprovedBoundedStorage(left.BoundedStorage,right.BoundedStorage) && left.ProducerResources == right.ProducerResources &&
         left.Baseline == right.Baseline &&
         left.Collector == right.Collector &&
 		left.Receiver == right.Receiver &&

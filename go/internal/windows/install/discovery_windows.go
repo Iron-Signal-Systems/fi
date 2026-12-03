@@ -74,6 +74,7 @@ type ConfigState struct {
     StorageLayout string
     IndependentWriters config.IndependentWriterSettings
     ProducerResources config.ProducerResourceSettings
+    BoundedStorage config.BoundedStorageSettings
     CustodyRoot string
     USNMode string
     USNCaptureDir string
@@ -332,6 +333,7 @@ func discoverConfig(report *Report) {
         StorageLayout:value.Storage.Layout,
         IndependentWriters:value.Storage.IndependentWriters,
         ProducerResources:value.ProducerResources,
+        BoundedStorage:cloneApprovedBoundedStorage(value.BoundedStorage),
         CRLAPI:value.CRLAPI,
         USNMode: value.Collector.USNMode,
         USNCaptureDir: value.Storage.USNCaptureDir,

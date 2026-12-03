@@ -37,6 +37,7 @@ type PlanInputs struct {
     CRLAPI config.CRLAPISettings
     IndependentCustody bool
     ProducerResources config.ProducerResourceSettings
+    BoundedStorage config.BoundedStorageSettings
 	GovernedRoots   []string
 	ReceiverPending bool
 	PKIChoice       string
@@ -61,7 +62,7 @@ type PlanInputs struct {
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
-	return !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && len(inputs.GovernedRoots) == 0 &&
+	return !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && !inputs.BoundedStorage.Configured() && len(inputs.GovernedRoots) == 0 &&
 		strings.TrimSpace(inputs.ReceiverAddress) == "" &&
 		strings.TrimSpace(inputs.ReceiverName) == "" &&
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
@@ -443,6 +444,7 @@ func planConfiguration(
         USNObservationEvery:inputs.USNObservationEvery,
         USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
         ProducerResources:inputs.ProducerResources,
+        BoundedStorage:cloneApprovedBoundedStorage(inputs.BoundedStorage),
         CRLAPI:inputs.CRLAPI,
         BaselineMaxCPUPercent: inputs.BaselineMaxCPUPercent,
         BaselineWorkers: inputs.BaselineWorkers,
@@ -537,6 +539,17 @@ func planConfiguration(
         count:=3
         if proposal.ProducerResources.Configured(){count=4}
         plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"independent native custody layout",Detail:fmt.Sprintf("%d independent producers; canonical paths and role accounts approved here; AD-verified distinct SIDs bound during local config creation",count)})
+    }
+    if proposal.BoundedStorage.Configured()&&len(missing)==0{
+        if _,err:=approval2OperationalConfigValue(proposal);err!=nil{
+            plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"FI bounded storage",Detail:err.Error()})
+            return
+        }
+        b:=proposal.BoundedStorage
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI bounded storage",Detail:fmt.Sprintf("working multiplier=%d pool=%s mode=%s hard_max_bytes=%d outage_window=%s delivery_workers=%d",b.WorkingMultiplier,b.PoolPath,b.PoolMode,b.PoolMaxSize,b.PoolOutageWindow,b.DeliveryWorkers)})
+        for _,v:=range b.Volumes{
+            plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI bounded volume "+v.Drive,Detail:fmt.Sprintf("root=%s rollover_bytes=%d minimum_free_bytes=%d",v.Root,v.RolloverSize,v.MinFree)})
+        }
     }
 	*report = reportWithProposedConfig(
 		*report,
