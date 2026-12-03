@@ -44,6 +44,12 @@ func requiredFIServiceStabilityOrder(independent bool,four ...bool)[]string{
  return order
 }
 
+func requiredConfiguredFIServiceStabilityOrder(independent,four,bounded bool)[]string{
+ order:=requiredFIServiceStabilityOrder(independent,four)
+ if bounded{order=append([]string{boundedAuthorityName},order...)}
+ return order
+}
+
 func approval2ServiceStabilityRequired(
 	plan InstallPlan,
 ) bool {
@@ -146,8 +152,7 @@ func waitForFIServiceStability(
     installed,_,err:=config.LoadDefault()
     if err!=nil{return err}
     independent:=installed.Storage.Layout==config.IndependentStorageLayout
-    order:=requiredFIServiceStabilityOrder(independent,installed.ProducerResources.Configured())
-    if installed.BoundedStorage.Configured(){order=append([]string{boundedAuthorityName},order...)}
+    order:=requiredConfiguredFIServiceStabilityOrder(independent,installed.ProducerResources.Configured(),installed.BoundedStorage.Configured())
     writers:=installed.Storage.IndependentWriters
     requiredSIDs:=map[string]string{"FICollector":writers.Server,"FIGovernedRootCollector":writers.Governed,"FIUSNEngine":writers.USN,"FISender":writers.Sender,"FISecurityEngine":writers.Security}
 	for _, name := range order {

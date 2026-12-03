@@ -184,3 +184,45 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
  }
  return out,nil
 }
+
+
+// VerifyBoundedFreshSeeds is read-only and never selects a replacement
+// journal boundary. Repeat all native identity and original interval
+// checks after installation and before any custody writer starts.
+func VerifyBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,sids ficustody.IndependentWriterSIDs,routes []BoundedFreshSeedRoute)error{
+ if ctx==nil||len(routes)==0||len(routes)!=len(p.SourceGUIDs){return ficustody.ErrAccountingAccess}
+ plan,err:=ficustody.BoundedInstallPlan(p.Placement,sids)
+ if err!=nil{return err}
+ before,err:=ficustody.VerifyBoundedInstalledPlacement(p.Placement,sids,p.SourceGUIDs)
+ if err!=nil{return err}
+ seen:=map[string]bool{}
+ for _,r:=range routes{
+  if err:=ctx.Err();err!=nil{return err}
+  if seen[r.Drive]||!strings.EqualFold(p.SourceGUIDs[r.Drive],r.Source.VolumeIdentity.VolumeGUID)||len(r.CustodyRoots)<1||len(r.CustodyRoots)>2{return ficustody.ErrAccountingAccess}
+  seen[r.Drive]=true
+  seed,err:=usncapture.ReadBoundedSourceSeed(r.QueueDir)
+  if err!=nil{return err}
+  if seed.Source.ScopeID!=r.Source.CaptureScopeID||seed.Source.VolumeIdentity!=r.Source.VolumeIdentity||(seed.PoolRoot==nil)!=(len(r.CustodyRoots)==1){return usncapture.ErrConflict}
+  digest,err:=BoundedVolumeBoundaryHash(r.Drive,r.CustodyRoots,plan,before)
+  if err!=nil||digest!=seed.InstalledBoundarySHA256{return errors.Join(err,usncapture.ErrConflict)}
+  for i,spec:=range r.CustodyRoots{
+   w,err:=ficustody.AdmitBoundedAccountingRoot(spec,sids,r.Source.VolumeIdentity.VolumeGUID)
+   if err!=nil{return err}
+   digest,err:=BoundedWitnessHash(w.Identity)
+   want:=seed.WorkingRootSHA256
+   if i==1{want=seed.PoolRootSHA256}
+   if err!=nil||digest!=want{return errors.Join(err,usncapture.ErrConflict)}
+  }
+  monitored,err:=boundedFreshMonitoredRoots(ctx,r)
+  if err!=nil||!reflect.DeepEqual(monitored,seed.MonitoredRoots){return errors.Join(err,usncapture.ErrConflict)}
+  current,err:=QueryJournal(ctx,r.Source.CaptureScopeID,r.Source.RepresentativeRoot)
+  if err!=nil{return err}
+  original:=current
+  original.JournalID=seed.Source.JournalID
+  if err:=verifyBoundedFreshJournal(r.Source,original,current,seed.Source.NextUSN);err!=nil{return err}
+  if err:=usncapture.VerifyBoundedFreshSeedPayloads(r.QueueDir,r.ObservationDir,seed);err!=nil{return err}
+ }
+ after,err:=ficustody.VerifyBoundedInstalledPlacement(p.Placement,sids,p.SourceGUIDs)
+ if err!=nil||!reflect.DeepEqual(before,after){return errors.Join(err,ficustody.ErrAccountingAccess)}
+ return nil
+}

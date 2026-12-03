@@ -72,12 +72,6 @@ func verifyIndependentBeforeActivation(ids DesiredFIIdentities,manager *mgr.Mgr,
  if installed.Storage.Layout!=config.IndependentStorageLayout||installed.Baseline.MaxCPUPercent!=100{return errors.New("FI independent installed config changed before activation")}
  state:=ConfigState{StorageLayout:installed.Storage.Layout,CustodyRoot:installed.Storage.CustodyRoot,IndependentWriters:installed.Storage.IndependentWriters,ProducerResources:installed.ProducerResources}
  if err:=verifyInstalledIndependentWriterBinding(state,ids);err!=nil{return err}
- if err:=verifyIndependentConfigCustody(state);err!=nil{return err}
- if installed.ProducerResources.Configured(){
-  layout,err:=installed.IndependentProducerLayout()
-  if err!=nil{return err}
-  if err:=verifyFreshSecurityCaptureAnchor(layout,installed.Source.ID);err!=nil{return err}
- }
  contracts,err:=approval2ConfiguredServiceContracts(ids,installed.BoundedStorage.Configured(),installed.CRLAPI.Configured())
  if err!=nil{return err}
  for _,contract:=range contracts{
@@ -95,6 +89,17 @@ func verifyIndependentBeforeActivation(ids DesiredFIIdentities,manager *mgr.Mgr,
    return fmt.Errorf("FI independent pre-activation SCM readback differs for %s",contract.Name)
   }
   if err:=verifyApproval2ServiceStartBoundary(contract,ids);err!=nil{return err}
+ }
+ // Prove that every SCM process is stopped BEFORE inspecting initial
+ // source state. A bounded installation cannot fall back to legacy custody.
+ if installed.BoundedStorage.Configured(){
+  return verifyBoundedBeforeActivation(installed)
+ }
+ if err:=verifyIndependentConfigCustody(state);err!=nil{return err}
+ if installed.ProducerResources.Configured(){
+  layout,err:=installed.IndependentProducerLayout()
+  if err!=nil{return err}
+  if err:=verifyFreshSecurityCaptureAnchor(layout,installed.Source.ID);err!=nil{return err}
  }
  return nil
 }

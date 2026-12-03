@@ -145,7 +145,11 @@ func TestFinalFIServiceRuntimeRequiresExactServiceInventory(t *testing.T) {
   }
   if len(want)!=0{t.Fatalf("mode=%+v: omitted services %v",mode,want)}
  }
- if len(finalFIServiceImage)!=9{t.Fatal("unexpected final service image contract")}
+ bounded:=requiredConfiguredFIServiceStabilityOrder(true,true,true)
+ if len(bounded)!=10||bounded[0]!=boundedAuthorityName{t.Fatal("bounded final service inventory missing authority")}
+ seen:=map[string]bool{}
+ for _,name:=range bounded{if seen[name]||finalFIServiceImage[name]==""{t.Fatal("duplicate or unknown bounded service",name)};seen[name]=true}
+ if len(finalFIServiceImage)!=10||finalFIServiceImage[boundedAuthorityName]!=finalFIServiceImage["FICollector"]{t.Fatal("unexpected final service image contract")}
  if finalFIServiceImage["FIUSNEngine"]!=finalFIServiceImage["FICollector"]||finalFIServiceImage["FISecurityEngine"]!=finalFIServiceImage["FICollector"]{
   t.Fatal("source service must use the reviewed collector executable dispatch")
  }
