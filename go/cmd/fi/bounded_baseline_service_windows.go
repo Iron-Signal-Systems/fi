@@ -147,8 +147,10 @@ func runBoundedGovernedCollector(ctx context.Context,base config.Config,path str
  routes,err:=r.governedRoutes(ctx,base)
  if err!=nil{return err}
  if err:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"BoundedGovernedStarted",ObservedAt:serviceNow(),Outcome:serviceOutcomeComplete});err!=nil{return err}
+ observation,err:=openBoundedGovernedObservationRuntime(ctx,r,base,routes,report)
+ if err!=nil{return err}
  ready()
- return runGovernedRootSupervisor(ctx,governedRootRetryInterval,func(ctx context.Context)error{
+ return runGovernedCollectorLanes(ctx,func(ctx context.Context)error{
   var failures error
   for i,route:=range routes{
    if err:=ctx.Err();err!=nil{return err}
@@ -161,10 +163,11 @@ func runBoundedGovernedCollector(ctx context.Context,base config.Config,path str
     continue
    }
    if _,err:=completedGovernedRootEvaluationOutcome(rootState,route.root);err==nil{continue}
-   err:=runBoundedGovernedBaselineEvaluation(route.ctx,base,path,route.root,false,r.workers)
+   local:=context.WithValue(context.WithValue(ctx,baselineAdmissionKey{},baselineAdmissionFromContext(route.ctx)),boundedBaselineLaneKey{},lane)
+   err:=runBoundedGovernedBaselineEvaluation(local,base,path,route.root,false,r.workers)
    if err==nil{_,err=completedGovernedRootEvaluationOutcome(rootState,route.root)}
    if err!=nil{failures=errors.Join(failures,fmt.Errorf("root %q: %w",route.root,err))}
   }
   return failures
- },report)
+ },observation,report)
 }
