@@ -111,3 +111,39 @@ untrusted mutable directory alone does not prove build authenticity.
 Preparation copies the verified executable and rc files into root-only
 staging before executing them; it never executes a build-jail path as host root.
 No live configuration or CA changes are performed by the audit.
+
+## Interruption and deployment evidence
+
+Preparation now creates a root-only `/var/db/fi-crl-preparation.*` journal
+before mutating the host. It contains the exact approved manifest, manager
+and rc hashes, original and expected fstab bytes, and operation ownership
+markers. The state is `PREPARING`, `PREPARED`, or
+`FAILED_REVIEW_REQUIRED rollback_errors=N`.
+
+On ordinary failure or handled interruption the procedure attempts to
+restore only the recorded mount and fstab changes, provided that the current
+objects still match their expected identities. It does not delete the
+signed store, manager installation, or other retained host artifacts.
+Uncatchable termination or loss of power can leave PREPARING and incomplete
+ownership markers. Do not rerun preparation, delete the journal, force
+unmount, or remove retained directories without reviewing the actual
+objects. Never revert an active CRL to the original immutable copy.
+
+Consumer activation separately retains a root-only
+`/var/db/fi-crl-cutover.*` journal with old binary copies, the approved
+new hashes, and ACTIVATING/ACTIVATED state. ACTIVATING is not a successful
+cutover. Keep consumers offline after an incomplete activation and review
+both binary identities, both marker files, both mounts and current signed
+CRL before deciding how to finish. The old binaries are evidence for review,
+not authorization to reactivate legacy trust. No automated legacy fallback
+is permitted.
+
+Before first live operation confirm that the actual backend outbound IP
+matches the Windows configured backend address, the common HTTPS port
+matches all participating endpoints, and at least one enabled registered
+source answers with the expected certificate and signed CRL. The physical
+host manager refuses execution within a jail. It revalidates the complete
+source registry and issuing trust before any CRL replacement.
+
+The latest changes are development engineering until the actual C220
+preparation and controlled endpoint/consumer acceptance are recorded.
