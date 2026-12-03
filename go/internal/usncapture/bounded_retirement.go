@@ -11,6 +11,8 @@ import(
  "path/filepath"
  "reflect"
  "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
 // BoundedRetirementRecord is a single atomic authority-owned retirement
@@ -186,4 +188,60 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
  if err!=nil||!reflect.DeepEqual(remaining,r.Files()){return zero,false,errors.Join(err,ErrCorrupt)}
  if err:=ctx.Err();err!=nil{return zero,false,err}
  return r,true,nil
+}
+
+
+// adoptStartupRetirement is deliberately startup-only. The authority must
+// have completed exact native removal before the producer can reopen.
+// It changes no durable file and does not claim capacity credits.
+func(s *Store)adoptStartupRetirement(r BoundedRetirementRecord)error{
+ if err:=validateBoundedRetirement(s,r,true);err!=nil{return err}
+ if _,err:=os.Lstat(filepath.Join(s.dir,retentionFloorName));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrRetentionNotAuthorized)}
+ remaining,err:=RemainingBoundedRetirementFiles(s.dir,r)
+ if err!=nil||len(remaining)!=0{return errors.Join(err,ErrRetentionNotAuthorized)}
+ names,err:=s.listLocked()
+ if err!=nil{return err}
+ expected:=r.After().NextUSN
+ for _,name:=range names{
+  seg,err:=loadSegmentAt(s.dir,name,s.capture)
+  if err!=nil{return err}
+  if seg.Batch.StartUSN!=expected{return ErrGap}
+  expected=seg.Batch.NextUSN
+ }
+ if !cursorAtOrBefore(s.capture.NextUSN,expected){return ErrGap}
+ s.retention=&r.Floor
+ return nil
+}
+
+// OpenBoundedDirectoryHistoryAtRetirement restores the exact compact
+// authority floor and independently verifies the remaining raw/history
+// suffix. Runtime callers must authenticate the native record beforehand.
+// readOnly selects the governed reader rather than the USN history writer.
+func OpenBoundedDirectoryHistoryAtRetirement(source string,seed BoundedSourceSeed,a capturecapacity.Authority,readOnly bool,retired *BoundedRetirementRecord)(*DirectoryHistoryIndex,error){
+ if !a.Valid(){return nil,capturecapacity.ErrAuthority}
+ if err:=ValidateBoundedSourceSeed(seed);err!=nil{return nil,err}
+ if retired==nil{
+  if readOnly{return OpenReadOnlyDirectoryHistoryIndex(source,seed.Source)}
+  return OpenAccountedDirectoryHistoryIndex(source,seed.Source,a)
+ }
+ s,err:=boundedRetirementStore(source)
+ if err!=nil{return nil,err}
+ if s.boundedOriginal.WitnessSHA256!=seed.WitnessSHA256{return nil,ErrConflict}
+ if err:=validateBoundedRetirement(s,*retired,true);err!=nil{return nil,err}
+ remaining,err:=RemainingBoundedRetirementFiles(source,*retired)
+ if err!=nil||len(remaining)!=0{return nil,errors.Join(err,ErrRetentionNotAuthorized)}
+ h,err:=openDirectoryHistoryAtFloor(source,seed.Source,retired.History)
+ if err!=nil{return nil,err}
+ h.readOnly=readOnly
+ if !readOnly{h.capacity=&a}
+ return h,nil
+}
+
+
+// A governed checkpoint must already cover every retired original source
+// interval. A floor is never authority to advance or recreate that cursor.
+func VerifyObservationRetirementBoundary(cursor Cursor,r BoundedRetirementRecord)error{
+ if err:=validateCursor(cursor);err!=nil{return err}
+ if !sameIdentity(cursor,r.After())||!cursorAtOrBefore(r.After().NextUSN,cursor.NextUSN){return ErrConflict}
+ return nil
 }

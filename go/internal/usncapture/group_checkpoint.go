@@ -283,6 +283,11 @@ func(s *Store)replayGroupRelease(path,name string,processed Cursor,publish func(
  // A validated durable floor proves all prior grouped source receipts
  // have been transferred. Replay their releases without requiring the
  // retired original bytes. Never skip validation for a straddling group.
+ if s.retention!=nil&&cursorAtOrBefore(intent.Intervals[len(intent.Intervals)-1].Next,s.retention.After.NextUSN)&&s.boundedOriginal!=nil{
+  // Authority retirement already proves durable sender custody. Do not
+  // recreate obsolete release objects after the sender has retired them.
+  return nil
+ }
  if s.retention==nil||!cursorAtOrBefore(intent.Intervals[len(intent.Intervals)-1].Next,s.retention.After.NextUSN){
   if _,err:=readExactGroupSegments(s.dir,anchor,processed,intent);err!=nil{return err}
  }

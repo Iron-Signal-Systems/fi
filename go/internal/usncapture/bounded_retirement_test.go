@@ -10,6 +10,7 @@ import(
  "strings"
  "testing"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
@@ -62,4 +63,13 @@ func TestBoundedRetirementBindsNativeHistoryAndSenderCustody(t *testing.T){
  if remaining,err:=RemainingBoundedRetirementFiles(source,r);err!=nil||len(remaining)!=0{t.Fatal("retirement replay",err)}
  if _,err:=ReadBoundedRetirementRecord(source,path);err!=nil{t.Fatal("authority witness depends on deleted raw",err)}
  if _,ok,err:=PrepareBoundedRetirement(ctx,source,"",&r,verify);err!=nil||ok{t.Fatal("duplicate retirement",err)}
+ a:=capturecapacity.Authority{Reserve:func(uint64)(func(uint64)error,error){return func(uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ reopened,err:=OpenBoundedAccountedAtRetirement(source,seed,DefaultMaxPendingBytes,a,&got)
+ if err!=nil||reopened.CaptureCursor()!=r.After()||reopened.ProcessingCursor()!=r.After()||reopened.PendingBytes()!=0{t.Fatal("retired source restart",err)}
+ if err:=reopened.ReplayCommittedCheckpointReleases(func([]spool.ReleasedBatch)error{t.Fatal("retired release republished");return nil});err!=nil{t.Fatal(err)}
+ for _,readOnly:=range []bool{true,false}{
+  h,err:=OpenBoundedDirectoryHistoryAtRetirement(source,seed,a,readOnly,&got)
+  if err!=nil||h.readOnly!=readOnly||len(h.transitions)!=1{t.Fatal("retired directory history restart",err)}
+ }
+ if _,err:=OpenBoundedAccounted(source,seed,DefaultMaxPendingBytes,a);err==nil{t.Fatal("raw absence without authority floor accepted")}
 }

@@ -123,6 +123,9 @@ func OpenAccounted(dir string,maxPendingBytes uint64,a capturecapacity.Authority
 }
 
 func openStore(dir string,maxPendingBytes uint64,capacity *capturecapacity.Authority)(*Store,error){
+ return openStoreWithRetirement(dir,maxPendingBytes,capacity,nil)
+}
+func openStoreWithRetirement(dir string,maxPendingBytes uint64,capacity *capturecapacity.Authority,retired *BoundedRetirementRecord)(*Store,error){
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) == "." {
 		return nil, errors.New("FI USN capture directory must be absolute")
 	}
@@ -157,7 +160,9 @@ func openStore(dir string,maxPendingBytes uint64,capacity *capturecapacity.Autho
     }else if !errors.Is(e,os.ErrNotExist){return nil,e}
     // Complete only the exact raw cleanup authorized by a durable floor.
     // This runs under exclusive startup ownership, before writers exist.
-    if err:=s.openRetentionFloor();err!=nil{return nil,err}
+    if retired!=nil{
+        if err:=s.adoptStartupRetirement(*retired);err!=nil{return nil,err}
+    }else if err:=s.openRetentionFloor();err!=nil{return nil,err}
 	if err := s.recoverLocked(); err != nil {
 		return nil, err
 	}

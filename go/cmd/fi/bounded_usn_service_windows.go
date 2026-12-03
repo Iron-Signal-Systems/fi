@@ -121,14 +121,16 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   a:=capturecapacity.Authority{Reserve:b.lane.Capacity.Reserve,Poison:b.lane.Capacity.Poison}
   maxBytes:=snapshot.USNCaptureMaxBytes
   if maxBytes>b.lane.Witness.Root.Spec.MaxBytes{maxBytes=b.lane.Witness.Root.Spec.MaxBytes}
-  b.store,err=usncapture.OpenBoundedAccounted(b.route.QueueDir,b.seed,maxBytes,a)
+  retired,err:=storagebroker.ReadUSNRetirementForStartup(b.lane.Witness.Root,startup.Writers,b.route.QueueDir,b.seed)
+  if err!=nil{return err}
+  b.store,err=usncapture.OpenBoundedAccountedAtRetirement(b.route.QueueDir,b.seed,maxBytes,a,retired)
   if err!=nil{return err}
   live,err:=usn.QueryJournal(ctx,g.CaptureScopeID,g.RepresentativeRoot)
   if err!=nil{return err}
   if err:=verifyV2NativeResumeJournal(g,b.store.CaptureCursor(),live);err!=nil{return err}
   b.deferred,err=ficustody.RecoverBoundedDeferredCapture(b.store,b.seed)
   if err!=nil{return err}
-  b.history,err=usncapture.OpenAccountedDirectoryHistoryIndex(b.route.QueueDir,b.seed.Source,a)
+  b.history,err=usncapture.OpenBoundedDirectoryHistoryAtRetirement(b.route.QueueDir,b.seed,a,false,retired)
   if err!=nil{return err}
   for _,root:=range b.seed.MonitoredRoots[1:]{
    b.roots=append(b.roots,usncapture.GovernedProcessingPlan{ScopeID:root.ScopeID,RootIdentity:root.Identity,Resolve:b.history.Resolver(root.ScopeID,g.JournalID,root.Identity)})

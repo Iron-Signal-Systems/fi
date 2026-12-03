@@ -160,10 +160,16 @@ func InitializeBoundedSource(dir string,s BoundedSourceSeed,maxPendingBytes uint
 // cursor repair. The caller has already checked live native identities
 // and owns the per-volume queue for the lifetime of the returned Store.
 func OpenBoundedAccounted(dir string,expected BoundedSourceSeed,maxPendingBytes uint64,a capturecapacity.Authority)(*Store,error){
+ return OpenBoundedAccountedAtRetirement(dir,expected,maxPendingBytes,a,nil)
+}
+// The caller must hold native source ownership and authenticate the
+// authority-only record. Never infer retirement from missing raw files.
+func OpenBoundedAccountedAtRetirement(dir string,expected BoundedSourceSeed,maxPendingBytes uint64,a capturecapacity.Authority,retired *BoundedRetirementRecord)(*Store,error){
+ if !a.Valid(){return nil,capturecapacity.ErrAuthority}
  if err:=ValidateBoundedSourceSeed(expected);err!=nil{return nil,err}
  actual,err:=ReadBoundedSourceSeed(dir)
  if err!=nil||actual.WitnessSHA256!=expected.WitnessSHA256{return nil,errors.Join(err,ErrConflict)}
- s,err:=OpenAccounted(dir,maxPendingBytes,a)
+ s,err:=openStoreWithRetirement(dir,maxPendingBytes,&a,retired)
  if err!=nil{return nil,err}
  if s.boundedOriginal==nil||s.boundedOriginal.WitnessSHA256!=expected.WitnessSHA256{return nil,ErrConflict}
  return s,nil

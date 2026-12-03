@@ -19,6 +19,7 @@ import(
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/storagebroker"
 )
 
 type governedObservationRuntimeLane struct{
@@ -89,7 +90,11 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   if err:=usncapture.VerifyBoundedObservationSeed(state,seed);err!=nil{return nil,err}
   checkpoint,err:=usncapture.OpenAccountedIndependentObservationCheckpoint(state,queue,seed.Source,bounded.capacity,false)
   if err!=nil{return nil,err}
-  history,err:=usncapture.OpenReadOnlyDirectoryHistoryIndex(queue,seed.Source)
+  retired,err:=storagebroker.ReadUSNRetirementForStartup(own.Witness.Root,r.startup.Writers,queue,seed)
+  if err!=nil{return nil,err}
+  if retired!=nil&&checkpoint.Cursor().NextUSN==seed.Source.NextUSN{return nil,usncapture.ErrConflict}
+  if retired!=nil{if err:=usncapture.VerifyObservationRetirementBoundary(checkpoint.Cursor(),*retired);err!=nil{return nil,err}}
+  history,err:=usncapture.OpenBoundedDirectoryHistoryAtRetirement(queue,seed,bounded.capacity,true,retired)
   if err!=nil{return nil,err}
   var roots []usncapture.GovernedProcessingPlan
   for _,root:=range seed.MonitoredRoots[1:]{
