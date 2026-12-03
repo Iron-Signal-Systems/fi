@@ -277,7 +277,12 @@ func(s *Store)replayGroupRelease(path,name string,processed Cursor,publish func(
  var intent groupIntent
  if err:=readGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),&intent);err!=nil{return err}
  if !reflect.DeepEqual(intent,r.Intent){return fmt.Errorf("%w: group replay intent changed",ErrCorrupt)}
- if _,err:=readExactGroupSegments(s.dir,anchor,processed,intent);err!=nil{return err}
+ // A validated durable floor proves all prior grouped source receipts
+ // have been transferred. Replay their releases without requiring the
+ // retired original bytes. Never skip validation for a straddling group.
+ if s.retention==nil||!cursorAtOrBefore(intent.Intervals[len(intent.Intervals)-1].Next,s.retention.After.NextUSN){
+  if _,err:=readExactGroupSegments(s.dir,anchor,processed,intent);err!=nil{return err}
+ }
  if err:=publish(r.Members);err!=nil{return fmt.Errorf("%w: %v",ErrReleasePending,err)}
  return nil
 }

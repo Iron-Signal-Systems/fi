@@ -104,19 +104,20 @@ func (s *Store) RecoverCustodySnapshot()(json.RawMessage,string,error){
     }
     files,err:=s.listLocked()
     if err!=nil{return nil,"",err}
-    if len(files)==0{
-        if s.capture.NextUSN!=anchor.Source.NextUSN{
-            return nil,"",errors.New("FI custody capture moved without attested original source segment")
-        }
-        return append(json.RawMessage(nil),anchor.InitialState...),anchor.NativeWitnessSHA256,nil
-    }
-    // Every original source segment since the native seed must remain
-    // present and attested. Merely verifying the LAST snapshot could let
-    // a changed previous ancestry silently authorize false FI-only gaps.
-    // This is startup-only O(number of retained segments), never per read.
     expectedUSN:=anchor.Source.NextUSN
     beforeSHA:=anchor.InitialStateSHA256
-    var latest json.RawMessage
+    latest:=anchor.InitialState
+    if s.retention!=nil{
+        f:=s.retention
+        if f.Original!=anchor.Source||f.NativeWitnessSHA256!=anchor.NativeWitnessSHA256||!json.Valid(f.NativeState){
+            return nil,"",errors.New("FI native retention floor differs from original anchor")
+        }
+        expectedUSN=f.After.NextUSN
+        beforeSHA=f.NativeStateSHA256
+        latest=f.NativeState
+    }
+    // Verify every surviving native interval from the durable historical
+    // floor, not from a fresh current-directory scan.
     for _,name:=range files{
         seg,readErr:=s.loadSegmentLocked(name)
         if readErr!=nil{return nil,"",readErr}

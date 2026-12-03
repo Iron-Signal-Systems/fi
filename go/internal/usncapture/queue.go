@@ -97,6 +97,8 @@ type Store struct {
     // append compares this O(1) fingerprint before moving capture.json.
     nativeChainReady bool
     nativePreviousSHA256 string
+    retentionMu sync.Mutex
+    retention *retentionFloor
 }
 
 // Open recovers after a crash, including the case in which a segment was
@@ -128,6 +130,9 @@ func Open(dir string, maxPendingBytes uint64) (*Store, error) {
 	if !sameIdentity(s.capture, s.processed) {
 		return nil, fmt.Errorf("%w: capture and processing source identity", ErrConflict)
 	}
+    // Complete only the exact raw cleanup authorized by a durable floor.
+    // This runs under exclusive startup ownership, before writers exist.
+    if err:=s.openRetentionFloor();err!=nil{return nil,err}
 	if err := s.recoverLocked(); err != nil {
 		return nil, err
 	}

@@ -72,4 +72,18 @@ func TestIndependentRetentionRequiresBothCheckpointsAndCustody(t *testing.T){
  bad:=errors.New("unexpected custody query")
  reject:=func(context.Context,RetentionEvidenceLane,[]spool.ReleasedBatch)(bool,error){return false,bad}
  if _,_,err:=CheckIndependentRetentionGroup(ctx,dir,state,anchor,reject);!errors.Is(err,bad){t.Fatalf("authority failure lost: %v",err)}
+ // A normal reclaim establishes a new retention floor without advancing
+ // either source cursor or requiring a receiver ACK.
+ priorBytes:=store.PendingBytes()
+ reclaimed,advanced,err:=store.ReclaimIndependentGroup(ctx,state,anchor,coverage)
+ if err!=nil||!advanced||reclaimed!=got.RawBytes||store.PendingBytes()!=priorBytes-reclaimed{t.Fatalf("reclaim: %d %t %v",reclaimed,advanced,err)}
+ for _,seg:=range group{if _,err:=os.Stat(filepath.Join(dir,seg.Name));!os.IsNotExist(err){t.Fatal("retired raw evidence retained")}}
+ reopened,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ if reopened.CaptureCursor()!=got.After||reopened.ProcessingCursor()!=got.After||reopened.PendingBytes()!=0{t.Fatal("retention restart changed source cursor")}
+ if err:=reopened.ReplayCommittedCheckpointReleases(func(m []spool.ReleasedBatch)error{
+  if !reflect.DeepEqual(m,p.ReleaseMembers()){t.Fatal("retired release membership changed")}
+  return nil
+ });err!=nil{t.Fatal(err)}
+ if _,advanced,err:=reopened.ReclaimIndependentGroup(ctx,state,anchor,never);err!=nil||advanced{t.Fatalf("reclaim replay: %t %v",advanced,err)}
 }
