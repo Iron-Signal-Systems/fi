@@ -28,8 +28,9 @@ protected_dir(){
   p=$(dirname "$p")
  done
 }
-protected_dir "$root";protected_dir /etc/jail.fstab.d;protected_dir "$store";protected_dir "$trust"
+protected_dir "$root";protected_dir /etc/jail.fstab.d;protected_dir "$store";protected_dir "$trust";protected_dir "$trust/pki/trust";protected_dir "$trust/sources"
 regular "$fstab"
+[ "$(jls -j fi-crl -n name | sed 's/^name=//')" = fi-crl ] || fail 'dedicated jail name mismatch'
 [ "$(stat -f '%u:%l' "$fstab")" = 0:1 ] || fail 'fstab owner/link mismatch'
 [ $((0$(stat -f '%Lp' "$fstab") & 022)) -eq 0 ] || fail 'fstab writable'
 [ "$(jls -j fi-crl -n path | sed 's/^path=//')" = "$root" ] || fail 'fi-crl jail path mismatch'
@@ -100,7 +101,20 @@ printf '%s %s nullfs rw 0 0\n' "$store" "$root$store" >> "$journal/fstab.expecte
 printf 'PREPARING\n' > "$journal/state";sync
 # Fail closed and retain a journal on partial mutation; do not erase the CRL
 # store or touch consumer mounts on failure.
-trap 'echo "FI CRL JAIL INCOMPLETE journal=$journal; review retained state" >&2' HUP INT TERM
+complete=no
+finish(){
+ status=$?
+ trap - EXIT HUP INT TERM
+ if [ "$complete" != yes ];then
+  printf 'FAILED_REVIEW_REQUIRED\n' > "$journal/state"
+  sync
+  echo "FI CRL JAIL INCOMPLETE journal=$journal; review retained state" >&2
+  [ "$status" -ne 0 ] || status=1
+ fi
+ exit "$status"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
 mkdir -m 0755 "$root$localtrust" "$root$store"
 mkdir -m 0755 "$root$localtrust/pki" "$root$localtrust/pki/trust" "$root$localtrust/sources"
 mkdir -m 0700 "$root/usr/local/etc/fi-crl-manager" "$root/var/log/fi-crl-manager"
@@ -123,4 +137,5 @@ install -o root -g wheel -m 0600 "$journal/rcconf" "$root/etc/rc.conf.d/fi_crl_m
 jexec fi-crl test -r "$store/$cahash.crl.pem"
 jexec fi-crl test -w "$store"
 printf 'PREPARED\n' > "$journal/state";sync
+complete=yes
 echo 'FI CRL JAIL PREPARE PASS manager_disabled=true consumers_unchanged=true host_dns_unchanged=true'
