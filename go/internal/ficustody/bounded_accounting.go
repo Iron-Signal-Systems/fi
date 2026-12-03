@@ -1,0 +1,139 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package ficustody
+
+import (
+ "errors"
+ "fmt"
+ "sync"
+)
+
+// AccountedRoot is an installer/native-inventory-bound accounting scope.
+// VolumeID must be the verified physical volume GUID, not a drive letter.
+// UsedBytes is the initial complete measured occupancy including working
+// data, temporary files and metadata. An exclusive startup reconciliation
+// with all writers quiesced is required before accepting reservations.
+type AccountedRoot struct{
+ ID,VolumeID string
+ LimitBytes,MinFreeBytes,UsedBytes uint64
+}
+
+type accountedVolume struct{
+ mu sync.Mutex
+ minFree,reserved uint64
+ roots map[string]*accountedRoot
+ poisoned bool
+}
+type accountedRoot struct{
+ used,reserved,limit uint64
+}
+
+// StorageAccounting is the core of a single trusted capacity authority.
+// It does NOT grant cross-process access to peer evidence. A native broker
+// must own this object, authenticate the caller and bind root IDs and
+// reservation IDs to the admitted writer token. Never create independent
+// copies of this authority in each producer service.
+type StorageAccounting struct{
+ roots map[string]*accountedVolume
+ volumeIDs map[string]string
+ free func(volumeID string)(uint64,error)
+}
+
+type StorageUsage struct{
+ UsedBytes,ReservedBytes,LimitBytes,VolumeReservedBytes,MinFreeBytes uint64
+ Poisoned bool
+}
+
+var ErrStorageAccountingPoisoned=errors.New("FI storage accounting requires exclusive measured reconciliation")
+
+func NewStorageAccounting(inventory []AccountedRoot,free func(string)(uint64,error))(*StorageAccounting,error){
+ if len(inventory)==0||free==nil{return nil,errors.New("FI storage accounting requires native inventory and free-space reader")}
+ a:=&StorageAccounting{roots:map[string]*accountedVolume{},volumeIDs:map[string]string{},free:free}
+ volumes:=map[string]*accountedVolume{}
+ for _,r:=range inventory{
+  if r.ID==""||r.VolumeID==""||r.LimitBytes==0||r.MinFreeBytes==0||a.roots[r.ID]!=nil{
+   return nil,errors.New("FI storage accounting root identity or limits invalid")
+  }
+  v:=volumes[r.VolumeID]
+  if v==nil{v=&accountedVolume{minFree:r.MinFreeBytes,roots:map[string]*accountedRoot{}};volumes[r.VolumeID]=v}
+  if v.minFree!=r.MinFreeBytes{return nil,errors.New("FI physical volume reserve differs between accounting roots")}
+  v.roots[r.ID]=&accountedRoot{used:r.UsedBytes,limit:r.LimitBytes}
+  a.roots[r.ID]=v
+  a.volumeIDs[r.ID]=r.VolumeID
+ }
+ return a,nil
+}
+
+type StorageReservation struct{
+ v *accountedVolume
+ root *accountedRoot
+ bytes uint64
+ // accessed only under v.mu
+ finished bool
+}
+
+func (a *StorageAccounting) Reserve(rootID,volumeID string,bytes uint64)(*StorageReservation,error){
+ v:=a.roots[rootID]
+ if v==nil{return nil,errors.New("FI storage accounting root unknown")}
+ // Bind the supplied volume to the exact registered volume. A caller
+ // cannot select a more spacious drive for its actual reservation.
+ if a.volumeIDs[rootID]!=volumeID{return nil,errors.New("FI storage accounting root/volume identity mismatch")}
+ v.mu.Lock()
+ defer v.mu.Unlock()
+ if v.poisoned{return nil,ErrStorageAccountingPoisoned}
+ r:=v.roots[rootID]
+ free,err:=a.free(volumeID)
+ if err!=nil{return nil,fmt.Errorf("read FI physical free space: %w",err)}
+ admission:=WorkingAdmission{UsedBytes:r.used,ReservedBytes:r.reserved,NextBytes:bytes,LimitBytes:r.limit,
+  VolumeFreeBytes:free,VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree}
+ if err:=admission.Check();err!=nil{return nil,err}
+ r.reserved+=bytes
+ v.reserved+=bytes
+ return &StorageReservation{v:v,root:r,bytes:bytes},nil
+}
+
+// Finish converts a reservation to committed occupied bytes. All actual
+// file growth (including surviving partial writes) must be charged. On
+// abort, pass zero ONLY after verifying that no new bytes survive. Never
+// silently forgive a caller that wrote more than it reserved: quarantine
+// further allocations on that physical volume until exclusive readback.
+func (r *StorageReservation) Finish(actualGrowth uint64)error{
+ if r==nil||r.v==nil||r.root==nil{return errors.New("FI reservation identity missing")}
+ v:=r.v
+ v.mu.Lock()
+ defer v.mu.Unlock()
+ if r.finished{return errors.New("FI reservation already settled")}
+ if actualGrowth>r.bytes||actualGrowth>^uint64(0)-r.root.used{
+  v.poisoned=true
+  return ErrStorageAccountingPoisoned
+ }
+ r.root.used+=actualGrowth
+ r.root.reserved-=r.bytes
+ v.reserved-=r.bytes
+ r.finished=true
+ return nil
+}
+
+// CreditVerifiedReclamation may be called only by the authority after
+// proving the exact bytes were actually reclaimed. Producer publication,
+// delivery attempts and elapsed time do not authorize credit.
+func (a *StorageAccounting) CreditVerifiedReclamation(rootID string,bytes uint64)error{
+ v:=a.roots[rootID]
+ if v==nil||bytes==0{return errors.New("FI reclamation accounting identity or size invalid")}
+ v.mu.Lock()
+ defer v.mu.Unlock()
+ r:=v.roots[rootID]
+ if bytes>r.used{v.poisoned=true;return ErrStorageAccountingPoisoned}
+ r.used-=bytes
+ return nil
+}
+
+func (a *StorageAccounting) Usage(rootID string)(StorageUsage,error){
+ v:=a.roots[rootID]
+ if v==nil{return StorageUsage{},errors.New("FI storage accounting root unknown")}
+ v.mu.Lock()
+ defer v.mu.Unlock()
+ r:=v.roots[rootID]
+ return StorageUsage{UsedBytes:r.used,ReservedBytes:r.reserved,LimitBytes:r.limit,
+  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,Poisoned:v.poisoned},nil
+}

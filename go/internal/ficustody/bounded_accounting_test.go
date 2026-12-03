@@ -1,0 +1,60 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package ficustody
+
+import (
+ "errors"
+ "sync"
+ "sync/atomic"
+ "testing"
+)
+
+func TestStorageAccountingSharedPhysicalReserve(t *testing.T){
+ var free atomic.Uint64
+ free.Store(1000)
+ a,err:=NewStorageAccounting([]AccountedRoot{
+  {ID:"C-working",VolumeID:"C-native",LimitBytes:500,MinFreeBytes:100,UsedBytes:100},
+  {ID:"G-working",VolumeID:"G-native",LimitBytes:500,MinFreeBytes:100,UsedBytes:100},
+  {ID:"G-pool",VolumeID:"G-native",LimitBytes:1000,MinFreeBytes:100,UsedBytes:200},
+ },func(string)(uint64,error){return free.Load(),nil})
+ if err!=nil{t.Fatal(err)}
+ if _,err:=a.Reserve("G-pool","C-native",1);err==nil{t.Fatal("foreign physical volume accepted")}
+ work,err:=a.Reserve("G-working","G-native",400)
+ if err!=nil{t.Fatal(err)}
+ if _,err:=a.Reserve("G-working","G-native",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("root cap: %v",err)}
+ if _,err:=a.Reserve("G-pool","G-native",501);!errors.Is(err,ErrVolumeReserve){t.Fatalf("shared physical reserve: %v",err)}
+ pool,err:=a.Reserve("G-pool","G-native",500)
+ if err!=nil{t.Fatal(err)}
+ independent,err:=a.Reserve("C-working","C-native",400)
+ if err!=nil{t.Fatal("G reservation blocked C:",err)}
+ if err:=work.Finish(350);err!=nil{t.Fatal(err)}
+ if err:=work.Finish(0);err==nil{t.Fatal("double settlement accepted")}
+ if err:=pool.Finish(0);err!=nil{t.Fatal(err)}
+ if err:=independent.Finish(400);err!=nil{t.Fatal(err)}
+ used,err:=a.Usage("G-working")
+ if err!=nil||used.UsedBytes!=450||used.ReservedBytes!=0||used.VolumeReservedBytes!=0{t.Fatalf("usage: %+v %v",used,err)}
+ if err:=a.CreditVerifiedReclamation("G-working",350);err!=nil{t.Fatal(err)}
+ used,_=a.Usage("G-working")
+ if used.UsedBytes!=100{t.Fatal("reclamation credit not applied")}
+}
+
+func TestStorageAccountingConcurrentAdmissionAndPoison(t *testing.T){
+ a,err:=NewStorageAccounting([]AccountedRoot{
+  {ID:"work",VolumeID:"native",LimitBytes:100,MinFreeBytes:10},
+  {ID:"pool",VolumeID:"native",LimitBytes:100,MinFreeBytes:10},
+ },func(string)(uint64,error){return 110,nil})
+ if err!=nil{t.Fatal(err)}
+ var wg sync.WaitGroup
+ accepted:=make(chan *StorageReservation,100)
+ for i:=0;i<100;i++{
+  wg.Add(1)
+  go func(){defer wg.Done();r,err:=a.Reserve("work","native",10);if err==nil{accepted<-r}else if !errors.Is(err,ErrWorkingCapacity)&&!errors.Is(err,ErrVolumeReserve){t.Error(err)}}()
+ }
+ wg.Wait();close(accepted)
+ if len(accepted)!=10{t.Fatalf("accepted %d concurrent allocations",len(accepted))}
+ for r:=range accepted{if err:=r.Finish(0);err!=nil{t.Fatal(err)}}
+ r,err:=a.Reserve("pool","native",10)
+ if err!=nil{t.Fatal(err)}
+ if err:=r.Finish(11);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("unreserved growth was accepted")}
+ if _,err:=a.Reserve("work","native",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("poison did not stop further allocations")}
+}
