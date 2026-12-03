@@ -181,20 +181,16 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     if err!=nil{return nil,err}
     defer tx.Rollback(context.Background())
 
-    var prior,unfinished,pending int64
+    var prior,pending int64
     err=tx.QueryRow(ctx,`SELECT
        (SELECT count(*) FROM fi.recorded_generation WHERE source_id=$1 AND generation_id=$2),
-       (SELECT count(*) FROM fi.recorded_generation g WHERE NOT EXISTS (
-          SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=g.source_id
-          AND j.generation_id=g.generation_id AND j.outcome='Accepted'
-          AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)),
        (SELECT count(*) FROM fi_c1_pending.generation_control)`,
-        start.SourceID,start.GenerationID).Scan(&prior,&unfinished,&pending)
+        start.SourceID,start.GenerationID).Scan(&prior,&pending)
     if err!=nil{return nil,err}
-    if prior!=0||pending!=0||(owner==nil&&unfinished!=0){
-        return nil,fmt.Errorf("C1 direct: unaccepted/conflicting generation requires operator reconciliation prior=%d unfinished=%d pending=%d",prior,unfinished,pending)
+    if prior!=0||pending!=0{
+        return nil,fmt.Errorf("C1 direct: conflicting generation requires operator reconciliation prior=%d pending=%d",prior,pending)
     }
-    if owner!=nil&&unfinished!=0{
+    {
         // Every unfinished ledger must correspond to an exact live
         // generation owned by this process. Never adopt stale/dirty SQL.
         rows,e:=tx.Query(ctx,`SELECT g.source_id,g.generation_id,encode(g.receipt_sha256,'hex')
@@ -207,6 +203,10 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
             var k c1ReadyGenerationKey
             var receipt string
             if e=rows.Scan(&k.source,&k.generation,&receipt);e!=nil{break}
+            if owner==nil{
+                e=fmt.Errorf("C1 direct: unfinished generation %s/%s requires operator reconciliation",k.source,k.generation)
+                break
+            }
             if expected,ok:=owner.active[k];!ok||expected!=receipt{
                 e=fmt.Errorf("C1 READY: unfinished generation %s/%s is not owned by this process; reconciliation required",k.source,k.generation)
                 break
@@ -214,7 +214,7 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
         }
         if e==nil{e=rows.Err()}
         rows.Close()
-        if e!=nil{owner.failed=e;return nil,e}
+        if e!=nil{if owner!=nil{owner.failed=e};return nil,e}
     }
     ids,err:=c1StageOriginalCanonicalLedgerTx(ctx,tx,original)
     if err!=nil{return nil,err}
@@ -225,6 +225,10 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     }
     if owner!=nil{
         owner.active[key]=start.ReceiptSHA256
+        if len(owner.active)>owner.peakActive{owner.peakActive=len(owner.active)}
+        if ticket,ok:=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket);ok&&ticket!=nil{
+            ticket.activeAtAdmission=len(owner.active)
+        }
         s.readyKey=key
         s.readyRegistered=true
     }

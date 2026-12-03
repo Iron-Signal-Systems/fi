@@ -84,6 +84,7 @@ type c1ReadyOwner struct{
     failed error
     writes sync.RWMutex
     maxGenerations int
+    peakActive int
 }
 
 func(o *c1ReadyOwner)retire(key c1ReadyGenerationKey,accepted bool){

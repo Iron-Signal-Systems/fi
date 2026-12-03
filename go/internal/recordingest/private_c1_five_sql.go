@@ -411,19 +411,19 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
                 owner.usnCompleted++
             }
             owner.mu.Unlock()
+            if owner!=w{
+                w.mu.Lock()
+                w.busyWorkers--
+                w.completedJobs++
+                w.mu.Unlock()
+            }
             if job.committed!=nil{
                 job.committed.err=err
                 close(job.committed.done)
             }
             job.done<-err
             close(job.done)
-            if owner!=w{
-                w.mu.Lock()
-                w.busyWorkers--
-                w.completedJobs++
-                w.mu.Unlock()
-                owner.submittedWG.Done()
-            }
+            if owner!=w{owner.submittedWG.Done()}
             if !timer.Stop(){select{case <-timer.C:default:}}
             timer.Reset(privateC1SQLWorkerIdleRetire)
         case <-timer.C:

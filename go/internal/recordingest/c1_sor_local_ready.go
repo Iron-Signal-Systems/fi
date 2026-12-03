@@ -49,9 +49,11 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
         if i>0{ticket.previous=tickets[i-1]}
         tickets[i]=ticket
     }
+    started:=time.Now()
     var mu sync.Mutex
     var wg sync.WaitGroup
-    next,accepted:=0,0
+    next,accepted,newlyAccepted:=0,0,0
+    var records int64
     var first error
     wg.Add(workers)
     for i:=0;i<workers;i++{
@@ -71,12 +73,20 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
                 mu.Lock()
                 if e!=nil{
                     if first==nil{first=e}
-                }else{accepted++}
+                }else{
+                    accepted++
+                    if ticket.records>0{newlyAccepted++;records+=ticket.records}
+                }
                 mu.Unlock()
             }
         }()
     }
     wg.Wait()
+    elapsed:=time.Since(started)
+    rate:=0.0
+    if elapsed>0{rate=float64(records)/elapsed.Seconds()}
+    fmt.Printf("FI C1 READY PASS PERFORMANCE source=%s generation_workers=%d retired=%d newly_accepted=%d records=%d wall_seconds=%.3f effective_rec_s=%.2f complete=%t aggregate_wall=true\n",
+        c.SourceID,workers,accepted,newlyAccepted,records,elapsed.Seconds(),rate,first==nil)
     return accepted,first
 }
 
@@ -85,6 +95,8 @@ type c1ReadyTicket struct{
     previous *c1ReadyTicket
     done chan struct{}
     err error // immutable after done closes
+    activeAtAdmission int
+    records int64 // newly accepted and retired, owned by this ticket's runner
 }
 
 func(t *c1ReadyTicket)waitPrior(ctx context.Context)error{
@@ -100,6 +112,7 @@ func(t *c1ReadyTicket)waitPrior(ctx context.Context)error{
 
 func runC1SoRLocalReadyMarker(ctx context.Context,c C1SoRLocalConfig,readyRoot,marker string)error{
     load:=C1SoRLocalGenerationLoad(c)
+    var newlyAcceptedRecords int64
         if err:=ctx.Err();err!=nil{return err}
         want,err:=c1OriginalReadyReceipt(C1ReadyQueueConfig{
             SourceID:c.SourceID,GenerationLoad:load,
@@ -134,6 +147,7 @@ func runC1SoRLocalReadyMarker(ctx context.Context,c C1SoRLocalConfig,readyRoot,m
             // signed receipt and independent canonical acceptance checks.
             // Telemetry does not grant SQL authority or affect acceptance.
             emitC1GenerationPerformance(result,extractionElapsed,completeElapsed)
+            if !result.PreviouslyAccepted{newlyAcceptedRecords=result.Records}
             fmt.Printf("FI C1 SOR LOCAL END TO END source=%s generation=%s records=%d verify_extract_seconds=%.3f ingestion_seconds=%.3f entire_wall_seconds=%.3f effective_rec_s=%.2f canonical_accepted=true signed_custody_preserved=true\n",
                 c.SourceID,want.generationID,result.Records,
                 extractionElapsed.Seconds(),result.IngestElapsed.Seconds(),
@@ -147,6 +161,9 @@ func runC1SoRLocalReadyMarker(ctx context.Context,c C1SoRLocalConfig,readyRoot,m
         }
         fmt.Printf("FI C1 SOR LOCAL READY RETIRED source=%s generation=%s canonical_accepted=true original_custody_preserved=true\n",
             c.SourceID,want.generationID)
+    if ticket,ok:=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket);ok&&ticket!=nil{
+        ticket.records=newlyAcceptedRecords
+    }
     return nil
 }
 

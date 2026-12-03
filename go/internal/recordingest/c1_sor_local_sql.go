@@ -133,5 +133,13 @@ func(w *privateC1FiveSQL)sqlPoolSnapshot()map[string]int64{
         result["persistent_executor"]=1
         e.mu.Unlock()
     }
+    if owner:=w.readyOwner;owner!=nil{
+        owner.mu.Lock()
+        result["ready_generations_max"]=int64(owner.maxGenerations)
+        result["ready_generations_peak_process"]=int64(owner.peakActive)
+        result["ready_generations_active_at_snapshot"]=int64(len(owner.active))
+        owner.mu.Unlock()
+        if w.readyTicket!=nil{result["ready_generations_active_at_admission"]=int64(w.readyTicket.activeAtAdmission)}
+    }
     return result
 }
