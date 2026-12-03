@@ -6,6 +6,7 @@ import (
  "bytes"
  "context"
  "crypto/tls"
+ "crypto/rsa"
  "crypto/sha256"
  "crypto/x509"
  "errors"
@@ -15,6 +16,7 @@ import (
  "net/http"
  "net/url"
  "strconv"
+ "sort"
  "strings"
  "sync"
  "time"
@@ -47,10 +49,23 @@ type Result struct {
  Successful int
 }
 
-func hasEKU(cert *x509.Certificate, usage x509.ExtKeyUsage) bool {
- for _, value := range cert.ExtKeyUsage { if value == usage { return true } }
- return false
+// A dedicated TLS identity may not carry evidence or opposite TLS roles.
+func dedicatedTLSRole(cert *x509.Certificate, usage x509.ExtKeyUsage, dns string) error {
+ if cert==nil || cert.IsCA || !cert.BasicConstraintsValid || cert.KeyUsage!=x509.KeyUsageDigitalSignature ||
+  len(cert.ExtKeyUsage)!=1 || cert.ExtKeyUsage[0]!=usage || len(cert.UnknownExtKeyUsage)!=0 {
+  return errors.New("dedicated CRL TLS role required")
+ }
+ key,ok:=cert.PublicKey.(*rsa.PublicKey)
+ if !ok||key.N==nil||key.N.BitLen()<3072{return errors.New("CRL TLS RSA key must be at least 3072 bits")}
+ if len(cert.DNSNames)!=1||!validDNS(cert.DNSNames[0])||len(cert.IPAddresses)!=0||len(cert.EmailAddresses)!=0||len(cert.URIs)!=0{
+  return errors.New("CRL TLS identity requires one exact DNS SAN")
+ }
+ if dns!=""&&!strings.EqualFold(dns,cert.DNSNames[0]){return errors.New("CRL TLS source DNS SAN mismatch")}
+ return nil
 }
+
+var errSignedConflict = errors.New("conflicting CA-signed CRLs with the same number")
+
 
 func (p Policy) validate(now time.Time) error {
  if p.Root == nil || p.Issuer == nil || p.Installed == nil { return errors.New("pinned root, issuer and installed CRL required") }
@@ -60,9 +75,7 @@ func (p Policy) validate(now time.Time) error {
  if err := crlpublish.Check(p.Installed,p.Issuer,now,true); err != nil { return fmt.Errorf("installed CRL: %w",err) }
  if len(p.ClientCertificate.Certificate)==0 || p.ClientCertificate.PrivateKey==nil { return errors.New("backend mTLS identity required") }
  leaf,err:=x509.ParseCertificate(p.ClientCertificate.Certificate[0]);if err!=nil{return err}
- if !hasEKU(leaf,x509.ExtKeyUsageClientAuth) || leaf.KeyUsage&x509.KeyUsageDigitalSignature==0 || leaf.IsCA {
-  return errors.New("backend certificate lacks explicit TLS client-auth role")
- }
+ if err:=dedicatedTLSRole(leaf,x509.ExtKeyUsageClientAuth,"");err!=nil{return fmt.Errorf("backend client: %w",err)}
  roots:=x509.NewCertPool();roots.AddCert(p.Root)
  intermediates:=x509.NewCertPool();intermediates.AddCert(p.Issuer)
  if err:=leaf.CheckSignatureFrom(p.Issuer);err!=nil{return fmt.Errorf("backend client issuer: %w",err)}
@@ -81,11 +94,16 @@ func validDNS(name string) bool {
 }
 
 func (p Policy) fetch(ctx context.Context, source transporttrust.SourceAuthorization) (Candidate,error) {
+ return p.fetchWithDial(ctx,source,nil)
+}
+
+// Only package tests supply a dial function; production uses the system resolver.
+func (p Policy) fetchWithDial(ctx context.Context, source transporttrust.SourceAuthorization, dial func(context.Context,string,string)(net.Conn,error)) (Candidate,error) {
  if !source.Enabled || !validDNS(source.SourceID) { return Candidate{},errors.New("source is disabled or not a DNS identity") }
  roots:=x509.NewCertPool();roots.AddCert(p.Root)
  if source.CRLAPICertificateSHA256=="" || source.CRLAPIIssuingCASHA256=="" { return Candidate{},errors.New("registered source has no separate CRL API TLS pins") }
  transport:=&http.Transport{
-  DisableKeepAlives:true, DisableCompression:true,
+  DialContext:dial, DisableKeepAlives:true, DisableCompression:true,
   TLSHandshakeTimeout:p.Timeout,
   MaxResponseHeaderBytes:16384,
   TLSClientConfig:&tls.Config{
@@ -94,7 +112,7 @@ func (p Policy) fetch(ctx context.Context, source transporttrust.SourceAuthoriza
    VerifyConnection:func(state tls.ConnectionState)error{
     if len(state.VerifiedChains)==0 || len(state.PeerCertificates)==0 { return errors.New("verified HTTPS identity required") }
     leaf:=state.PeerCertificates[0]
-    if leaf.IsCA || !hasEKU(leaf,x509.ExtKeyUsageServerAuth) || leaf.KeyUsage&x509.KeyUsageDigitalSignature==0 { return errors.New("source lacks explicit HTTPS server role") }
+    if err:=dedicatedTLSRole(leaf,x509.ExtKeyUsageServerAuth,source.SourceID);err!=nil{return err}
     if err:=leaf.CheckSignatureFrom(p.Issuer);err!=nil{return err}
     if err:=crlpublish.Check(p.Installed,p.Issuer,time.Now(),true);err!=nil{return err}
     if err:=receivertrust.ValidateReceiverCertificateNotRevoked(leaf,p.Installed);err!=nil{return err}
@@ -116,6 +134,7 @@ func (p Policy) fetch(ctx context.Context, source transporttrust.SourceAuthoriza
  if !bytes.Equal(raw,crl.Raw){return Candidate{},errors.New("trailing CRL data")}
  now:=time.Now()
  if err=crlpublish.Check(crl,p.Issuer,now,true);err!=nil{return Candidate{},err}
+ if crl.Number.Cmp(p.Installed.Number)==0&&!bytes.Equal(crl.Raw,p.Installed.Raw){return Candidate{},errSignedConflict}
  if err=crlpublish.RejectRollback(crl,p.Installed,now);err!=nil{return Candidate{},err}
  // The peer must still be authorized by the CRL it offers. Never adopt data
  // from an endpoint revoked by that same candidate.
@@ -130,29 +149,47 @@ func (p Policy) fetch(ctx context.Context, source transporttrust.SourceAuthoriza
 func Poll(ctx context.Context,p Policy,registry receivertrust.SourceRegistry)(Result,error){
  if ctx==nil{return Result{},errors.New("context required")}
  if err:=p.validate(time.Now());err!=nil{return Result{},err}
+ return pollSources(ctx,p,registry.Authorizations(),p.fetch)
+}
+
+func pollSources(ctx context.Context,p Policy,sources []transporttrust.SourceAuthorization,fetch func(context.Context,transporttrust.SourceAuthorization)(Candidate,error))(Result,error){
  jobs:=make(chan transporttrust.SourceAuthorization)
  type reply struct{source string; candidate Candidate; err error}
  replies:=make(chan reply)
  var wg sync.WaitGroup
- for i:=0;i<p.Workers;i++{wg.Add(1);go func(){defer wg.Done();for s:=range jobs{c,err:=p.fetch(ctx,s);replies<-reply{s.SourceID,c,err}}}()}
- go func(){defer close(jobs);for _,s:=range registry.Authorizations(){if !s.Enabled{continue};select{case jobs<-s:case <-ctx.Done():return}}}()
+ for i:=0;i<p.Workers;i++{wg.Add(1);go func(){defer wg.Done();for s:=range jobs{c,err:=fetch(ctx,s);replies<-reply{s.SourceID,c,err}}}()}
+ go func(){defer close(jobs);for _,s:=range sources{if !s.Enabled{continue};select{case jobs<-s:case <-ctx.Done():return}}}()
  go func(){wg.Wait();close(replies)}()
  result:=Result{Failures:make(map[string]error)}
- seen:=make(map[string][32]byte)
+ var candidates []Candidate
+ conflict:=false
  for r:=range replies{
-  if r.err!=nil{result.Failures[r.source]=r.err;continue}
-  result.Successful++
-  n:=r.candidate.CRL.Number.String()
-  digest:=sha256.Sum256(r.candidate.CRL.Raw)
-  if old,ok:=seen[n];ok&&old!=digest{
-   // Drain workers before returning.
-   for range replies{}
-   return result,errors.New("conflicting CA-signed CRLs with the same number")
+  if r.err!=nil{
+   result.Failures[r.source]=r.err
+   if errors.Is(r.err,errSignedConflict){conflict=true}
+   continue
   }
-  seen[n]=digest
-  if result.Newest.CRL==nil || r.candidate.CRL.Number.Cmp(result.Newest.CRL.Number)>0{result.Newest=r.candidate}
+  result.Successful++
+  candidates=append(candidates,r.candidate)
  }
  if err:=ctx.Err();err!=nil{return result,err}
- if result.Newest.CRL==nil{return result,errors.New("no valid CRL returned by enabled registered sources")}
+ if conflict{return result,errSignedConflict}
+ if len(candidates)==0{return result,errors.New("no valid CRL returned by enabled registered sources")}
+ // Compare all authenticated candidates, not just each to the installed
+ // floor. Reject incompatible CA-signed timelines regardless of response order.
+ sort.Slice(candidates,func(i,j int)bool{
+  cmp:=candidates[i].CRL.Number.Cmp(candidates[j].CRL.Number)
+  if cmp==0{return candidates[i].SourceID<candidates[j].SourceID}
+  return cmp<0
+ })
+ for i:=1;i<len(candidates);i++{
+  prev,next:=candidates[i-1].CRL,candidates[i].CRL
+  if next.Number.Cmp(prev.Number)==0&&!bytes.Equal(next.Raw,prev.Raw){return result,errSignedConflict}
+  if err:=crlpublish.RejectRollback(next,prev,time.Now());err!=nil{return result,fmt.Errorf("inconsistent signed CRL timeline: %w",err)}
+ }
+ // Stable source choice among identical latest CRLs.
+ newest:=candidates[len(candidates)-1]
+ for i:=len(candidates)-2;i>=0&&candidates[i].CRL.Number.Cmp(newest.CRL.Number)==0;i--{newest=candidates[i]}
+ result.Newest=newest
  return result,nil
 }
