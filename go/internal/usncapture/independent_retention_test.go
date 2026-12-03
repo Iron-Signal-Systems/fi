@@ -13,6 +13,7 @@ import (
  "strings"
  "testing"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
@@ -76,9 +77,17 @@ func TestIndependentRetentionRequiresBothCheckpointsAndCustody(t *testing.T){
  // A normal reclaim establishes a new retention floor without advancing
  // either source cursor or requiring a receiver ACK.
  priorBytes:=store.PendingBytes()
+ var reserved,settled,credited uint64
+ if err:=store.SetCapacityAuthority(capturecapacity.Authority{
+  Reserve:func(n uint64)(func(uint64)error,error){reserved=n;return func(n uint64)error{settled+=n;return nil},nil},
+  Poison:func()error{t.Fatal("unexpected poison");return nil},
+  Credit:func(n uint64)error{credited+=n;return nil},
+ });err!=nil{t.Fatal(err)}
  reclaimed,advanced,err:=store.ReclaimIndependentGroup(ctx,state,anchor,coverage)
  if err!=nil||!advanced||reclaimed!=got.RawBytes||store.PendingBytes()!=priorBytes-reclaimed{t.Fatalf("reclaim: %d %t %v",reclaimed,advanced,err)}
  for _,seg:=range group{if _,err:=os.Stat(filepath.Join(dir,seg.Name));!os.IsNotExist(err){t.Fatal("retired raw evidence retained")}}
+ floorInfo,err:=os.Stat(filepath.Join(dir,retentionFloorName));if err!=nil{t.Fatal(err)}
+ if reserved!=uint64(floorInfo.Size())||settled!=reserved||credited!=reclaimed{t.Fatalf("retention accounting: %d %d %d",reserved,settled,credited)}
  // Non-native volumes must round-trip the optional classifier snapshot
  // as absent, not JSON null (which is a nonempty RawMessage on decode).
  var persisted retentionFloor

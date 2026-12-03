@@ -5,6 +5,8 @@ package securitycapture
 
 import (
  "context"
+ "errors"
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "os"
  "path/filepath"
  "strings"
@@ -64,4 +66,29 @@ func TestRawRetentionCompressedFiles(t *testing.T){
  s,err=OpenExistingCompressed(dir,a,MaxSegmentBytes)
  if err!=nil||s.Cursor()!=high{t.Fatalf("compressed restart: %v",err)}
  if err:=s.Append(batch(2));err!=nil{t.Fatal(err)}
+}
+
+func TestRetentionCapacityDenialAndVerifiedCredit(t *testing.T){
+ dir:=t.TempDir()
+ s,err:=Open(dir,NewAnchor("source","",true),MaxSegmentBytes);if err!=nil{t.Fatal(err)}
+ if err:=s.Append(batch(1));err!=nil{t.Fatal(err)}
+ high:=s.Cursor()
+ path:=filepath.Join(dir,segmentName(1))
+ raw,err:=os.Stat(path);if err!=nil{t.Fatal(err)}
+ denied:=errors.New("retention headroom exhausted")
+ allow:=false
+ var reserved,settled,credited uint64
+ if err:=s.SetCapacityAuthority(capturecapacity.Authority{
+  Reserve:func(n uint64)(func(uint64)error,error){reserved=n;if !allow{return nil,denied};return func(n uint64)error{settled+=n;return nil},nil},
+  Poison:func()error{t.Fatal("unexpected poison");return nil},
+  Credit:func(n uint64)error{if _,err:=os.Stat(path);!os.IsNotExist(err){t.Fatal("credit before deletion")};credited+=n;return nil},
+ });err!=nil{t.Fatal(err)}
+ proof:=func(context.Context,Cursor,Cursor,[]Segment)(string,bool,error){return strings.Repeat("a",64),true,nil}
+ if n,ok,err:=s.ReclaimVerifiedPrefix(context.Background(),high,proof);!errors.Is(err,denied)||ok||n!=0||credited!=0{t.Fatalf("denial: %d %t %v",n,ok,err)}
+ if _,err:=os.Stat(path);err!=nil{t.Fatal("denial removed source",err)}
+ allow=true
+ if n,ok,err:=s.ReclaimVerifiedPrefix(context.Background(),high,proof);err!=nil||!ok||n!=uint64(raw.Size()){t.Fatalf("reclaim: %d %t %v",n,ok,err)}
+ floor,err:=os.Stat(filepath.Join(dir,securityRetentionFloorName));if err!=nil{t.Fatal(err)}
+ if reserved!=uint64(floor.Size())||settled!=reserved||credited!=uint64(raw.Size()){t.Fatalf("reserved=%d settled=%d credit=%d",reserved,settled,credited)}
+ if n,ok,err:=s.ReclaimVerifiedPrefix(context.Background(),high,proof);err!=nil||ok||n!=0||credited!=uint64(raw.Size()){t.Fatalf("duplicate credit: %d %t %v",n,ok,err)}
 }

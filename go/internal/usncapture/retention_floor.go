@@ -128,12 +128,21 @@ func (s *Store) cleanupRetentionFloor(f retentionFloor,live bool)(uint64,error){
   if err!=nil{return reclaimed,err}
   if actual!=file{return reclaimed,fmt.Errorf("%w: retired source envelope changed",ErrCorrupt)}
   if live{s.mu.Lock()}
-  if live&&s.bytesUsed<file.Bytes{s.mu.Unlock();return reclaimed,ErrCorrupt}
-  err=os.Remove(filepath.Join(s.dir,file.Name))
-  if err==nil&&live{s.bytesUsed-=file.Bytes}
+  if live&&(s.capacityFailed||s.bytesUsed<file.Bytes){s.mu.Unlock();return reclaimed,ErrCorrupt}
+  path:=filepath.Join(s.dir,file.Name)
+  err=os.Remove(path)
+  if err==nil{
+   reclaimed+=file.Bytes
+   if live{
+    s.bytesUsed-=file.Bytes
+    if s.capacity!=nil{
+     if _,e:=os.Lstat(path);!errors.Is(e,os.ErrNotExist){err=errors.Join(e,ErrCorrupt)}else{err=s.capacity.Credit(file.Bytes)}
+     if err!=nil{s.capacityFailed=true;err=s.capacity.Fail(err)}
+    }
+   }
+  }
   if live{s.mu.Unlock()}
   if err!=nil{return reclaimed,err}
-  reclaimed+=file.Bytes
  }
  return reclaimed,nil
 }
@@ -174,7 +183,9 @@ func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState str
  s.mu.Lock()
  capture:=s.capture
  prior:=s.retention
+ blocked:=s.capacityFailed||(s.capacity!=nil&&!s.capacity.RetentionReady())
  s.mu.Unlock()
+ if blocked{return 0,false,ErrCorrupt}
  if !sameIdentity(original,capture){return 0,false,ErrConflict}
  var onDisk retentionFloor
  diskErr:=readGroupJSON(filepath.Join(s.dir,retentionFloorName),&onDisk)
@@ -239,8 +250,28 @@ func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState str
  if err:=s.validateRetentionFloor(f,false);err!=nil{s.mu.Unlock();return reclaimed,false,err}
  raw,err:=json.Marshal(f)
  if err==nil&&len(raw)>maxGroupCheckpointBytes{err=ErrCapacity}
- if err==nil{err=atomicWrite(filepath.Join(s.dir,retentionFloorName),raw)}
  if err!=nil{s.mu.Unlock();return reclaimed,false,err}
+ path:=filepath.Join(s.dir,retentionFloorName)
+ var finish func()error
+ if s.capacityFailed{s.mu.Unlock();return reclaimed,false,ErrCorrupt}
+ if s.capacity!=nil{
+  var old uint64
+  if prior!=nil{
+   info,e:=os.Lstat(path)
+   if e!=nil||!info.Mode().IsRegular()||info.Size()<=0{
+    s.capacityFailed=true;err=s.capacity.Fail(errors.Join(e,ErrCorrupt));s.mu.Unlock();return reclaimed,false,err
+   }
+   old=uint64(info.Size())
+  }
+  finish,err=s.capacity.BeginReplacement(old,uint64(len(raw)))
+  if err!=nil{s.mu.Unlock();return reclaimed,false,err}
+ }
+ fail:=func(err error)error{
+  if s.capacity!=nil{s.capacityFailed=true;return s.capacity.Fail(err)}
+  return err
+ }
+ if err:=atomicWrite(path,raw);err!=nil{err=fail(err);s.mu.Unlock();return reclaimed,false,err}
+ if finish!=nil{if err:=finish();err!=nil{err=fail(err);s.mu.Unlock();return reclaimed,false,err}}
  s.retention=&f
  s.mu.Unlock()
  n,err:=s.cleanupRetentionFloor(f,true)

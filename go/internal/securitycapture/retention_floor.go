@@ -129,17 +129,23 @@ func (s *Store) ReclaimVerifiedPrefix(ctx context.Context,through Cursor,proof R
  defer s.retentionMu.Unlock()
  s.mu.Lock()
  before,high,prior:=s.initial,s.cursor,s.floor
+ blocked:=s.poisoned||(s.capacity!=nil&&!s.capacity.RetentionReady())
  s.mu.Unlock()
+ if blocked{return 0,false,ErrCorrupt}
  disk,_,err:=loadRetentionFloor(s.dir,s.initial)
  if err!=nil||!reflect.DeepEqual(disk,prior){return 0,false,errors.Join(err,errors.New("Security retention floor requires startup reconciliation"))}
  var reclaimed uint64
  remove:=func(path string,size uint64)error{
   s.mu.Lock()
   defer s.mu.Unlock()
-  if size>s.retainedBytes{return ErrCorrupt}
+  if s.poisoned||size>s.retainedBytes{return ErrCorrupt}
   if err:=os.Remove(path);err!=nil{return err}
   s.retainedBytes-=size
   reclaimed+=size
+  if s.capacity!=nil{
+   if _,err:=os.Lstat(path);!errors.Is(err,os.ErrNotExist){s.poisoned=true;return s.capacity.Fail(errors.Join(err,ErrCorrupt))}
+   if err:=s.capacity.Credit(size);err!=nil{s.poisoned=true;return s.capacity.Fail(err)}
+  }
   return nil
  }
  history:=""
@@ -185,8 +191,21 @@ func (s *Store) ReclaimVerifiedPrefix(ctx context.Context,through Cursor,proof R
   s.mu.Unlock();return reclaimed,false,ErrCapacity
  }
  // Reserve the full new floor while the previous copy still exists.
+ var finish func()error
+ if s.capacity!=nil{
+  finish,err=s.capacity.BeginReplacement(s.floorBytes,uint64(len(raw)))
+  if err!=nil{s.mu.Unlock();return reclaimed,false,err}
+ }
+ fail:=func(err error)error{
+  s.poisoned=true
+  if s.capacity!=nil{return s.capacity.Fail(err)}
+  return err
+ }
  if err:=writeRetentionFloor(filepath.Join(s.dir,securityRetentionFloorName),raw);err!=nil{
-  s.poisoned=true;s.mu.Unlock();return reclaimed,false,err
+  err=fail(err);s.mu.Unlock();return reclaimed,false,err
+ }
+ if finish!=nil{
+  if err:=finish();err!=nil{err=fail(err);s.mu.Unlock();return reclaimed,false,err}
  }
  s.retainedBytes=s.retainedBytes-s.floorBytes+uint64(len(raw))
  s.floorBytes=uint64(len(raw))
