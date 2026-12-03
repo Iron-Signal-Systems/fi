@@ -173,7 +173,7 @@ func collectSupportingSourceRefresh(
 		return errors.New("supporting-source refresh summary is required")
 	}
 
-	supporting, err := collectSupportingSourceContext(ctx)
+	supporting, err := collectSupportingContextAdmitted(ctx)
 	if err != nil {
 		return err
 	}
@@ -190,11 +190,8 @@ func collectSupportingSourceRefresh(
 		return err
 	}
 
-	directorySource := collectDirectorySource(
-		ctx,
-		supporting.CollectorIdentity,
-		supporting.ObservedSIDs,
-	)
+	directorySource,err := collectSupportingDirectoryAdmitted(ctx,supporting)
+	if err!=nil{return err}
 	for _, snapshot := range directorySource.Snapshots {
 		addDirectoryPrincipalSIDs(
 			supporting.ObservedSIDs,

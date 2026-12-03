@@ -65,6 +65,7 @@ func runIndependentSupportingLoop(ctx context.Context,interval time.Duration,app
 func runIndependentServerCollectorService()error{
  base,path,err:=config.LoadDefault()
  if err!=nil{return err}
+ if base.BoundedStorage.Configured(){return runBoundedServerCollectorService(base)}
  p,err:=prepareIndependentProducerRuntime(base,ficustody.ServerProducer)
  if err!=nil{return err}
  owner,err:=runtimeowner.Acquire()
