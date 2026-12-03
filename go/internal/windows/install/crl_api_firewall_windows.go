@@ -19,6 +19,9 @@ import (
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "golang.org/x/sys/windows"
+    "golang.org/x/sys/windows/svc"
+    "golang.org/x/sys/windows/svc/mgr"
 )
 
 const crlAPIFirewallRuleName = "FI-CRL-HTTPS-Inbound-v1"
@@ -130,11 +133,36 @@ func runCRLAPIFirewall(scope crlAPIFirewallScope, operation, token string) error
     return nil
 }
 
+// A service-scoped Windows Firewall rule requires a service SID in the
+// service token. Refuse provisioning until SCM has the intended stopped
+// service configuration, rather than creating an ineffective rule.
+func verifyCRLAPIFirewallService() error {
+    manager, err := mgr.Connect()
+    if err != nil { return err }
+    defer manager.Disconnect()
+    service, err := manager.OpenService("FICRLRefresher")
+    if err != nil { return err }
+    defer service.Close()
+    state, err := service.Query()
+    if err != nil { return err }
+    if state.State != svc.Stopped { return errors.New("CRL refresher must be stopped for firewall provisioning") }
+    cfg, err := service.Config()
+    if err != nil { return err }
+    if cfg.SidType != windows.SERVICE_SID_TYPE_UNRESTRICTED {
+        return errors.New("CRL refresher requires unrestricted service SID for service-scoped firewall")
+    }
+    if !strings.EqualFold(strings.TrimSpace(cfg.BinaryPathName), `"C:\Program Files\FI\fi-crl-refresher.exe"`) {
+        return errors.New("CRL refresher SCM executable differs from firewall program")
+    }
+    return nil
+}
+
 // Fresh-install component. Invoke only within approved installer transaction,
 // before starting FICRLRefresher. On later failure call returned rollback.
 func createCRLAPIFirewall(settings config.CRLAPISettings) (func() error, error) {
     scope, err := crlAPIFirewallScopeFor(settings)
     if err != nil { return nil, err }
+    if err := verifyCRLAPIFirewallService(); err != nil { return nil, err }
     var random [16]byte
     if _, err := rand.Read(random[:]); err != nil { return nil, err }
     token := hex.EncodeToString(random[:])
