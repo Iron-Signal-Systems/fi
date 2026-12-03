@@ -67,6 +67,8 @@ type DirectoryHistoryIndex struct {
     capacity *capturecapacity.Authority
     readOnly bool
     readWitnesses map[string]string
+    floorUSN uint64
+    floorSHA256 string
 }
 
 func historyPath(dir string,seg Segment)string{
@@ -200,6 +202,8 @@ func (h *DirectoryHistoryIndex) AddSegment(seg Segment)error{
         seg.Name!=segmentNameMust(seg.Batch.StartUSN){
         return fmt.Errorf("%w: unverified or foreign original source history",ErrConflict)
     }
+    start,err:=strconv.ParseUint(seg.Batch.StartUSN,10,64)
+    if err!=nil||start<h.floorUSN{return ErrConflict}
     v,err:=h.buildHistory(seg)
     if err!=nil{return err}
     if existing,ok:=h.seen[v.StartUSN];ok{
@@ -294,6 +298,7 @@ func (h *DirectoryHistoryIndex) Resolver(scope,journal string,root records.NTFSO
         usn,err:=strconv.ParseUint(change.USN,10,64)
         if err!=nil{return evidence,err}
         h.mu.RLock()
+        if usn<h.floorUSN{h.mu.RUnlock();return evidence,ErrConflict}
         known:=change.ParentIdentity==root||h.ancestorLocked(change.ParentIdentity,root,usn)
         h.mu.RUnlock()
         if known{
@@ -332,6 +337,8 @@ func(h *DirectoryHistoryIndex) AcceptCommittedSegment(seg Segment)error{
  h.mu.Lock()
  defer h.mu.Unlock()
  if !h.readOnly||!matchesBatch(h.anchor,seg.Batch)||seg.Name!=segmentNameMust(seg.Batch.StartUSN)||!validCaptureSHA256(seg.SHA256){return ErrConflict}
+ start,err:=strconv.ParseUint(seg.Batch.StartUSN,10,64)
+ if err!=nil||start<h.floorUSN{return ErrConflict}
  actual,err:=loadSegmentAt(h.dir,seg.Name,h.anchor)
  if err!=nil{return err}
  if !reflect.DeepEqual(actual,seg){return ErrCorrupt}

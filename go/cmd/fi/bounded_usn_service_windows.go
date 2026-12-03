@@ -82,6 +82,8 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  if err!=nil{return err}
  native,err:=ficustody.VerifyBoundedInstalledPlacement(startup.Placement,startup.Writers,startup.SourceGUIDs)
  if err!=nil{return err}
+ var guards []io.Closer
+ defer func(){for _,g:=range guards{retErr=errors.Join(retErr,g.Close())}}()
  var owners []io.Closer
  defer func(){for i:=len(owners)-1;i>=0;i--{retErr=errors.Join(retErr,owners[i].Close())}}()
  bundles:=make([]boundedUSNRuntimeBundle,0,len(routes))
@@ -92,6 +94,9 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   lane,err:=runtime.Lane(route.Lane.Drive)
   if err!=nil{return err}
   if lane.Witness.Lane!=route.Lane{return ficustody.ErrAccountingAccess}
+  guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,lane.Witness.Root,startup.Writers)
+  if err!=nil{return err}
+  guards=append(guards,guard)
   owner,err:=runtimeowner.AcquirePath(filepath.Join(route.Lane.Producer.State,runtimeowner.DefaultLockFileName))
   if err!=nil{return err}
   owners=append(owners,owner)
@@ -151,6 +156,12 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   if err:=verifyV2NativeResumeJournal(g,b.store.CaptureCursor(),live);err!=nil{return err}
   a:=capturecapacity.Authority{Reserve:b.lane.Capacity.Reserve,Poison:b.lane.Capacity.Poison}
   if err:=usncapture.PublishBoundedSenderProof(filepath.Join(b.route.Lane.Producer.Release,usncapture.BoundedSenderProofName),b.store,g.VolumeIdentity.VolumeGUID,b.seed.WorkingRootSHA256,b.seed.PoolRootSHA256,a);err!=nil{return err}
+ }
+ // Release recovery guards only after every source has opened its
+ // verified floor, replayed releases and published its sender proof.
+ for len(guards)>0{
+  guard:=guards[len(guards)-1];guards=guards[:len(guards)-1]
+  if err:=guard.Close();err!=nil{return err}
  }
  if err:=ctx.Err();err!=nil{return err}
  workers,stop:=context.WithCancel(context.WithValue(ctx,usnAdaptiveKey{},&usnAdaptiveAdmission{controller:controller,sample:sampler.Sample}))

@@ -9,6 +9,7 @@ import(
  "context"
  "errors"
  "fmt"
+ "io"
  "path/filepath"
  "strings"
  "time"
@@ -44,6 +45,8 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
  if err!=nil{return nil,err}
  collector:=spool.CollectorIdentity{ExecutablePath:image.Path,ExecutableSHA256:image.SHA256}
  var lanes []governedObservationRuntimeLane
+ var guards []io.Closer
+ defer func(){for _,g:=range guards{_ =g.Close()}}()
  seen:=map[string]bool{}
  for _,source:=range r.discovery.Sources{
   drive,err:=boundedBaselineDrive(r.startup.SourceGUIDs,source.RepresentativeRoot,source.VolumeIdentity.VolumeGUID)
@@ -54,6 +57,9 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   seen[drive]=true
   own,err:=r.runtime.Lane(drive)
   if err!=nil{return nil,err}
+  guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,own.Witness.Root,r.startup.Writers)
+  if err!=nil{return nil,err}
+  guards=append(guards,guard)
   peer,err:=r.startup.Placement.Lane(drive,ficustody.USNProducer)
   if err!=nil||peer.WorkingRoot!=own.Witness.Lane.WorkingRoot{return nil,ficustody.ErrAccountingAccess}
   layout,err:=ficustody.NewFourProducerWindowsLayout(peer.WorkingRoot)
@@ -93,7 +99,7 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   retired,err:=storagebroker.ReadUSNRetirementForStartup(own.Witness.Root,r.startup.Writers,queue,seed)
   if err!=nil{return nil,err}
   if retired!=nil&&checkpoint.Cursor().NextUSN==seed.Source.NextUSN{return nil,usncapture.ErrConflict}
-  if retired!=nil{if err:=usncapture.VerifyObservationRetirementBoundary(checkpoint.Cursor(),*retired);err!=nil{return nil,err}}
+  if retired!=nil{if err:=checkpoint.AdoptCompletedWorkingCleanup(*retired);err!=nil{return nil,err}}
   history,err:=usncapture.OpenBoundedDirectoryHistoryAtRetirement(queue,seed,bounded.capacity,true,retired)
   if err!=nil{return nil,err}
   var roots []usncapture.GovernedProcessingPlan
@@ -104,6 +110,10 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   lanes=append(lanes,governedObservationRuntimeLane{local,source.CaptureScopeID,checkpoint,history,roots,paths,own.Spool.PublishRelease})
  }
  if len(lanes)==0||len(lanes)!=len(r.contexts){return nil,ficustody.ErrAccountingAccess}
+ for len(guards)>0{
+  guard:=guards[len(guards)-1];guards=guards[:len(guards)-1]
+  if err:=guard.Close();err!=nil{return nil,err}
+ }
  return func(ctx context.Context)error{
   child,cancel:=context.WithCancel(ctx)
   defer cancel()

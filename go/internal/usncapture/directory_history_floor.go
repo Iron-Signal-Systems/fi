@@ -70,6 +70,8 @@ func newDirectoryFloorIndex(dir string,anchor Cursor,prior *DirectoryHistoryFloo
  if prior==nil{return h,nil}
  if err:=ValidateDirectoryHistoryFloor(*prior);err!=nil{return nil,err}
  if prior.Original!=anchor{return nil,ErrConflict}
+ h.floorUSN,_=strconv.ParseUint(prior.After.NextUSN,10,64)
+ h.floorSHA256=prior.SHA256
  for _,e:=range prior.Edges{
   n,_:=strconv.ParseUint(e.USN,10,64)
   h.transitions[e.Directory]=[]indexedDirectoryTransition{{usn:n,parent:e.Parent,known:e.Known}}
@@ -166,4 +168,56 @@ func openDirectoryHistoryAtFloor(dir string,original Cursor,f DirectoryHistoryFl
   expectedStart=v.NextUSN
  }
  return h,nil
+}
+
+
+// AdoptCompletedHistoryCleanup compacts the live directory index at the
+// already-committed working cleanup boundary. Compare every last pre-floor
+// edge with the authority's independently reconstructed snapshot before
+// mutating anything. Preserve all newer transitions and the same resolver
+// instance. This is memory compaction, not a filesystem or credit operation.
+// Call only after native authority admission and independent cursor checks.
+func(h *DirectoryHistoryIndex) AdoptCompletedHistoryCleanup(f DirectoryHistoryFloor)error{
+ if h==nil{return ErrConflict}
+ if err:=ValidateDirectoryHistoryFloor(f);err!=nil{return err}
+ if f.Original!=h.anchor{return ErrConflict}
+ boundary,_:=strconv.ParseUint(f.After.NextUSN,10,64)
+ h.mu.Lock()
+ defer h.mu.Unlock()
+ if boundary<h.floorUSN{return ErrConflict}
+ if boundary==h.floorUSN{
+  if h.floorSHA256!=f.SHA256{return ErrConflict}
+  return nil
+ }
+ expected:=make(map[records.NTFSObjectIdentity]indexedDirectoryTransition,len(f.Edges))
+ for _,e:=range f.Edges{
+  u,_:=strconv.ParseUint(e.USN,10,64)
+  expected[e.Directory]=indexedDirectoryTransition{usn:u,parent:e.Parent,known:e.Known}
+ }
+ cuts:=make(map[records.NTFSObjectIdentity]int)
+ matched:=0
+ for id,history:=range h.transitions{
+  pos:=sort.Search(len(history),func(i int)bool{return history[i].usn>=boundary})
+  if pos==0{continue}
+  want,ok:=expected[id]
+  if !ok||history[pos-1]!=want{return ErrCorrupt}
+  matched++
+  if pos>1{cuts[id]=pos-1}
+ }
+ if matched!=len(expected){return ErrCorrupt}
+ // Validate cached source names before changing the index.
+ var retired []string
+ for start:=range h.seen{
+  u,err:=strconv.ParseUint(start,10,64)
+  if err!=nil{return ErrCorrupt}
+  if u<boundary{retired=append(retired,start)}
+ }
+ for id,cut:=range cuts{
+  // Copy the suffix so the retired backing array can be collected.
+  h.transitions[id]=append([]indexedDirectoryTransition(nil),h.transitions[id][cut:]...)
+ }
+ for _,start:=range retired{delete(h.seen,start);delete(h.readWitnesses,start)}
+ h.floorUSN=boundary
+ h.floorSHA256=f.SHA256
+ return nil
 }

@@ -52,4 +52,15 @@ func TestCompactDirectoryFloorPreservesUnknownAndPositiveEdges(t *testing.T){
  forged.Edges[0].Known=true
  if err:=ValidateDirectoryHistoryFloor(forged);err==nil{t.Fatal("forged edge accepted")}
  if _,err:=decodeDirectoryHistoryFloor(raw,strings.Repeat("c",64));err==nil{t.Fatal("wrong authority digest accepted")}
+ // The live index may already contain later transitions. Compact only
+ // the committed prefix and keep all subsequent ancestry intact.
+ v2,err:=h.buildHistory(next);if err!=nil{t.Fatal(err)}
+ if err:=h.applyLocked(v2);err!=nil{t.Fatal(err)}
+ if err:=h.AdoptCompletedHistoryCleanup(got);err!=nil{t.Fatal("live compaction",err)}
+ if len(h.seen)!=1||len(h.readWitnesses)!=1||h.floorUSN!=200{t.Fatal("old cache retained")}
+ proof,err=h.Resolver("root",anchor.JournalID,root)(b.Records[2])
+ if err!=nil||proof.Class!=ScopeGoverned{t.Fatal("live suffix lost",err)}
+ if _,err:=h.Resolver("root",anchor.JournalID,root)(events[0]);err==nil{t.Fatal("query below compact floor accepted")}
+ if err:=h.AdoptCompletedHistoryCleanup(got);err!=nil{t.Fatal("idempotent adoption",err)}
+ if err:=h.AdoptCompletedHistoryCleanup(forged);err==nil{t.Fatal("modified floor accepted")}
 }

@@ -165,6 +165,8 @@ type IndependentObservationCheckpoint struct {
 	cursor Cursor
 	capacity *capturecapacity.Authority
 	capacityFailed bool
+	cleanupBoundary string
+	cleanupSHA256 string
 }
 
 func OpenIndependentObservationCheckpoint(state,source string,anchor Cursor) (*IndependentObservationCheckpoint,error) {
@@ -322,7 +324,34 @@ func (l *IndependentObservationCheckpoint) RecoverAndRelease(publish func([]spoo
 		if !reflect.DeepEqual(intent,r.Intent){return ErrCorrupt}
 		end,_:=strconv.ParseUint(r.Intent.Intervals[len(r.Intent.Intervals)-1].Next,10,64)
 		if end>boundary{return fmt.Errorf("%w: observation release beyond private cursor",ErrCorrupt)}
+		if l.cleanupBoundary!=""&&cursorAtOrBefore(r.Intent.Intervals[len(r.Intent.Intervals)-1].Next,l.cleanupBoundary){continue}
 		if len(r.Members)>0{if err:=publish(r.Members);err!=nil{return fmt.Errorf("%w: %v",ErrReleasePending,err)}}
 	}
 	return nil
+}
+
+
+// AdoptCompletedWorkingCleanup is called by the single observation owner
+// with a native authority-admitted completed checkpoint. It never advances
+// the observation cursor, and suppresses only already-transferred releases.
+func(l *IndependentObservationCheckpoint)AdoptCompletedWorkingCleanup(r BoundedRetirementRecord)error{
+ if l==nil||l.capacity==nil{return ErrRetentionNotAuthorized}
+ if err:=VerifyObservationRetirementBoundary(l.cursor,r);err!=nil{return err}
+ s,err:=boundedRetirementStore(l.source)
+ if err!=nil{return err}
+ if err:=validateBoundedRetirement(s,r,false);err!=nil{return err}
+ if len(s.boundedOriginal.MonitoredRoots)<2{return ErrConflict}
+ if err:=VerifyBoundedObservationSeed(l.state,*s.boundedOriginal);err!=nil{return err}
+ if l.cleanupBoundary!=""{
+  if !cursorAtOrBefore(l.cleanupBoundary,r.After().NextUSN){return ErrConflict}
+  if l.cleanupBoundary==r.After().NextUSN{
+   if l.cleanupSHA256!=r.SHA256{return ErrConflict}
+   return nil
+  }
+ }
+ remaining,err:=RemainingBoundedRetirementFiles(l.source,r)
+ if err!=nil||len(remaining)!=0{return errors.Join(err,ErrRetentionNotAuthorized)}
+ l.cleanupBoundary=r.After().NextUSN
+ l.cleanupSHA256=r.SHA256
+ return nil
 }
