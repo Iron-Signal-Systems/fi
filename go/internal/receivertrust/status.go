@@ -55,14 +55,18 @@ type pathSet struct {
 
 // Inspect reads receiver trust-path presence without modifying receiver state.
 func Inspect() (Status, error) {
+	batch, err := activeCRLPath(BatchCRLPath)
+	if err != nil { return Status{}, err }
+	transport, err := activeCRLPath(TransportCRLPath)
+	if err != nil { return Status{}, err }
 	return inspect(pathSet{
-		BatchCRL:        BatchCRLPath,
+		BatchCRL:        batch,
 		BatchIssuer:     BatchIssuerPath,
 		ReceiverCert:    ReceiverCertPath,
 		ReceiverKey:     ReceiverKeyPath,
 		RootCA:          RootCAPath,
 		SourceRegistry:  SourceRegistryPath,
-		TransportCRL:    TransportCRLPath,
+		TransportCRL:    transport,
 		TransportIssuer: TransportIssuerPath,
 	})
 }

@@ -41,6 +41,8 @@ func LoadCertificateChain(path string) ([]*x509.Certificate, error) {
 
 // LoadCRL reads and parses exactly one PEM X.509 CRL.
 func LoadCRL(path string) (*x509.RevocationList, error) {
+	path, err := activeCRLPath(path)
+	if err != nil { return nil, err }
 	value, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf(

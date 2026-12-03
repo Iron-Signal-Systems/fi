@@ -46,6 +46,11 @@ type custodyPaths struct {
 // access, write protection, and symlink policy for installed receiver trust
 // material.
 func InspectTrustCustodyValidation() ValidationState {
+	// The original immutable trust tree remains checked below. The optional
+	// live CRL store has a separate root ownership and read-only mount boundary.
+	for _, path := range []string{TransportCRLPath, BatchCRLPath} {
+		if _, err := activeCRLPath(path); err != nil { return newValidationState(path, err) }
+	}
 	service, servicePrimaryGID, err := lookupCustodyIdentity(
 		receiverServiceAccount,
 	)
