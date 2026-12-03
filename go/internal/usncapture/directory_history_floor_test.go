@@ -49,6 +49,7 @@ func TestCompactDirectoryFloorPreservesUnknownAndPositiveEdges(t *testing.T){
  // No raw prefix is needed after the authority has committed a floor.
  if _,err:=os.Stat(filepath.Join(dir,seg.Name));!os.IsNotExist(err){t.Fatal("raw prefix unexpectedly exists")}
  forged:=got
+ forged.Edges=append([]DirectoryHistoryFloorEdge(nil),got.Edges...)
  forged.Edges[0].Known=false
  if err:=ValidateDirectoryHistoryFloor(forged);err==nil{t.Fatal("forged edge accepted")}
  if _,err:=decodeDirectoryHistoryFloor(raw,strings.Repeat("c",64));err==nil{t.Fatal("wrong authority digest accepted")}
