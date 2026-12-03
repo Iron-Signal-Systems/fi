@@ -9,6 +9,7 @@ import (
  "os"
  "path/filepath"
  "reflect"
+ "strconv"
  "strings"
  "testing"
 
@@ -78,12 +79,30 @@ func TestIndependentRetentionRequiresBothCheckpointsAndCustody(t *testing.T){
  reclaimed,advanced,err:=store.ReclaimIndependentGroup(ctx,state,anchor,coverage)
  if err!=nil||!advanced||reclaimed!=got.RawBytes||store.PendingBytes()!=priorBytes-reclaimed{t.Fatalf("reclaim: %d %t %v",reclaimed,advanced,err)}
  for _,seg:=range group{if _,err:=os.Stat(filepath.Join(dir,seg.Name));!os.IsNotExist(err){t.Fatal("retired raw evidence retained")}}
+ // Non-native volumes must round-trip the optional classifier snapshot
+ // as absent, not JSON null (which is a nonempty RawMessage on decode).
+ var persisted retentionFloor
+ if err:=readGroupJSON(filepath.Join(dir,retentionFloorName),&persisted);err!=nil{t.Fatal(err)}
+ if len(persisted.NativeState)!=0{t.Fatal("ordinary source acquired native classifier snapshot")}
  reopened,err:=Open(dir,DefaultMaxPendingBytes)
- if err!=nil{t.Fatal(err)}
+ if err!=nil{t.Fatalf("reopen retired ordinary source: %v",err)}
  if reopened.CaptureCursor()!=got.After||reopened.ProcessingCursor()!=got.After||reopened.PendingBytes()!=0{t.Fatal("retention restart changed source cursor")}
  if err:=reopened.ReplayCommittedCheckpointReleases(func(m []spool.ReleasedBatch)error{
   if !reflect.DeepEqual(m,p.ReleaseMembers()){t.Fatal("retired release membership changed")}
   return nil
  });err!=nil{t.Fatal(err)}
  if _,advanced,err:=reopened.ReclaimIndependentGroup(ctx,state,anchor,never);err!=nil||advanced{t.Fatalf("reclaim replay: %t %v",advanced,err)}
+ // A committed floor must not excuse missing source data ABOVE that
+ // boundary, even if the processing cursor has already moved past it.
+ next:=got.After
+ start,err:=strconv.ParseUint(next.NextUSN,10,64);if err!=nil{t.Fatal(err)}
+ b:=group[len(group)-1].Batch
+ b.StartUSN=next.NextUSN
+ b.NextUSN=strconv.FormatUint(start+64,10)
+ b.Records=nil
+ if err:=reopened.Append(b);err!=nil{t.Fatal(err)}
+ captured:=reopened.CaptureCursor()
+ if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(captured));err!=nil{t.Fatal(err)}
+ if err:=os.Remove(filepath.Join(dir,segmentNameMust(next.NextUSN)));err!=nil{t.Fatal(err)}
+ if _,err:=Open(dir,DefaultMaxPendingBytes);!errors.Is(err,ErrGap){t.Fatalf("missing retained source accepted: %v",err)}
 }

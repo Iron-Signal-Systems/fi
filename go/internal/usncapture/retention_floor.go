@@ -31,7 +31,7 @@ type retentionFloor struct{
  Original,Before,After Cursor
  SourceReceiptSHA256,ObservationReceiptSHA256,SourceChainSHA256 string
  NativeWitnessSHA256,NativeStateSHA256 string
- NativeState json.RawMessage
+ NativeState json.RawMessage `json:",omitempty"`
  Files []retainedFileIdentity
  SHA256 string
 }
@@ -147,7 +147,15 @@ func (s *Store) openRetentionFloor()error{
  if _,err:=s.cleanupRetentionFloor(f,false);err!=nil{return err}
  names,err:=s.listLocked()
  if err!=nil{return err}
- if len(names)>0&&names[0]<segmentNameMust(f.After.NextUSN){return fmt.Errorf("%w: unexpected surviving retired interval",ErrCorrupt)}
+ expected:=f.After.NextUSN
+ for _,name:=range names{
+  if name!=segmentNameMust(expected){return fmt.Errorf("%w: expected retained interval %s, found %s",ErrGap,expected,name)}
+  seg,err:=loadSegmentAt(s.dir,name,s.capture)
+  if err!=nil{return err}
+  if seg.Batch.StartUSN!=expected{return ErrGap}
+  expected=seg.Batch.NextUSN
+ }
+ if !cursorAtOrBefore(s.capture.NextUSN,expected){return fmt.Errorf("%w: retained source ends before capture cursor",ErrGap)}
  s.retention=&f
  return nil
 }
