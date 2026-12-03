@@ -136,7 +136,7 @@ func withPinnedUSNQueue(w BoundedRootWitness,s IndependentWriterSIDs,scope strin
 // Measure exact logical length and SHA-256 of a single file by native
 // handle. Pin the file against write/delete while reading; reject links,
 // reparse points, alternate paths and native volume drift.
-func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool)(ReclamationFootprint,error){
+func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint)(ReclamationFootprint,error){
  var zero ReclamationFootprint
  if ctx==nil||!validUSNRetirementName(name)||size==0||size>128<<20||len(sha)!=64{return zero,ErrReclamationProof}
  if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}
@@ -169,6 +169,7 @@ func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWit
  id:=sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d:%d:%s",strings.ToLower(final),info.FileIndexHigh,info.FileIndexLow,size,sha)))
  result:=ReclamationFootprint{Identity:hex.EncodeToString(id[:]),Bytes:size}
  if !remove{return result,nil}
+ if result!=expected{return zero,ErrReclamationProof}
  if err:=ctx.Err();err!=nil{return zero,err}
  // FileDispositionInfo=4; FILE_DISPOSITION_INFO is one BOOLEAN.
  // Delete the verified handle, not a fresh path lookup.
@@ -182,14 +183,37 @@ func MeasureBoundedUSNRetirementFile(ctx context.Context,w BoundedRootWitness,s 
  var result ReclamationFootprint
  err:=withPinnedUSNQueue(w,s,scope,func(queue string,a IndependentObjectWitness)error{
   var err error
-  result,err=boundedUSNFile(ctx,queue,a,name,sha,size,false)
+  result,err=boundedUSNFile(ctx,queue,a,name,sha,size,false,ReclamationFootprint{})
   return err
  })
  return result,err
 }
-func DeleteBoundedUSNRetirementFile(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,scope,name,sha string,size uint64)error{
+func DeleteBoundedUSNRetirementFile(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,scope,name,sha string,size uint64,expected ReclamationFootprint)error{
+ if expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
  return withPinnedUSNQueue(w,s,scope,func(queue string,a IndependentObjectWitness)error{
-  _,err:=boundedUSNFile(ctx,queue,a,name,sha,size,true)
+  got,err:=boundedUSNFile(ctx,queue,a,name,sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
   return err
  })
+}
+
+
+// WithPinnedBoundedRetirementState verifies and pins the native authority
+// namespace for one serialized read/replace/cleanup transaction.
+func WithPinnedBoundedRetirementState(w BoundedRootWitness,s IndependentWriterSIDs,fn func(string)error)error{
+ if fn==nil{return ErrAccountingAccess}
+ state,err:=InspectBoundedRetirementState(w,s)
+ if err!=nil{return err}
+ h,root,err:=openIndependentObject(w.Spec.Path,true,false)
+ if err!=nil{return err}
+ defer windows.CloseHandle(h)
+ if !nativePathMatch(root,w.Identity,w.Identity.FinalPath)||root.FileIndex!=w.Identity.FileIndex{return ErrReclamationProof}
+ path:=filepath.Join(w.Spec.Path,BoundedRetirementDirectoryName)
+ sh,got,err:=openIndependentObject(path,true,false)
+ if err!=nil{return err}
+ defer windows.CloseHandle(sh)
+ if !nativePathMatch(got,w.Identity,state.FinalPath)||got.FileIndex!=state.FileIndex{return ErrReclamationProof}
+ after,err:=InspectBoundedRetirementState(w,s)
+ if err!=nil||!sameBoundedIdentity(state,after){return errors.Join(err,ErrReclamationProof)}
+ return fn(path)
 }

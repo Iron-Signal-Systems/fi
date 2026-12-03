@@ -102,6 +102,7 @@ type StartupConfig struct{
  Placement ficustody.BoundedPlacement
  Writers ficustody.IndependentWriterSIDs
  SourceGUIDs map[string]string
+ SourceScopes map[string]string // drive -> exact native capture scope
  MaxInventoryNodes uint64
  TransactionHeadroom map[string]uint64 // configured drive -> protected bytes
 }

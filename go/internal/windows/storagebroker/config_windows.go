@@ -12,6 +12,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
+ "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
 
 const storageInventoryNodeLimit=10000000
@@ -27,12 +28,16 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
  working,pool,err:=c.BoundedStorage.RootSpecs()
  if err!=nil{return zero,err}
  guids:=map[string]string{}
+ scopes:=map[string]string{}
  var sourceDrives,governedDrives []string
  for _,source:=range sources{
   root:=source.RepresentativeRoot
   if len(root)!=3||root[1:]!=`:\`||source.VolumeIdentity.VolumeGUID==""{return zero,errors.New("FI storage authority requires native drive-root source inventory")}
   drive:=strings.ToUpper(root[:1])
   if guids[drive]!=""{return zero,errors.New("FI storage authority duplicate source drive")}
+  scope,err:=usncapture.VolumeCaptureScopeID(source.VolumeIdentity)
+  if err!=nil||scope!=source.CaptureScopeID{return zero,errors.New("FI storage authority source scope differs from native identity")}
+  scopes[drive]=scope
   guids[drive]=source.VolumeIdentity.VolumeGUID
   sourceDrives=append(sourceDrives,drive)
  }
@@ -50,6 +55,6 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
   if v.RolloverSize==0||v.RolloverSize>^uint64(0)/2{return zero,errors.New("FI working transaction headroom overflow")}
   headroom[v.Drive]=2*v.RolloverSize
  }
- return StartupConfig{TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
+ return StartupConfig{TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
 }
 

@@ -119,6 +119,14 @@ func (a *StorageAccounting) reserve(rootID,volumeID string,bytes uint64,transact
  return &StorageReservation{v:v,root:r,bytes:bytes},nil
 }
 
+// ReserveRetirementMetadata admits a bounded authority-owned replacement
+// through protected transaction headroom. It is never exposed to producer
+// IPC. Reserve the complete new file before replacing an old floor.
+func(a *StorageAccounting) ReserveRetirementMetadata(rootID,volumeID string,bytes uint64)(*StorageReservation,error){
+ if bytes==0||bytes>12<<20{return nil,ErrReclamationProof}
+ return a.reserve(rootID,volumeID,bytes,true)
+}
+
 // Finish converts a reservation to committed occupied bytes. All actual
 // file growth (including surviving partial writes) must be charged. On
 // abort, pass zero ONLY after verifying that no new bytes survive. Never
