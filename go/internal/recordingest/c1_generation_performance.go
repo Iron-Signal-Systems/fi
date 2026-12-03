@@ -139,6 +139,7 @@ func emitC1GenerationPerformance(r C1SoRLocalResult,extract,complete time.Durati
 func c1NTFSStageSnapshot(n *ntfsStageTimingCounters)map[string]int64{
     return map[string]int64{
         "source_validated":n.FileSourceValidated,"validation_reused":n.FileBulkValidationReused,
+        "preparation_proof_reused":n.FilePreparedProofReused,
         "observations":n.Observations,"total_ns":int64(n.Total),"identity_ns":int64(n.Identity),
         "file_ns":int64(n.File),"metadata_ns":int64(n.Metadata),"hashes_ns":int64(n.Hashes),
         "prefix_ns":int64(n.Prefix),"reparse_ns":int64(n.Reparse),"streams_ns":int64(n.Streams),

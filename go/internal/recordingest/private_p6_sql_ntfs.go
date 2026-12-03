@@ -97,6 +97,9 @@ func (w *privateP6SQLCoordinator) ntfs(ctx context.Context,
         // Only after original source validation, binding its signed FK and
         // successful admission into the genuine bounded bulk projector.
         counters.FileSourceValidated++
+        if r.prepared.privateC1ValidatedFile!=nil{
+            counters.FilePreparedProofReused++
+        }
     }
     if err:=pending.flush(ctx,w.tx);err!=nil{return err}
     sourceDelta:=counters.FileSourceValidated-sourceBefore

@@ -36,6 +36,16 @@ type aceCopyState struct {
 	duration time.Duration
 }
 
+// Match the existing File F3 child row and byte budgets. Preserve the
+// original per-ACE size bound and all other profiles.
+func aceCopyLimits(ctx context.Context)(int,int){
+    limits:=fileBulkLimitsFromContext(ctx)
+    if limits.Name=="F3"{
+        return limits.ChildMaxRows,limits.HashMaxBytes
+    }
+    return aceCopyMaxRecords,aceCopyMaxBytes
+}
+
 func newACECopyState() *aceCopyState {
 	return &aceCopyState{}
 }
@@ -144,9 +154,10 @@ func (state *aceCopyState) add(
 		return fmt.Errorf("FI ACE COPY row exceeds byte limit")
 	}
 
+    maxRows,maxBytes:=aceCopyLimits(ctx)
 	if len(buffer.rows) > 0 &&
-		(len(buffer.rows) >= aceCopyMaxRecords ||
-			buffer.bytes+bytes > aceCopyMaxBytes) {
+		(len(buffer.rows) >= maxRows ||
+			bytes > maxBytes-buffer.bytes) {
 		if err := state.flush(ctx, tx, table); err != nil {
 			return err
 		}
@@ -155,7 +166,7 @@ func (state *aceCopyState) add(
 	buffer.rows = append(buffer.rows, row)
 	buffer.bytes += bytes
 
-	if len(buffer.rows) >= aceCopyMaxRecords {
+	if len(buffer.rows) >= maxRows {
 		return state.flush(ctx, tx, table)
 	}
 

@@ -750,6 +750,13 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
             lane.mu.Lock()
             if lane.ntfsStages==nil{lane.ntfsStages=make(map[string]int64)}
             for k,v:=range c1NTFSStageSnapshot(n){lane.ntfsStages[k]+=v}
+            // Include the last COPY drain, which occurs outside module
+            // execution. These are committed row counts and cumulative
+            // COPY call times, not generation wall time.
+            lane.ntfsStages["dacl_ace_rows"]+=aceCopy.daclRows
+            lane.ntfsStages["sacl_ace_rows"]+=aceCopy.saclRows
+            lane.ntfsStages["ace_copy_calls"]+=aceCopy.calls
+            lane.ntfsStages["ace_copy_ns"]+=int64(aceCopy.duration)
             lane.mu.Unlock()
         }
     }
