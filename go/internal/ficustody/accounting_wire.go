@@ -104,19 +104,23 @@ func accountingRemoteError(code string)error{
 func ServeAccountingConnection(rw io.ReadWriter,b *AccountingSessions,authenticate func()(string,error))(retErr error){
  if rw==nil||b==nil||authenticate==nil{return ErrAccountingAccess}
  var session *AccountingSession
+ var principal string
  defer func(){if session!=nil{retErr=errors.Join(retErr,session.Abort())}}()
  for{
   var q accountingRequest
   if err:=readAccountingFrame(rw,&q);err!=nil{return err}
   if !validAccountingRequest(q){return ErrAccountingWire}
+  // Named-pipe impersonation identifies the token used for the last
+  // read. Do not let a changed client token reuse a prior session.
+  caller,err:=authenticate()
+  if err!=nil||caller==""{return ErrAccountingAccess}
   if session==nil{
-   principal,err:=authenticate()
-   if err!=nil{return ErrAccountingAccess}
+   principal=caller
    session,err=b.OpenAuthenticated(principal)
    if err!=nil{return err}
-  }
+  }else if caller!=principal{return ErrAccountingAccess}
   reply:=accountingResponse{Version:accountingWireVersion}
-  var err error
+  err=nil
   switch q.Op{
   case "reserve":reply.ID,err=session.Reserve(q.Root,q.Bytes)
   case "finish":err=session.Finish(q.ID,q.Bytes)

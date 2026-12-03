@@ -64,3 +64,27 @@ func TestAccountingWireRejectMalformed(t *testing.T){
  if err:=readAccountingFrame(&b,&q);!errors.Is(err,ErrAccountingWire){t.Fatalf("oversized: %v",err)}
  if validAccountingRequest(accountingRequest{Version:1,Op:"credit",Root:"working",Bytes:1}){t.Fatal("unverified credit exposed")}
 }
+
+func TestAccountingWireRejectsChangedConnectionIdentity(t *testing.T){
+ a,b:=sessionFixture(t)
+ server,peer:=net.Pipe()
+ defer peer.Close()
+ defer server.Close()
+ for _,c:=range []net.Conn{server,peer}{if err:=c.SetDeadline(time.Now().Add(5*time.Second));err!=nil{t.Fatal(err)}}
+ done:=make(chan error,1)
+ calls:=0
+ go func(){
+  defer server.Close()
+  done<-ServeAccountingConnection(server,b,func()(string,error){
+   calls++
+   if calls==1{return "collector",nil}
+   return "sender",nil
+  })
+ }()
+ c,err:=NewAccountingClient(peer);if err!=nil{t.Fatal(err)}
+ id,err:=c.Reserve("working",100);if err!=nil{t.Fatal(err)}
+ if err:=c.Finish(id,0);err==nil{t.Fatal("changed token settled another principal reservation")}
+ if err:=<-done;!errors.Is(err,ErrAccountingAccess){t.Fatalf("server: %v",err)}
+ u,err:=a.Usage("working")
+ if err!=nil||!u.Poisoned||u.ReservedBytes!=100{t.Fatalf("changed token lost reservation: %+v %v",u,err)}
+}
