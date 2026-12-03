@@ -113,7 +113,7 @@ func validatedBaselineWorkers(ctx context.Context,root,scope string,j *rooteval.
 
 func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(context.Context)error)(
  *spool.Writer,func(rooteval.Counters)error,error){
- dir,err:=spool.DefaultDir()
+ dir,err:=baselineJournalSpool(ctx,j)
  if err!=nil{return nil,nil,err}
  exe,err:=runtimeidentity.CurrentExecutable()
  if err!=nil{return nil,nil,err}
@@ -126,16 +126,16 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
  if spool.CheckpointReleaseEnabled(){
   var recovered []spool.ReleasedBatch
   if err:=j.ForEachBatch(func(b rooteval.Batch)error{
-   r,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.DataSHA256,b.RecordCount)
+   r,err:=baselineReleaseMember(dir,b)
    if err!=nil{return err}
    recovered=append(recovered,r)
    if len(recovered)==spool.MaxCheckpointReleaseMembers{
-    if err:=spool.ConfiguredCheckpointRelease(recovered);err!=nil{return err}
+    if err:=spool.CheckpointReleaseForSpool(dir,recovered);err!=nil{return err}
     recovered=nil
    }
    return nil
   });err!=nil{return nil,nil,err}
-  if err:=spool.ConfiguredCheckpointRelease(recovered);err!=nil{return nil,nil,err}
+  if err:=spool.CheckpointReleaseForSpool(dir,recovered);err!=nil{return nil,nil,err}
  }
  lastPublished:=0
  // Commit completed tasks, including sparse ranges beyond slow tasks, only
@@ -162,11 +162,11 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
   if spool.CheckpointReleaseEnabled(){
    released:=make([]spool.ReleasedBatch,0,len(batches))
    for _,b:=range batches{
-    r,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.DataSHA256,b.RecordCount)
+    r,err:=baselineReleaseMember(dir,b)
     if err!=nil{return err}
     released=append(released,r)
    }
-   if err:=spool.ConfiguredCheckpointRelease(released);err!=nil{return err}
+   if err:=spool.CheckpointReleaseForSpool(dir,released);err!=nil{return err}
   }
   lastPublished=len(all)
   return nil
