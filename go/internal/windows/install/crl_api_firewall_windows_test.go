@@ -6,6 +6,9 @@
 package install
 
 import (
+    "os"
+    "os/exec"
+    "path/filepath"
     "strings"
     "testing"
 
@@ -42,4 +45,15 @@ func TestCRLAPIFirewallScriptScopedMutationContract(t *testing.T) {
     } {
         if !strings.Contains(crlAPIFirewallScript, required) { t.Fatalf("missing firewall constraint %q", required) }
     }
+}
+
+func TestCRLAPIFirewallPowerShellParsesWithoutExecuting(t *testing.T) {
+    root:=os.Getenv("SystemRoot")
+    if !filepath.IsAbs(root){t.Fatal("Windows SystemRoot unavailable")}
+    shell:=filepath.Join(root,"System32","WindowsPowerShell","v1.0","powershell.exe")
+    cmd:=exec.Command(shell,"-NoLogo","-NoProfile","-NonInteractive","-Command",
+        "$tokens=$null; $errors=$null; [System.Management.Automation.Language.Parser]::ParseInput($env:FI_CRL_FW_PARSE_SOURCE,[ref]$tokens,[ref]$errors) | Out-Null; if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Output $_.Message }; exit 1 }; Write-Output 'PARSE_PASS'")
+    cmd.Env=append(os.Environ(),"FI_CRL_FW_PARSE_SOURCE="+crlAPIFirewallScript)
+    output,err:=cmd.CombinedOutput()
+    if err!=nil||strings.TrimSpace(string(output))!="PARSE_PASS"{t.Fatalf("firewall script syntax: %v: %s",err,output)}
 }
