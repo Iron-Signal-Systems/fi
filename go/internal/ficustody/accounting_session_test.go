@@ -1,0 +1,89 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package ficustody
+
+import (
+ "errors"
+ "sync"
+ "testing"
+)
+
+func sessionFixture(t *testing.T)(*StorageAccounting,*AccountingSessions){
+ t.Helper()
+ a,err:=NewStorageAccounting([]AccountedRoot{
+  {ID:"working",VolumeID:"volume-a",LimitBytes:1000,MinFreeBytes:100},
+  {ID:"pool",VolumeID:"volume-a",LimitBytes:1000,MinFreeBytes:100},
+  {ID:"other",VolumeID:"volume-b",LimitBytes:1000,MinFreeBytes:100},
+ },func(string)(uint64,error){return 1100,nil})
+ if err!=nil{t.Fatal(err)}
+ b,err:=NewAccountingSessions(a,[]AccountingGrant{
+  {Principal:"collector",Roots:[]string{"working"}},
+  {Principal:"security",Roots:[]string{"working"}},
+  {Principal:"sender",Roots:[]string{"pool"}},
+  {Principal:"other",Roots:[]string{"other"}},
+ })
+ if err!=nil{t.Fatal(err)}
+ return a,b
+}
+
+func mustAccountingSession(t *testing.T,b *AccountingSessions,principal string)*AccountingSession{
+ t.Helper()
+ s,err:=b.OpenAuthenticated(principal);if err!=nil{t.Fatal(err)}
+ return s
+}
+
+func TestAccountingSessionRootAndHandleIsolation(t *testing.T){
+ a,b:=sessionFixture(t)
+ if _,err:=b.OpenAuthenticated("unregistered");!errors.Is(err,ErrAccountingAccess){t.Fatalf("unauthenticated: %v",err)}
+ c:=mustAccountingSession(t,b,"collector")
+ s:=mustAccountingSession(t,b,"security")
+ if _,err:=c.Reserve("pool",1);!errors.Is(err,ErrAccountingAccess){t.Fatalf("peer root: %v",err)}
+ id,err:=c.Reserve("working",200);if err!=nil{t.Fatal(err)}
+ if err:=s.Finish(id,0);!errors.Is(err,ErrAccountingAccess){t.Fatalf("peer handle: %v",err)}
+ if err:=c.Finish(id,75);err!=nil{t.Fatal(err)}
+ if err:=c.Finish(id,0);!errors.Is(err,ErrAccountingAccess){t.Fatalf("duplicate: %v",err)}
+ if err:=c.Close();err!=nil{t.Fatal(err)}
+ if _,err:=c.Reserve("working",1);!errors.Is(err,ErrAccountingSessionClosed){t.Fatalf("closed: %v",err)}
+ usage,err:=a.Usage("working");if err!=nil||usage.UsedBytes!=75||usage.ReservedBytes!=0||usage.Poisoned{t.Fatalf("usage: %+v %v",usage,err)}
+}
+
+func TestAccountingSessionDisconnectRetainsReservations(t *testing.T){
+ a,b:=sessionFixture(t)
+ c:=mustAccountingSession(t,b,"collector")
+ sender:=mustAccountingSession(t,b,"sender")
+ other:=mustAccountingSession(t,b,"other")
+ if _,err:=c.Reserve("working",500);err!=nil{t.Fatal(err)}
+ if err:=c.Close();!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatalf("dirty close: %v",err)}
+ u,err:=a.Usage("working");if err!=nil||u.ReservedBytes!=500||!u.Poisoned{t.Fatalf("refund on disconnect: %+v %v",u,err)}
+ if _,err:=sender.Reserve("pool",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatalf("same volume: %v",err)}
+ id,err:=other.Reserve("other",100);if err!=nil{t.Fatal(err)}
+ if err:=other.Finish(id,100);err!=nil{t.Fatal(err)}
+ if err:=other.Close();err!=nil{t.Fatal(err)}
+}
+
+func TestAccountingSessionLostSettlementResponse(t *testing.T){
+ a,b:=sessionFixture(t)
+ c:=mustAccountingSession(t,b,"collector")
+ id,err:=c.Reserve("working",100);if err!=nil{t.Fatal(err)}
+ if err:=c.Finish(id,80);err!=nil{t.Fatal(err)}
+ if err:=c.Abort();!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatalf("abort: %v",err)}
+ u,err:=a.Usage("working");if err!=nil||u.UsedBytes!=80||u.ReservedBytes!=0||!u.Poisoned{t.Fatalf("usage: %+v %v",u,err)}
+}
+
+func TestAccountingSessionsSharePhysicalAdmission(t *testing.T){
+ a,b:=sessionFixture(t)
+ c:=mustAccountingSession(t,b,"collector")
+ sender:=mustAccountingSession(t,b,"sender")
+ var wg sync.WaitGroup
+ results:=make(chan error,2)
+ for _,x:=range []struct{s *AccountingSession;root string}{{c,"working"},{sender,"pool"}}{
+  wg.Add(1)
+  go func(s *AccountingSession,root string){defer wg.Done();_,err:=s.Reserve(root,600);results<-err}(x.s,x.root)
+ }
+ wg.Wait();close(results)
+ ok,denied:=0,0
+ for err:=range results{if err==nil{ok++}else if errors.Is(err,ErrVolumeReserve){denied++}else{t.Fatal(err)}}
+ if ok!=1||denied!=1{t.Fatalf("admission: %d %d",ok,denied)}
+ u,err:=a.Usage("pool");if err!=nil||u.VolumeReservedBytes!=600{t.Fatalf("physical usage: %+v %v",u,err)}
+ _=c.Abort();_=sender.Abort()
+}
