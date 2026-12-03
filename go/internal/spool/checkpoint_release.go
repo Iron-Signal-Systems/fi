@@ -163,6 +163,7 @@ func ReadCheckpointReleases(dir string)(map[string]ReleasedBatch,error){
 // legacy single-spool policy. Independent runtime must configure an
 // explicitly verified release directory before any producer starts.
 func ConfiguredCheckpointRelease(members []ReleasedBatch)error{
+ if accountedLaneMode(){return errors.New("FI bounded checkpoint release requires explicit source-volume lane")}
  p,ok:=currentPolicy()
  if !ok||p.ReleaseDirectory==""{return nil}
  for len(members)>0{
@@ -173,6 +174,7 @@ func ConfiguredCheckpointRelease(members []ReleasedBatch)error{
  return nil
 }
 func CheckpointReleaseEnabled()bool{
+ if accountedLaneMode(){return true}
  p,ok:=currentPolicy()
  return ok&&p.ReleaseDirectory!=""
 }

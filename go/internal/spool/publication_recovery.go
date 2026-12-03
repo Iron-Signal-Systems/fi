@@ -32,6 +32,10 @@ func RecoverAbandonedPublications(
 	recovered int,
 	returnErr error,
 ) {
+    if lane,active:=configuredAccountedLane(spoolDir);active{
+        if lane==nil{return 0,ErrBatchCapacityAuthority}
+        return lane.RecoverPrepared()
+    }
     if CheckpointReleaseEnabled(){return recoverIndependentPreparedPairs(spoolDir)}
 	guard, err :=
 		AcquirePublishBoundary(spoolDir)

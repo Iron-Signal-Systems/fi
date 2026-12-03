@@ -47,6 +47,7 @@ var (
 	policyMu         sync.RWMutex
 	configuredPolicy Policy
 	policyConfigured bool
+    accountedLanes map[string]*AccountedLane // immutable after bounded startup
 )
 
 type Policy struct {
@@ -86,6 +87,7 @@ func ConfigurePolicy(value Policy)error{
 	policyMu.Lock()
 	defer policyMu.Unlock()
 
+	if len(accountedLanes)!=0{return errors.New("FI bounded spool lanes already configured")}
 	if policyConfigured {
 		if configuredPolicy != value {
 			return errors.New("FI spool policy is already configured with different startup values")
@@ -170,6 +172,7 @@ type Writer struct {
 }
 
 func DefaultDir() (string, error) {
+    if accountedLaneMode(){return "",errors.New("FI bounded spool requires explicit source-volume routing")}
 	if value, ok := currentPolicy(); ok {
 		return value.Directory, nil
 	}
@@ -184,6 +187,10 @@ func DefaultDir() (string, error) {
 }
 
 func NewWriter(dir string, batchSize int, collector CollectorIdentity) (*Writer, error) {
+    if lane,active:=configuredAccountedLane(dir);active{
+        if lane==nil{return nil,ErrBatchCapacityAuthority}
+        return lane.NewWriter(collector)
+    }
     p,configured:=currentPolicy()
     return newWriter(dir,batchSize,collector,p,configured,currentBatchCapacity(),false)
 }

@@ -49,6 +49,7 @@ func publishBoundaryStateDirFromSpool(spoolDir string) (string, error) {
 		return "", errors.New("FI publication boundary requires absolute approved spool directory")
 	}
 	spoolDir = filepath.Clean(spoolDir)
+    if lane,active:=configuredAccountedLane(spoolDir);active&&lane==nil{return "",ErrBatchCapacityAuthority}
 	if policy, ok := currentPolicy(); ok &&
 		!strings.EqualFold(filepath.Clean(policy.Directory), spoolDir) {
         // The writer's physical path may normalize a DOS short name.
