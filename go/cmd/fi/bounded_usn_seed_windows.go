@@ -7,8 +7,6 @@ package main
 
 import (
  "context"
- "crypto/sha256"
- "encoding/hex"
  "encoding/json"
  "errors"
  "os"
@@ -48,32 +46,9 @@ func prepareBoundedNativeUSNSeeds(ctx context.Context,c storagebroker.StartupCon
  })
 }
 
-func boundedWitnessHash(v any)(string,error){
- raw,err:=json.Marshal(v)
- if err!=nil{return "",err}
- sum:=sha256.Sum256(raw)
- return hex.EncodeToString(sum[:]),nil
-}
-
-// Hash the complete installed boundary inventory for this volume only.
-// Every witness is indexed by its exact reviewed installation object,
-// not by a guessed directory prefix. No peer-volume witness can replace it.
+func boundedWitnessHash(v any)(string,error){return usn.BoundedWitnessHash(v)}
 func boundedVolumeBoundaryHash(route boundedUSNSourceRoute,plan []ficustody.BoundedInstallObject,objects []ficustody.IndependentObjectWitness)(string,error){
- if len(plan)!=len(objects){return "",ficustody.ErrAccountingAccess}
- type boundary struct{
-  Path string
-  Witness ficustody.IndependentObjectWitness
- }
- var local []boundary
- for i,item:=range plan{
-  if item.Root.Drive!=route.Lane.Drive{continue}
-  known:=false
-  for _,root:=range route.CustodyRoots{if root==item.Root{known=true}}
-  if !known||objects[i].FileIndex==0||objects[i].FinalPath==""||len(objects[i].ACLSHA256)!=64{return "",ficustody.ErrAccountingAccess}
-  local=append(local,boundary{Path:item.Object.Path,Witness:objects[i]})
- }
- if len(local)==0{return "",ficustody.ErrAccountingAccess}
- return boundedWitnessHash(local)
+ return usn.BoundedVolumeBoundaryHash(route.Lane.Drive,route.CustodyRoots,plan,objects)
 }
 
 func prepareBoundedUSNSeeds(ctx context.Context,c storagebroker.StartupConfig,groups []serviceUSNVolumeCapture,r boundedSeedReaders)([]boundedPreparedUSNSeed,error){
