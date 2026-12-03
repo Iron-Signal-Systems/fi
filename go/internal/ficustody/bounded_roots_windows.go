@@ -115,3 +115,25 @@ func InspectBoundedRootInventory(working []BoundedRootSpec,pool BoundedRootSpec,
  }
  return out,nil
 }
+
+// AdmitBoundedAccountingRoot is the client-side, single-root native
+// readback. It verifies only the requested root, never peer custody leaves.
+// The authority independently derives its grants from the complete inventory.
+func AdmitBoundedAccountingRoot(spec BoundedRootSpec,s IndependentWriterSIDs,expectedGUID string)(BoundedRootWitness,error){
+ var zero BoundedRootWitness
+ if err:=s.validate();err!=nil{return zero,err}
+ if s.Security==""||expectedGUID==""||spec.MaxBytes==0||spec.MinFreeBytes==0{return zero,ErrAccountingAccess}
+ normalized,err:=normalizeWindowsDirectory(spec.Path)
+ if err!=nil{return zero,err}
+ if normalized!=spec.Path||spec.Drive!=normalized[:1]{return zero,ErrAccountingAccess}
+ w,acl,guid,err:=openBoundedRoot(spec.Path)
+ if err!=nil{return zero,err}
+ if !strings.EqualFold(expectedGUID,guid){return zero,ErrAccountingAccess}
+ switch spec.Role{
+ case BoundedWorkingRoot:err=ValidateIndependentParentACL(acl,s,"",ACLAnchorParent)
+ case BoundedSenderPool:err=ValidateIndependentLeafACL(acl,s,ServerProducer,ACLSenderStage)
+ default:return zero,ErrAccountingAccess
+ }
+ if err!=nil{return zero,err}
+ return BoundedRootWitness{Spec:spec,Identity:w,VolumeGUID:guid},nil
+}

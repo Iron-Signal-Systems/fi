@@ -1,0 +1,83 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import (
+ "context"
+ "errors"
+ "strings"
+ "sync"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+)
+
+// CapacitySession is one authenticated persistent connection owned by a
+// runtime. Its lifetime context must span all in-flight storage operations.
+// No automatic reconnect: a lost response requires exclusive reconciliation.
+type CapacitySession struct{
+ client capacityConnection
+}
+type capacityConnection interface{
+ Reserve(string,uint64)(string,error)
+ Finish(string,uint64)error
+ Poison(string)error
+ Close()error
+}
+func OpenCapacitySession(ctx context.Context)(*CapacitySession,error){
+ c,err:=Connect(ctx,AuthorityServiceName)
+ if err!=nil{return nil,err}
+ return &CapacitySession{client:c},nil
+}
+
+// RootCapacity is a bound root capability, not a second capacity ledger.
+// It can supply the existing spool/raw/sender reserve and poison adapters.
+// No unrestricted byte-credit callback is exposed.
+type RootCapacity struct{
+ client capacityConnection
+ root string
+}
+
+func(s *CapacitySession) BindRoot(spec ficustody.BoundedRootSpec,writers ficustody.IndependentWriterSIDs,expectedGUID string)(*RootCapacity,error){
+ if s==nil||s.client==nil{return nil,ficustody.ErrAccountingAccess}
+ w,err:=ficustody.AdmitBoundedAccountingRoot(spec,writers,expectedGUID)
+ if err!=nil{return nil,err}
+ return bindCapacityRoot(s.client,w)
+}
+
+func bindCapacityRoot(c capacityConnection,w ficustody.BoundedRootWitness)(*RootCapacity,error){
+ id:=strings.ToLower(w.Identity.FinalPath)
+ if c==nil||w.Identity.FileIndex==0||w.VolumeGUID==""||!strings.HasPrefix(id,strings.ToLower(w.VolumeGUID))||len(id)>256{
+  return nil,ficustody.ErrAccountingAccess
+ }
+ return &RootCapacity{client:c,root:id},nil
+}
+
+func(r *RootCapacity) Reserve(bytes uint64)(func(uint64)error,error){
+ if r==nil||r.client==nil||bytes==0{return nil,ficustody.ErrAccountingAccess}
+ id,err:=r.client.Reserve(r.root,bytes)
+ if err!=nil{return nil,err}
+ // Never issue another settlement for an ambiguous response or retry.
+ // Any failure in the first settlement is handled as uncertain by the
+ // producer's existing fail-closed capacity adapter.
+ var mu sync.Mutex
+ settled:=false
+ return func(growth uint64)error{
+  mu.Lock()
+  defer mu.Unlock()
+  if settled{return ficustody.ErrAccountingAccess}
+  settled=true
+  if growth>bytes{return errors.Join(ficustody.ErrStorageAccountingPoisoned,r.Poison())}
+  return r.client.Finish(id,growth)
+ },nil
+}
+func(r *RootCapacity) Poison()error{
+ if r==nil||r.client==nil{return ficustody.ErrAccountingAccess}
+ return r.client.Poison(r.root)
+}
+func(s *CapacitySession) Close()error{
+ if s==nil||s.client==nil{return ficustody.ErrAccountingAccess}
+ return s.client.Close()
+}
