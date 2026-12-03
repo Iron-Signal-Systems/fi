@@ -142,11 +142,12 @@ func validateBoundedStorage(c *Config,deployment bool)error{
   if storageRootsOverlap(pool,g){return fmt.Errorf("FI sender pool overlaps governed root %q",g)}
  }
  sort.Slice(b.Volumes,func(i,j int)bool{return b.Volumes[i].Drive<b.Volumes[j].Drive})
- // Do not let the installed legacy runtime accept an otherwise valid
- // proposal and silently ignore its storage bounds. Lift only when the
- // fresh installer, native exclusion, capacity enforcement and scheduler
- // all consume the new contract.
- if !deployment{return errors.New("FI bounded storage is not yet admitted for installed runtime")}
+ // Installed configuration still requires all four distinct writer SIDs.
+ // The SCM authority dependency, native source seed, and per-lane capacity
+ // admission are verified at service startup. No legacy fallback is permitted.
+ if !deployment{
+  if err:=c.Storage.IndependentWriters.ValidateForProducers(true);err!=nil{return err}
+ }
  return nil
 }
 

@@ -52,7 +52,15 @@ func TestBoundedStorageProposal(t *testing.T){
   if _,err:=ParseDeploymentProposal(strings.NewReader(base+bad));err==nil{t.Fatalf("accepted invalid storage proposal %s",bad)}
  }
  installed:=independentStorageFixture()+"\ncollector.workers_max = 16\nstorage.security_writer_sid = S-1-5-21-111-222-333-1005\n"+settings
- if _,err:=Parse(strings.NewReader(installed));err==nil||!strings.Contains(err.Error(),"not yet admitted"){t.Fatalf("runtime activation gate: %v",err)}
+ runtime,err:=Parse(strings.NewReader(installed))
+ if err!=nil{t.Fatalf("bounded installed runtime: %v",err)}
+ if !runtime.BoundedStorage.Configured()||runtime.BoundedStorage.WorkingMultiplier!=3||runtime.BoundedStorage.DeliveryWorkers!=4||!runtime.ProducerResources.Configured(){t.Fatal("installed bounded configuration lost approved settings")}
+ for _,bad:=range []string{
+  strings.Replace(installed,"storage.security_writer_sid = S-1-5-21-111-222-333-1005","",1),
+  strings.Replace(installed,"storage.security_writer_sid = S-1-5-21-111-222-333-1005","storage.security_writer_sid = S-1-5-21-111-222-333-1001",1),
+ }{
+  if _,err:=Parse(strings.NewReader(bad));err==nil{t.Fatal("bounded runtime accepted absent or shared Security identity")}
+ }
 }
 
 func TestBoundedStorageTimeCapacity(t *testing.T){

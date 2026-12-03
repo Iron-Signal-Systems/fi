@@ -21,8 +21,7 @@ import (
 
 func runStorageAuthority(ctx context.Context,ready func())error{
  // Do not bypass the installed-config admission gate by parsing a
- // deployment proposal. Until every bounded consumer is integrated,
- // config.LoadDefault deliberately rejects bounded runtime configuration.
+ // Read the installed configuration, not a deployment proposal.
  c,_,err:=config.LoadDefault()
  if err!=nil{return err}
  inventory,err:=volumeinventory.Discover(ctx)
