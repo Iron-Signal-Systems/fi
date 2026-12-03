@@ -62,3 +62,31 @@ func TestNativeAccountingRejectsAliasAndChangedRoot(t *testing.T){
  if _,err:=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{w},100);err==nil{t.Fatal("hard link admitted")}
  if _,err:=NativeVolumeFreeBytes("C:\\");err==nil{t.Fatal("drive alias admitted")}
 }
+
+func TestBoundedNativePoolReclamationMeasuresActiveAndDelivered(t *testing.T){
+ ctx:=context.Background()
+ w:=nativeAccountingFixture(t)
+ w.Spec.Role=BoundedSenderPool
+ active:=filepath.Join(w.Spec.Path,"generation-test")
+ delivered:=filepath.Join(w.Spec.Path,".pool-delivered-test")
+ if err:=os.Mkdir(active,0700);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(filepath.Join(active,"payload.figz"),[]byte("abc"),0600);err!=nil{t.Fatal(err)}
+ f,err:=MeasureBoundedPoolGeneration(ctx,w,"test",100)
+ if err!=nil||f.Active.Bytes!=3||f.Active.Identity==""||f.Delivered!=(ReclamationFootprint{}){t.Fatalf("active: %+v %v",f,err)}
+ if err:=os.Mkdir(delivered,0700);err!=nil{t.Fatal(err)}
+ if _,err:=MeasureBoundedPoolGeneration(ctx,w,"test",100);err==nil{t.Fatal("simultaneous aliases admitted")}
+ if err:=os.Remove(delivered);err!=nil{t.Fatal(err)}
+ if err:=os.Rename(active,delivered);err!=nil{t.Fatal(err)}
+ f,err=MeasureBoundedPoolGeneration(ctx,w,"test",100)
+ if err!=nil||f.Delivered.Bytes!=3||f.Delivered.Identity==""||f.Active!=(ReclamationFootprint{}){t.Fatalf("delivered: %+v %v",f,err)}
+ if err:=os.Remove(filepath.Join(delivered,"payload.figz"));err!=nil{t.Fatal(err)}
+ f,err=MeasureBoundedPoolGeneration(ctx,w,"test",100)
+ if err!=nil||f.Delivered.Bytes!=0||f.Delivered.Identity==""{t.Fatalf("empty tombstone conflated with absence: %+v %v",f,err)}
+ if err:=os.Remove(delivered);err!=nil{t.Fatal(err)}
+ f,err=MeasureBoundedPoolGeneration(ctx,w,"test",100)
+ if err!=nil||f!=(BoundedPoolGenerationFootprint{}){t.Fatalf("absent: %+v %v",f,err)}
+ stage:=filepath.Join(w.Spec.Path,".pool-stage-test-incomplete")
+ if err:=os.Mkdir(stage,0700);err!=nil{t.Fatal(err)}
+ if _,err:=MeasureBoundedPoolGeneration(ctx,w,"test",100);err==nil{t.Fatal("uncommitted stage ignored")}
+ if _,err:=MeasureBoundedPoolGeneration(ctx,w,"../peer",100);err==nil{t.Fatal("unsafe object admitted")}
+}

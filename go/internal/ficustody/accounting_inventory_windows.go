@@ -72,8 +72,17 @@ func sameBoundedIdentity(a,b IndependentObjectWitness)bool{
 // measureAdmittedBoundedRoot reopens the exact installer-admitted root.
 // An altered ACL, changed root identity, or native volume alias fails.
 func measureAdmittedBoundedRoot(ctx context.Context,w BoundedRootWitness,child string,maxNodes uint64)(ReclamationFootprint,error){
+ return measureAdmittedBoundedRootObject(ctx,w,child,maxNodes,false)
+}
+
+// Pool tombstones are a closed internal namespace, never arbitrary
+// caller-supplied dot paths. Only the explicit pool measurement wrapper
+// can select such a name.
+func measureAdmittedBoundedRootObject(ctx context.Context,w BoundedRootWitness,child string,maxNodes uint64,poolObject bool)(ReclamationFootprint,error){
  if ctx==nil||maxNodes==0||w.Spec.Path==""||w.VolumeGUID==""{return ReclamationFootprint{},ErrReclamationProof}
- if child!=""&&!validReclamationObjectID(child){return ReclamationFootprint{},ErrReclamationProof}
+ if child!=""&&!validReclamationObjectID(child){
+  if !poolObject||w.Spec.Role!=BoundedSenderPool||!strings.HasPrefix(child,".pool-delivered-")||!validReclamationObjectID(strings.TrimPrefix(child,".pool-delivered-")){return ReclamationFootprint{},ErrReclamationProof}
+ }
  current,_,guid,err:=openBoundedRoot(w.Spec.Path)
  if err!=nil{return ReclamationFootprint{},err}
  if !sameBoundedIdentity(current,w.Identity)||!strings.EqualFold(guid,w.VolumeGUID){return ReclamationFootprint{},ErrReclamationProof}
@@ -97,7 +106,7 @@ func measureAdmittedBoundedRoot(ctx context.Context,w BoundedRootWitness,child s
  if !sameBoundedIdentity(after,w.Identity)||!strings.EqualFold(guid,w.VolumeGUID){return ReclamationFootprint{},ErrReclamationProof}
  // Zero-length existing objects are not absent. Refuse to use them
  // as reclamation targets; startup inventory may still count them.
- if child!=""&&m.bytes==0{return ReclamationFootprint{},ErrReclamationProof}
+ if child!=""&&m.bytes==0&&!poolObject{return ReclamationFootprint{},ErrReclamationProof}
  return ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes},nil
 }
 
@@ -145,4 +154,30 @@ func NativeVolumeFreeBytes(guid string)(uint64,error){
  var available,total,free uint64
  if err:=windows.GetDiskFreeSpaceEx(p,&available,&total,&free);err!=nil{return 0,err}
  return available,nil
+}
+
+// BoundedPoolGenerationFootprint measures both possible native aliases
+// of one generation, not an entire pool or a client-reported byte count.
+// An empty tombstone is still present and has a nonempty identity; it
+// must be removed and verified separately before declaring absence.
+type BoundedPoolGenerationFootprint struct{
+ Active,Delivered ReclamationFootprint
+}
+func MeasureBoundedPoolGeneration(ctx context.Context,w BoundedRootWitness,id string,maxNodes uint64)(BoundedPoolGenerationFootprint,error){
+ var zero BoundedPoolGenerationFootprint
+ if ctx==nil||w.Spec.Role!=BoundedSenderPool||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,".")||maxNodes==0{return zero,ErrReclamationProof}
+ // An uncommitted copy for this same generation cannot be ignored.
+ // Other generations may stage and deliver concurrently.
+ entries,err:=os.ReadDir(w.Spec.Path)
+ if err!=nil{return zero,err}
+ prefix:=strings.ToLower(".pool-stage-"+id+"-")
+ for _,e:=range entries{
+  if strings.HasPrefix(strings.ToLower(e.Name()),prefix){return zero,ErrReclamationProof}
+ }
+ active,err:=measureAdmittedBoundedRootObject(ctx,w,"generation-"+id,maxNodes,true)
+ if err!=nil{return zero,err}
+ delivered,err:=measureAdmittedBoundedRootObject(ctx,w,".pool-delivered-"+id,maxNodes,true)
+ if err!=nil{return zero,err}
+ if active.Identity!=""&&delivered.Identity!=""{return zero,ErrReclamationProof}
+ return BoundedPoolGenerationFootprint{Active:active,Delivered:delivered},nil
 }
