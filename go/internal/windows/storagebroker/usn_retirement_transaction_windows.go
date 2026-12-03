@@ -14,6 +14,8 @@ import(
  "path/filepath"
  "strings"
  "sync"
+ "time"
+ "fmt"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -59,6 +61,9 @@ func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,
 }
 func(t *usnRetirementTransaction)rootID()string{return strings.ToLower(t.working.Identity.FinalPath)}
 func(t *usnRetirementTransaction)readFloor(dir string)(*usncapture.BoundedRetirementRecord,[]byte,error){
+ return t.readFloorWithHistory(dir,false)
+}
+func(t *usnRetirementTransaction)readFloorWithHistory(dir string,history bool)(*usncapture.BoundedRetirementRecord,[]byte,error){
  path:=filepath.Join(dir,usnRetirementStateName)
  // An interrupted stage remains charged and blocks new floor publication.
  // Never guess whether a stage was committed.
@@ -67,7 +72,8 @@ func(t *usnRetirementTransaction)readFloor(dir string)(*usncapture.BoundedRetire
  if errors.Is(err,os.ErrNotExist){return nil,nil,nil}
  if err!=nil{return nil,nil,err}
  if !info.Mode().IsRegular()||info.Size()<=0||info.Size()>usnRetirementMaxBytes{return nil,nil,ficustody.ErrReclamationProof}
- r,err:=usncapture.ReadBoundedRetirementRecord(t.source,path)
+ var r usncapture.BoundedRetirementRecord
+ if history{r,err=usncapture.ReadBoundedRetirementRecord(t.source,path)}else{r,err=usncapture.ReadBoundedWorkingCleanupRecord(t.source,path)}
  if err!=nil{return nil,nil,err}
  raw,err:=r.Encoded()
  if err!=nil||int64(len(raw))!=info.Size(){return nil,nil,errors.Join(err,ficustody.ErrReclamationProof)}
@@ -162,4 +168,37 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
   return err
  })
  return
+}
+
+// Recover any committed partial cleanup while SCM still holds all writers
+// stopped. The initial native inventory already charges surviving files.
+// No new cleanup boundary is prepared until normal operation starts.
+func(t *usnRetirementTransaction)recoverCommitted(ctx context.Context)error{
+ guard,err:=ficustody.TryBoundedCleanupGuard(t.working,t.writers,true)
+ if err!=nil{return err}
+ err=ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
+  prior,_,err:=t.readFloorWithHistory(dir,true)
+  if err!=nil||prior==nil{return err}
+  _,err=t.cleanup(ctx,*prior)
+  return err
+ })
+ return errors.Join(err,guard.Close())
+}
+
+// One bounded group per scheduling turn, independently per volume. An
+// incomplete sender proof is ordinary backpressure, not a busy loop.
+// Errors are reported and retried at the same bounded cadence; an
+// uncertain deletion already poisons its exact physical volume.
+func(t *usnRetirementTransaction)run(ctx context.Context){
+ ticker:=time.NewTicker(5*time.Second)
+ defer ticker.Stop()
+ lastWarning:=time.Time{}
+ for{
+  select{case <-ctx.Done():return;case <-ticker.C:}
+  _,_,err:=t.step(ctx)
+  if err!=nil&&ctx.Err()==nil&&time.Since(lastWarning)>=30*time.Second{
+   fmt.Fprintf(os.Stderr,"FI USN working cleanup %s: %v\n",t.scope,err)
+   lastWarning=time.Now()
+  }
+ }
 }

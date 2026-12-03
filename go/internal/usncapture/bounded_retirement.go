@@ -105,6 +105,15 @@ func validateBoundedRetirement(s *Store,r BoundedRetirementRecord,history bool)e
 // authority file. The caller must verify the protected authority ACL and
 // physical source association before using this result for restart/cleanup.
 func ReadBoundedRetirementRecord(source,authorityFile string)(BoundedRetirementRecord,error){
+ return readBoundedRetirementRecord(source,authorityFile,true)
+}
+// ReadBoundedWorkingCleanupRecord is for live readers of the native,
+// protected authority namespace after startup chain validation. It checks
+// the exact latest receipt and canonical digest, not the entire prefix.
+func ReadBoundedWorkingCleanupRecord(source,authorityFile string)(BoundedRetirementRecord,error){
+ return readBoundedRetirementRecord(source,authorityFile,false)
+}
+func readBoundedRetirementRecord(source,authorityFile string,history bool)(BoundedRetirementRecord,error){
  var zero BoundedRetirementRecord
  if !filepath.IsAbs(source)||!filepath.IsAbs(authorityFile)||pathsOverlap(source,filepath.Dir(authorityFile)){return zero,ErrConflict}
  raw,err:=readNativeProofFile(authorityFile,maxBoundedRetirementBytes)
@@ -115,7 +124,7 @@ func ReadBoundedRetirementRecord(source,authorityFile string)(BoundedRetirementR
  if err!=nil||!bytes.Equal(raw,canonical){return zero,errors.Join(err,ErrCorrupt)}
  s,err:=boundedRetirementStore(source)
  if err!=nil{return zero,err}
- if err:=validateBoundedRetirement(s,r,true);err!=nil{return zero,err}
+ if err:=validateBoundedRetirement(s,r,history);err!=nil{return zero,err}
  return r,nil
 }
 func pathsOverlap(a,b string)bool{
@@ -164,7 +173,7 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
  priorSHA:=""
  var priorBytes uint64
  if prior!=nil{
-  if err:=validateBoundedRetirement(s,*prior,true);err!=nil{return zero,false,err}
+  if err:=validateBoundedRetirement(s,*prior,false);err!=nil{return zero,false,err}
   remaining,err:=RemainingBoundedRetirementFiles(source,*prior)
   if err!=nil||len(remaining)!=0{return zero,false,errors.Join(err,ErrRetentionNotAuthorized)}
   before,chain=prior.Floor.After,prior.Floor.SourceChainSHA256
@@ -272,7 +281,7 @@ func(s *Store)AdoptCompletedWorkingCleanup(r BoundedRetirementRecord)error{
  view,err:=boundedRetirementStore(s.dir)
  if err!=nil{return err}
  if view.boundedOriginal.WitnessSHA256!=s.boundedOriginal.WitnessSHA256{return ErrConflict}
- if err:=validateBoundedRetirement(view,r,true);err!=nil{return err}
+ if err:=validateBoundedRetirement(view,r,false);err!=nil{return err}
  remaining,err:=RemainingBoundedRetirementFiles(s.dir,r)
  if err!=nil||len(remaining)!=0{return errors.Join(err,ErrRetentionNotAuthorized)}
  s.mu.Lock()

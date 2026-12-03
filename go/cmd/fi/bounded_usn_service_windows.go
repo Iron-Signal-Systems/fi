@@ -12,6 +12,7 @@ import (
  "io"
  "os"
  "path/filepath"
+ "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
@@ -166,12 +167,28 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  if err:=ctx.Err();err!=nil{return err}
  workers,stop:=context.WithCancel(context.WithValue(ctx,usnAdaptiveKey{},&usnAdaptiveAdmission{controller:controller,sample:sampler.Sample}))
  defer stop()
- count:=2*len(bundles)
+ count:=3*len(bundles)
  if count==0{return ficustody.ErrAccountingAccess}
  exits:=make(chan serviceUSNSourceWorkerExit,count)
  for _,item:=range bundles{
   b:=item
   g:=b.route.Group
+  go func(){
+   reader:=storagebroker.USNWorkingCleanupReader{Root:b.lane.Witness.Root,Writers:startup.Writers,Source:b.route.QueueDir,Seed:b.seed}
+   ticker:=time.NewTicker(5*time.Second)
+   defer ticker.Stop()
+   var err error
+   for workers.Err()==nil{
+    select{case <-workers.Done():case <-ticker.C:}
+    if workers.Err()!=nil{break}
+    err=reader.Poll(func(f usncapture.BoundedRetirementRecord)error{
+     if err:=b.store.AdoptCompletedWorkingCleanup(f);err!=nil{return err}
+     return b.history.AdoptCompletedHistoryCleanup(f.History)
+    })
+    if err!=nil{break}
+   }
+   exits<-serviceUSNSourceWorkerExit{Name:"USNWorkingCleanup",ScopeID:g.CaptureScopeID,Err:err}
+  }()
   go func(){
    err:=runUSNSourceWithRetry(workers,g.CaptureScopeID,func(c context.Context)error{
     return runServiceUSNRawCaptureDeferredStore(c,snapshot.USNCaptureEvery,g.CaptureScopeID,g.RepresentativeRoot,b.store,b.deferred,report)

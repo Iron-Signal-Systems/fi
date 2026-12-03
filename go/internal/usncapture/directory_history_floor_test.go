@@ -22,7 +22,7 @@ func TestCompactDirectoryFloorPreservesUnknownAndPositiveEdges(t *testing.T){
  if err:=h.applyLocked(history);err!=nil{t.Fatal(err)}
  after:=anchor;after.NextUSN=seg.Batch.NextUSN
  f:=DirectoryHistoryFloor{Version:"fi-usn-directory-history-floor/1",Original:anchor,After:after,SourceChainSHA256:strings.Repeat("a",64),Edges:[]DirectoryHistoryFloorEdge{
-  {Directory:events[0].FileIdentity,Parent:events[0].ParentIdentity,USN:"140",Known:false},
+  {Directory:events[0].FileIdentity,Parent:events[5].ParentIdentity,USN:"160",Known:true},
   {Directory:events[1].FileIdentity,Parent:events[1].ParentIdentity,USN:"120",Known:true},
  }}
  f.SHA256,err=directoryFloorDigest(f)
@@ -49,7 +49,7 @@ func TestCompactDirectoryFloorPreservesUnknownAndPositiveEdges(t *testing.T){
  // No raw prefix is needed after the authority has committed a floor.
  if _,err:=os.Stat(filepath.Join(dir,seg.Name));!os.IsNotExist(err){t.Fatal("raw prefix unexpectedly exists")}
  forged:=got
- forged.Edges[0].Known=true
+ forged.Edges[0].Known=false
  if err:=ValidateDirectoryHistoryFloor(forged);err==nil{t.Fatal("forged edge accepted")}
  if _,err:=decodeDirectoryHistoryFloor(raw,strings.Repeat("c",64));err==nil{t.Fatal("wrong authority digest accepted")}
  // The live index may already contain later transitions. Compact only

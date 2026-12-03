@@ -11,6 +11,7 @@ import (
  "fmt"
  "os"
  "strings"
+ "sync"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "golang.org/x/sys/windows"
@@ -180,7 +181,23 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if err!=nil{return err}
  workingReclaim,err:=newWorkingReclamationHandler(ctx,a,c,roots,c.SourceID,principals["FISender"])
  if err!=nil{return err}
- err=serveWithReclamation(ctx,sessions,storageWriterRoles[:],ready,reclaim,workingReclaim)
+ // Recover committed partial cleanup before allowing any writer to
+ // reopen. Each physical source has one independently scheduled worker.
+ var cleanup []*usnRetirementTransaction
+ for _,w:=range c.Placement.Working{
+  t,err:=newUSNRetirementTransaction(a,c,roots,w.Drive)
+  if err!=nil{return err}
+  if err:=t.recoverCommitted(ctx);err!=nil{return err}
+  cleanup=append(cleanup,t)
+ }
+ if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ child,cancel:=context.WithCancel(ctx)
+ var joined sync.WaitGroup
+ defer func(){cancel();joined.Wait()}()
+ err=serveWithReclamation(child,sessions,storageWriterRoles[:],func(){
+  ready()
+  for _,t:=range cleanup{joined.Add(1);go func(t *usnRetirementTransaction){defer joined.Done();t.run(child)}(t)}
+ },reclaim,workingReclaim)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
  return err
 }

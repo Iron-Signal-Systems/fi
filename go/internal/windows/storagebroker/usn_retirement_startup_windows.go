@@ -10,6 +10,7 @@ import(
  "os"
  "path/filepath"
  "strings"
+ "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -43,4 +44,47 @@ func ReadUSNRetirementForStartup(w ficustody.BoundedRootWitness,s ficustody.Inde
   return nil
  })
  return out,err
+}
+
+
+// USNWorkingCleanupReader belongs to one runtime lane. The startup floor
+// has already been fully verified; live reads only run on a changed
+// atomic authority file. The shared guard excludes concurrent cleanup
+// for the duration of validation/adoption, not normal collection.
+type USNWorkingCleanupReader struct{
+ Root ficustody.BoundedRootWitness
+ Writers ficustody.IndependentWriterSIDs
+ Source string
+ Seed usncapture.BoundedSourceSeed
+ last os.FileInfo
+ lastPoll time.Time
+}
+func(r *USNWorkingCleanupReader)Poll(apply func(usncapture.BoundedRetirementRecord)error)error{
+ if r==nil||apply==nil{return ficustody.ErrAccountingAccess}
+ if time.Since(r.lastPoll)<5*time.Second{return nil}
+ r.lastPoll=time.Now()
+ guard,err:=ficustody.TryBoundedCleanupGuard(r.Root,r.Writers,false)
+ if errors.Is(err,ficustody.ErrCleanupBusy){return nil}
+ if err!=nil{return err}
+ err=ficustody.WithPinnedBoundedRetirementState(r.Root,r.Writers,func(dir string)error{
+  path:=filepath.Join(dir,usnRetirementStateName)
+  if _,err:=os.Lstat(filepath.Join(dir,usnRetirementStageName));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ficustody.ErrReclamationProof)}
+  info,err:=os.Lstat(path)
+  if errors.Is(err,os.ErrNotExist)&&r.last==nil{return nil}
+  if err!=nil{return err}
+  if !info.Mode().IsRegular(){return ficustody.ErrReclamationProof}
+  if r.last!=nil&&os.SameFile(r.last,info)&&r.last.Size()==info.Size()&&r.last.ModTime()==info.ModTime(){return nil}
+  if !strings.EqualFold(r.Seed.Source.VolumeIdentity.VolumeGUID,r.Root.VolumeGUID){return ficustody.ErrAccountingAccess}
+  layout,err:=ficustody.NewFourProducerWindowsLayout(r.Root.Spec.Path)
+  if err!=nil{return err}
+  lane,err:=layout.Producer(ficustody.USNProducer)
+  if err!=nil{return err}
+  if r.Source!=filepath.Join(lane.Capture,r.Seed.Source.ScopeID){return ficustody.ErrAccountingAccess}
+  floor,err:=usncapture.ReadBoundedWorkingCleanupRecord(r.Source,path)
+  if err!=nil{return err}
+  if err:=apply(floor);err!=nil{return err}
+  r.last=info
+  return nil
+ })
+ return errors.Join(err,guard.Close())
 }

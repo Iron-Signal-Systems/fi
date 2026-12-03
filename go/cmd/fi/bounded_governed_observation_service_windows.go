@@ -31,6 +31,7 @@ type governedObservationRuntimeLane struct{
  roots []usncapture.GovernedProcessingPlan
  paths map[string]string
  publish func([]spool.ReleasedBatch)error
+ cleanup *storagebroker.USNWorkingCleanupReader
 }
 
 // The source owns raw data, history and group receipts. The governed
@@ -107,7 +108,7 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
    roots=append(roots,usncapture.GovernedProcessingPlan{ScopeID:root.ScopeID,RootIdentity:root.Identity,Resolve:history.Resolver(root.ScopeID,seed.Source.JournalID,root.Identity)})
   }
   if err:=checkpoint.RecoverAndRelease(own.Spool.PublishRelease);err!=nil{return nil,err}
-  lanes=append(lanes,governedObservationRuntimeLane{local,source.CaptureScopeID,checkpoint,history,roots,paths,own.Spool.PublishRelease})
+  lanes=append(lanes,governedObservationRuntimeLane{local,source.CaptureScopeID,checkpoint,history,roots,paths,own.Spool.PublishRelease,&storagebroker.USNWorkingCleanupReader{Root:own.Witness.Root,Writers:r.startup.Writers,Source:queue,Seed:seed}})
  }
  if len(lanes)==0||len(lanes)!=len(r.contexts){return nil,ficustody.ErrAccountingAccess}
  for len(guards)>0{
@@ -137,6 +138,12 @@ func runBoundedGovernedObservationLoop(ctx context.Context,l governedObservation
  defer ticker.Stop()
  for{
   if ctx.Err()!=nil{return nil}
+  if l.cleanup!=nil{
+   if err:=l.cleanup.Poll(func(f usncapture.BoundedRetirementRecord)error{
+    if err:=l.checkpoint.AdoptCompletedWorkingCleanup(f);err!=nil{return err}
+    return l.history.AdoptCompletedHistoryCleanup(f.History)
+   });err!=nil{return err}
+  }
   worked,err:=processBoundedGovernedObservationGroup(ctx,l.checkpoint,l.history,l.roots,l.paths,collector,policy,workers,l.publish)
   if ctx.Err()!=nil{return nil}
   if errors.Is(err,usncapture.ErrReleasePending){
