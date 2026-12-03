@@ -130,7 +130,7 @@ func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config,d
  listener,err:=net.Listen("tcp",settings.Bind);if err!=nil{return err};defer listener.Close()
  at:=time.Now().UTC()
  if err=d.appendJournal(c.JournalPath,refreshJournalRecord{RecordKind:"CRLAPIListening",Outcome:"Started",Service:windowsCRLRefresherServiceName,Timestamp:at.Format(time.RFC3339Nano),TransactionID:refreshTransactionID(at),Source:settings.Bind});err!=nil{return err}
- bounded:=&limitedCRLListener{Listener:listener,slots:make(chan struct{},16),closed:make(chan struct{})}
+ bounded:=&limitedCRLListener{Listener:listener,backend:net.ParseIP(settings.BackendAddress),slots:make(chan struct{},16),closed:make(chan struct{})}
  own,cancel:=context.WithCancel(ctx)
  done:=make(chan struct{})
  go func(){defer close(done);<-own.Done();_ = server.Close()}()
@@ -144,14 +144,19 @@ func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config,d
 // handshake. Closing the server unblocks both Accept and slot admission.
 type limitedCRLListener struct{
  net.Listener
+ backend net.IP
  slots chan struct{}
  closed chan struct{}
  once sync.Once
 }
 func(l *limitedCRLListener)Accept()(net.Conn,error){
- select{case l.slots<-struct{}{}:case <-l.closed:return nil,net.ErrClosed}
- conn,err:=l.Listener.Accept();if err!=nil{<-l.slots;return nil,err}
- return &limitedCRLConn{Conn:conn,release:func(){<-l.slots}},nil
+ for {
+  select{case l.slots<-struct{}{}:case <-l.closed:return nil,net.ErrClosed}
+  conn,err:=l.Listener.Accept();if err!=nil{<-l.slots;return nil,err}
+  peer,ok:=conn.RemoteAddr().(*net.TCPAddr)
+  if !ok||l.backend==nil||!l.backend.Equal(peer.IP){_ = conn.Close();<-l.slots;continue}
+  return &limitedCRLConn{Conn:conn,release:func(){<-l.slots}},nil
+ }
 }
 func(l *limitedCRLListener)Close()error{
  l.once.Do(func(){close(l.closed)})

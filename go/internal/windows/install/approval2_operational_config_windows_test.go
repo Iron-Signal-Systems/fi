@@ -203,6 +203,7 @@ func TestApproval2CRLAPIConfigCannotBeSilentlyDiscarded(t *testing.T) {
     configured := value
     configured.CRLAPI = config.CRLAPISettings{
         Bind: "192.0.2.20:8444",
+        BackendAddress: "192.0.2.21",
         ServerCertificateSHA256: strings.Repeat("a", 64),
         BackendClientCertificateSHA256: strings.Repeat("b", 64),
     }
