@@ -6,6 +6,8 @@ package generationsealer
 
 import (
 	"context"
+ "bytes"
+ "errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -272,4 +274,29 @@ func writeFixtureFiles(
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestSealEnforcesStreamCeilingsBeforePublishing(t *testing.T){
+ frozen:=t.TempDir()
+ raw:=make([]byte,1<<16)
+ // Deterministic nonzero fixture; the encoded test uses an impossibly
+ // small output ceiling, independent of compression ratio.
+ for i:=range raw{raw[i]=byte(i)}
+ if err:=os.WriteFile(filepath.Join(frozen,"batch.jsonl"),raw,0600);err!=nil{t.Fatal(err)}
+ for _,tc:=range []struct{canonical,encoded uint64;want error}{
+  {64,0,ErrCanonicalLimit},{0,1,ErrEncodedLimit},
+ }{
+  dir:=t.TempDir()
+  _,err:=Seal(context.Background(),Config{FrozenDir:frozen,SealedDir:dir,GenerationID:"bounded",MaxCanonicalBytes:tc.canonical,MaxEncodedBytes:tc.encoded})
+  if !errors.Is(err,tc.want){t.Fatalf("limit error: %v want %v",err,tc.want)}
+  entries,err:=os.ReadDir(dir);if err!=nil||len(entries)!=0{t.Fatalf("failed seal left published or provisional bytes: %v %v",entries,err)}
+ }
+}
+func TestBoundedWriterNeverForwardsOverLimit(t *testing.T){
+ var dst bytes.Buffer
+ w:=&boundedWriter{dst:&dst,limit:4,limitErr:ErrEncodedLimit}
+ if n,err:=w.Write([]byte("abc"));n!=3||err!=nil{t.Fatal(n,err)}
+ if n,err:=w.Write([]byte("de"));n!=0||!errors.Is(err,ErrEncodedLimit){t.Fatal(n,err)}
+ if dst.String()!="abc"{t.Fatal("overrun reached destination")}
+ if n,err:=w.Write([]byte("d"));n!=1||err!=nil{t.Fatal(n,err)}
 }

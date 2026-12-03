@@ -220,11 +220,15 @@ func CreateSealedGeneration(
 				GenerationID: config.GenerationID,
 
 				MaxReadBytesPerSecond: config.MaxReadBytesPerSecond,
+            MaxCanonicalBytes: config.MaxCanonicalBytes,
+            MaxEncodedBytes: config.MaxEncodedBytes,
 
 				SealedDir: provisionalDir,
 			},
 		)
 	if err != nil {
+        if errors.Is(err,generationsealer.ErrCanonicalLimit){return PublishedGeneration{},errors.Join(ErrCanonicalLimitExceeded,err)}
+        if errors.Is(err,generationsealer.ErrEncodedLimit){return PublishedGeneration{},errors.Join(ErrEncodedLimitExceeded,err)}
 		return PublishedGeneration{}, err
 	}
 

@@ -35,6 +35,8 @@ type Config struct {
 	FrozenDir             string
 	GenerationID          string
 	MaxReadBytesPerSecond uint64
+	MaxCanonicalBytes uint64 // zero preserves unbounded diagnostic behavior
+	MaxEncodedBytes uint64
 	SealedDir             string
 }
 
@@ -159,13 +161,10 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 	encodedHasher := sha256.New()
 	encodedCounter := &countWriter{}
 
-	encoder, err := transportencoding.NewZstdEncoder(
-		io.MultiWriter(
-			encoded,
-			encodedHasher,
-			encodedCounter,
-		),
-	)
+	encoder, err := transportencoding.NewZstdEncoder(&boundedWriter{
+        dst:io.MultiWriter(encoded,encodedHasher,encodedCounter),
+        limit:config.MaxEncodedBytes, limitErr:ErrEncodedLimit,
+    })
 	if err != nil {
 		return Result{}, err
 	}
@@ -173,11 +172,10 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 	canonicalHasher := sha256.New()
 	canonicalCounter := &countWriter{}
 
-	canonicalWriter := io.MultiWriter(
-		encoder,
-		canonicalHasher,
-		canonicalCounter,
-	)
+	canonicalWriter := &boundedWriter{
+        dst:io.MultiWriter(encoder,canonicalHasher,canonicalCounter),
+        limit:config.MaxCanonicalBytes,limitErr:ErrCanonicalLimit,
+    }
 
 	if err := writeCanonicalHeader(
 		canonicalWriter,
@@ -628,4 +626,24 @@ func (limiter *readLimiter) Wait(
 	case <-timer.C:
 		return nil
 	}
+}
+
+// Enforce the allocation limit BEFORE forwarding bytes to disk or the
+// encoder. The encoded writer remains bounded even during encoder.Close
+// after a canonical failure. Never publish a truncated stream.
+var ErrCanonicalLimit=errors.New("FI generation canonical stream limit exceeded")
+var ErrEncodedLimit=errors.New("FI generation encoded stream limit exceeded")
+type boundedWriter struct{
+ dst io.Writer
+ limit,written uint64
+ limitErr error
+}
+func(w *boundedWriter) Write(p []byte)(int,error){
+ n:=uint64(len(p))
+ if n>^uint64(0)-w.written||w.limit!=0&&(w.written>w.limit||n>w.limit-w.written){return 0,w.limitErr}
+ actual,err:=w.dst.Write(p)
+ if actual<0||actual>len(p){return 0,io.ErrShortWrite}
+ w.written+=uint64(actual)
+ if err==nil&&actual!=len(p){err=io.ErrShortWrite}
+ return actual,err
 }
