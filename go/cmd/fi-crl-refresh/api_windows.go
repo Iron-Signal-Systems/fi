@@ -92,8 +92,8 @@ func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config,d
   nowTrust,err:=config.LoadTransportTrust(c.TrustConfigPath);if err!=nil{return nil,err}
   if nowTrust!=trust{return nil,errors.New("FI transport trust configuration changed")}
   if !explicitEKU(peer,x509.ExtKeyUsageClientAuth)||fmt.Sprintf("%x",sha256.Sum256(peer.Raw))!=settings.BackendClientCertificateSHA256{return nil,errors.New("unconfigured backend certificate")}
-  if err=peer.CheckSignatureFrom(issuer);err!=nil{return nil,err}
-  if _,err=peer.Verify(x509.VerifyOptions{Roots:roots,Intermediates:intermediates,DNSName:operational.Receiver.Name,KeyUsages:[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}});err!=nil{return nil,err}
+  if err:=peer.CheckSignatureFrom(issuer);err!=nil{return nil,err}
+  if _,err:=peer.Verify(x509.VerifyOptions{Roots:roots,Intermediates:intermediates,DNSName:operational.Receiver.Name,KeyUsages:[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}});err!=nil{return nil,err}
   crl,err:=receivertrust.LoadCRL(trust.TransportCRLPath);if err!=nil{return nil,err}
   if err=crlpublish.Check(crl,issuer,time.Now(),true);err!=nil{return nil,err}
   if err=receivertrust.ValidateReceiverCertificateNotRevoked(peer,crl);err!=nil{return nil,err}
