@@ -36,6 +36,16 @@ type walkOutput struct {
 }
 
 func main() {
+    // Dedicated privileged control-plane service must never execute the
+    // collector's startup journaling or acquire a producer writer path.
+    if len(os.Args)>1&&os.Args[1]=="-storage-authority-service"{
+        if len(os.Args)!=2{os.Exit(2)}
+        if err:=runStorageAuthorityService();err!=nil{
+            fmt.Fprintln(os.Stderr,"ERROR: FI storage authority:",err)
+            os.Exit(1)
+        }
+        return
+    }
 	if err := announceExecutable(); err != nil {
 		fmt.Fprintln(os.Stderr, "ERROR:", err)
 		os.Exit(1)
