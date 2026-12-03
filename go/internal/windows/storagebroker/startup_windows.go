@@ -95,6 +95,7 @@ func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootW
 }
 
 type StartupConfig struct{
+ SourceID string
  Placement ficustody.BoundedPlacement
  Writers ficustody.IndependentWriterSIDs
  SourceGUIDs map[string]string
@@ -127,7 +128,7 @@ func verifyAuthorityProcess()error{
 // All measurements happen before pipe admission. A failed startup never
 // publishes a ready listener or creates a fallback ledger.
 func Start(ctx context.Context,c StartupConfig,ready func())error{
- if ctx==nil||ready==nil||c.MaxInventoryNodes==0{return ficustody.ErrAccountingAccess}
+ if ctx==nil||ready==nil||c.MaxInventoryNodes==0||strings.TrimSpace(c.SourceID)==""||strings.TrimSpace(c.SourceID)!=c.SourceID{return ficustody.ErrAccountingAccess}
  if err:=verifyAuthorityProcess();err!=nil{return err}
  if err:=VerifyStorageSCMContracts();err!=nil{return err}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
@@ -166,7 +167,12 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if err:=verifyAuthorityProcess();err!=nil{return err}
  if err:=VerifyStorageSCMContracts();err!=nil{return err}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
- err=Serve(ctx,sessions,storageWriterRoles[:],ready)
+ // Root inventory verified the bounded pool ACL, and the current SCM
+ // token contains the exact authority SID. The installed source identity
+ // and sender SID are the only inputs to the native policy factory.
+ reclaim,err:=newPoolReclamationHandler(ctx,a,c,roots,c.SourceID,principals["FISender"])
+ if err!=nil{return err}
+ err=serveWithPoolReclamation(ctx,sessions,storageWriterRoles[:],ready,reclaim)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
  return err
 }

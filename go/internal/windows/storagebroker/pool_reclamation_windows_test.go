@@ -7,6 +7,8 @@ package storagebroker
 
 import (
  "testing"
+ "context"
+ "errors"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
@@ -30,4 +32,34 @@ func TestPoolReclamationScopeUsesInstalledLaneAndNativeRoot(t *testing.T){
  if _,err:=newPoolReclaimScope(c,roots,"source","../pool");err==nil{t.Fatal("path input admitted")}
  roots[1].VolumeGUID="wrong"
  if _,err:=newPoolReclaimScope(c,roots,"source","G-governed-collector");err==nil{t.Fatal("wrong native volume admitted")}
+}
+
+func TestNativePoolHandlerRejectsUninstalledScopesBeforeFilesystemAccess(t *testing.T){
+ working:=[]ficustody.BoundedRootSpec{
+  {Role:ficustody.BoundedWorkingRoot,Drive:"C",Path:`C:\FI-Work`,MaxBytes:100,MinFreeBytes:1},
+ }
+ pool:=ficustody.BoundedRootSpec{Role:ficustody.BoundedSenderPool,Drive:"C",Path:`C:\FI-Pool`,MaxBytes:1000,MinFreeBytes:1}
+ p,err:=ficustody.PlanBoundedPlacement(working[0].Path,working,pool,[]string{"C"},[]string{"C"})
+ if err!=nil{t.Fatal(err)}
+ c:=StartupConfig{Placement:p,SourceID:"source",SourceGUIDs:map[string]string{"C":"native-c"},MaxInventoryNodes:100}
+ roots:=[]ficustody.BoundedRootWitness{
+  {Spec:working[0],VolumeGUID:"native-c",Identity:ficustody.IndependentObjectWitness{FileIndex:1,FinalPath:"working"}},
+  {Spec:pool,VolumeGUID:"native-c",Identity:ficustody.IndependentObjectWitness{FileIndex:2,FinalPath:"pool"}},
+ }
+ a,err:=ficustody.NewStorageAccounting([]ficustody.AccountedRoot{
+  {ID:"working",VolumeID:"native-c",LimitBytes:100,MinFreeBytes:1},
+  {ID:"pool",VolumeID:"native-c",LimitBytes:1000,MinFreeBytes:1},
+ },func(string)(uint64,error){return 10000,nil})
+ if err!=nil{t.Fatal(err)}
+ h,err:=newPoolReclamationHandler(context.Background(),a,c,roots,c.SourceID,"sender")
+ if err!=nil{t.Fatal(err)}
+ for _,q:=range [][4]string{
+  {"collector","pool","C-usn","generation-1"},
+  {"sender","working","C-usn","generation-1"},
+  {"sender","pool","G-usn","generation-1"},
+ }{
+  if err:=h(q[0],q[1],q[2],q[3]);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatalf("unauthorized scope: %v",err)}
+ }
+ u,err:=a.Usage("pool")
+ if err!=nil||u.Poisoned||u.UsedBytes!=0{t.Fatalf("denied request mutated ledger: %+v %v",u,err)}
 }
