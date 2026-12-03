@@ -16,6 +16,7 @@ import (
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
     "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/supportingstate"
 	"golang.org/x/sys/windows"
 )
 
@@ -63,6 +64,12 @@ func provisionIndependentFreshCustody(layout ficustody.IndependentLayout, identi
 // It deliberately remains separate from activation until all runtime
 // consumers honor the bounded contract.
 func provisionBoundedFreshCustody(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string)([]ficustody.IndependentObjectWitness,func()error,error){
+ return provisionBoundedFreshCustodyWithSeed(p,identities,source,sourceGUIDs,nil)
+}
+// Production bounded installation supplies a seed derived from the approved
+// host and authoritative AD identities; legacy fixture provisioning is not
+// an authorization to activate FICollector without it.
+func provisionBoundedFreshCustodyWithSeed(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string,seed *supportingstate.State)([]ficustody.IndependentObjectWitness,func()error,error){
     if strings.TrimSpace(source)==""||strings.TrimSpace(source)!=source{return nil,nil,errors.New("FI bounded Security requires approved source identity")}
     sids:=identities.Writers()
     entries,err:=ficustody.BoundedInstallPlan(p,sids)
@@ -80,14 +87,22 @@ func provisionBoundedFreshCustody(p ficustody.BoundedPlacement,identities Indepe
     for _,e:=range entries{plan=append(plan,e.Object)}
     lane,err:=p.Lane(p.Anchor[:1],ficustody.SecurityProducer)
     if err!=nil{return nil,nil,err}
+    var seeds []freshCustodySeed
+    if seed!=nil{
+        server,err:=p.Lane(p.Anchor[:1],ficustody.ServerProducer)
+        if err!=nil{return nil,nil,err}
+        entry,err:=makeSupportingCustodySeed(server.Producer.State,sids,*seed)
+        if err!=nil{return nil,nil,err}
+        seeds=append(seeds,entry)
+    }
     return provisionFreshCustodyObjects(plan,roots,sids,lane.Producer.Capture,source,
-        func()([]ficustody.IndependentObjectWitness,error){return ficustody.VerifyBoundedInstalledPlacement(p,sids,sourceGUIDs)})
+        func()([]ficustody.IndependentObjectWitness,error){return ficustody.VerifyBoundedInstalledPlacement(p,sids,sourceGUIDs)},seeds...)
 }
 
 // Shared transaction: preflight EVERY root before creating any object.
 // Never adopt an existing root; rollback treats all volumes as one sealed
 // custody set and refuses cleanup if any contains changed/runtime data.
-func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,roots []string,sids ficustody.IndependentWriterSIDs,securityPath,sourceID string,verify func()([]ficustody.IndependentObjectWitness,error))([]ficustody.IndependentObjectWitness,func()error,error){
+func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,roots []string,sids ficustody.IndependentWriterSIDs,securityPath,sourceID string,verify func()([]ficustody.IndependentObjectWitness,error),seeds ...freshCustodySeed)([]ficustody.IndependentObjectWitness,func()error,error){
     if len(plan)==0||len(roots)==0||verify==nil||(securityPath=="")!=(sourceID==""){return nil,nil,errors.New("FI fresh custody transaction incomplete")}
     for _,root:=range roots{
         if err:=verifyIndependentFreshRootAbsent(root);err!=nil{return nil,nil,err}
@@ -169,6 +184,20 @@ func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,root
 		if err!=nil{return fail(err)}
 		created[len(created)-1].previousSDDL=sddl
 	}
+    for _,seed:=range seeds{
+        f,err:=os.OpenFile(seed.path,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
+        if err!=nil{return fail(err)}
+        info,err:=f.Stat()
+        if err!=nil{_ =f.Close();return fail(err)}
+        created=append(created,independentCreatedCustody{object:ficustody.IndependentInstallObject{Path:seed.path,SDDL:seed.sddl},info:info,seedBytes:seed.raw})
+        prior,err:=captureNamedSecurityDescriptorSDDL(seed.path)
+        if err!=nil{_ =f.Close();return fail(err)}
+        created[len(created)-1].previousSDDL=prior
+        n,err:=f.Write(seed.raw)
+        if err!=nil||n!=len(seed.raw){_ =f.Close();return fail(errors.Join(err,errors.New("short fresh custody seed write")))}
+        if err:=errors.Join(f.Sync(),f.Close());err!=nil{return fail(err)}
+        if !created[len(created)-1].rollbackIdentityMatches(infoForFreshSeed(seed.path)){return fail(errors.New("FI supporting seed bytes differ"))}
+    }
     if securityPath!=""{
         seed:=securitycapture.NewAnchor(sourceID,"",true)
         raw,err:=json.Marshal(seed)
@@ -204,6 +233,9 @@ func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,root
 	}
 	witnesses,err:=verify()
 	if err!=nil{return fail(err)}
+    for _,seed:=range seeds{
+        if err:=verifyFreshSupportingCustodySeed(seed);err!=nil{return fail(err)}
+    }
     if securityPath!=""{
         if err:=verifyFreshSecurityCapturePath(securityPath,sourceID);err!=nil{return fail(err)}
     }

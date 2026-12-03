@@ -12,6 +12,7 @@ import (
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/supportingstate"
  "golang.org/x/sys/windows"
 )
 
@@ -68,4 +69,29 @@ func TestBoundedFreshNativeProvisionAndRollback(t *testing.T){
  if _,err:=os.Lstat(filepath.Join(p.Anchor,"sender","stage"));!os.IsNotExist(err){t.Fatal("legacy stage created")}
  if err:=rollback();err!=nil{t.Fatal(err)}
  for _,root:=range []string{p.Anchor,p.SenderPool.Path}{if _,err:=os.Lstat(root);!os.IsNotExist(err){t.Fatalf("transaction root retained: %s %v",root,err)}}
+}
+
+func TestBoundedFreshSupportingSeedRollback(t *testing.T){
+ if !windows.GetCurrentProcessToken().IsElevated(){
+  if os.Getenv("GITHUB_ACTIONS")=="true"{t.Fatal("native bounded installer requires elevation")}
+  t.Skip("native installer requires elevation")
+ }
+ p,ids,guids:=boundedFreshFixture(t)
+ var report Report
+ report.Host.Computer="FS"
+ report.Host.DomainDNS="example.local"
+ report.AD.ComputerSID="S-1-5-21-111111111-222222222-333333333-2000"
+ seed,err:=freshSupportingSIDSeed(report,ids)
+ if err!=nil{t.Fatal(err)}
+ _,rollback,err:=provisionBoundedFreshCustodyWithSeed(p,ids,"test-source",guids,&seed)
+ if err!=nil{t.Fatal(err)}
+ lane,err:=p.Lane(p.Anchor[:1],ficustody.ServerProducer)
+ if err!=nil{t.Fatal(err)}
+ path:=filepath.Join(lane.Producer.State,supportingstate.DefaultStateFileName)
+ actual,err:=supportingstate.LoadAccounted(path)
+ if err!=nil||actual.DomainSIDPrefix!=seed.DomainSIDPrefix||len(actual.RelevantSIDs)!=0{t.Fatal("seed readback",err)}
+ if err:=rollback();err!=nil{t.Fatal(err)}
+ if _,err:=os.Lstat(p.Anchor);!os.IsNotExist(err){t.Fatal("seed prevented exact rollback")}
+ report.AD.ComputerSID="S-1-5-21-1-2-3-2000"
+ if _,err:=freshSupportingSIDSeed(report,ids);err==nil{t.Fatal("foreign domain seed admitted")}
 }
