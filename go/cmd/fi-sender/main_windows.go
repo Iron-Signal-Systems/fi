@@ -29,6 +29,7 @@ const receiverTransportOrganizationalUnit = "FI Receiver Transport"
 
 type senderConfig struct {
     IndependentCustody bool
+    BoundedCustody bool
 	BatchSigningCertificateSHA256 string
 	ManifestPath                  string
 	PollInterval                  time.Duration

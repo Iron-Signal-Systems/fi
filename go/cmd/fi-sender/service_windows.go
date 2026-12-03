@@ -76,6 +76,7 @@ func runSenderRuntimeOwned(
 	if ctx == nil {
 		return errors.New("context is required")
 	}
+    if config.BoundedCustody{return runBoundedSenderRuntimeOwned(ctx,config)}
     if config.IndependentCustody{return runIndependentSenderRuntimeOwned(ctx,config)}
     if requiresLegacyNativeSenderGate(config){
         if err:=verifyFirstReleaseSenderRuntimeAdmission(config);err!=nil{
@@ -240,9 +241,7 @@ func (service *fiSenderService) Execute(
 				)
 			}
 
-			if persistErr := persistSenderRuntimeError(
-				err,
-			); persistErr != nil {
+			if persistErr := reportSenderTerminalError(config,err); persistErr != nil {
 				err = errors.Join(
 					err,
 					fmt.Errorf(

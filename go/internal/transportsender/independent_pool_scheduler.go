@@ -28,6 +28,9 @@ type IndependentPoolSchedule struct{
  RolloverInterval,PollInterval,RetryBackoff time.Duration
  DeliveryWorkers int
  Lanes []IndependentPoolLane
+ // AdmitLane runs once per lane before either rollover or delivery can
+ // read that lane. An absent USN proof may wait without blocking peers.
+ AdmitLane func(context.Context,IndependentPoolLane)error
  // Accounting, when provided, replaces pool-local reservations with the
  // admitted physical-volume authority. Production activation must supply it.
  Accounting *IndependentPoolAccounting
@@ -202,7 +205,7 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
    a:=c.Working[l.ID]
    if err:=a.validate();err!=nil{return err}
    if a.TransactionBudget!=0{
-    if c.SealBounded==nil||a.ReclaimWorking==nil||c.Accounting==nil||c.Accounting.ReclaimGeneration==nil{return errors.New("FI bounded lane requires ceiling-aware sealing and authority reclamation")}
+    if c.AdmitLane==nil||c.SealBounded==nil||a.ReclaimWorking==nil||c.Accounting==nil||c.Accounting.ReclaimGeneration==nil{return errors.New("FI bounded lane requires ceiling-aware sealing and authority reclamation")}
     if _,err:=WorkingGenerationCeiling(a.TransactionBudget,c.MaxGenerationBytes);err!=nil{return err}
    }else if c.Seal==nil{return errors.New("FI legacy accounted lane requires sealer")}
   }else if c.Seal==nil{return errors.New("FI legacy lane requires sealer")}
@@ -239,9 +242,19 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
  start:=time.Now()
  for _,lane:=range c.Lanes{
   lane:=lane
+  var admission sync.Once
+  var admissionErr error
+  admit:=func()bool{
+   admission.Do(func(){
+    if c.AdmitLane!=nil{admissionErr=c.AdmitLane(ctx,lane)}
+    if admissionErr!=nil&&ctx.Err()==nil{report(lane.ID,"native admission",admissionErr)}
+   })
+   return admissionErr==nil&&ctx.Err()==nil
+  }
   wg.Add(2)
   go func(){
    defer wg.Done()
+   if !admit(){return}
    // First rollover is on the configured boundary, not a send retry.
    next:=start.Add(c.RolloverInterval)
    for ctx.Err()==nil{
@@ -261,6 +274,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
   }()
   go func(){
    defer wg.Done()
+   if !admit(){return}
    for ctx.Err()==nil{
     w,found,err:=nextPendingPoolWork(c.Pool,c.SourceID,lane.ClaimRoot)
     if err!=nil{report(lane.ID,"delivery discovery",err);return}
