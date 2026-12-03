@@ -8,6 +8,7 @@ package install
 import (
     "bytes"
     "encoding/json"
+    "reflect"
 	"errors"
 	"fmt"
 	"os"
@@ -70,6 +71,9 @@ func provisionBoundedFreshCustody(p ficustody.BoundedPlacement,identities Indepe
 // host and authoritative AD identities; legacy fixture provisioning is not
 // an authorization to activate FICollector without it.
 func provisionBoundedFreshCustodyWithSeed(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string,seed *supportingstate.State)([]ficustody.IndependentObjectWitness,func()error,error){
+ return provisionBoundedFreshCustodyWithNativeSeeds(p,identities,source,sourceGUIDs,seed,nil)
+}
+func provisionBoundedFreshCustodyWithNativeSeeds(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string,seed *supportingstate.State,native *freshNativeSeedInstall)([]ficustody.IndependentObjectWitness,func()error,error){
     if strings.TrimSpace(source)==""||strings.TrimSpace(source)!=source{return nil,nil,errors.New("FI bounded Security requires approved source identity")}
     sids:=identities.Writers()
     entries,err:=ficustody.BoundedInstallPlan(p,sids)
@@ -95,14 +99,17 @@ func provisionBoundedFreshCustodyWithSeed(p ficustody.BoundedPlacement,identitie
         if err!=nil{return nil,nil,err}
         seeds=append(seeds,entry)
     }
-    return provisionFreshCustodyObjects(plan,roots,sids,lane.Producer.Capture,source,
-        func()([]ficustody.IndependentObjectWitness,error){return ficustody.VerifyBoundedInstalledPlacement(p,sids,sourceGUIDs)},seeds...)
+    return provisionFreshCustodyObjectsWithNativeSeeds(plan,roots,sids,lane.Producer.Capture,source,
+        func()([]ficustody.IndependentObjectWitness,error){return ficustody.VerifyBoundedInstalledPlacement(p,sids,sourceGUIDs)},native,seeds...)
 }
 
 // Shared transaction: preflight EVERY root before creating any object.
 // Never adopt an existing root; rollback treats all volumes as one sealed
 // custody set and refuses cleanup if any contains changed/runtime data.
 func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,roots []string,sids ficustody.IndependentWriterSIDs,securityPath,sourceID string,verify func()([]ficustody.IndependentObjectWitness,error),seeds ...freshCustodySeed)([]ficustody.IndependentObjectWitness,func()error,error){
+ return provisionFreshCustodyObjectsWithNativeSeeds(plan,roots,sids,securityPath,sourceID,verify,nil,seeds...)
+}
+func provisionFreshCustodyObjectsWithNativeSeeds(plan []ficustody.IndependentInstallObject,roots []string,sids ficustody.IndependentWriterSIDs,securityPath,sourceID string,verify func()([]ficustody.IndependentObjectWitness,error),native *freshNativeSeedInstall,seeds ...freshCustodySeed)([]ficustody.IndependentObjectWitness,func()error,error){
     if len(plan)==0||len(roots)==0||verify==nil||(securityPath=="")!=(sourceID==""){return nil,nil,errors.New("FI fresh custody transaction incomplete")}
     for _,root:=range roots{
         if err:=verifyIndependentFreshRootAbsent(root);err!=nil{return nil,nil,err}
@@ -120,6 +127,8 @@ func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,root
 	}
     }
 	created:=make([]independentCreatedCustody,0,len(plan))
+    if native!=nil{defer native.close()}
+
 	// Restore descriptors in parent-first order before deleting any empty
 	// newly-created objects. Never use RemoveAll or remove an object whose
 	// native identity changed, or a publication lock containing bytes.
@@ -165,6 +174,7 @@ func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,root
 		return nil
 	}
 	fail:=func(err error)([]ficustody.IndependentObjectWitness,func()error,error){
+		if native!=nil{err=errors.Join(err,native.close())}
 		return nil,nil,errors.Join(err,rollback())
 	}
 	// Establish the empty tree before applying restrictive descriptors.
@@ -223,6 +233,9 @@ func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,root
         if err!=nil{return fail(err)}
         created[len(created)-1].previousSDDL=prior
     }
+    if native!=nil{
+        if err:=native.create(sids,&created);err!=nil{return fail(err)}
+    }
 	// Seal leaves before their enclosing read-only parents. Protected child
 	// descriptors cannot inherit a subsequently applied parent ACE.
 	for i:=len(created)-1;i>=0;i--{
@@ -233,6 +246,11 @@ func provisionFreshCustodyObjects(plan []ficustody.IndependentInstallObject,root
 	}
 	witnesses,err:=verify()
 	if err!=nil{return fail(err)}
+    if native!=nil{
+        if err:=native.commit(sids,created);err!=nil{return fail(err)}
+        again,err:=verify()
+        if err!=nil||!reflect.DeepEqual(witnesses,again){return fail(errors.Join(err,errors.New("FI installed boundaries changed during native seed publication")))}
+    }
     for _,seed:=range seeds{
         if err:=verifyFreshSupportingCustodySeed(seed);err!=nil{return fail(err)}
     }

@@ -23,6 +23,13 @@ type BoundedFreshSeedFile struct{
  Name string
  Bytes []byte
 }
+// BoundedFreshSeedFileNames reserves the exact initial files before ACL sealing.
+func BoundedFreshSeedFileNames(governed bool)(source,observation []string){
+ source=[]string{captureName,processedName,observationCursorName,custodyAnchorFile,boundedSourceSeedName}
+ if governed{observation=[]string{observationCursorName,boundedObservationSeedName}}
+ return source,observation
+}
+
 type BoundedFreshSeedPayloads struct{
  Source []BoundedFreshSeedFile
  Governed []BoundedFreshSeedFile
