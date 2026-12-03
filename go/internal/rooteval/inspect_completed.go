@@ -50,11 +50,14 @@ func InspectCompleted(dir,root,runID,started string,visit func(Batch)error)(Prog
   return zero,"",errors.New("completed evaluation identity, offsets or counters invalid")
  }
  tasks,err:=readRegular("tasks.jsonl")
- if err!=nil{return zero,"",err}
- taskInfo,err:=tasks.Stat()
- closeErr:=tasks.Close()
- if err:=errors.Join(err,closeErr);err!=nil{return zero,"",err}
- if taskInfo.Size()!=p.Tail{return zero,"",errors.New("completed evaluation task file length differs from sealed checkpoint")}
+ absent:=errors.Is(err,os.ErrNotExist)
+ if !absent{
+  if err!=nil{return zero,"",err}
+  taskInfo,err:=tasks.Stat()
+  closeErr:=tasks.Close()
+  if err:=errors.Join(err,closeErr);err!=nil{return zero,"",err}
+  if taskInfo.Size()!=p.Tail{return zero,"",errors.New("completed evaluation task file length differs from sealed checkpoint")}
+ }
  manifests,err:=readRegular("manifests.jsonl")
  if err!=nil{return zero,"",err}
  defer manifests.Close()
@@ -68,5 +71,6 @@ func InspectCompleted(dir,root,runID,started string,visit func(Batch)error)(Prog
  after,err:=j.CatalogSHA256()
  if err!=nil{return zero,"",err}
  if after!=digest{return zero,"",fmt.Errorf("completed evaluation catalog changed during verification")}
+ if absent{if err:=VerifyCompletedTaskCleanup(dir,p,digest);err!=nil{return zero,"",err}}
  return p,digest,nil
 }

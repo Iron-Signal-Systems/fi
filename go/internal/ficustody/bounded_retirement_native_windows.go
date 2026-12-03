@@ -31,7 +31,7 @@ func BoundedRetirementStateACL(s IndependentWriterSIDs)(CustodyACLWitness,error)
  w:=CustodyACLWitness{OwnerSID:localAdminSID,Protected:true}
  for _,v:=range []struct{sid string;mask uint32}{
   {localAdminSID,producerReadMask},{localSystemSID,producerReadMask},
-  {s.USN,producerReadMask},{s.Governed,producerReadMask},{s.Security,producerReadMask},
+  {s.USN,producerReadMask},{s.Governed,producerReadMask},{s.Security,producerReadMask},{s.Server,producerReadMask},
   {rotatingOwnerRightsSID,producerOwnerRightsMask},{StorageAuthorityServiceSID,producerModifyMask},
  }{w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:producerInheritFlags,Mask:v.mask,SID:v.sid})}
  return w,nil
