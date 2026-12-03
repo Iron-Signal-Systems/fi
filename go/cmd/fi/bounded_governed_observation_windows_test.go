@@ -19,8 +19,8 @@ import(
 
 func TestGroupedGovernedPreparationPreservesOriginalIdentity(t *testing.T){
  store,_,roots,paths,object,_:=testIndependentObservationPlan(t)
- group,ok,err:=store.NextPublicationGroup()
- if err!=nil||!ok||len(group)!=1{t.Fatal("fixture group",err)}
+ group,recovering,err:=store.NextPublicationGroup()
+ if err!=nil||recovering||len(group)!=1{t.Fatal("fixture group",err)}
  policy:=usncapture.ObservationPolicy{Version:usncapture.ObservationPolicyVersion,MaxObjectsPerSegment:32}
  accepted:=0
  history:=func(seg usncapture.Segment)error{

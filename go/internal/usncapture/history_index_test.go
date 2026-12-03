@@ -136,15 +136,15 @@ func TestGovernedReadOnlyHistoryNeverWritesSource(t *testing.T){
  if err:=reader.AddSegment(seg);err==nil{t.Fatal("read-only index wrote history")}
  path:=historyPath(dir,seg)
  if _,err:=os.Stat(path);!errors.Is(err,os.ErrNotExist){t.Fatal("read-only source mutated")}
- if err:=reader.AcceptCommittedSegment(seg);!errors.Is(err,os.ErrNotExist){t.Fatal("missing source-owned history accepted",err)}
+ actual,err:=loadSegmentAt(dir,seg.Name,anchor)
+ if err!=nil{t.Fatal(err)}
+ if err:=reader.AcceptCommittedSegment(actual);!errors.Is(err,os.ErrNotExist){t.Fatal("missing source-owned history accepted",err)}
  writer,err:=OpenDirectoryHistoryIndex(dir,anchor)
  if err!=nil{t.Fatal(err)}
  if err:=writer.AddSegment(seg);err!=nil{t.Fatal(err)}
  raw,err:=os.ReadFile(path)
  if err!=nil{t.Fatal(err)}
  // Use the fully verified source envelope, exactly as a committed handoff.
- actual,err:=loadSegmentAt(dir,seg.Name,anchor)
- if err!=nil{t.Fatal(err)}
  if err:=reader.AcceptCommittedSegment(actual);err!=nil{t.Fatal(err)}
  if err:=reader.AcceptCommittedSegment(actual);err!=nil{t.Fatal("duplicate handoff",err)}
  proof,err:=reader.Resolver("governed-root",anchor.JournalID,root)(events[2])
