@@ -62,6 +62,9 @@ type Config struct {
 	Source                      transporttrust.SourceAuthorization
 	TransportCRL                *x509.RevocationList
 	TransportIssuer             *x509.Certificate
+	// ReloadCRLs returns one validated immutable connection-local trust snapshot.
+	// Nil retains the static configuration used by offline fixtures.
+	ReloadCRLs func() (transport, batch *x509.RevocationList, err error)
 }
 
 // Result describes one successfully authenticated, authorized, durably received,
@@ -140,10 +143,6 @@ func Listen(
 		limit = DefaultMaxConcurrentConnections
 	}
 
-	tlsConfig := newServerTLSConfig(
-		config,
-	)
-
 	return serveListener(
 		ctx,
 		listener,
@@ -152,12 +151,13 @@ func Listen(
 			connectionContext context.Context,
 			connection net.Conn,
 		) (Result, error) {
-			return receiveConnection(
-				connectionContext,
-				config,
-				tlsConfig,
-				connection,
-			)
+			connectionConfig := config
+			if config.ReloadCRLs != nil {
+				transport, batch, err := config.ReloadCRLs()
+				if err != nil { return Result{}, fmt.Errorf("reload FI CRLs: %w", err) }
+				connectionConfig.TransportCRL, connectionConfig.BatchCRL = transport, batch
+			}
+			return receiveConnection(connectionContext, connectionConfig, newServerTLSConfig(connectionConfig), connection)
 		},
 		onResult,
 		onConnectionError,

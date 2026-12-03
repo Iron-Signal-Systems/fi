@@ -374,6 +374,7 @@ func runTransportCommand() {
 		ServerCertificate:         serverCertificate,
 		TransportCRL:              transportCRL,
 		TransportIssuer:           transportIssuer,
+		ReloadCRLs: receivertrust.NewCRLSnapshotLoader(transportIssuer, batchIssuer, transportCRL, batchCRL),
 	}
 
 	generationOptions.apply(
