@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
@@ -162,9 +163,21 @@ type independentObservationReceipt struct {
 type IndependentObservationCheckpoint struct {
 	state, source string
 	cursor Cursor
+	capacity *capturecapacity.Authority
+	capacityFailed bool
 }
 
 func OpenIndependentObservationCheckpoint(state,source string,anchor Cursor) (*IndependentObservationCheckpoint,error) {
+ return openIndependentObservationCheckpoint(state,source,anchor,nil,true)
+}
+
+// Bounded runtime must use the original private checkpoint. Only an explicit
+// fresh-install initializer may bootstrap it, never an ordinary service restart.
+func OpenAccountedIndependentObservationCheckpoint(state,source string,anchor Cursor,a capturecapacity.Authority,bootstrap bool)(*IndependentObservationCheckpoint,error){
+ if !a.Valid(){return nil,capturecapacity.ErrAuthority}
+ return openIndependentObservationCheckpoint(state,source,anchor,&a,bootstrap)
+}
+func openIndependentObservationCheckpoint(state,source string,anchor Cursor,a *capturecapacity.Authority,bootstrap bool)(*IndependentObservationCheckpoint,error){
 	if !filepath.IsAbs(state) || !filepath.IsAbs(source) { return nil,errors.New("FI observation checkpoint requires absolute paths") }
 	// The caller provides the exact installed producer-private directory.
 	// Reject equal or nested source/write namespaces in either direction.
@@ -173,15 +186,23 @@ func OpenIndependentObservationCheckpoint(state,source string,anchor Cursor) (*I
 		if err == nil && rel != ".." && !strings.HasPrefix(rel,".."+string(filepath.Separator)) { return nil,errors.New("FI observation state overlaps original source") }
 	}
 	if err := validateCursor(anchor); err != nil { return nil,err }
-	l := &IndependentObservationCheckpoint{state:state,source:source,cursor:anchor}
-	if err := os.MkdirAll(state,0700); err != nil { return nil,err }
+	l := &IndependentObservationCheckpoint{state:state,source:source,cursor:anchor,capacity:a}
+ if a!=nil{
+  // No implicit path creation outside the installer-owned namespace.
+  for _,p:=range []string{state,source}{
+   info,err:=os.Lstat(p)
+   if err!=nil{return nil,err}
+   if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,ErrConflict}
+  }
+ }else if err := os.MkdirAll(state,0700); err != nil { return nil,err }
 	path := filepath.Join(state,observationCursorName)
 	cursor,err := readCursor(path)
 	if errors.Is(err,os.ErrNotExist) {
+		if !bootstrap{return nil,errors.New("FI independent observation checkpoint missing; fresh initialization required")}
 		entries,e := os.ReadDir(state)
 		if e != nil { return nil,e }
 		if len(entries) != 0 { return nil,errors.New("FI missing observation cursor in nonempty private state") }
-		if err := atomicWrite(path,mustJSON(anchor)); err != nil { return nil,err }
+		if err := l.writeMetadata(path,mustJSON(anchor)); err != nil { return nil,err }
 	} else if err != nil { return nil,err
 	} else {
 		a,_ := strconv.ParseUint(anchor.NextUSN,10,64)
@@ -193,10 +214,18 @@ func OpenIndependentObservationCheckpoint(state,source string,anchor Cursor) (*I
 }
 
 func (l *IndependentObservationCheckpoint) Cursor() Cursor { return l.cursor }
+
+func(l *IndependentObservationCheckpoint) writeMetadata(path string,raw []byte)error{
+ if l.capacityFailed{return capturecapacity.ErrAuthority}
+ err:=writeAccountedUSNMetadata(path,raw,l.capacity)
+ if errors.Is(err,capturecapacity.ErrAuthority){l.capacityFailed=true}
+ return err
+}
 func (l *IndependentObservationCheckpoint) intentPath(start string) string { return filepath.Join(l.state,"observation-intent-"+segmentNameMust(start)) }
 func (l *IndependentObservationCheckpoint) receiptPath(start string) string { return filepath.Join(l.state,"observation-receipt-"+segmentNameMust(start)) }
 
 func (l *IndependentObservationCheckpoint) Next() ([]Segment,error) {
+ if l.capacityFailed{return nil,capturecapacity.ErrAuthority}
 	if _,err:=os.Lstat(l.intentPath(l.cursor.NextUSN));err==nil { return nil,ErrAmbiguousObservation
 	} else if !errors.Is(err,os.ErrNotExist) { return nil,err }
 	return ReadCommittedObservationGroup(l.source,l.cursor)
@@ -206,7 +235,7 @@ func (l *IndependentObservationCheckpoint) Begin(segments []Segment) error {
 	actual,err:=l.Next()
 	if err!=nil { return err }
 	if len(actual)==0 || !reflect.DeepEqual(groupIDs(actual),groupIDs(segments)) { return ErrConflict }
-	return writeExactGroupJSON(l.intentPath(l.cursor.NextUSN),groupIntent{Version:groupIntentVersion,Intervals:groupIDs(actual)})
+	return writeExactGroupJSONWith(l.intentPath(l.cursor.NextUSN),groupIntent{Version:groupIntentVersion,Intervals:groupIDs(actual)},l.writeMetadata)
 }
 
 func validateIndependentObservationReceipt(r independentObservationReceipt,anchor Cursor) error {
@@ -227,6 +256,7 @@ func validateIndependentObservationReceipt(r independentObservationReceipt,ancho
 }
 
 func (l *IndependentObservationCheckpoint) Commit(p IndependentObservationGroupProof) error {
+ if l.capacityFailed{return capturecapacity.ErrAuthority}
 	var intent groupIntent
 	if err:=readGroupJSON(l.intentPath(l.cursor.NextUSN),&intent);err!=nil { return err }
 	if !reflect.DeepEqual(intent.Intervals,p.intervals) { return ErrConflict }
@@ -234,7 +264,7 @@ func (l *IndependentObservationCheckpoint) Commit(p IndependentObservationGroupP
 	raw,err:=json.Marshal(r);if err!=nil{return err}
 	sum:=sha256.Sum256(raw);r.SHA256=hex.EncodeToString(sum[:])
 	if err:=validateIndependentObservationReceipt(r,l.cursor);err!=nil{return err}
-	if err:=writeExactGroupJSON(l.receiptPath(l.cursor.NextUSN),r);err!=nil{return err}
+	if err:=writeExactGroupJSONWith(l.receiptPath(l.cursor.NextUSN),r,l.writeMetadata);err!=nil{return err}
 	return l.advance(r)
 }
 
@@ -251,7 +281,7 @@ func (l *IndependentObservationCheckpoint) CommitAndRelease(p IndependentObserva
 
 func (l *IndependentObservationCheckpoint) advance(r independentObservationReceipt) error {
 	next:=l.cursor;next.NextUSN=r.Intent.Intervals[len(r.Intent.Intervals)-1].Next
-	if err:=atomicWrite(filepath.Join(l.state,observationCursorName),mustJSON(next));err!=nil{return err}
+	if err:=l.writeMetadata(filepath.Join(l.state,observationCursorName),mustJSON(next));err!=nil{return err}
 	l.cursor=next
 	return nil
 }
@@ -261,6 +291,7 @@ func (l *IndependentObservationCheckpoint) advance(r independentObservationRecei
 // remains fail-closed. Replay never needs active spool paths that sender
 // may have retired. A release error prevents advancing to new work.
 func (l *IndependentObservationCheckpoint) RecoverAndRelease(publish func([]spool.ReleasedBatch)error) error {
+ if l.capacityFailed{return capturecapacity.ErrAuthority}
 	if publish==nil {return errors.New("FI observation release publisher required")}
 	for {
 		var r independentObservationReceipt

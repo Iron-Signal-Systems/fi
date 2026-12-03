@@ -5,12 +5,14 @@ package usncapture
 
 import (
 	"context"
+	"os"
 	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
@@ -96,4 +98,67 @@ func TestIndependentObservationPackedPublicationAndReleaseRecovery(t *testing.T)
 		return nil
 	});err!=nil{t.Fatal(err)}
 	if calls!=2{t.Fatal("release recovery did not run")}
+}
+
+func TestAccountedIndependentObservationCheckpointDenialAndRecovery(t *testing.T){
+ ctx:=context.Background()
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ source:=filepath.Join(t.TempDir(),"source")
+ if err:=Initialize(source,anchor);err!=nil{t.Fatal(err)}
+ store,err:=Open(source,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ for _,x:=range intervals{if err:=store.Append(x.Segment.Batch);err!=nil{t.Fatal(err)}}
+ segments,_,err:=store.NextPublicationGroup()
+ if err!=nil{t.Fatal(err)}
+ if err:=store.BeginPublicationGroup(segments);err!=nil{t.Fatal(err)}
+ p,err:=VerifyVolumePublicationGroup(ctx,intervals,writeGroupFixture(t,intervals,false))
+ if err!=nil{t.Fatal(err)}
+ if err:=store.CommitPublicationGroup(p);err!=nil{t.Fatal(err)}
+ state:=t.TempDir()
+ denied:=errors.New("capacity denied")
+ deny:=true
+ var charged uint64
+ a:=capturecapacity.Authority{Reserve:func(n uint64)(func(uint64)error,error){
+  if deny{return nil,denied}
+  return func(actual uint64)error{if actual>n{t.Fatal("settlement exceeds reservation")};charged+=actual;return nil},nil
+ },Poison:func()error{t.Fatal("ordinary denial poisoned");return nil}}
+ if _,err:=OpenAccountedIndependentObservationCheckpoint(state,source,anchor,a,false);err==nil{t.Fatal("missing checkpoint silently initialized")}
+ if _,err:=OpenAccountedIndependentObservationCheckpoint(state,source,anchor,a,true);!errors.Is(err,denied){t.Fatal(err)}
+ if _,err:=os.Stat(filepath.Join(state,observationCursorName));!errors.Is(err,os.ErrNotExist){t.Fatal("denied initialization mutated cursor")}
+ deny=false
+ l,err:=OpenAccountedIndependentObservationCheckpoint(state,source,anchor,a,true)
+ if err!=nil{t.Fatal(err)}
+ group,err:=l.Next()
+ if err!=nil||len(group)==0{t.Fatal("group",err)}
+ var observations []ObservationInterval
+ for _,seg:=range group{
+  proof,err:=VerifyNoWorkObservationProof(seg,nil,ObservationPolicy{Version:ObservationPolicyVersion,MaxObjectsPerSegment:1024})
+  if err!=nil{t.Fatal(err)}
+  observations=append(observations,ObservationInterval{Segment:seg,NoWork:proof})
+ }
+ proof,err:=VerifyIndependentObservationGroup(ctx,observations,nil)
+ if err!=nil{t.Fatal(err)}
+ deny=true
+ if err:=l.Begin(group);!errors.Is(err,denied){t.Fatal(err)}
+ if _,err:=os.Stat(l.intentPath(anchor.NextUSN));!errors.Is(err,os.ErrNotExist){t.Fatal("denied intent created")}
+ deny=false
+ if err:=l.Begin(group);err!=nil{t.Fatal(err)}
+ deny=true
+ if err:=l.Commit(proof);!errors.Is(err,denied){t.Fatal(err)}
+ if l.Cursor()!=anchor{t.Fatal("denied receipt advanced cursor")}
+ deny=false
+ if err:=l.Commit(proof);err!=nil{t.Fatal(err)}
+ if l.Cursor()!=store.ProcessingCursor(){t.Fatal("private cursor not advanced")}
+ before:=charged
+ restarted,err:=OpenAccountedIndependentObservationCheckpoint(state,source,anchor,a,false)
+ if err!=nil{t.Fatal(err)}
+ if err:=restarted.RecoverAndRelease(func([]spool.ReleasedBatch)error{t.Fatal("no-work release");return nil});err!=nil{t.Fatal(err)}
+ if restarted.Cursor()!=l.Cursor()||charged!=before{t.Fatal("recovery changed durable state")}
+ entries,err:=os.ReadDir(state)
+ if err!=nil{t.Fatal(err)}
+ var measured uint64
+ for _,entry:=range entries{info,err:=entry.Info();if err!=nil{t.Fatal(err)};measured+=uint64(info.Size())}
+ if charged<measured{t.Fatalf("under-accounted state: %d < %d",charged,measured)}
 }
