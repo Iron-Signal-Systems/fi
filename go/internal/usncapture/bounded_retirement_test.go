@@ -1,0 +1,65 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package usncapture
+
+import(
+ "context"
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "strings"
+ "testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+func TestBoundedRetirementBindsNativeHistoryAndSenderCustody(t *testing.T){
+ ctx:=context.Background()
+ seed:=boundedSeedFixture(t,false)
+ source:=filepath.Join(t.TempDir(),seed.Source.ScopeID)
+ if err:=InitializeBoundedSource(source,seed,DefaultMaxPendingBytes);err!=nil{t.Fatal(err)}
+ s,err:=Open(source,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ b:=exampleBatch(seed.Source,100,200)
+ b.Records=[]records.USNChangeObservation{nativeChange("110","256","16",scopeTestIdentity("20"),scopeTestIdentity("1"))}
+ raw,err:=json.Marshal(b);if err!=nil{t.Fatal(err)}
+ e:=records.USNCustodyExclusionReceipt{Version:records.USNCustodyExclusionVersion,ObservedAt:b.ObservedAt,CaptureScopeID:b.ScopeID,JournalID:b.JournalID,VolumeIdentity:b.VolumeIdentity,StartUSN:b.StartUSN,NextUSN:b.NextUSN,OriginalReadSHA256:retentionHash(raw),RetainedBatchSHA256:retentionHash(raw),ExcludedRecordsSHA256:retentionHash(nil),OriginalRecordCount:len(b.Records),RetainedRecordCount:len(b.Records),Policy:records.USNCustodyExclusionNone}
+ if err:=s.AppendNativeAttested(b,e,seed.InitialState,retentionHash(seed.InitialState));err!=nil{t.Fatal(err)}
+ segs,_,err:=s.NextPublicationGroup()
+ if err!=nil||len(segs)!=1{t.Fatal("source group",err)}
+ h,err:=OpenDirectoryHistoryIndex(source,seed.Source);if err!=nil{t.Fatal(err)}
+ if err:=h.AddSegment(segs[0]);err!=nil{t.Fatal(err)}
+ if err:=s.BeginPublicationGroup(segs);err!=nil{t.Fatal(err)}
+ w,err:=spool.NewWriter(filepath.Join(t.TempDir(),"spool"),spool.DefaultBatchSize,spool.CollectorIdentity{ExecutablePath:"test",ExecutableSHA256:strings.Repeat("a",64)})
+ if err!=nil{t.Fatal(err)}
+ header,err:=OriginalVolumeHeader(segs[0]);if err!=nil{t.Fatal(err)}
+ if err:=w.Append("USNVolumeHeader",header.CaptureScopeID,header);err!=nil{t.Fatal(err)}
+ for i,event:=range b.Records{if err:=w.Append("USNVolumeChange",header.CaptureScopeID,OriginalVolumeChangeAt(header,i,event));err!=nil{t.Fatal(err)}}
+ if err:=w.Append("USNCustodyExclusion",header.CaptureScopeID,e);err!=nil{t.Fatal(err)}
+ if err:=w.Close();err!=nil{t.Fatal(err)}
+ publication,err:=VerifyVolumePublicationGroup(ctx,[]PublicationInterval{{Segment:segs[0]}},w.FinalizedBatches());if err!=nil{t.Fatal(err)}
+ if err:=s.CommitPublicationGroup(publication);err!=nil{t.Fatal(err)}
+ verify:=func(_ context.Context,lane RetentionEvidenceLane,m []spool.ReleasedBatch)(RetentionCustodyWitness,error){
+  if lane!=RetentionSourceLane||len(m)!=len(publication.ReleaseMembers()){t.Fatal("wrong custody members")}
+  return RetentionCustodyWitness{true,strings.Repeat("b",64)},nil
+ }
+ r,ok,err:=PrepareBoundedRetirement(ctx,source,"",nil,verify)
+ if err!=nil||!ok||len(r.Files())!=2||len(r.History.Edges)!=1||r.After()!=s.ProcessingCursor(){t.Fatalf("retirement plan: %t %v",ok,err)}
+ // Preparing never removes working files.
+ remaining,err:=RemainingBoundedRetirementFiles(source,r)
+ if err!=nil||len(remaining)!=2{t.Fatal("raw/history missing",err)}
+ if _,_,err:=PrepareBoundedRetirement(ctx,source,"",&r,verify);err==nil{t.Fatal("prior deletion bypassed")}
+ path:=filepath.Join(t.TempDir(),"authority-floor.json")
+ encoded,err:=r.Encoded();if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(path,encoded,0600);err!=nil{t.Fatal(err)}
+ got,err:=ReadBoundedRetirementRecord(source,path)
+ if err!=nil||got.SHA256!=r.SHA256{t.Fatal("authority record readback",err)}
+ bad:=r
+ bad.Custody.SourceCustodySHA256=strings.Repeat("c",64)
+ if _,err:=bad.Encoded();err==nil{t.Fatal("modified custody accepted")}
+ for _,f:=range r.Files(){if err:=os.Remove(filepath.Join(source,f.Name));err!=nil{t.Fatal(err)}}
+ if remaining,err:=RemainingBoundedRetirementFiles(source,r);err!=nil||len(remaining)!=0{t.Fatal("retirement replay",err)}
+ if _,err:=ReadBoundedRetirementRecord(source,path);err!=nil{t.Fatal("authority witness depends on deleted raw",err)}
+ if _,ok,err:=PrepareBoundedRetirement(ctx,source,"",&r,verify);err!=nil||ok{t.Fatal("duplicate retirement",err)}
+}

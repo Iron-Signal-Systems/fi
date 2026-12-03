@@ -185,7 +185,7 @@ func (s *Store) openRetentionFloor()error{
 // and source-processing checkpoints must already be committed; no capture
 // lock is held across sender requests or envelope hashing.
 func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState string,original Cursor,coverage RetentionCoverage)(uint64,bool,error){
- if s==nil||ctx==nil||coverage==nil{return 0,false,ErrRetentionNotAuthorized}
+ if s==nil||ctx==nil||coverage==nil||s.boundedOriginal!=nil{return 0,false,ErrRetentionNotAuthorized}
  s.retentionMu.Lock()
  defer s.retentionMu.Unlock()
  if err:=validateCursor(original);err!=nil{return 0,false,err}
@@ -216,51 +216,8 @@ func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState str
  }
  candidate,ok,err:=CheckIndependentRetentionGroup(ctx,s.dir,observationState,before,coverage)
  if err!=nil||!ok{return reclaimed,false,err}
- r,err:=retentionSourceReceipt(s.dir,before)
+ f,err:=s.buildRetentionFloor(ctx,original,before,capture,prior,chain,candidate)
  if err!=nil{return reclaimed,false,err}
- if r.SHA256!=candidate.SourceReceiptSHA256{return reclaimed,false,ErrCorrupt}
- f:=retentionFloor{Version:retentionFloorVersion,Original:original,Before:before,After:candidate.After,
-  SourceReceiptSHA256:r.SHA256,ObservationReceiptSHA256:candidate.ObservationReceiptSHA256,
-  SourceChainSHA256:retentionChain(chain,r.SHA256)}
- anchor,err:=loadCustodyAnchor(s.dir)
- if err==nil{
-  if anchor.Source!=original{return reclaimed,false,ErrConflict}
-  f.NativeWitnessSHA256=anchor.NativeWitnessSHA256
-  f.NativeState=anchor.InitialState
-  f.NativeStateSHA256=anchor.InitialStateSHA256
-  if prior!=nil{f.NativeState=prior.NativeState;f.NativeStateSHA256=prior.NativeStateSHA256}
- }else if !errors.Is(err,os.ErrNotExist){return reclaimed,false,err}
- roots:=nativeRootInventory{}
- if f.NativeWitnessSHA256!=""{
-  roots,err=s.readOriginalRootInventory(anchor.InitialState)
-  if err!=nil{return reclaimed,false,err}
-  floorRoots,err:=s.readOriginalRootInventory(f.NativeState)
-  if err!=nil||floorRoots!=roots{return reclaimed,false,errors.Join(err,ErrCorrupt)}
- }
- var size uint64
- for _,id:=range r.Intent.Intervals{
-  if err:=ctx.Err();err!=nil{return reclaimed,false,err}
-  name:=segmentNameMust(id.Start)
-  seg,err:=loadSegmentAt(s.dir,name,capture)
-  if err!=nil{return reclaimed,false,err}
-  if publicationIdentity(seg)!=id{return reclaimed,false,ErrCorrupt}
-  if f.NativeWitnessSHA256!=""{
-   if seg.Exclusion==nil||!json.Valid(seg.CustodyState)||seg.CustodyPreviousStateSHA256!=f.NativeStateSHA256{return reclaimed,false,ErrCorrupt}
-   if records.VerifiedCustodyExclusionPolicy(seg.Exclusion.Policy)&&seg.Exclusion.NativeWitnessSHA256!=f.NativeWitnessSHA256{return reclaimed,false,ErrCorrupt}
-   if err:=verifyNativeRootTransition(roots,seg.CustodyState,*seg.Exclusion,f.NativeWitnessSHA256);err!=nil{return reclaimed,false,err}
-   f.NativeState=seg.CustodyState
-   f.NativeStateSHA256=retentionHash(f.NativeState)
-  }else if seg.Exclusion!=nil||len(seg.CustodyState)!=0{return reclaimed,false,ErrCorrupt}
-  file,err:=readRetentionFileIdentity(s.dir,name)
-  if err!=nil{return reclaimed,false,err}
-  if file.Bytes>^uint64(0)-size{return reclaimed,false,ErrCorrupt}
-  size+=file.Bytes
-  f.Files=append(f.Files,file)
- }
- if size!=candidate.RawBytes{return reclaimed,false,ErrCorrupt}
- f.SHA256,err=retentionFloorDigest(f)
- if err!=nil{return reclaimed,false,err}
- if err:=ctx.Err();err!=nil{return reclaimed,false,err}
  s.mu.Lock()
  // Commit floor before removing anything. An ambiguous write error
  // leaves the old in-memory authority blocked until startup recovery.
@@ -293,4 +250,56 @@ func (s *Store) ReclaimIndependentGroup(ctx context.Context,observationState str
  s.mu.Unlock()
  n,err:=s.cleanupRetentionFloor(f,true)
  return reclaimed+n,true,err
+}
+
+// buildRetentionFloor is read-only. The caller binds a verified custody
+// candidate and serializes retirement of this source. No cursor or file
+// may be advanced or removed here.
+func(s *Store)buildRetentionFloor(ctx context.Context,original,before,capture Cursor,prior *retentionFloor,chain string,candidate RetentionGroup)(retentionFloor,error){
+ r,err:=retentionSourceReceipt(s.dir,before)
+ if err!=nil{return retentionFloor{},err}
+ if r.SHA256!=candidate.SourceReceiptSHA256{return retentionFloor{},ErrCorrupt}
+ f:=retentionFloor{Version:retentionFloorVersion,Original:original,Before:before,After:candidate.After,
+  SourceReceiptSHA256:r.SHA256,ObservationReceiptSHA256:candidate.ObservationReceiptSHA256,
+  SourceChainSHA256:retentionChain(chain,r.SHA256)}
+ anchor,err:=loadCustodyAnchor(s.dir)
+ if err==nil{
+  if anchor.Source!=original{return retentionFloor{},ErrConflict}
+  f.NativeWitnessSHA256=anchor.NativeWitnessSHA256
+  f.NativeState=anchor.InitialState
+  f.NativeStateSHA256=anchor.InitialStateSHA256
+  if prior!=nil{f.NativeState=prior.NativeState;f.NativeStateSHA256=prior.NativeStateSHA256}
+ }else if !errors.Is(err,os.ErrNotExist){return retentionFloor{},err}
+ roots:=nativeRootInventory{}
+ if f.NativeWitnessSHA256!=""{
+  roots,err=s.readOriginalRootInventory(anchor.InitialState)
+  if err!=nil{return retentionFloor{},err}
+  floorRoots,err:=s.readOriginalRootInventory(f.NativeState)
+  if err!=nil||floorRoots!=roots{return retentionFloor{},errors.Join(err,ErrCorrupt)}
+ }
+ var size uint64
+ for _,id:=range r.Intent.Intervals{
+  if err:=ctx.Err();err!=nil{return retentionFloor{},err}
+  name:=segmentNameMust(id.Start)
+  seg,err:=loadSegmentAt(s.dir,name,capture)
+  if err!=nil{return retentionFloor{},err}
+  if publicationIdentity(seg)!=id{return retentionFloor{},ErrCorrupt}
+  if f.NativeWitnessSHA256!=""{
+   if seg.Exclusion==nil||!json.Valid(seg.CustodyState)||seg.CustodyPreviousStateSHA256!=f.NativeStateSHA256{return retentionFloor{},ErrCorrupt}
+   if records.VerifiedCustodyExclusionPolicy(seg.Exclusion.Policy)&&seg.Exclusion.NativeWitnessSHA256!=f.NativeWitnessSHA256{return retentionFloor{},ErrCorrupt}
+   if err:=verifyNativeRootTransition(roots,seg.CustodyState,*seg.Exclusion,f.NativeWitnessSHA256);err!=nil{return retentionFloor{},err}
+   f.NativeState=seg.CustodyState
+   f.NativeStateSHA256=retentionHash(f.NativeState)
+  }else if seg.Exclusion!=nil||len(seg.CustodyState)!=0{return retentionFloor{},ErrCorrupt}
+  file,err:=readRetentionFileIdentity(s.dir,name)
+  if err!=nil{return retentionFloor{},err}
+  if file.Bytes>^uint64(0)-size{return retentionFloor{},ErrCorrupt}
+  size+=file.Bytes
+  f.Files=append(f.Files,file)
+ }
+ if size!=candidate.RawBytes{return retentionFloor{},ErrCorrupt}
+ f.SHA256,err=retentionFloorDigest(f)
+ if err!=nil{return retentionFloor{},err}
+ if err:=ctx.Err();err!=nil{return retentionFloor{},err}
+ return f,nil
 }
