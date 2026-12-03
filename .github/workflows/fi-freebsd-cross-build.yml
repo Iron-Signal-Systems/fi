@@ -73,6 +73,12 @@ jobs:
           sh -n tools/deployment/freebsd/runtime.d/fi-crl-manager.rc.d
           sh -n tools/deployment/freebsd/operations/fi_crl_c220_prepare.sh
           sh -n tools/deployment/freebsd/operations/fi_crl_c220_activate.sh
+          sh -n tools/deployment/freebsd/operations/fi_crl_c220_client_identity.sh
+          if sh tools/deployment/freebsd/operations/fi_crl_c220_client_identity.sh --request fi-receiver.example.org > /tmp/crl-client-host-refusal.txt 2>&1; then
+            echo 'FAIL: foreign host could provision CRL identity' >&2
+            exit 1
+          fi
+          grep -Fq 'physical root@c220 required' /tmp/crl-client-host-refusal.txt
       - name: Build C220 FreeBSD receiver
         run: GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/fi-receiver ./cmd/fi-receiver
       - name: Build current single-jail C1 plus child verifier B
