@@ -4,6 +4,7 @@
 package securitycapture
 
 import (
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"errors"
 	"fmt"
 	"os"
@@ -83,4 +84,42 @@ func TestIndependentReadNeverAdvancesCapture(t *testing.T){
 	next.SHA256="wrong"
 	if _,_,_,err:=s.ReadNext(next);err==nil{t.Fatal("accepted wrong processing cursor")}
 	if s.Cursor()!=high{t.Fatal("read advanced capture")}
+}
+
+func TestRawCapacityChargesStoredCompression(t *testing.T){
+ dir:=t.TempDir()
+ a:=NewAnchor("source","",true)
+ if _,err:=Open(dir,a,MaxSegmentBytes);err!=nil{t.Fatal(err)}
+ s,err:=OpenExistingCompressed(dir,a,MaxSegmentBytes);if err!=nil{t.Fatal(err)}
+ denied:=errors.New("fixture capacity denial")
+ allow:=false
+ var peak,growth uint64
+ if err:=s.SetCapacityAuthority(capturecapacity.Authority{
+  Reserve:func(n uint64)(func(uint64)error,error){peak=n;if !allow{return nil,denied};return func(n uint64)error{growth=n;return nil},nil},
+  Poison:func()error{t.Fatal("unexpected poison");return nil},
+ });err!=nil{t.Fatal(err)}
+ initial:=s.Cursor()
+ if err:=s.Append(batch(1));!errors.Is(err,denied)||s.Cursor()!=initial{t.Fatalf("denial: %v",err)}
+ path:=filepath.Join(dir,segmentName(1)+".gz")
+ if _,err:=os.Stat(path);!errors.Is(err,os.ErrNotExist){t.Fatalf("denied write: %v",err)}
+ allow=true
+ if err:=s.Append(batch(1));err!=nil{t.Fatal(err)}
+ info,err:=os.Stat(path);if err!=nil{t.Fatal(err)}
+ if peak!=uint64(info.Size())||growth!=peak||s.Cursor().RecordID!=1{t.Fatalf("peak=%d growth=%d",peak,growth)}
+}
+
+func TestRawCapacitySettlementFailureStopsOwner(t *testing.T){
+ dir:=t.TempDir()
+ a:=NewAnchor("source","",true)
+ s,err:=Open(dir,a,MaxSegmentBytes);if err!=nil{t.Fatal(err)}
+ poisoned:=false
+ calls:=0
+ if err:=s.SetCapacityAuthority(capturecapacity.Authority{
+  Reserve:func(uint64)(func(uint64)error,error){calls++;return func(uint64)error{return errors.New("lost settlement")},nil},
+  Poison:func()error{poisoned=true;return nil},
+ });err!=nil{t.Fatal(err)}
+ if err:=s.Append(batch(1));!errors.Is(err,capturecapacity.ErrAuthority)||!poisoned{t.Fatalf("settlement: %v",err)}
+ if err:=s.Append(batch(2));err==nil||calls!=1{t.Fatal("poisoned owner attempted another reservation")}
+ recovered,err:=Open(dir,a,MaxSegmentBytes)
+ if err!=nil||recovered.Cursor().RecordID!=1{t.Fatalf("durable recovery: %v",err)}
 }

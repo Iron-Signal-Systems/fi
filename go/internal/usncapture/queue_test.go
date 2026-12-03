@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
@@ -323,4 +324,46 @@ func TestSourceFreeSpaceProbeFailurePreservesHistory(t *testing.T){
         t.Fatalf("unavailable free-space probe did not block source: %v",err)
     }
     if s.CaptureCursor().NextUSN!="100"{t.Fatal("source skipped on probe failure")}
+}
+
+func TestCaptureCapacityReservationAndCursor(t *testing.T){
+ s,dir:=exampleStore(t,DefaultMaxPendingBytes)
+ denied:=errors.New("fixture capacity denial")
+ allow:=false
+ var peak,growth uint64
+ finishes:=0
+ a:=capturecapacity.Authority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   peak=n
+   if !allow{return nil,denied}
+   return func(n uint64)error{growth=n;finishes++;return nil},nil
+  },
+  Poison:func()error{t.Fatal("unexpected poison");return nil},
+ }
+ if err:=s.SetCapacityAuthority(a);err!=nil{t.Fatal(err)}
+ b:=exampleBatch(exampleAnchor(),100,200)
+ if err:=s.Append(b);!errors.Is(err,denied){t.Fatalf("denial: %v",err)}
+ if s.CaptureCursor().NextUSN!="100"||finishes!=0{t.Fatal("denied append advanced")}
+ path:=filepath.Join(dir,segmentName(100))
+ if _,err:=os.Stat(path);!errors.Is(err,os.ErrNotExist){t.Fatalf("denied write: %v",err)}
+ allow=true
+ if err:=s.Append(b);err!=nil{t.Fatal(err)}
+ segment,err:=os.Stat(path);if err!=nil{t.Fatal(err)}
+ cursor,err:=os.Stat(filepath.Join(dir,captureName));if err!=nil{t.Fatal(err)}
+ if peak!=uint64(segment.Size()+cursor.Size())||growth!=uint64(segment.Size())||finishes!=1||s.CaptureCursor().NextUSN!="200"{t.Fatalf("peak=%d growth=%d finishes=%d",peak,growth,finishes)}
+}
+
+func TestCaptureCapacitySettlementFailureStopsOwner(t *testing.T){
+ s,dir:=exampleStore(t,DefaultMaxPendingBytes)
+ calls:=0
+ poisoned:=false
+ if err:=s.SetCapacityAuthority(capturecapacity.Authority{
+  Reserve:func(uint64)(func(uint64)error,error){calls++;return func(uint64)error{return errors.New("lost settlement")},nil},
+  Poison:func()error{poisoned=true;return nil},
+ });err!=nil{t.Fatal(err)}
+ b:=exampleBatch(exampleAnchor(),100,200)
+ if err:=s.Append(b);!errors.Is(err,capturecapacity.ErrAuthority)||!poisoned{t.Fatalf("settlement: %v",err)}
+ if err:=s.Append(b);!errors.Is(err,capturecapacity.ErrAuthority)||calls!=1{t.Fatal("poisoned owner attempted another reservation")}
+ recovered,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil||recovered.CaptureCursor().NextUSN!="200"{t.Fatalf("durable recovery: %v",err)}
 }

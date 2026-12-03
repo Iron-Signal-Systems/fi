@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
@@ -97,6 +98,8 @@ type Store struct {
     // append compares this O(1) fingerprint before moving capture.json.
     nativeChainReady bool
     nativePreviousSHA256 string
+    capacity *capturecapacity.Authority
+    capacityFailed bool
     retentionMu sync.Mutex
     retention *retentionFloor
 }
@@ -220,6 +223,15 @@ func (s *Store) SetFreeSpacePolicy(minFreeBytes uint64,available func(string)(ui
     return nil
 }
 
+// SetCapacityAuthority binds this single-owner store to its admitted raw root.
+// Call after exclusive startup reconciliation and before starting capture.
+func(s *Store) SetCapacityAuthority(a capturecapacity.Authority)error{
+ s.mu.Lock();defer s.mu.Unlock()
+ if !a.Valid()||s.capacity!=nil{return capturecapacity.ErrAuthority}
+ s.capacity=&a
+ return nil
+}
+
 // Append durably saves one complete, volume-wide USN batch BEFORE advancing
 // the capture cursor. Replayed segments at the same start are accepted only
 // when every original byte agrees. No historical source record is deduplicated.
@@ -276,6 +288,7 @@ func (s *Store) append(batch records.USNReadBatch,
     previousStateSHA256 string)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
+    if s.capacityFailed{return capturecapacity.ErrAuthority}
     // This is the authoritative pre-fsync continuity check, not just a
     // restart-time tamper detector. Prevent a bad native caller from making
     // an otherwise well-formed but historically unlinked checkpoint.
@@ -348,13 +361,38 @@ func (s *Store) append(batch records.USNReadBatch,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := atomicWrite(path, encoded); err != nil {
-		return fmt.Errorf("persist source batch: %w", err)
-	}
 	newCursor := s.capture
 	newCursor.NextUSN = batch.NextUSN
-	if err := atomicWrite(filepath.Join(s.dir, captureName), mustJSON(newCursor)); err != nil {
-		return err
+	cursorPath:=filepath.Join(s.dir,captureName)
+	cursorBytes:=mustJSON(newCursor)
+	var finish func(uint64)error
+	growth:=uint64(len(encoded))
+	if s.capacity!=nil{
+		prior,err:=os.Lstat(cursorPath)
+		if err!=nil||!prior.Mode().IsRegular()||prior.Size()<0{
+			s.capacityFailed=true
+			return s.capacity.Fail(errors.Join(err,ErrCorrupt))
+		}
+		// Atomic replacement briefly requires both cursor files. The old
+		// cursor is already charged. Credit no shrink without reconciliation.
+		peak:=growth+uint64(len(cursorBytes))
+		if uint64(len(cursorBytes))>uint64(prior.Size()){growth+=uint64(len(cursorBytes))-uint64(prior.Size())}
+		finish,err=s.capacity.Begin(peak)
+		if err!=nil{if errors.Is(err,capturecapacity.ErrAuthority){s.capacityFailed=true};return err}
+	}
+	fail:=func(err error)error{
+		if s.capacity==nil{return err}
+		s.capacityFailed=true
+		return s.capacity.Fail(err)
+	}
+	if err := atomicWrite(path, encoded); err != nil {
+		return fail(fmt.Errorf("persist source batch: %w", err))
+	}
+	if err := atomicWrite(cursorPath, cursorBytes); err != nil {
+		return fail(err)
+	}
+	if finish!=nil{
+		if err:=finish(growth);err!=nil{return fail(err)}
 	}
 	s.capture = newCursor
     if previousStateSHA256!=""{

@@ -4,6 +4,7 @@
 package securitycapture
 
 import (
+	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -78,6 +79,7 @@ type Store struct {
 	cursor Cursor
 	initial Cursor
 	poisoned bool
+	capacity *capturecapacity.Authority
 	compress bool
 	retainedBytes uint64
 	retentionMu sync.Mutex
@@ -313,6 +315,15 @@ func (s *Store) Cursor()Cursor{s.mu.Lock();defer s.mu.Unlock();return s.cursor}
 // cumulative original canonical segment bytes, independent of encoding.
 func(s *Store)RetainedBytes()uint64{s.mu.Lock();defer s.mu.Unlock();return s.retainedBytes}
 
+// SetCapacityAuthority attaches the admitted raw-root capability after
+// exclusive startup reconciliation, before the subscription starts.
+func(s *Store) SetCapacityAuthority(a capturecapacity.Authority)error{
+ s.mu.Lock();defer s.mu.Unlock()
+ if !a.Valid()||s.capacity!=nil||s.poisoned{return capturecapacity.ErrAuthority}
+ s.capacity=&a
+ return nil
+}
+
 func (s *Store) Append(batch Batch)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -333,9 +344,21 @@ func (s *Store) Append(batch Batch)error{
 	if err!=nil{return err}
 	charge:=uint64(len(stored))
 	if charge>s.maxBytes-s.retainedBytes{return ErrCapacity}
-	if err:=writeNew(filepath.Join(s.dir,name),stored);err!=nil{
+	var finish func(uint64)error
+	if s.capacity!=nil{
+		// Compression is in memory. The temporary object becomes the final
+		// object through same-directory promotion, not a second data copy.
+		finish,err=s.capacity.Begin(charge)
+		if err!=nil{if errors.Is(err,capturecapacity.ErrAuthority){s.poisoned=true};return err}
+	}
+	fail:=func(err error)error{
 		s.poisoned=true
+		if s.capacity!=nil{return s.capacity.Fail(err)}
 		return err
+	}
+	if err:=writeNew(filepath.Join(s.dir,name),stored);err!=nil{return fail(err)}
+	if finish!=nil{
+		if err:=finish(charge);err!=nil{return fail(err)}
 	}
 	s.cursor=next
 	s.retainedBytes+=charge
