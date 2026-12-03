@@ -1,0 +1,71 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package transportsender
+
+import (
+ "context"
+ "os"
+ "path/filepath"
+ "strings"
+ "testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
+)
+
+func TestPoolCheckpointCoverageAcrossRolloversWithoutACK(t *testing.T){
+ ctx:=context.Background()
+ root:=t.TempDir()
+ source:=filepath.Join(root,"producer","spool")
+ claims:=filepath.Join(root,"claims")
+ pool:=filepath.Join(root,"pool")
+ for _,p:=range []string{claims,pool}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ const sourceID="iss-fs-01.iss.local"
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ var members []spool.ReleasedBatch
+ var work []IndependentPoolWork
+ for i:=0;i<2;i++{
+  w,err:=spool.NewWriter(source,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+  if err!=nil{t.Fatal(err)}
+  if err:=w.Append("Fixture","scope",map[string]int{"i":i});err!=nil{t.Fatal(err)}
+  if err:=w.Close();err!=nil{t.Fatal(err)}
+  b:=w.FinalizedBatches()[0]
+  m,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.Manifest.DataSHA256,b.Manifest.RecordCount)
+  if err!=nil{t.Fatal(err)}
+  members=append(members,m)
+  releaseClaimFixtures(t,source,[]spool.FinalizedBatch{b})
+  _,found,err:=NextIndependentClaim(ctx,source,claims,sourceID,1<<20)
+  if err!=nil||!found{t.Fatalf("claim: %v",err)}
+  if _,err:=SealIndependentClaim(ctx,source,claims,GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:1<<20,MaxEncodedBytes:1<<20});err!=nil{t.Fatal(err)}
+  if _,err:=StageIndependentPoolGeneration(ctx,claims,pool,sourceID,1<<20);err!=nil{t.Fatal(err)}
+  before,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,members)
+  if err!=nil||before.Complete||len(before.Missing)!=1||before.Missing[0]!=m{t.Fatalf("staged but unclosed claim authorized coverage: %+v %v",before,err)}
+  closed,err:=CloseIndependentPoolClaim(ctx,source,claims,pool,sourceID)
+  if err!=nil{t.Fatal(err)}
+  work=append(work,closed)
+ }
+ got,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,members)
+ if err!=nil||!got.Complete||got.Generations!=2{t.Fatalf("coverage: %+v %v",got,err)}
+ bad:=append([]spool.ReleasedBatch(nil),members...);bad[0].RecordCount++
+ if _,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,bad);err==nil{t.Fatal("changed checkpoint accepted")}
+ if _,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,[]spool.ReleasedBatch{members[0],members[0]});err==nil{t.Fatal("duplicate checkpoint accepted")}
+ p,err:=transportgeneration.LoadSealedGeneration(filepath.Join(pool,"generation-"+work[0].GenerationID))
+ if err!=nil{t.Fatal(err)}
+ original,err:=os.ReadFile(p.PayloadPath)
+ if err!=nil{t.Fatal(err)}
+ corrupt:=append([]byte(nil),original...);corrupt[len(corrupt)/2]^=0x80
+ if err:=os.WriteFile(p.PayloadPath,corrupt,0600);err!=nil{t.Fatal(err)}
+ if _,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,members);err==nil{t.Fatal("corrupt compressed custody authorized coverage")}
+ if err:=os.WriteFile(p.PayloadPath,original,0600);err!=nil{t.Fatal(err)}
+ offer,err:=transportgeneration.OfferFromPublished(p)
+ if err!=nil{t.Fatal(err)}
+ decision,err:=transportgeneration.NewDecision(offer,true,"")
+ if err!=nil{t.Fatal(err)}
+ transfer:=exactTransportGenerationResult(t,TransportGeneration{GenerationID:work[0].GenerationID,GenerationDir:p.DirectoryPath,Published:p})
+ ack,err:=transportgeneration.NewAcknowledgement(transportgeneration.AcknowledgementOutcomeRecorded,transfer)
+ if err!=nil{t.Fatal(err)}
+ if _,err:=DeliverClosedPoolGeneration(ctx,pool,sourceID,work[0],newScriptedGenerationStream(t,decision,&ack));err!=nil{t.Fatal(err)}
+ if err:=ReclaimClosedPoolGeneration(ctx,pool,sourceID,work[0]);err!=nil{t.Fatal(err)}
+ got,err=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,members)
+ if err!=nil||!got.Complete||got.Generations!=2{t.Fatalf("ACK plus pending compressed coverage: %+v %v",got,err)}
+}
