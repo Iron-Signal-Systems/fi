@@ -36,7 +36,6 @@ type SecurityRetentionReceipt struct{
  Before,After securitycapture.Cursor
  Segments []SecurityRetentionSegment
  Members []spool.ReleasedBatch
- RawMembers []spool.ReleasedBatch `json:",omitempty"`
  SHA256 string
 }
 
@@ -63,7 +62,7 @@ func validateSecurityRetentionReceipt(r SecurityRetentionReceipt,anchor string)e
   r.After.Sequence<=r.Before.Sequence||r.After.Sequence-r.Before.Sequence!=uint64(len(r.Segments))||
   len(r.Segments)==0||len(r.Segments)>maxCapturedGroupSegments||r.After.RecordID<=r.Before.RecordID||
   r.After.Bytes<=r.Before.Bytes||r.After.Records<=r.Before.Records||r.After.BookmarkXML==""||
-  len(r.Members)==0||len(r.Members)+len(r.RawMembers)>spool.MaxCheckpointReleaseMembers{
+  len(r.Members)==0||len(r.Members)>spool.MaxCheckpointReleaseMembers{
   return errors.New("FI Security retention checkpoint identity invalid")
  }
  var total,selected uint64
@@ -91,15 +90,6 @@ func validateSecurityRetentionReceipt(r SecurityRetentionReceipt,anchor string)e
   seen[key]=true
   published+=uint64(m.RecordCount)
  }
- var chunks uint64
- for _,m:=range r.RawMembers{
-  ref,err:=spool.ReleasedBatchReference("batch-"+m.BatchID+".manifest.json",m.ManifestSHA256,m.DataSHA256,m.RecordCount)
-  key:=strings.ToLower(m.BatchID)
-  if err!=nil||ref!=m||seen[key]||uint64(m.RecordCount)>^uint64(0)-chunks{return errors.New("FI Security raw receipt membership invalid")}
-  seen[key]=true
-  chunks+=uint64(m.RecordCount)
- }
- if len(r.RawMembers)>0&&(chunks<uint64(len(r.Segments))||chunks>uint64(len(r.Segments))*securitycapture.MaxRawEvidenceChunks){return errors.New("FI Security raw chunk count outside source bounds")}
  // Existing Security publication includes one coverage record and the
  // selected derived events. Counts do NOT prove ignored XML was exported.
  if published!=selected+1{return errors.New("FI Security retention membership count differs")}
@@ -111,7 +101,7 @@ func validateSecurityRetentionReceipt(r SecurityRetentionReceipt,anchor string)e
 func (p *CaptureProcessor) persistRetentionReceipt(t captureProcessingTransaction)error{
  if !p.verified||p.current!=t.After{return errors.New("FI Security retention receipt requires committed verified checkpoint")}
  r:=SecurityRetentionReceipt{Version:securityRetentionReceiptVersion,AnchorSHA256:t.After.AnchorSHA256,
-  Before:t.Before.Cursor,After:t.After.Cursor,Members:append([]spool.ReleasedBatch(nil),t.Members...),RawMembers:append([]spool.ReleasedBatch(nil),t.RawMembers...)}
+  Before:t.Before.Cursor,After:t.After.Cursor,Members:append([]spool.ReleasedBatch(nil),t.Members...)}
  appendSegment:=func(v PreparedSecuritySegment){
   r.Segments=append(r.Segments,SecurityRetentionSegment{Sequence:v.Sequence,RawSHA256:v.RawSHA256,
    SourceMatchingEvents:v.SourceMatchingEvents,SelectedEvents:len(v.Selected),IgnoredEvents:v.IgnoredEvents})

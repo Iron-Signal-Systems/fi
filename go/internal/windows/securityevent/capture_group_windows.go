@@ -110,11 +110,6 @@ func(p *CaptureProcessor)verifyFrozenGroupRelease(t captureProcessingTransaction
  if err!=nil{return err}
  expected,err:=spool.ReplayGroupMembership(g)
  if err!=nil{return err}
- if p.capacity!=nil{
-  raw,err:=p.rawGroupMembership(context.Background(),v,nil)
-  if err!=nil{return err}
-  if !reflect.DeepEqual(raw,t.RawMembers){return errors.New("Security pending raw release differs from exact original bytes")}
- }else if len(t.RawMembers)!=0{return errors.New("unexpected raw membership in non-accounted processor")}
  if count!=t.Selected||!reflect.DeepEqual(expected,t.Members){
   return errors.New("Security pending group release differs from frozen exact membership")
  }
@@ -147,8 +142,6 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  if err:=p.recover();err!=nil{return false,err}
  if err:=p.clearCompletedStage();err!=nil{return false,err}
  if _,err:=os.Lstat(p.stagePath());!errors.Is(err,os.ErrNotExist){
-  // Bounded fresh installations use only the grouped raw-preserving path.
-  if p.capacity!=nil{return false,errors.New("unexpected single-segment stage in bounded Security runtime")}
   // Unreleased older preparation cannot be replaced by a new group.
   return p.ProcessNextVerified(ctx,controller,sample,scopes,scope,collector,coverage)
  }
@@ -199,15 +192,10 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  if err!=nil{return false,err}
  members,err:=p.publishReplay(ctx,g)
  if err!=nil{return false,err}
- var rawMembers []spool.ReleasedBatch
- if p.capacity!=nil{
-  rawMembers,err=p.rawGroupMembership(ctx,v,p.publishReplay)
-  if err!=nil{return false,err}
- }
  if err:=ctx.Err();err!=nil{return false,err}
  t:=captureProcessingTransaction{Version:captureProcessingVersion,Before:p.current,
   After:captureProcessingCheckpoint{captureProcessingVersion,p.current.AnchorSHA256,v.After},
-  Members:members,RawMembers:rawMembers,Selected:selected,GroupSegments:len(v.Segments)}
+  Members:members,Selected:selected,GroupSegments:len(v.Segments)}
  if err:=p.validateTransaction(t);err!=nil{return false,err}
  if err:=p.writeProcessing(p.pending(),t,captureProcessingLimit);err!=nil{return false,err}
  if err:=p.recover();err!=nil{return false,err}

@@ -34,7 +34,6 @@ type captureProcessingTransaction struct {
 	Version string
 	Before, After captureProcessingCheckpoint
 	Members []spool.ReleasedBatch
-	RawMembers []spool.ReleasedBatch `json:",omitempty"`
 	Selected int
 	GroupSegments int `json:",omitempty"`
 }
@@ -173,9 +172,7 @@ func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) e
 	if cursor!=t.After.Cursor||t.Selected<0||t.Selected>count{
 		return errors.New("Security processing transaction differs from exact raw group")
 	}
-	if p.capacity!=nil&&p.verified&&(t.GroupSegments==0||len(t.RawMembers)==0){return errors.New("bounded Security processing requires exact raw publication membership")}
-	if (p.capacity==nil||!p.verified)&&len(t.RawMembers)!=0{return errors.New("unexpected raw membership")}
-	if len(t.Members) == 0 || len(t.Members)+len(t.RawMembers) > spool.MaxCheckpointReleaseMembers {
+	if len(t.Members) == 0 || len(t.Members) > spool.MaxCheckpointReleaseMembers {
 		return errors.New("Security processing transaction missing verified membership")
 	}
 	seen := make(map[string]bool, len(t.Members))
@@ -192,12 +189,6 @@ func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) e
 			return errors.New("Security processing release count overflow")
 		}
 		total += uint64(m.RecordCount)
-	}
-	for _,m:=range t.RawMembers{
-		ref,err:=spool.ReleasedBatchReference("batch-"+m.BatchID+".manifest.json",m.ManifestSHA256,m.DataSHA256,m.RecordCount)
-		key:=strings.ToLower(m.BatchID)
-		if err!=nil||ref!=m||seen[key]{return errors.New("invalid or overlapping Security raw release membership")}
-		seen[key]=true
 	}
 	// Every captured segment needs coverage evidence, even with no selected
 	// file events. The staging adapter validates the exact record contents.
@@ -226,9 +217,7 @@ func (p *CaptureProcessor) recover() error {
 	default:
 		return errors.New("Security processing checkpoint differs from pending transaction")
 	}
-	all:=append([]spool.ReleasedBatch(nil),t.Members...)
-	all=append(all,t.RawMembers...)
-	if err := p.release(all); err != nil { return err }
+	if err := p.release(append([]spool.ReleasedBatch(nil), t.Members...)); err != nil { return err }
 	// Preserve exact checkpoint membership before retiring the pending
 	// transaction and frozen preparation. This is producer-side provenance,
 	// not a sender custody or raw deletion authorization.
@@ -249,7 +238,6 @@ type StageCapturedSecurity func(context.Context, PreparedSecuritySegment) ([]spo
 // It never admits a later segment while an earlier release is pending.
 func (p *CaptureProcessor) ProcessNext(ctx context.Context, controller *adaptivework.Controller,
 	sample adaptivework.Sample, scopes []GovernedScope, stage StageCapturedSecurity) (bool, error) {
-	if p.capacity!=nil&&p.verified{return false,errors.New("bounded Security runtime requires grouped raw-preserving publication")}
 	if ctx == nil || stage == nil { return false, errors.New("Security processing requires context and verified staging") }
 	if err := ctx.Err(); err != nil { return false, err }
 	// Recover even when the previous attempt failed after committing the
