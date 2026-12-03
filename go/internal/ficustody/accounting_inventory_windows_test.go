@@ -10,11 +10,23 @@ import (
  "os"
  "path/filepath"
  "testing"
+ "strings"
+ "golang.org/x/sys/windows"
 )
 
 func nativeAccountingFixture(t *testing.T)BoundedRootWitness{
  t.Helper()
  root:=t.TempDir()
+ // Hosted Windows runners may expose TEMP through an 8.3 alias.
+ // Resolve the actual DOS long path by handle; production still rejects
+ // noncanonical aliases supplied in configuration.
+ h,_,err:=openIndependentObject(root,true,false)
+ if err!=nil{t.Fatal(err)}
+ buf:=make([]uint16,32768)
+ n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),0)
+ _=windows.CloseHandle(h)
+ if err!=nil||n==0||n>=uint32(len(buf)){t.Fatalf("canonical fixture path: %d %v",n,err)}
+ root=strings.TrimPrefix(windows.UTF16ToString(buf[:n]),`\\?\`)
  w,_,guid,err:=openBoundedRoot(root)
  if err!=nil{t.Fatal(err)}
  return BoundedRootWitness{Spec:BoundedRootSpec{Path:root,MaxBytes:10000,MinFreeBytes:1},Identity:w,VolumeGUID:guid}
