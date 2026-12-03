@@ -82,14 +82,9 @@ func (w *privateC1FiveSQL) generationPerformance() *c1GenerationPerformance {
         }
         lane.mu.Unlock()
     }
+    p.SQLPool=w.sqlPoolSnapshot()
     w.mu.Lock()
     defer w.mu.Unlock()
-    p.SQLPool=map[string]int64{
-        "workers_min":1,"workers_max":int64(w.maxWorkers),"workers_peak":int64(w.peakWorkers),
-        "workers_current":int64(w.workerCount),"busy":int64(w.busyWorkers),
-        "scale_ups":int64(w.scaleUps),"scale_downs":int64(w.scaleDowns),
-        "security_sql_peak":int64(w.peakSecuritySQL),"jobs_completed":w.completedJobs,
-    }
     p.USNDispatch=map[string]int64{
         "peak_outstanding":int64(w.usnPeakOutstanding),"committed_handoffs":w.usnCompleted,
         "file_dependency_wait_ns":int64(w.usnFileWaitWall),"sql_wait_ns":int64(w.usnSQLWaitWall),

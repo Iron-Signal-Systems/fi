@@ -73,3 +73,53 @@ func newC1SoRSQLPool(ctx context.Context,dsn,sourceID,generationID string,maxWor
     pool.usnGenerationID=generationID
     return pool,nil
 }
+
+
+type c1SharedSQLContextKey struct{}
+
+// NewC1SoRSharedSQLContext owns one adaptive executor for the entire READY
+// service lifetime. No generation identity, proof, buffers or source-parent
+// state lives on this executor. The caller joins every admitted generation
+// before calling close. The original local-socket/role checks remain.
+func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers int)(context.Context,func(),error){
+    if ctx==nil||maxWorkers<1||maxWorkers>privateC1HardSQLWorkersMax{
+        return nil,nil,errors.New("C1 fi-sor: invalid process SQL worker budget")
+    }
+    if ctx.Value(c1SharedSQLContextKey{})!=nil{return nil,nil,errors.New("C1 fi-sor: shared executor already installed")}
+    if _,err:=c1SoRLocalConnectionConfig(dsn);err!=nil{return nil,nil,err}
+    owner,cancel:=context.WithCancel(ctx)
+    executor:=&privateC1FiveSQL{
+        ctx:owner,cancel:cancel,dsn:dsn,maxWorkers:maxWorkers,
+        openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,maxWorkers*2),
+        pids:make(map[int64]bool),
+    }
+    if err:=executor.startWorker(owner);err!=nil{cancel();return nil,nil,err}
+    fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d persistent=true generation_state=false\n",maxWorkers)
+    return context.WithValue(ctx,c1SharedSQLContextKey{},executor),executor.Close,nil
+}
+
+// Per-generation job counts and Security concurrency stay generation-local.
+// Worker population and scale counters on a persistent executor describe
+// the process lifetime, explicitly marked in the telemetry.
+func(w *privateC1FiveSQL)sqlPoolSnapshot()map[string]int64{
+    w.mu.Lock()
+    result:=map[string]int64{
+        "workers_min":1,"workers_max":int64(w.maxWorkers),"workers_peak":int64(w.peakWorkers),
+        "workers_current":int64(w.workerCount),"busy":int64(w.busyWorkers),
+        "scale_ups":int64(w.scaleUps),"scale_downs":int64(w.scaleDowns),
+        "security_sql_peak":int64(w.peakSecuritySQL),"jobs_completed":w.completedJobs,
+        "persistent_executor":0,
+    }
+    w.mu.Unlock()
+    if e:=w.sharedExecutor;e!=nil{
+        e.mu.Lock()
+        result["workers_peak"]=int64(e.peakWorkers)
+        result["workers_current"]=int64(e.workerCount)
+        result["busy"]=int64(e.busyWorkers)
+        result["scale_ups"]=int64(e.scaleUps)
+        result["scale_downs"]=int64(e.scaleDowns)
+        result["persistent_executor"]=1
+        e.mu.Unlock()
+    }
+    return result
+}

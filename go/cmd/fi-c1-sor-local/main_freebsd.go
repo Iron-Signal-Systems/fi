@@ -220,6 +220,10 @@ func main() {
     // This modifies no original receiver custody or canonical PostgreSQL.
     if e=os.Setenv("TMPDIR",*staging);e!=nil{fatal(e)}
     if *ready!=""{
+        sharedCtx,closeExecutor,err:=recordingest.NewC1SoRSharedSQLContext(ctx,config.WorkerDSN,config.SQLWorkersMax)
+        if err!=nil{fatal(err)}
+        defer closeExecutor()
+        ctx=sharedCtx
         for {
             for _,originalSource:=range orderedSources{
                 config.SourceID=originalSource
