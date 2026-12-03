@@ -6,6 +6,7 @@ import (
  "bytes"
  "context"
  "crypto/tls"
+ "crypto/sha256"
  "crypto/x509"
  "errors"
  "fmt"
@@ -82,7 +83,7 @@ func validDNS(name string) bool {
 func (p Policy) fetch(ctx context.Context, source transporttrust.SourceAuthorization) (Candidate,error) {
  if !source.Enabled || !validDNS(source.SourceID) { return Candidate{},errors.New("source is disabled or not a DNS identity") }
  roots:=x509.NewCertPool();roots.AddCert(p.Root)
- var peer *x509.Certificate
+ if source.CRLAPICertificateSHA256=="" || source.CRLAPIIssuingCASHA256=="" { return Candidate{},errors.New("registered source has no separate CRL API TLS pins") }
  transport:=&http.Transport{
   DisableKeepAlives:true, DisableCompression:true,
   TLSHandshakeTimeout:p.Timeout,
@@ -97,10 +98,7 @@ func (p Policy) fetch(ctx context.Context, source transporttrust.SourceAuthoriza
     if err:=leaf.CheckSignatureFrom(p.Issuer);err!=nil{return err}
     if err:=crlpublish.Check(p.Installed,p.Issuer,time.Now(),true);err!=nil{return err}
     if err:=receivertrust.ValidateReceiverCertificateNotRevoked(leaf,p.Installed);err!=nil{return err}
-    identity,err:=transporttrust.IdentityFromCertificate(leaf,p.Issuer);if err!=nil{return err}
-    outcome,err:=transporttrust.AuthorizeSource(source,transporttrust.CertificateUseTransport,identity)
-    if err!=nil{return err};if outcome!=transporttrust.AuthorizationAuthorized{return fmt.Errorf("CRL endpoint authorization: %s",outcome)}
-    peer=leaf
+    if fmt.Sprintf("%x",sha256.Sum256(leaf.Raw))!=source.CRLAPICertificateSHA256 || fmt.Sprintf("%x",sha256.Sum256(p.Issuer.Raw))!=source.CRLAPIIssuingCASHA256{return errors.New("CRL API certificate or issuer pin mismatch")}
     return nil
    },
   },
@@ -121,8 +119,8 @@ func (p Policy) fetch(ctx context.Context, source transporttrust.SourceAuthoriza
  if err=crlpublish.RejectRollback(crl,p.Installed,now);err!=nil{return Candidate{},err}
  // The peer must still be authorized by the CRL it offers. Never adopt data
  // from an endpoint revoked by that same candidate.
- if peer==nil{return Candidate{},errors.New("missing HTTPS peer")}
- if err=receivertrust.ValidateReceiverCertificateNotRevoked(peer,crl);err!=nil{return Candidate{},err}
+ if resp.TLS==nil || len(resp.TLS.PeerCertificates)==0{return Candidate{},errors.New("missing HTTPS peer")}
+ if err=receivertrust.ValidateReceiverCertificateNotRevoked(resp.TLS.PeerCertificates[0],crl);err!=nil{return Candidate{},err}
  return Candidate{SourceID:source.SourceID,CRL:crl},nil
 }
 
@@ -140,17 +138,18 @@ func Poll(ctx context.Context,p Policy,registry receivertrust.SourceRegistry)(Re
  go func(){defer close(jobs);for _,s:=range registry.Authorizations(){if !s.Enabled{continue};select{case jobs<-s:case <-ctx.Done():return}}}()
  go func(){wg.Wait();close(replies)}()
  result:=Result{Failures:make(map[string]error)}
- seen:=make(map[string][]byte)
+ seen:=make(map[string][32]byte)
  for r:=range replies{
   if r.err!=nil{result.Failures[r.source]=r.err;continue}
   result.Successful++
   n:=r.candidate.CRL.Number.String()
-  if old,ok:=seen[n];ok&&!bytes.Equal(old,r.candidate.CRL.Raw){
+  digest:=sha256.Sum256(r.candidate.CRL.Raw)
+  if old,ok:=seen[n];ok&&old!=digest{
    // Drain workers before returning.
    for range replies{}
    return result,errors.New("conflicting CA-signed CRLs with the same number")
   }
-  seen[n]=r.candidate.CRL.Raw
+  seen[n]=digest
   if result.Newest.CRL==nil || r.candidate.CRL.Number.Cmp(result.Newest.CRL.Number)>0{result.Newest=r.candidate}
  }
  if err:=ctx.Err();err!=nil{return result,err}

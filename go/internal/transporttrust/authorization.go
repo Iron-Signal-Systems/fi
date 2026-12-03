@@ -45,6 +45,10 @@ type SourceAuthorization struct {
 	Enabled      bool
 	SourceID     string
 	Transport    CertificateIdentity
+	// Optional separate HTTPS server identity. Existing evidence certificates
+	// retain their original certificate purpose and enrollment contract.
+	CRLAPICertificateSHA256 string
+	CRLAPIIssuingCASHA256 string
 }
 
 // AuthorizeSource determines whether an already-validated certificate is

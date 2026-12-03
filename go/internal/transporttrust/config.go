@@ -170,6 +170,14 @@ func ParseSourceConfig(reader io.Reader) (SourceConfig, error) {
 			}
 			value.Authorization.BatchSigning.TemplateOID = rawValue
 
+		case "crl_api_certificate_sha256":
+			digest, err := normalizeSHA256(rawValue)
+			if err != nil { return SourceConfig{}, fmt.Errorf("CRL API certificate pin: %w", err) }
+			value.Authorization.CRLAPICertificateSHA256 = digest
+		case "crl_api_issuing_ca_sha256":
+			digest, err := normalizeSHA256(rawValue)
+			if err != nil { return SourceConfig{}, fmt.Errorf("CRL API issuer pin: %w", err) }
+			value.Authorization.CRLAPIIssuingCASHA256 = digest
 		case "enabled":
 			switch rawValue {
 			case "false":
@@ -297,6 +305,9 @@ func ParseSourceConfig(reader io.Reader) (SourceConfig, error) {
 
 func validateSourceConfig(value SourceConfig) error {
 	authorization := value.Authorization
+	api, ca := authorization.CRLAPICertificateSHA256, authorization.CRLAPIIssuingCASHA256
+	if (api == "") != (ca == "") { return errors.New("CRL API certificate and issuer pins must be configured together") }
+	if api != "" && (api == authorization.Transport.CertificateSHA256 || api == authorization.BatchSigning.CertificateSHA256) { return errors.New("CRL API HTTPS certificate must not reuse evidence identity") }
 
 	if err := validateObjectIdentifier(
 		"transport_template_oid",

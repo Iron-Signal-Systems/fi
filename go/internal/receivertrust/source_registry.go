@@ -177,6 +177,7 @@ func loadSourceRegistry(
 	seenSourceIDs := make(map[string]string)
 	seenTransportCertificates := make(map[string]string)
 	seenBatchCertificates := make(map[string]string)
+	seenAPICertificates := make(map[string]string)
 
 	configCount := 0
 
@@ -281,6 +282,11 @@ func loadSourceRegistry(
 		}
 
 		seenBatchCertificates[batchCertificate] = name
+		if pin:=authorization.CRLAPICertificateSHA256;pin!="" {
+			if old,ok:=seenAPICertificates[pin];ok{return SourceRegistry{},fmt.Errorf("duplicate CRL API certificate in %q and %q",old,name)}
+			seenAPICertificates[pin]=name
+			if requireTransportIssuer && authorization.CRLAPIIssuingCASHA256!=transportIssuerSHA256{return SourceRegistry{},fmt.Errorf("source %q CRL API issuer is not the installed transport issuer",sourceID)}
+		}
 
 		if requireTransportIssuer &&
 			!strings.EqualFold(
@@ -311,6 +317,10 @@ func loadSourceRegistry(
 		bySourceID[normalizedSourceID] = authorization
 	}
 
+	for pin,name:=range seenAPICertificates {
+		if _,ok:=seenTransportCertificates[pin];ok{return SourceRegistry{},fmt.Errorf("CRL API certificate in %q reuses an evidence transport identity",name)}
+		if _,ok:=seenBatchCertificates[pin];ok{return SourceRegistry{},fmt.Errorf("CRL API certificate in %q reuses a batch identity",name)}
+	}
 	if configCount == 0 {
 		return SourceRegistry{}, errors.New(
 			"source registry contains no source configuration files",

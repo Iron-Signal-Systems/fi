@@ -128,7 +128,8 @@ func run()error{
  if os.Geteuid()!=0{return errors.New("host root required")}
  if err:=secureDir(c.configRoot);err!=nil{return err}
  if err:=secureDir(c.store);err!=nil{return err}
- if c.store==c.configRoot||filepath.IsLocal(c.store){return errors.New("separate absolute CRL store required")}
+ rel,err:=filepath.Rel(c.configRoot,c.store);if err!=nil{return err}
+ if rel=="." || filepath.IsLocal(rel){return errors.New("CRL store must be outside immutable configuration tree")}
  // Lock the dedicated store directory, not any immutable trust or evidence
  // directory. No lock-file creation or mutation is needed for dry-run.
  d,err:=os.Open(c.store);if err!=nil{return err};defer d.Close()
