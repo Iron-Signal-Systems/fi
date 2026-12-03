@@ -25,12 +25,14 @@ const windowsSenderServiceName = "FISender"
 type fiSenderService struct {
 	loadConfig func() (senderConfig, error)
 	runRuntime func(context.Context, senderConfig) error
+    runBounded func(context.Context,senderConfig,func())error
 }
 
 func newFISenderService() *fiSenderService {
 	return &fiSenderService{
 		loadConfig: parseSenderConfig,
 		runRuntime: runSenderRuntimeOwned,
+        runBounded:runBoundedSenderRuntimeReady,
 	}
 }
 
@@ -198,6 +200,12 @@ func (service *fiSenderService) Execute(
 		context.Background(),
 	)
 	defer cancel()
+    if config.BoundedCustody{
+        if service.runBounded==nil{return finish(errors.New("FI bounded sender execution unavailable"))}
+        err:=executeBoundedSenderLifecycle(ctx,cancel,requests,statuses,func(ctx context.Context,ready func())error{return service.runBounded(ctx,config,ready)})
+        if err!=nil{err=errors.Join(err,reportSenderTerminalError(config,err))}
+        return finish(err)
+    }
     if requiresLegacyNativeSenderGate(config){
         stopped,err:=awaitFirstReleaseSenderNativeReady(
             ctx,config,requests,statuses,

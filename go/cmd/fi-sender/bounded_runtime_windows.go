@@ -54,7 +54,10 @@ func awaitBoundedLaneProof(ctx context.Context,l storagebroker.SenderRuntimeLane
  }
 }
 
-func runBoundedSenderRuntimeOwned(ctx context.Context,cfg senderConfig)(retErr error){
+func runBoundedSenderRuntimeOwned(ctx context.Context,cfg senderConfig)error{
+ return runBoundedSenderRuntimeReady(ctx,cfg,nil)
+}
+func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready func())(retErr error){
  if ctx==nil||!cfg.BoundedCustody||!cfg.IndependentCustody||cfg.ManifestPath!=""||cfg.BatchSigningCertificateSHA256==""||cfg.GenerationTransferTimeout<=0{return ficustody.ErrAccountingAccess}
  installed,_,err:=config.LoadDefault()
  if err!=nil{return err}
@@ -94,7 +97,7 @@ func runBoundedSenderRuntimeOwned(ctx context.Context,cfg senderConfig)(retErr e
   Pool:startup.Placement.SenderPool.Path,SourceID:cfg.SourceID,
   MaxPoolBytes:startup.Placement.SenderPool.MaxBytes,MaxGenerationBytes:cfg.GenerationMaxEncodedBytes,
   RolloverInterval:cfg.GenerationInterval,PollInterval:cfg.PollInterval,RetryBackoff:cfg.RetryBackoff,
-  DeliveryWorkers:installed.BoundedStorage.DeliveryWorkers,Lanes:routes,Accounting:pool,Working:working,
+  DeliveryWorkers:installed.BoundedStorage.DeliveryWorkers,Lanes:routes,Accounting:pool,Working:working,Ready:ready,
   AdmitLane:func(ctx context.Context,route transportsender.IndependentPoolLane)error{
    lane,ok:=byID[route.ID]
    if !ok||lane.Schedule!=route{return ficustody.ErrAccountingAccess}

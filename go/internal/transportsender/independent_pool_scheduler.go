@@ -31,6 +31,8 @@ type IndependentPoolSchedule struct{
  // AdmitLane runs once per lane before either rollover or delivery can
  // read that lane. An absent USN proof may wait without blocking peers.
  AdmitLane func(context.Context,IndependentPoolLane)error
+ // Ready is called only after shared scheduler admission succeeds.
+ Ready func()
  // Accounting, when provided, replaces pool-local reservations with the
  // admitted physical-volume authority. Production activation must supply it.
  Accounting *IndependentPoolAccounting
@@ -231,6 +233,8 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
   p,err=NewPoolReservation(c.Pool,c.MaxPoolBytes)
   if err!=nil{return err}
  }
+ if err:=ctx.Err();err!=nil{return err}
+ if c.Ready!=nil{c.Ready()}
  slots:=make(chan struct{},c.DeliveryWorkers)
  var wg sync.WaitGroup
  // Report callbacks may be non-concurrent; never hold this lock over I/O
