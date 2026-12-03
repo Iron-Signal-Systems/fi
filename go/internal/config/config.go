@@ -533,17 +533,17 @@ func assignSetting(value *Config, key string, rawValue string) error {
 		}
 		value.Spool.MaxBatchRecords = int(number)
 	case "spool.max_record_bytes":
-		number, err := strconv.ParseInt(rawValue, 10, 64)
-		if err != nil || number <= 0 {
-			return fmt.Errorf("%s must be a positive base-10 integer", key)
+		number, err := parsePositiveUint64(key, rawValue)
+		if err != nil || number > uint64(1<<63-1) {
+			return fmt.Errorf("%s must be a positive storage size within signed 64-bit range", key)
 		}
-		value.Spool.MaxRecordBytes = number
+		value.Spool.MaxRecordBytes = int64(number)
 	case "spool.target_batch_bytes":
-		number, err := strconv.ParseInt(rawValue, 10, 64)
-		if err != nil || number <= 0 {
-			return fmt.Errorf("%s must be a positive base-10 integer", key)
+		number, err := parsePositiveUint64(key, rawValue)
+		if err != nil || number > uint64(1<<63-1) {
+			return fmt.Errorf("%s must be a positive storage size within signed 64-bit range", key)
 		}
-		value.Spool.TargetBatchBytes = number
+		value.Spool.TargetBatchBytes = int64(number)
 	case "storage.layout":
         if rawValue!=IndependentStorageLayout{return fmt.Errorf("unknown FI storage layout %q",rawValue)}
         value.Storage.Layout=rawValue
@@ -669,9 +669,9 @@ func parsePositiveUint64(name string, value string) (uint64, error) {
 }
 
 func parseUint64(name string, value string) (uint64, error) {
-	number, err := strconv.ParseUint(value, 10, 64)
+	number, err := ParseStorageSize(value)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be an unsigned base-10 integer", name)
+		return 0, fmt.Errorf("%s: %w", name, err)
 	}
 	return number, nil
 }
