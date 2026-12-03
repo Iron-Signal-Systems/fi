@@ -1,6 +1,6 @@
-# FI host CRL manager: keep disabled until endpoint and client identity audit passes.
+# FI dedicated fi-crl jail manager: keep disabled until endpoint and client identity audit passes.
 fi_crl_manager_enable="NO"
-fi_crl_manager_config_root="/work/fi-c220-20261114/config/receiver"
+fi_crl_manager_config_root="/usr/local/etc/fi-crl-trust"
 fi_crl_manager_store="/var/db/fi-crl"
 fi_crl_manager_client_cert="/usr/local/etc/fi-crl-manager/client.crt.pem"
 fi_crl_manager_client_key="/usr/local/etc/fi-crl-manager/client.key.pem"

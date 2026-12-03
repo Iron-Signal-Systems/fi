@@ -2,13 +2,13 @@
 # PROVIDE: fi_crl_manager
 # REQUIRE: NETWORKING
 # KEYWORD: shutdown
-# Host-only; no database or jail service dependency.
+# Dedicated fi-crl jail only; no database or consumer dependency.
 . /etc/rc.subr
 name=fi_crl_manager
 rcvar=fi_crl_manager_enable
 load_rc_config "$name"
 : "${fi_crl_manager_enable:=NO}"
-: "${fi_crl_manager_config_root:=/work/fi-c220-20261114/config/receiver}"
+: "${fi_crl_manager_config_root:=/usr/local/etc/fi-crl-trust}"
 : "${fi_crl_manager_store:=/var/db/fi-crl}"
 : "${fi_crl_manager_client_cert:=/usr/local/etc/fi-crl-manager/client.crt.pem}"
 : "${fi_crl_manager_client_key:=/usr/local/etc/fi-crl-manager/client.key.pem}"
@@ -27,7 +27,7 @@ fi_crl_manager_pid(){
  p=$(cat "$pidfile")
  case "$p" in ''|*[!0-9]*) return 1;; esac
  [ "$p" -gt 1 ] || return 1
- [ "$(ps -p "$p" -o jid= | tr -d ' ')" = 0 ] || return 1
+ [ "$(sysctl -n security.jail.jailed)" = 1 ] && [ "$(hostname)" = fi-crl ] || return 1
  [ "$(procstat -b "$p" 2>/dev/null | awk 'NR==2 {print $NF}')" = "$command" ] || return 1
  printf '%s\n' "$p"
 }
@@ -36,7 +36,7 @@ fi_crl_manager_status(){
  echo "FI CRL manager running pid=$p"
 }
 fi_crl_manager_start(){
- [ "$(sysctl -n security.jail.jailed)" = 0 ] || return 1
+ [ "$(sysctl -n security.jail.jailed)" = 1 ] && [ "$(hostname)" = fi-crl ] || return 1
  [ ! -e "$pidfile" ] && [ ! -L "$pidfile" ] || { echo "FI CRL manager stale or live PID requires audit" >&2; return 1; }
  [ -x "$command" ] && [ -d "$fi_crl_manager_store" ] || return 1
  [ -f "$fi_crl_manager_client_cert" ] && [ -f "$fi_crl_manager_client_key" ] || return 1

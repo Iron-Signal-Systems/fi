@@ -18,9 +18,11 @@ receiver=/fast/jails/roots/fi-receiver
 sor=/fast/jails/roots/fi-sor
 r_dst=$receiver/usr/local/sbin/fi-receiver
 s_dst=$sor/usr/local/sbin/fi-c1-sor-live
-manager=/usr/local/sbin/fi-crl-manager
+crljail=/fast/jails/roots/fi-crl
+manager=$crljail/usr/local/sbin/fi-crl-manager
+jailconfig=/usr/local/etc/fi-crl-trust
 manifest=$stage/BUILD-MANIFEST.txt
-rcconf=/etc/rc.conf.d/fi_crl_manager
+rcconf=$crljail/etc/rc.conf.d/fi_crl_manager
 regular(){ [ -f "$1" ] && [ ! -L "$1" ] || fail "unsafe file $1"; }
 manifest_hash(){
  h=$(sed -n "s/^SHA256_$1=//p" "$manifest")
@@ -40,8 +42,16 @@ m_hash=$(manifest_hash fi-crl-manager)
 regular "$manager";regular "$r_dst";regular "$s_dst";regular "$rcconf"
 [ "$(sha256 -q "$manager")" = "$m_hash" ] || fail 'installed manager mismatch'
 [ "$(sysrc -n -f "$rcconf" fi_crl_manager_enable)" = NO ] || fail 'manager must be disabled'
-if service fi_crl_manager onestatus >/dev/null 2>&1;then fail 'manager already running';fi
-if pgrep -f '^/usr/local/sbin/fi-crl-manager' >/dev/null 2>&1;then fail 'manager process active';fi
+[ "$(jls -j fi-crl -n path | sed 's/^path=//')" = "$crljail" ] || fail 'dedicated CRL jail path mismatch'
+[ "$(jexec fi-crl hostname)" = fi-crl ] || fail 'dedicated CRL jail hostname mismatch'
+[ "$(sysrc -n -f /etc/rc.conf.d/fi_crl_manager fi_crl_manager_enable)" = NO ] || fail 'legacy host manager must stay disabled'
+if service fi_crl_manager onestatus >/dev/null 2>&1;then fail 'legacy host manager active';fi
+if jexec fi-crl service fi_crl_manager onestatus >/dev/null 2>&1;then fail 'jail manager already running';fi
+if jexec fi-crl pgrep -f '^/usr/local/sbin/fi-crl-manager' >/dev/null 2>&1;then fail 'manager process active';fi
+for sub in pki/trust sources;do
+ mount -p | awk -v s="$config/$sub" -v d="$crljail$jailconfig/$sub" '$1==s&&$2==d&&$3=="nullfs"&&$4~/^ro(,|$)/{n++} END{exit n!=1}' || fail "CRL public trust mount mismatch $sub"
+done
+mount -p | awk -v s="$store" -v d="$crljail$store" '$1==s&&$2==d&&$3=="nullfs"&&$4~/^rw(,|$)/{n++} END{exit n!=1}' || fail 'CRL publisher mount mismatch'
 [ "$(zfs get -H -o value readonly work/fi-c220-20261114/receiver-config)" = on ] || fail 'immutable trust must remain readonly'
 ca=$config/pki/trust/fi-transport-ca.crt.pem
 cahash=$(openssl x509 -in "$ca" -outform DER | sha256 -q)
@@ -61,9 +71,9 @@ key=$(sysrc -n -f "$rcconf" fi_crl_manager_client_key)
 port=$(sysrc -n -f "$rcconf" fi_crl_manager_port)
 workers=$(sysrc -n -f "$rcconf" fi_crl_manager_workers)
 timeout=$(sysrc -n -f "$rcconf" fi_crl_manager_timeout)
-[ "$(sysrc -n -f "$rcconf" fi_crl_manager_config_root)" = "$config" ] || fail 'config root mismatch'
+[ "$(sysrc -n -f "$rcconf" fi_crl_manager_config_root)" = "$jailconfig" ] || fail 'config root mismatch'
 [ "$(sysrc -n -f "$rcconf" fi_crl_manager_store)" = "$store" ] || fail 'store mismatch'
-"$manager" -config-root "$config" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout"
+jexec fi-crl /usr/local/sbin/fi-crl-manager -config-root "$jailconfig" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout"
 if [ "$mode" = --audit ];then echo 'FI CRL ACTIVATE AUDIT PASS read_only=true';exit 0;fi
 [ "${FI_CRL_ACTIVATE_APPROVED:-}" = ACTIVATE_MATCHED_CRL_CONSUMERS ] || fail 'explicit activation approval required'
 for spec in 'fi-receiver fi_receiver' 'fi-sor fi_c1_sor_live' 'fi-sor fi_c1_sor_local';do
@@ -94,7 +104,7 @@ s_hash=$(sed -n 's/^SHA256_fi-c1-sor-local=//p' "$private/manifest")
 m_hash=$(sed -n 's/^SHA256_fi-crl-manager=//p' "$private/manifest")
 [ "$(sha256 -q "$manager")" = "$m_hash" ] || fail 'private manifest manager mismatch'
 # Refresh the shared file before activation, not the legacy trust files.
-"$manager" -config-root "$config" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout" -apply
+jexec fi-crl /usr/local/sbin/fi-crl-manager -config-root "$jailconfig" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout" -apply
 backup=$(mktemp -d /var/db/fi-crl-cutover.XXXXXXXX)
 cp -p "$r_dst" "$backup/fi-receiver"
 cp -p "$s_dst" "$backup/fi-c1-sor-live"
@@ -129,4 +139,4 @@ jexec -U fi-sor fi-sor env FI_C1_LIVE_PREFLIGHT=YES /usr/local/libexec/fi-c1-sor
 printf 'ACTIVATED\n' > "$backup/state"
 sync
 echo 'FI CRL CONSUMER ACTIVATION PASS services_stopped=true manager_disabled=true database_unchanged=true'
-echo 'Operator may enable and start manager, verify CRL poll, then start receiver and C1.'
+echo 'Operator may enable and start manager inside fi-crl, verify CRL poll, then start receiver and C1.'

@@ -144,8 +144,8 @@ func cycle(ctx context.Context,c settings)error{
 
 func run()error{
  var c settings
- flag.StringVar(&c.configRoot,"config-root","","host-side immutable receiver configuration root")
- flag.StringVar(&c.store,"store","","dedicated writable host CRL directory, read-only in consumer jails")
+ flag.StringVar(&c.configRoot,"config-root","","jail-local read-only public trust and source registry root")
+ flag.StringVar(&c.store,"store","","dedicated writable CRL jail mount, read-only in consumer jails")
  flag.StringVar(&c.cert,"client-cert","","existing authorized TLS client certificate PEM")
  flag.StringVar(&c.key,"client-key","","existing authorized TLS client key PEM")
  flag.StringVar(&c.seed,"seed","","verify and initialize a new store from a local CA-signed CRL")
@@ -160,9 +160,12 @@ func run()error{
  flag.Parse()
  offline:=c.seed!=""||c.recover!=""
  if flag.NArg()!=0||c.seed!=""&&c.recover!=""||offline&&c.watch||!offline&&(c.cert==""||c.key=="")||c.interval<time.Minute||c.retry<time.Minute||c.watch&&!c.apply{return errors.New("explicit config/store/client identity or one offline operation and valid intervals required; watch requires apply")}
- if os.Geteuid()!=0{return errors.New("host root required")}
+ if os.Geteuid()!=0{return errors.New("fi-crl jail root required")}
  jailed,err:=unix.SysctlUint32("security.jail.jailed");if err!=nil{return fmt.Errorf("host jail status: %w",err)}
- if jailed!=0{return errors.New("CRL manager must run on the physical FreeBSD host")}
+ if jailed!=1{return errors.New("CRL manager requires the dedicated fi-crl jail, not the host")}
+ host,err:=os.Hostname();if err!=nil{return err}
+ if host!="fi-crl"{return errors.New("CRL manager requires jail hostname fi-crl")}
+ if c.configRoot!="/usr/local/etc/fi-crl-trust"||c.store!="/var/db/fi-crl"{return errors.New("dedicated CRL jail mount paths required")}
  if err:=secureDir(c.configRoot);err!=nil{return err}
  if err:=secureDir(c.store);err!=nil{return err}
  rel,err:=filepath.Rel(c.configRoot,c.store);if err!=nil{return err}

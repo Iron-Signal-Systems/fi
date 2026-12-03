@@ -6,13 +6,13 @@ set -eu
 umask 077
 export LC_ALL=C
 fail(){ echo "FI CRL CLIENT IDENTITY STOP: $*" >&2; exit 1; }
-[ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] && [ "$(id -u)" = 0 ] && [ "$(sysctl -n security.jail.jailed)" = 0 ] || fail 'physical root@c220 required'
+[ "$(uname -s)" = FreeBSD ] && [ "$(hostname)" = fi-crl ] && [ "$(id -u)" = 0 ] && [ "$(sysctl -n security.jail.jailed)" = 1 ] || fail 'root inside dedicated fi-crl jail required'
 [ "$#" -ge 2 ] || fail 'usage: --request FQDN | --install FQDN CERTIFICATE_PEM EXPECTED_DER_SHA256'
 mode=$1; name=$2
 # Exact DNS SAN; no wildcard, IP, trailing dot, shell metacharacters or CN-only identity.
 [ "${#name}" -le 253 ] && printf '%s\n' "$name" | grep -Eq '^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$' || fail 'invalid backend DNS identity'
 dir=/usr/local/etc/fi-crl-manager
-config=/work/fi-c220-20261114/config/receiver
+config=/usr/local/etc/fi-crl-trust
 store=/var/db/fi-crl
 key=$dir/client.key.pem
 csr=$dir/client.csr.pem
@@ -82,7 +82,7 @@ case "$mode" in
   issuer=$config/pki/trust/fi-transport-ca.crt.pem
   protected_dir "$config/pki/trust"; protected_dir "$store"
   regular "$root"; regular "$issuer"
-  [ "$(zfs get -H -o value readonly work/fi-c220-20261114/receiver-config)" = on ] || fail 'immutable trust must remain readonly'
+  mount -p | awk '$2=="/usr/local/etc/fi-crl-trust/pki/trust"&&$3=="nullfs"&&$4~/^ro(,|$)/{n++} END{exit n!=1}' || fail 'public trust must be mounted readonly'
   openssl verify -CAfile "$root" "$issuer"
   openssl x509 -in "$issuer" -outform DER -out "$tmp/cert.der"
   crl=$store/$(sha256 -q "$tmp/cert.der").crl.pem
