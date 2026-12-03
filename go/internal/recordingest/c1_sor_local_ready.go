@@ -13,6 +13,7 @@ import (
     "errors"
     "fmt"
     "path/filepath"
+    "sync"
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
@@ -35,38 +36,99 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
     }
     markers,err:=generationready.ReadReceiptNamesForSource(readyRoot,c.SourceID,batchSize)
     if err!=nil{return 0,err}
-    accepted:=0
+    owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
+    workers:=1
+    if owner!=nil{workers=owner.maxGenerations}
+    if workers>len(markers){workers=len(markers)}
+    if workers==0{return 0,nil}
+    // Assign in the same READY order as the historical single consumer.
+    // Tickets retain only the acceptance dependency for stateful USN.
+    tickets:=make([]*c1ReadyTicket,len(markers))
+    for i:=range tickets{
+        ticket:=&c1ReadyTicket{done:make(chan struct{})}
+        if i>0{ticket.previous=tickets[i-1]}
+        tickets[i]=ticket
+    }
+    var mu sync.Mutex
+    var wg sync.WaitGroup
+    next,accepted:=0,0
+    var first error
+    wg.Add(workers)
+    for i:=0;i<workers;i++{
+        go func(){
+            defer wg.Done()
+            for{
+                mu.Lock()
+                if first!=nil||next==len(markers){mu.Unlock();return}
+                index:=next
+                next++
+                mu.Unlock()
+                ticket:=tickets[index]
+                genCtx:=context.WithValue(ctx,c1ReadyTicketContextKey{},ticket)
+                e:=runC1SoRLocalReadyMarker(genCtx,c,readyRoot,markers[index])
+                ticket.err=e
+                close(ticket.done)
+                mu.Lock()
+                if e!=nil{
+                    if first==nil{first=e}
+                }else{accepted++}
+                mu.Unlock()
+            }
+        }()
+    }
+    wg.Wait()
+    return accepted,first
+}
+
+type c1ReadyTicketContextKey struct{}
+type c1ReadyTicket struct{
+    previous *c1ReadyTicket
+    done chan struct{}
+    err error // immutable after done closes
+}
+
+func(t *c1ReadyTicket)waitPrior(ctx context.Context)error{
+    for prior:=t.previous;prior!=nil;prior=prior.previous{
+        select{
+        case <-ctx.Done():return ctx.Err()
+        case <-prior.done:
+            if prior.err!=nil{return fmt.Errorf("C1 READY: earlier generation not Accepted for stateful USN: %w",prior.err)}
+        }
+    }
+    return nil
+}
+
+func runC1SoRLocalReadyMarker(ctx context.Context,c C1SoRLocalConfig,readyRoot,marker string)error{
     load:=C1SoRLocalGenerationLoad(c)
-    for _,marker:=range markers{
-        if err=ctx.Err();err!=nil{return accepted,err}
+        if err:=ctx.Err();err!=nil{return err}
         want,err:=c1OriginalReadyReceipt(C1ReadyQueueConfig{
             SourceID:c.SourceID,GenerationLoad:load,
         },marker)
-        if err!=nil{return accepted,err}
+        if err!=nil{return err}
         status,err:=c1ReadCanonicalAcceptanceAfterB(ctx,c.WorkerDSN,
             c.SourceID,want.generationID,want.receiptSHA)
-        if err!=nil{return accepted,fmt.Errorf("FI C1 local READY: canonical read-only status: %w",err)}
+        if err!=nil{return fmt.Errorf("FI C1 local READY: canonical read-only status: %w",err)}
         if status!=c1handoff.FinalAccepted{
             if status!=c1handoff.FinalVerified{
-                return accepted,errors.New("FI C1 local READY: unsafe canonical status")
+                return errors.New("FI C1 local READY: unsafe canonical status")
             }
             overallStart:=time.Now()
             // Receiver has already authenticated and published the batches.
             // Missing or unsafe cache is an admission failure, not permission
             // to replay the slow full-generation extraction path.
             g,e:=LoadC1SoRReceiverVerifiedCache(ctx,c,want.generationID)
-            if e!=nil{return accepted,fmt.Errorf("FI C1 local READY: original receiver batch source: %w",e)}
+            if e!=nil{return fmt.Errorf("FI C1 local READY: original receiver batch source: %w",e)}
             extractionElapsed:=time.Since(overallStart)
             result,runErr:=RunC1SoRLocalGeneration(ctx,c,g)
             closeErr:=g.Close()
             completeElapsed:=time.Since(overallStart)
             if runErr!=nil||closeErr!=nil{
-                return accepted,errors.Join(runErr,closeErr)
+                return errors.Join(runErr,closeErr)
             }
             if !result.CanonicalAccepted||!result.IndependentlyVerified||
                result.ReceiptSHA256!=want.receiptSHA||
                result.GenerationID!=want.generationID{
-                return accepted,errors.New("FI C1 local READY: signed Accepted proof did not match original receipt")
+                return errors.New("FI C1 local READY: signed Accepted proof did not match original receipt")
             }
             // One structured generation event, emitted only after the exact
             // signed receipt and independent canonical acceptance checks.
@@ -81,13 +143,11 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
         // signed custody, recorded receipts and generation remain immutable.
         if err=generationready.RemoveReceiptNamesForSource(readyRoot,
             c.SourceID,[]string{marker});err!=nil{
-            return accepted,fmt.Errorf("FI C1 local READY: Accepted but marker retirement uncertain: %w",err)
+            return fmt.Errorf("FI C1 local READY: Accepted but marker retirement uncertain: %w",err)
         }
-        accepted++
         fmt.Printf("FI C1 SOR LOCAL READY RETIRED source=%s generation=%s canonical_accepted=true original_custody_preserved=true\n",
             c.SourceID,want.generationID)
-    }
-    return accepted,nil
+    return nil
 }
 
 // C1SoRLocalRecordedReceipt is a read-only explicit-generation preflight.

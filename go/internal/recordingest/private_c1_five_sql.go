@@ -106,6 +106,8 @@ type privateC1FiveSQL struct {
     lanes [privateP6FamilyCount]*privateC1SQLLane
     jobs chan privateC1SQLJob // ONE shared ready queue; no family owns a SQL worker
     sharedExecutor *privateC1FiveSQL // process-owned executor, no generation state
+    readyOwner *c1ReadyOwner
+    readyTicket *c1ReadyTicket
     submittedWG sync.WaitGroup // only this generation's jobs on the shared executor
     usnPending chan privateC1SQLJob // bounded, ordered, no dedicated SQL connection
     usnWG sync.WaitGroup
@@ -281,6 +283,8 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
         }
         w.sharedExecutor=shared
         w.jobs=shared.jobs
+        w.readyOwner,_=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
+        w.readyTicket,_=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket)
     }else if e=w.startWorker(ctx);e!=nil{
         cancel()
         _=parent.Close(context.Background())
@@ -512,6 +516,13 @@ func (w *privateC1FiveSQL) runUSNDispatcher(){
     }
     for job:=range w.usnPending{
         deps:=privateC1USNJobDependencies(job.rows)
+        // Legacy/scoped/selective USN may refer to an earlier generation
+        // or conflict with its source interval. Only these stateful jobs
+        // wait for earlier READY generations' acceptance. Raw volume
+        // headers/changes/exclusions and other families do not wait.
+        if failed==nil&&deps!=0&&w.readyTicket!=nil{
+            failed=w.readyTicket.waitPrior(w.ctx)
+        }
         // Reap any already completed jobs, retaining the first SQL failure.
         for i:=0;i<len(pending);{
             select{
@@ -678,6 +689,10 @@ func(w *privateC1FiveSQL) writeFamily(ctx context.Context,lane *privateC1SQLLane
 }
 
 func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1SQLLane,conn *pgx.Conn,rows []privateP6Record)(returnErr error){
+    if w.readyOwner!=nil{
+        w.readyOwner.writes.RLock()
+        defer w.readyOwner.writes.RUnlock()
+    }
     lane.mu.Lock()
     previous:=lane.err
     lane.mu.Unlock()
@@ -820,6 +835,10 @@ func privateC1PostCommitFailpoint(f privateP6Family) bool {
 
 // Only the source goroutine uses the ordered PostgreSQL parent connection.
 func(w *privateC1FiveSQL) writeSource(ctx context.Context,rows []privateP6Record)error{
+    if w.readyOwner!=nil{
+        w.readyOwner.writes.RLock()
+        defer w.readyOwner.writes.RUnlock()
+    }
     startedSource:=time.Now()
     tx,err:=w.parent.Begin(ctx)
     beginWall:=time.Since(startedSource)

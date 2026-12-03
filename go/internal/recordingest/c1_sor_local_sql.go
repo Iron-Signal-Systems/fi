@@ -82,25 +82,32 @@ type c1SharedPrepContextKey struct{}
 // service lifetime. No generation identity, proof, buffers or source-parent
 // state lives on this executor. The caller joins every admitted generation
 // before calling close. The original local-socket/role checks remain.
-func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers int)(context.Context,func(),error){
-    if ctx==nil||maxWorkers<1||maxWorkers>privateC1HardSQLWorkersMax{
+func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGenerations int)(context.Context,func(),error){
+    if ctx==nil||maxWorkers<1||maxWorkers>privateC1HardSQLWorkersMax||maxGenerations<1||maxGenerations>4{
         return nil,nil,errors.New("C1 fi-sor: invalid process SQL worker budget")
     }
     if ctx.Value(c1SharedSQLContextKey{})!=nil{return nil,nil,errors.New("C1 fi-sor: shared executor already installed")}
     if _,err:=c1SoRLocalConnectionConfig(dsn);err!=nil{return nil,nil,err}
+    // Use the same advisory lock as explicit generation/recovery mode;
+    // a second fi-sor process cannot own any generation concurrently.
+    lockSession:=&C1SoRService{DSN:dsn}
+    if err:=lockSession.acquirePendingSessionLock(ctx);err!=nil{return nil,nil,err}
+    ownership:=&c1ReadyOwner{session:lockSession,active:make(map[c1ReadyGenerationKey]string),maxGenerations:maxGenerations}
     owner,cancel:=context.WithCancel(ctx)
     executor:=&privateC1FiveSQL{
         ctx:owner,cancel:cancel,dsn:dsn,maxWorkers:maxWorkers,
         openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,maxWorkers*2),
         pids:make(map[int64]bool),
     }
-    if err:=executor.startWorker(owner);err!=nil{cancel();return nil,nil,err}
+    if err:=executor.startWorker(owner);err!=nil{cancel();lockSession.Close();return nil,nil,err}
     prep,err:=newC1P5RuntimePool(ctx,1)
-    if err!=nil{executor.Close();return nil,nil,err}
+    if err!=nil{executor.Close();lockSession.Close();return nil,nil,err}
     fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d persistent=true generation_state=false\n",maxWorkers)
     shared:=context.WithValue(ctx,c1SharedSQLContextKey{},executor)
     shared=context.WithValue(shared,c1SharedPrepContextKey{},prep)
-    return shared,func(){prep.Close();executor.Close()},nil
+    shared=context.WithValue(shared,c1ReadyOwnerContextKey{},ownership)
+    fmt.Printf("FI C1 READY OWNERSHIP START generations_max=%d process_lock=true generation_proofs_independent=true\n",maxGenerations)
+    return shared,func(){prep.Close();executor.Close();lockSession.Close()},nil
 }
 
 // Per-generation job counts and Security concurrency stay generation-local.

@@ -34,7 +34,7 @@ func main() {
     }
     f:=flag.NewFlagSet("fi-c1-sor-local",flag.ExitOnError)
     source:=f.String("source-id","","one original sender: explicit generation or single-source READY")
-    sources:=f.String("sources","","ordered, comma-separated registered senders for one sequential READY processor")
+    sources:=f.String("sources","","ordered, comma-separated registered senders for one bounded READY processor")
     gen:=f.String("generation-id","","one original signed generation")
     ready:=f.String("ready-root","","original receiver READY queue (single finite pass)")
     batch:=f.Uint64("ready-batch-size",16,"max READY markers per pass")
@@ -45,7 +45,8 @@ func main() {
     namespaces:=f.Bool("source-namespaces",false,"original per-source receipt namespaces")
     db:=f.String("postgres-local","","fi-sor local Unix socket DSN, fi_c1_writer")
     publisher:=f.String("postgres-publisher-local","","fi-sor local canonical publisher Unix socket DSN")
-    max:=f.Int("sql-workers-max",32,"tested adaptive shared SQL pool maximum")
+    max:=f.Int("sql-workers-max",32,"process-wide adaptive shared family SQL pool maximum")
+    generations:=f.Int("generation-workers",4,"maximum concurrent READY generations (1..4)")
     replay:=f.Bool("reconcile-private-replay",false,"EXPLICIT Pending replay only; not direct canonical recovery")
     recoveryAudit:=f.Bool("reconcile-committed-audit",false,"read-only exact unaccepted canonical generation and typed SQL audit")
     recoveryAccept:=f.Bool("reconcile-committed-accept",false,"operator-approved reverify via separate B and journal-only Accepted; no SQL replay")
@@ -93,7 +94,7 @@ func main() {
             orderedSources=append(orderedSources,name)
         }
     }
-    if *ready!="" && *batch==0{fatal(errors.New("FI C1 local: READY pass must be bounded"))}
+    if *ready!="" && (*batch==0||*generations<1||*generations>4){fatal(errors.New("FI C1 local: READY pass and 1..4 concurrent generations must be bounded"))}
     if *continuous && (*ready==""||*poll<=0){
         fatal(errors.New("FI C1 local: continuous mode requires READY and a positive poll interval"))
     }
@@ -220,7 +221,7 @@ func main() {
     // This modifies no original receiver custody or canonical PostgreSQL.
     if e=os.Setenv("TMPDIR",*staging);e!=nil{fatal(e)}
     if *ready!=""{
-        sharedCtx,closeExecutor,err:=recordingest.NewC1SoRSharedSQLContext(ctx,config.WorkerDSN,config.SQLWorkersMax)
+        sharedCtx,closeExecutor,err:=recordingest.NewC1SoRSharedSQLContext(ctx,config.WorkerDSN,config.SQLWorkersMax,*generations)
         if err!=nil{fatal(err)}
         defer closeExecutor()
         ctx=sharedCtx

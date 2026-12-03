@@ -161,6 +161,19 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
             return nil,fmt.Errorf("C1 direct: signed batch roster mismatch at %d",i)
         }
     }
+    owner:=s.readyOwner
+    key:=c1ReadyGenerationKey{source:start.SourceID,generation:start.GenerationID}
+    if owner!=nil{
+        owner.mu.Lock()
+        defer owner.mu.Unlock()
+        if owner.failed!=nil{return nil,owner.failed}
+        if err:=owner.session.pendingLockHealthy(ctx);err!=nil{return nil,err}
+        if _,exists:=owner.active[key];exists||len(owner.active)>=owner.maxGenerations{
+            return nil,errors.New("C1 READY: duplicate generation or admission capacity exceeded")
+        }
+        owner.writes.RLock()
+        defer owner.writes.RUnlock()
+    }
     conn,_,err:=openC1SoRLocalSQL(ctx,s.DSN,"")
     if err!=nil{return nil,err}
     defer conn.Close(context.Background())
@@ -178,13 +191,42 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
        (SELECT count(*) FROM fi_c1_pending.generation_control)`,
         start.SourceID,start.GenerationID).Scan(&prior,&unfinished,&pending)
     if err!=nil{return nil,err}
-    if prior!=0||unfinished!=0||pending!=0{
+    if prior!=0||pending!=0||(owner==nil&&unfinished!=0){
         return nil,fmt.Errorf("C1 direct: unaccepted/conflicting generation requires operator reconciliation prior=%d unfinished=%d pending=%d",prior,unfinished,pending)
+    }
+    if owner!=nil&&unfinished!=0{
+        // Every unfinished ledger must correspond to an exact live
+        // generation owned by this process. Never adopt stale/dirty SQL.
+        rows,e:=tx.Query(ctx,`SELECT g.source_id,g.generation_id,encode(g.receipt_sha256,'hex')
+          FROM fi.recorded_generation g WHERE NOT EXISTS (
+            SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=g.source_id
+            AND j.generation_id=g.generation_id AND j.outcome='Accepted'
+            AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)`)
+        if e!=nil{return nil,e}
+        for rows.Next(){
+            var k c1ReadyGenerationKey
+            var receipt string
+            if e=rows.Scan(&k.source,&k.generation,&receipt);e!=nil{break}
+            if expected,ok:=owner.active[k];!ok||expected!=receipt{
+                e=fmt.Errorf("C1 READY: unfinished generation %s/%s is not owned by this process; reconciliation required",k.source,k.generation)
+                break
+            }
+        }
+        if e==nil{e=rows.Err()}
+        rows.Close()
+        if e!=nil{owner.failed=e;return nil,e}
     }
     ids,err:=c1StageOriginalCanonicalLedgerTx(ctx,tx,original)
     if err!=nil{return nil,err}
     if err=tx.Commit(ctx);err!=nil{
-        return nil,fmt.Errorf("C1 direct: signed ledger commit uncertain, do not replay: %w",err)
+        err=fmt.Errorf("C1 direct: signed ledger commit uncertain, do not replay: %w",err)
+        if owner!=nil{owner.failed=err}
+        return nil,err
+    }
+    if owner!=nil{
+        owner.active[key]=start.ReceiptSHA256
+        s.readyKey=key
+        s.readyRegistered=true
     }
     return ids,nil
 }
@@ -220,13 +262,23 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     // publisher role. Nothing here mutates canonical tables or custody.
     err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)
     if err==nil{
-        err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
+        // Existing all-table SHARE locks are retained. Stop admitting
+        // write transactions only for this compact publication, avoiding
+        // a lock-order conflict with another generation's in-flight COPY.
+        if owner:=s.readyOwner;owner!=nil{
+            owner.writes.Lock()
+            err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
+            owner.writes.Unlock()
+        }else{
+            err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
+        }
     }
     var status c1handoff.FinalStatus
     if err==nil {status,err=c1PostPublicationReadback(ctx,worker,f.SourceID,f.GenerationID,f.ReceiptSHA256)}
     s.mu.Lock()
     s.publishing=false
     if err!=nil{s.failed=err}
+    if err==nil&&status==c1handoff.FinalAccepted{s.readyAccepted=true}
     s.mu.Unlock()
     if err!=nil{return c1handoff.FinalNone,fmt.Errorf("C1 direct: Accepted journal/readback: %w",err)}
     if status!=c1handoff.FinalAccepted{

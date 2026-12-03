@@ -32,7 +32,10 @@ type C1SoRService struct {
     AllowC1Replay bool
     replayMode bool
     replayRead *pgx.Conn
-    pendingSession *pgx.Conn // holds one active-generation advisory lock
+    pendingSession *pgx.Conn // exclusive legacy/explicit session or process-owned READY lock
+    readyOwner *c1ReadyOwner
+    readyKey c1ReadyGenerationKey
+    readyRegistered,readyAccepted bool
     mu sync.Mutex
     session *c1SoRCommitHandler
     pool *privateC1FiveSQL
@@ -341,6 +344,10 @@ func(s *C1SoRService)Close(){
     if s.replayRead!=nil{
         _=s.replayRead.Close(context.Background())
         s.replayRead=nil
+    }
+    if s.readyOwner!=nil&&s.readyRegistered{
+        s.readyOwner.retire(s.readyKey,s.readyAccepted)
+        s.readyRegistered=false
     }
     if s.pendingSession!=nil{
         _=s.pendingSession.Close(context.Background())
