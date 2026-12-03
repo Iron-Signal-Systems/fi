@@ -20,6 +20,7 @@ import (
  "strings"
  "time"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -127,6 +128,13 @@ func readStrictJSON(path string,out any)error{
 // attempt after restart. A completed initial run must not be restarted:
 // callers must check its independently verified immutable receipt.
 func OpenInitial(stateRoot string,source Source)(Attempt,bool,error){
+ return openInitial(stateRoot,source,nil)
+}
+func OpenInitialAccounted(stateRoot string,source Source,a capturecapacity.Authority)(Attempt,bool,error){
+ if !a.Valid(){return Attempt{},false,capturecapacity.ErrAuthority}
+ return openInitial(stateRoot,source,&a)
+}
+func openInitial(stateRoot string,source Source,a *capturecapacity.Authority)(Attempt,bool,error){
     dir,err:=SourceStateDir(stateRoot,source)
     if err!=nil{return Attempt{},false,err}
     if err:=os.MkdirAll(dir,0700);err!=nil{return Attempt{},false,err}
@@ -144,19 +152,26 @@ func OpenInitial(stateRoot string,source Source)(Attempt,bool,error){
     }else if !errors.Is(err,os.ErrNotExist){return Attempt{},false,err}
     attempt,err:=newAttempt(source,"Initial")
     if err!=nil{return Attempt{},false,err}
-    if err:=saveNewJSON(path,attempt);err!=nil{return Attempt{},false,err}
+    if err:=saveBaselineJSON(path,attempt,a);err!=nil{return Attempt{},false,err}
     return attempt,false,nil
 }
 // Explicit re-evaluation is an entirely new immutable attempt; never reset
 // the original or repurpose the initial marker.
 func BeginReevaluation(stateRoot string,source Source)(Attempt,error){
+ return beginReevaluation(stateRoot,source,nil)
+}
+func BeginReevaluationAccounted(stateRoot string,source Source,a capturecapacity.Authority)(Attempt,error){
+ if !a.Valid(){return Attempt{},capturecapacity.ErrAuthority}
+ return beginReevaluation(stateRoot,source,&a)
+}
+func beginReevaluation(stateRoot string,source Source,a *capturecapacity.Authority)(Attempt,error){
     dir,err:=SourceStateDir(stateRoot,source)
     if err!=nil{return Attempt{},err}
     attempt,err:=newAttempt(source,"ExplicitReevaluation")
     if err!=nil{return Attempt{},err}
     path:=filepath.Join(dir,"runs",attempt.RunID)
     if err:=os.MkdirAll(path,0700);err!=nil{return Attempt{},err}
-    if err:=saveNewJSON(filepath.Join(path,"started.json"),attempt);err!=nil{return Attempt{},err}
+    if err:=saveBaselineJSON(filepath.Join(path,"started.json"),attempt,a);err!=nil{return Attempt{},err}
     return attempt,nil
 }
 func RunDir(stateRoot string,attempt Attempt)(string,error){
@@ -172,6 +187,13 @@ func RunDir(stateRoot string,attempt Attempt)(string,error){
 // batches and the durable task queue is exhausted. An item-level error is
 // always a Partial receipt, never a completeness claim. Receipt is immutable.
 func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,error){
+ return seal(stateRoot,attempt,journal,nil)
+}
+func SealAccounted(stateRoot string,attempt Attempt,journal *rooteval.Journal,a capturecapacity.Authority)(Receipt,error){
+ if !a.Valid(){return Receipt{},capturecapacity.ErrAuthority}
+ return seal(stateRoot,attempt,journal,&a)
+}
+func seal(stateRoot string,attempt Attempt,journal *rooteval.Journal,a *capturecapacity.Authority)(Receipt,error){
     if journal==nil{return Receipt{},errors.New("server baseline journal required")}
     runDir,err:=RunDir(stateRoot,attempt)
     if err!=nil{return Receipt{},err}
@@ -213,7 +235,7 @@ func Seal(stateRoot string,attempt Attempt,journal *rooteval.Journal)(Receipt,er
     }
     dir,err:=SourceStateDir(stateRoot,attempt.Source)
     if err!=nil{return Receipt{},err}
-    if err:=saveNewJSON(filepath.Join(dir,"run-"+attempt.RunID+".json"),receipt);err!=nil{
+    if err:=saveBaselineJSON(filepath.Join(dir,"run-"+attempt.RunID+".json"),receipt,a);err!=nil{
         return Receipt{},fmt.Errorf("publish immutable server baseline receipt: %w",err)
     }
     return receipt,nil
@@ -252,10 +274,8 @@ func VerifySealedReceipt(stateRoot string,attempt Attempt)(Receipt,string,error)
     receipt.ManifestCatalogPath!=filepath.Join(runDir,"manifests.jsonl"){
   return receipt,"",errors.New("server baseline receipt identity or evidence reference invalid")
  }
- j,err:=rooteval.Open(runDir,attempt.Source.Root,attempt.RunID,attempt.StartedUTC)
+ p,digest,err:=rooteval.InspectCompleted(runDir,attempt.Source.Root,attempt.RunID,attempt.StartedUTC,func(rooteval.Batch)error{return nil})
  if err!=nil{return receipt,"",fmt.Errorf("verify persisted server baseline task journal: %w",err)}
- defer j.Close()
- p:=j.Status()
  if p.Head!=p.Tail||p.Head!=receipt.JournalTaskHead||
     p.Tail!=receipt.JournalTaskTail||
     p.Entries!=receipt.TasksProcessed||
@@ -268,10 +288,7 @@ func VerifySealedReceipt(stateRoot string,attempt Attempt)(Receipt,string,error)
     rooteval.ServerTraversalOutcome(p)!=receipt.Outcome{
   return receipt,"",errors.New("server baseline sealed receipt contradicts durable observed evidence")
  }
- if err:=j.ForEachBatch(func(rooteval.Batch)error{return nil});err!=nil{return receipt,"",err}
- digest,err:=j.CatalogSHA256()
- if err!=nil{return receipt,"",err}
- if digest!=receipt.ManifestCatalogSHA256{
+  if digest!=receipt.ManifestCatalogSHA256{
   return receipt,"",errors.New("server baseline manifest catalog changed after receipt sealing")
  }
  sum:=sha256.Sum256(raw)
@@ -283,4 +300,13 @@ func VerifySealedReceipt(stateRoot string,attempt Attempt)(Receipt,string,error)
 func validReceiptDelegation(r Receipt)bool{
  if r.DelegatedNamespaces<0||r.DelegatedNamespaces>r.TasksProcessed{return false}
  return r.Version==ReceiptVersion&&r.DelegatedNamespaces==0||r.Version==DelegatedReceiptVersion&&r.DelegatedNamespaces>0
+}
+
+
+func saveBaselineJSON(path string,value any,a *capturecapacity.Authority)error{
+ if a==nil{return saveNewJSON(path,value)}
+ raw,err:=json.Marshal(value)
+ if err!=nil{return err}
+ if len(raw)==0||len(raw)>1<<20{return capturecapacity.ErrAuthority}
+ return capturecapacity.WriteNewFile(path,append(raw,'\n'),*a)
 }

@@ -12,6 +12,7 @@ import (
     "testing"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
     "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
@@ -153,4 +154,43 @@ func TestServerBaselineDelegationIsNotCollectionFailure(t *testing.T){
  }
  verified,_,err:=VerifySealedReceipt(state,attempt)
  if err!=nil||verified!=receipt{t.Fatalf("delegated receipt lost durable count: %+v %v",verified,err)}
+}
+
+
+func TestAccountedServerAttemptAndReceiptAdmission(t *testing.T){
+ state:=t.TempDir()
+ source:=testSource(t,filepath.Join(t.TempDir(),"source"))
+ denied:=errors.New("capacity denied")
+ deny:=true
+ var charged uint64
+ a:=capturecapacity.Authority{Reserve:func(n uint64)(func(uint64)error,error){
+  if deny{return nil,denied}
+  return func(growth uint64)error{if growth!=n{t.Fatal("wrong immutable charge")};charged+=growth;return nil},nil
+ },Poison:func()error{t.Fatal("ordinary denial poisoned");return nil}}
+ if _,_,err:=OpenInitialAccounted(state,source,a);!errors.Is(err,denied){t.Fatal(err)}
+ dir,err:=SourceStateDir(state,source);if err!=nil{t.Fatal(err)}
+ if _,err:=os.Stat(filepath.Join(dir,"initial.started.json"));!errors.Is(err,os.ErrNotExist){t.Fatal("denied attempt persisted")}
+ deny=false
+ attempt,_,err:=OpenInitialAccounted(state,source,a);if err!=nil{t.Fatal(err)}
+ before:=charged
+ if got,resumed,err:=OpenInitialAccounted(state,source,a);err!=nil||!resumed||got!=attempt||charged!=before{t.Fatal("immutable resume recharged")}
+ run,err:=RunDir(state,attempt);if err!=nil{t.Fatal(err)}
+ j,err:=rooteval.Open(run,source.Root,attempt.RunID,attempt.StartedUTC);if err!=nil{t.Fatal(err)}
+ defer j.Close()
+ finishOne(t,j,rooteval.Counters{Entries:1,FileObservations:1})
+ deny=true
+ if _,err:=SealAccounted(state,attempt,j,a);!errors.Is(err,denied){t.Fatal(err)}
+ if _,err:=os.Stat(filepath.Join(dir,"run-"+attempt.RunID+".json"));!errors.Is(err,os.ErrNotExist){t.Fatal("denied completion persisted")}
+ deny=false
+ if _,err:=SealAccounted(state,attempt,j,a);err!=nil{t.Fatal(err)}
+ if charged<=before{t.Fatal("completion was not charged")}
+ if _,_,err:=VerifySealedReceipt(state,attempt);err!=nil{t.Fatal(err)}
+ // A sealed run must never truncate a contradictory journal during inspection.
+ file:=filepath.Join(run,"tasks.jsonl")
+ f,err:=os.OpenFile(file,os.O_WRONLY|os.O_APPEND,0600);if err!=nil{t.Fatal(err)}
+ if _,err:=f.WriteString("unexpected suffix");err!=nil{t.Fatal(err)}
+ if err:=f.Close();err!=nil{t.Fatal(err)}
+ prior,err:=os.Stat(file);if err!=nil{t.Fatal(err)}
+ if _,_,err:=VerifySealedReceipt(state,attempt);err==nil{t.Fatal("contradictory sealed run accepted")}
+ after,err:=os.Stat(file);if err!=nil||after.Size()!=prior.Size(){t.Fatal("sealed verifier mutated journal")}
 }

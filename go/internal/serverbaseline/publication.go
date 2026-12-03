@@ -19,6 +19,7 @@ import (
  "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
 const (
@@ -65,7 +66,14 @@ func (p Publication) Validate(scope string)error{
 // reconciliation. It never claims C220 SoR acceptance from local spool.
 func PublishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
  spoolDir string,collector spool.CollectorIdentity)(PublicationProof,error){
- return publishSealedReceipt(ctx,stateRoot,attempt,spoolDir,collector,spool.ConfiguredCheckpointRelease)
+ return publishSealedReceipt(ctx,stateRoot,attempt,spoolDir,collector,func(m []spool.ReleasedBatch)error{return spool.CheckpointReleaseForSpool(spoolDir,m)})
+}
+
+// The bounded caller selects its exact native lane and accounts both
+// durable publication metadata files before writing.
+func PublishSealedReceiptAccounted(ctx context.Context,stateRoot string,attempt Attempt,spoolDir string,collector spool.CollectorIdentity,a capturecapacity.Authority)(PublicationProof,error){
+ if !a.Valid(){return PublicationProof{},capturecapacity.ErrAuthority}
+ return publishSealedReceiptWithCapacity(ctx,stateRoot,attempt,spoolDir,collector,func(m []spool.ReleasedBatch)error{return spool.CheckpointReleaseForSpool(spoolDir,m)},&a)
 }
 
 // Release only after the durable local proof exists. The same proof is
@@ -93,6 +101,10 @@ func releaseSealedReceipt(p PublicationProof,spoolDir string,release func([]spoo
 
 func publishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
  spoolDir string,collector spool.CollectorIdentity,release func([]spool.ReleasedBatch)error)(PublicationProof,error){
+ return publishSealedReceiptWithCapacity(ctx,stateRoot,attempt,spoolDir,collector,release,nil)
+}
+func publishSealedReceiptWithCapacity(ctx context.Context,stateRoot string,attempt Attempt,
+ spoolDir string,collector spool.CollectorIdentity,release func([]spool.ReleasedBatch)error,a *capturecapacity.Authority)(PublicationProof,error){
  var zero PublicationProof
  if release==nil{return zero,errors.New("server baseline checkpoint release callback missing")}
  if ctx==nil||ctx.Err()!=nil||spoolDir==""{return zero,errors.New("server baseline publication context and verified FI spool required")}
@@ -124,7 +136,7 @@ func publishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
  if _,err:=os.Lstat(intentPath);err==nil{return zero,ErrPublicationUncertain
  }else if !errors.Is(err,os.ErrNotExist){return zero,err}
  intent:=publicationIntent{Version:PublicationVersion,RunID:attempt.RunID,ReceiptSHA256:digest}
- if err:=saveNewJSON(intentPath,intent);err!=nil{return zero,err}
+ if err:=saveBaselineJSON(intentPath,intent,a);err!=nil{return zero,err}
  writer,err:=spool.NewWriter(spoolDir,spool.DefaultBatchSize,collector)
  if err!=nil{return zero,err}
  if err:=writer.Append("ServerBaselineReceipt",attempt.Source.CaptureScopeID,publication);err!=nil{
@@ -162,7 +174,7 @@ func publishSealedReceipt(ctx context.Context,stateRoot string,attempt Attempt,
   ManifestPath:batches[0].ManifestPath,ManifestSHA256:hex.EncodeToString(manifestSHA[:]),
   DataSHA256:verified.Manifest.DataSHA256,Status:"LocallyPublishedAwaitingSoR",
  }
- if err:=saveNewJSON(proofPath,proof);err!=nil{return zero,err}
+ if err:=saveBaselineJSON(proofPath,proof,a);err!=nil{return zero,err}
  if err:=releaseSealedReceipt(proof,spoolDir,release);err!=nil{return zero,err}
  return proof,nil
 }
