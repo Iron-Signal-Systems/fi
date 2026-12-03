@@ -1,0 +1,75 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package usncapture
+
+import (
+ "context"
+ "errors"
+ "os"
+ "path/filepath"
+ "reflect"
+ "strings"
+ "testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+)
+
+func TestIndependentRetentionRequiresBothCheckpointsAndCustody(t *testing.T){
+ ctx:=context.Background()
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ dir:=filepath.Join(t.TempDir(),"source")
+ if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+ store,err:=Open(dir,DefaultMaxPendingBytes);if err!=nil{t.Fatal(err)}
+ for _,x:=range intervals{if err:=store.Append(x.Segment.Batch);err!=nil{t.Fatal(err)}}
+ segments,_,err:=store.NextPublicationGroup();if err!=nil{t.Fatal(err)}
+ if err:=store.BeginPublicationGroup(segments);err!=nil{t.Fatal(err)}
+ p,err:=VerifyVolumePublicationGroup(ctx,intervals,writeGroupFixture(t,intervals,false));if err!=nil{t.Fatal(err)}
+ if err:=store.CommitPublicationGroup(p);err!=nil{t.Fatal(err)}
+ state:=filepath.Join(t.TempDir(),"private")
+ l,err:=OpenIndependentObservationCheckpoint(state,dir,anchor);if err!=nil{t.Fatal(err)}
+ never:=func(context.Context,RetentionEvidenceLane,[]spool.ReleasedBatch)(bool,error){t.Fatal("custody requested before both checkpoints");return false,nil}
+ if _,ok,err:=CheckIndependentRetentionGroup(ctx,dir,state,anchor,never);err!=nil||ok{t.Fatalf("early candidate: %t %v",ok,err)}
+ group,err:=l.Next();if err!=nil||len(group)!=2{t.Fatalf("next: %v",err)}
+ if err:=l.Begin(group);err!=nil{t.Fatal(err)}
+ writer,err:=spool.NewWriter(filepath.Join(t.TempDir(),"spool"),spool.DefaultBatchSize,spool.CollectorIdentity{ExecutablePath:"FIGoverned-test",ExecutableSHA256:strings.Repeat("a",64)})
+ if err!=nil{t.Fatal(err)}
+ var observations []ObservationInterval
+ for _,seg:=range group{
+  b:=seg.Batch
+  outcome:=PublishedNTFSObservation{ScopeID:"root",Payload:map[string]string{
+   "capture_scope_id":b.ScopeID,"governed_scope_id":"root","journal_id":b.JournalID,"start_usn":b.StartUSN,"next_usn":b.NextUSN,"source_batch_sha256":seg.SHA256,
+  }}
+  observations=append(observations,ObservationInterval{Segment:seg,Outcomes:[]PublishedNTFSObservation{outcome}})
+  if err:=writer.Append("USNSelectiveObservation",outcome.ScopeID,outcome.Payload);err!=nil{t.Fatal(err)}
+ }
+ if err:=writer.Close();err!=nil{t.Fatal(err)}
+ obs,err:=VerifyIndependentObservationGroup(ctx,observations,writer.FinalizedBatches());if err!=nil{t.Fatal(err)}
+ if err:=l.Commit(obs);err!=nil{t.Fatal(err)}
+ allowObservation:=false
+ calls:=0
+ coverage:=func(_ context.Context,lane RetentionEvidenceLane,m []spool.ReleasedBatch)(bool,error){
+  calls++
+  switch lane{
+  case RetentionSourceLane:
+   if !reflect.DeepEqual(m,p.ReleaseMembers()){t.Fatal("source membership changed")}
+   return true,nil
+  case RetentionObservationLane:
+   if !reflect.DeepEqual(m,obs.members){t.Fatal("observation membership changed")}
+   return allowObservation,nil
+  default:t.Fatal("unknown custody lane");return false,nil
+  }
+ }
+ if _,ok,err:=CheckIndependentRetentionGroup(ctx,dir,state,anchor,coverage);err!=nil||ok{t.Fatalf("missing governed custody authorized: %t %v",ok,err)}
+ allowObservation=true
+ got,ok,err:=CheckIndependentRetentionGroup(ctx,dir,state,anchor,coverage)
+ if err!=nil||!ok||got.After!=l.Cursor()||got.Before!=anchor||got.SegmentCount!=2||got.RawBytes==0||calls!=4{t.Fatalf("candidate: %+v %t %v",got,ok,err)}
+ for _,seg:=range group{if _,err:=os.Stat(filepath.Join(dir,seg.Name));err!=nil{t.Fatal("candidate check deleted raw evidence")}}
+ if _,ok,err:=CheckIndependentRetentionGroup(ctx,dir,state,got.After,never);err!=nil||ok{t.Fatalf("empty interval: %t %v",ok,err)}
+ // Exact receipt corruption must never be treated as incomplete custody.
+ bad:=errors.New("unexpected custody query")
+ reject:=func(context.Context,RetentionEvidenceLane,[]spool.ReleasedBatch)(bool,error){return false,bad}
+ if _,_,err:=CheckIndependentRetentionGroup(ctx,dir,state,anchor,reject);!errors.Is(err,bad){t.Fatalf("authority failure lost: %v",err)}
+}
