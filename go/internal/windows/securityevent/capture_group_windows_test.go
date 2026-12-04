@@ -42,6 +42,18 @@ func TestFrozenSecurityGroupConservesRawBoundariesAndRelease(t *testing.T){
   v.Segments=append(v.Segments,PreparedSecuritySegment{Sequence:seg.Sequence,RawSHA256:seg.SHA256,BookmarkXML:seg.Batch.BookmarkXML,SourceMatchingEvents:1,IgnoredEvents:1})
   v.After=next
  }
+ fitted,err:=fitSecurityProcessingGroup(v,func()[]securitycapture.Cursor{
+  var ends []securitycapture.Cursor
+  cursor:=v.Before
+  for range v.Segments{
+   _,next,ok,err:=store.ReadNext(cursor)
+   if err!=nil||!ok{t.Fatalf("fixture boundary: %v %v",ok,err)}
+   ends=append(ends,next);cursor=next
+  }
+  return ends
+ }(),200<<20)
+ if err!=nil||fitted.After!=v.After||len(fitted.Segments)!=len(v.Segments){t.Fatalf("ordinary group did not fit: %v",err)}
+ if ok,err:=securityGroupFits(v,1);err!=nil||ok{t.Fatalf("undersized budget accepted: %v %v",ok,err)}
  g,selected,err:=v.replay()
  if err!=nil||selected!=0||len(g.Records)!=1{t.Fatalf("group coverage count: %v %v",selected,err)}
  members,err:=spool.ReplayGroupMembership(g)

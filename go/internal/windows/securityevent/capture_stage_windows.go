@@ -182,3 +182,14 @@ func OpenAccountedCaptureProcessor(store *securitycapture.Store,path string,boot
  if limits.MaxBatchRecords<=0||limits.MaxRecordBytes<=0||limits.TargetBatchBytes<=0{return nil,capturecapacity.ErrAuthority}
  return openBoundCaptureProcessor(store,path,bootstrap,lane.PublishRelease,true,lane,&a)
 }
+
+
+// The installed runtime supplies the authority's protected processing
+// allowance. A candidate is sized against it before any durable intent.
+func OpenBudgetedCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,lane *spool.AccountedLane,a capturecapacity.Authority,budget uint64)(*CaptureProcessor,error){
+ if budget<=uint64(3*captureProcessingLimit+(4<<20)){return nil,errSecurityProcessingBudget}
+ p,err:=OpenAccountedCaptureProcessor(store,path,bootstrap,lane,a)
+ if err!=nil{return nil,err}
+ p.processingBudget=budget
+ return p,nil
+}

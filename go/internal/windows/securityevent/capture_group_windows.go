@@ -155,6 +155,7 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
   v=capturedGroupStage{Version:capturedGroupVersion,Before:p.current.Cursor,After:p.current.Cursor,
    ScopeID:scope,Collector:collector,Limits:limits}
   var deadline time.Time
+  var ends []securitycapture.Cursor
   total:=0
   for len(v.Segments)<maxCapturedGroupSegments&&total<maxCapturedGroupEvents{
    if err:=ctx.Err();err!=nil{return false,err}
@@ -174,15 +175,21 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
    if err!=nil{return false,err}
    v.Segments=append(v.Segments,prepared)
    v.After=next
+   ends=append(ends,next)
    total+=prepared.SourceMatchingEvents
    if !time.Now().Before(deadline){break}
   }
   v.Coverage,err=coverage(ctx)
   if err!=nil{return false,err}
   v.WrittenAt=formatCanonicalTime(time.Now())
-  g,_,err:=v.replay()
-  if err!=nil{return false,err}
-  if _,err:=spool.ReplayGroupMembership(g);err!=nil{return false,err}
+  if p.processingBudget!=0{
+   v,err=fitSecurityProcessingGroup(v,ends,p.processingBudget)
+   if err!=nil{return false,err}
+  }else{
+   g,_,err:=v.replay()
+   if err!=nil{return false,err}
+   if _,err:=spool.ReplayGroupMembership(g);err!=nil{return false,err}
+  }
   if err:=ctx.Err();err!=nil{return false,err}
   if err:=p.writeProcessing(p.groupStagePath(),v,capturedStageLimit);err!=nil{return false,err}
  }else if err!=nil{return false,err}
@@ -203,4 +210,37 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  if err:=p.recover();err!=nil{return false,err}
  if err:=p.clearCompletedGroup();err!=nil{return false,err}
  return true,nil
+}
+
+
+var errSecurityProcessingBudget=errors.New("Security source segment exceeds protected processing budget; durable bookmark retained")
+
+// The processing allowance must cover frozen preparation, every replay
+// batch peak, release, pending, checkpoint replacement and retention
+// receipt. Reduce only a never-published candidate. Once frozen, exact
+// membership is immutable. Ordinary capacity pressure cannot change it.
+func securityGroupFits(v capturedGroupStage,budget uint64)(bool,error){
+ raw,err:=json.Marshal(v)
+ if err!=nil{return false,err}
+ if len(raw)>capturedStageLimit{return false,nil}
+ g,_,err:=v.replay()
+ if err!=nil{return false,err}
+ peak,err:=spool.ReplayGroupReservationBound(g)
+ if errors.Is(err,spool.ErrReplayGroupTooLarge){return false,nil}
+ if err!=nil{return false,err}
+ const metadata=uint64(3*captureProcessingLimit)
+ if budget<metadata||uint64(len(raw))>budget-metadata{return false,nil}
+ return peak<=budget-metadata-uint64(len(raw)),nil
+}
+func fitSecurityProcessingGroup(v capturedGroupStage,ends []securitycapture.Cursor,budget uint64)(capturedGroupStage,error){
+ if len(v.Segments)==0||len(ends)!=len(v.Segments)||ends[len(ends)-1]!=v.After||budget==0{return v,errSecurityProcessingBudget}
+ for{
+  ok,err:=securityGroupFits(v,budget)
+  if err!=nil{return v,err}
+  if ok{return v,nil}
+  if len(v.Segments)==1{return v,errSecurityProcessingBudget}
+  n:=(len(v.Segments)+1)/2
+  v.Segments=v.Segments[:n]
+  v.After=ends[n-1]
+ }
 }

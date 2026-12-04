@@ -113,3 +113,9 @@ func(s *CapacitySession) Close()error{
  if s==nil||s.client==nil{return ficustody.ErrAccountingAccess}
  return s.client.Close()
 }
+
+
+func(r *RootCapacity) ProcessingBudget()uint64{
+ if r==nil{return 0}
+ return r.processing
+}

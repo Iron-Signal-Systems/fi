@@ -60,6 +60,7 @@ type replayBatch struct {
 // limits constrain this new API, not the existing baseline or USN writers.
 const maxReplayGroupBytes = 128 << 20
 const maxReplayGroupRecords = 4096
+var ErrReplayGroupTooLarge=errors.New("FI replay group exceeds byte bound")
 
 func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 	l := g.Limits
@@ -95,7 +96,7 @@ func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 		line=append(line,'\n')
 		n:=int64(len(line))
 		if n>l.MaxRecordBytes{return nil,ErrRecordTooLarge}
-		if len(line)>maxReplayGroupBytes-total{return nil,errors.New("FI replay group exceeds byte bound")}
+		if len(line)>maxReplayGroupBytes-total{return nil,ErrReplayGroupTooLarge}
 		if count>0&&(count>=l.MaxBatchRecords||int64(len(data))>l.TargetBatchBytes-n){flush()}
 		data=append(data,line...)
 		count++
@@ -104,6 +105,22 @@ func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 	}
 	flush()
 	return batches,nil
+}
+
+// ReplayGroupReservationBound conservatively sums the actual planned
+// batch reservation peaks, plus the bounded checkpoint release object.
+// It performs no filesystem I/O. A caller may shrink an unfrozen group
+// before committing any preparation or consuming protected capacity.
+func ReplayGroupReservationBound(g ReplayGroup)(uint64,error){
+ batches,err:=planReplayGroup(g)
+ if err!=nil{return 0,err}
+ total:=uint64(maxCheckpointReleaseBytes)
+ for _,b:=range batches{
+  peak,err:=batchPeakBytes(uint64(len(b.data)))
+  if err!=nil||peak>^uint64(0)-total{return 0,ErrBatchCapacityAuthority}
+  total+=peak
+ }
+ return total,nil
 }
 
 // ReplayGroupMembership computes the exact expected release membership from

@@ -98,7 +98,7 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
  a:=capturecapacity.Authority{Reserve:lane.Capacity.Reserve,Poison:lane.Capacity.Poison}
  if err:=store.SetCapacityAuthority(a);err!=nil{return err}
  processing:=capturecapacity.Authority{Reserve:lane.Capacity.ReserveProcessing,Poison:lane.Capacity.Poison}
- processor,err:=securityevent.OpenAccountedCaptureProcessor(store,filepath.Join(paths.State,"security-processing.json"),store.Cursor().Sequence==0,lane.Spool,processing)
+ processor,err:=securityevent.OpenBudgetedCaptureProcessor(store,filepath.Join(paths.State,"security-processing.json"),store.Cursor().Sequence==0,lane.Spool,processing,lane.Capacity.ProcessingBudget())
  if err!=nil{return err}
  if err:=guard.Close();err!=nil{guard=nil;return err};guard=nil
  if err:=ctx.Err();err!=nil{return err}

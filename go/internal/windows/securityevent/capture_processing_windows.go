@@ -51,6 +51,7 @@ type CaptureProcessor struct {
 	verified bool
 	lane *spool.AccountedLane
 	capacity *capturecapacity.Authority
+ processingBudget uint64
 }
 
 // OpenCaptureProcessor requires explicit bootstrap authority if the processing
