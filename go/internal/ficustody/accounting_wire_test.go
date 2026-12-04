@@ -144,3 +144,40 @@ func TestAccountingWireSeparatesPoolAndWorkingReclamation(t *testing.T){
  if poolCalls!=1||workingCalls!=1{t.Fatalf("mixed dispatch %d %d",poolCalls,workingCalls)}
  if validAccountingRequest(accountingRequest{Version:1,Op:"reclaim-working",Root:"pool",Lane:"G-usn",ID:"gen",Bytes:1}){t.Fatal("working credit bytes accepted")}
 }
+
+
+// Exercise the actual authenticated wire, not just the ledger methods.
+// Repeated saturation and exact authority credits must not leak capacity,
+// permit a peer to use processing headroom or reduce the sender reserve.
+func TestAccountingWireProcessingSaturationAndRecovery(t *testing.T){
+ a,err:=NewStorageAccounting([]AccountedRoot{{ID:"working",VolumeID:"native",LimitBytes:1500,MinFreeBytes:100,TransactionHeadroomBytes:1000,ProcessingHeadroomBytes:200}},func(string)(uint64,error){return 10000,nil})
+ if err!=nil{t.Fatal(err)}
+ b,err:=NewAccountingSessions(a,[]AccountingGrant{
+  {Principal:"security",Roots:[]string{"working"},ProcessingRoots:[]string{"working"}},
+  {Principal:"collector",Roots:[]string{"working"}},
+  {Principal:"sender",Roots:[]string{"working"},TransactionRoots:[]string{"working"}},
+ })
+ if err!=nil{t.Fatal(err)}
+ security,_,sd:=accountingWireFixture(t,b,"security")
+ collector,_,cd:=accountingWireFixture(t,b,"collector")
+ sender,_,td:=accountingWireFixture(t,b,"sender")
+ if _,err:=collector.ReserveProcessing("working",1);!errors.Is(err,ErrAccountingAccess){t.Fatalf("unauthorized processing: %v",err)}
+ for i:=0;i<32;i++{
+  raw,err:=security.Reserve("working",300);if err!=nil{t.Fatal(i,err)}
+  if err:=security.Finish(raw,300);err!=nil{t.Fatal(err)}
+  if _,err:=security.Reserve("working",1);!errors.Is(err,ErrWorkingCapacity){t.Fatal("capture overflow",err)}
+  work,err:=security.ReserveProcessing("working",200);if err!=nil{t.Fatal(i,err)}
+  if err:=security.Finish(work,200);err!=nil{t.Fatal(err)}
+  tx,err:=sender.Reserve("working",1000);if err!=nil{t.Fatal(i,err)}
+  if _,err:=sender.Reserve("working",1);!errors.Is(err,ErrWorkingCapacity){t.Fatal("hard cap exceeded",err)}
+  if err:=sender.Finish(tx,0);err!=nil{t.Fatal(err)}
+  // Simulate the authority after exact native custody/deletion proof.
+  if err:=a.CreditVerifiedReclamation("working",500);err!=nil{t.Fatal(err)}
+  u,err:=security.Usage("working")
+  if err!=nil||u.UsedBytes!=0||u.ReservedBytes!=0||u.VolumeReservedBytes!=0||u.Poisoned{t.Fatalf("cycle %d leaked capacity: %+v %v",i,u,err)}
+ }
+ for _,pair:=range []struct{c *AccountingClient;done chan error}{{security,sd},{collector,cd},{sender,td}}{
+  if err:=pair.c.Close();err!=nil{t.Fatal(err)}
+  if err:=<-pair.done;err!=nil{t.Fatal(err)}
+ }
+}

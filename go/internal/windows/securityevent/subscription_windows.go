@@ -21,6 +21,9 @@ const (
 	evtSubscribeStrict = 0x10000
 	evtRenderBookmark = 2
 	securitySubscriptionBatch = 32
+	// Normally all 32 events fit. Limit exceptional batches by source XML
+	// bytes as well, before committing indivisible raw custody segments.
+	securitySubscriptionChunkBytes = 2 << 20
 	subscriptionWaitTimeout = 258
 	subscriptionErrorTimeout = syscall.Errno(1460)
 	// Match the existing configured Security source selection, before scope
@@ -158,14 +161,38 @@ func (s *SecuritySubscription) captureAvailable(ctx context.Context,persist func
 		if err!=nil{return 0,err}
 		batch.Events=append(batch.Events,CapturedSecurityEvent{raw,time.Now().UTC()})
 	}
-	ok,_,callErr=procEvtUpdateBookmark.Call(s.bookmark,handles[count-1])
-	if ok==0{return 0,windowsCallError("EvtUpdateBookmark(Security)",callErr)}
-	bookmark,err:=renderSubscriptionBookmark(s.bookmark)
-	if err!=nil{return 0,err}
-	batch.BookmarkXML=bookmark
-	if err:=ctx.Err();err!=nil{return 0,err}
-	if err:=persist(batch);err!=nil{return 0,fmt.Errorf("durable Security capture failed: %w",err)}
-	return int(count),nil
+	return persistCapturedSecurityChunks(ctx,batch.Events,securitySubscriptionChunkBytes,func(last int)(string,error){
+		ok,_,callErr:=procEvtUpdateBookmark.Call(s.bookmark,handles[last])
+		if ok==0{return "",windowsCallError("EvtUpdateBookmark(Security)",callErr)}
+		return renderSubscriptionBookmark(s.bookmark)
+	},persist)
+}
+
+// The native read may contain several independent durable segments.
+ // Persist in order, obtain the exact native bookmark of each final event,
+ // and never deliver a later segment after a failed persistence attempt.
+ // A subsequent strict subscription resumes from the store's last commit.
+func persistCapturedSecurityChunks(ctx context.Context,events []CapturedSecurityEvent,maxBytes int,bookmark func(int)(string,error),persist func(CapturedSecurityBatch)error)(int,error){
+ if ctx==nil||len(events)==0||len(events)>securitySubscriptionBatch||maxBytes<=0||bookmark==nil||persist==nil{return 0,errors.New("invalid Security capture chunk authority")}
+ for _,e:=range events{if len(e.RawXML)==0||len(e.RawXML)>maxBytes{return 0,errors.New("Security event exceeds native capture chunk bound")}}
+ committed:=0
+ for committed<len(events){
+  if err:=ctx.Err();err!=nil{return committed,err}
+  end,n:=committed,0
+  for end<len(events)&&len(events[end].RawXML)<=maxBytes-n{
+   n+=len(events[end].RawXML)
+   end++
+  }
+  mark,err:=bookmark(end-1)
+  if err!=nil{return committed,err}
+  if mark==""{return committed,errors.New("empty Security chunk bookmark")}
+  if err:=ctx.Err();err!=nil{return committed,err}
+  if err:=persist(CapturedSecurityBatch{Events:events[committed:end:end],BookmarkXML:mark});err!=nil{
+   return committed,fmt.Errorf("durable Security capture failed: %w",err)
+  }
+  committed=end
+ }
+ return committed,nil
 }
 
 func renderSubscriptionBookmark(bookmark uintptr)(string,error){
