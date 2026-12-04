@@ -80,3 +80,38 @@ func TestPoolRolloverContinuesWhileDeliveryBlocked(t *testing.T){
   select{case err:=<-failures:t.Fatal(err);case <-deadline:t.Fatal("blocked delivery prevented second rollover");case <-ticker.C:}
  }
 }
+
+func TestBoundedRolloverDrainsAdmittedClaimOnStop(t *testing.T){
+ root:=t.TempDir()
+ lane:=IndependentPoolLane{ID:"collector",Spool:filepath.Join(root,"spool"),ClaimRoot:filepath.Join(root,"claims")}
+ pool:=filepath.Join(root,"pool")
+ for _,p:=range []string{lane.ClaimRoot,pool}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ const sourceID="iss-fs-01.iss.local"
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ w,err:=spool.NewWriter(lane.Spool,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+ if err!=nil{t.Fatal(err)}
+ if err:=w.Append("Fixture","scope",map[string]int{"i":1});err!=nil{t.Fatal(err)}
+ if err:=w.Close();err!=nil{t.Fatal(err)}
+ releaseClaimFixtures(t,lane.Spool,w.FinalizedBatches())
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ outstanding:=0
+ reserve:=func(n uint64)(func(uint64)error,error){
+  outstanding++
+  return func(growth uint64)error{outstanding--;if growth>n{t.Errorf("growth exceeded reservation")};return nil},nil
+ }
+ a:=&IndependentWorkingAccounting{Reserve:reserve,Poison:func()error{t.Error("controlled stop poisoned accounting");return errors.New("poison")},TransactionBudget:32<<20}
+ c:=IndependentPoolSchedule{Pool:pool,SourceID:sourceID,MaxGenerationBytes:1<<20,Working:map[string]*IndependentWorkingAccounting{lane.ID:a},
+ Accounting:&IndependentPoolAccounting{Reserve:reserve,Poison:a.Poison,CreditReclamation:func(uint64)error{return nil}},
+ SealBounded:func(op context.Context,l IndependentPoolLane,limit uint64)(TransportGeneration,error){
+  cancel()
+  if op.Err()!=nil{t.Fatal("controlled stop cancelled admitted claim")}
+  return SealIndependentClaim(op,l.Spool,l.ClaimRoot,GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:limit,MaxEncodedBytes:limit})
+ }}
+ err=rolloverIndependentPoolLane(ctx,c,lane,nil)
+ if err!=context.Canceled{t.Fatalf("expected clean stop at transaction boundary: %v",err)}
+ if outstanding!=0{t.Fatalf("unsettled reservations: %d",outstanding)}
+ works,err:=ListIndependentPoolWork(lane.ClaimRoot,sourceID)
+ if err!=nil||len(works)!=1{t.Fatalf("admitted claim not closed: %v %v",works,err)}
+ if _,err:=ExactPoolTransfer(pool,sourceID,works[0]);err!=nil{t.Fatal(err)}
+}

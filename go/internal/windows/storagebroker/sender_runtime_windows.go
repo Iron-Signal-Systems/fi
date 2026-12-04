@@ -119,7 +119,10 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
    Poison:cap.Poison,
    ReclaimWorking:func(ctx context.Context,id string)error{
     if ctx==nil{return ficustody.ErrAccountingAccess}
-    client,err:=Connect(ctx,AuthorityServiceName)
+    if err:=ctx.Err();err!=nil{return err}
+    // Do not cancel the wire while the authority owns an admitted deletion.
+    // The native transport retains its connect and I/O budgets.
+    client,err:=Connect(context.WithoutCancel(ctx),AuthorityServiceName)
     if err!=nil{return err}
     err=client.ReclaimWorking(cap.root,lane.Schedule.ID,id)
     return errors.Join(err,client.Close())
@@ -151,7 +154,8 @@ func(s *SenderRuntime) PoolAccounting()(*transportsender.IndependentPoolAccounti
   ReclaimGeneration:func(ctx context.Context,w transportsender.IndependentPoolWork)error{
    lane:=lanes[w.ClaimRoot]
    if ctx==nil||lane==""{return ficustody.ErrAccountingAccess}
-   c,err:=Connect(ctx,AuthorityServiceName)
+   if err:=ctx.Err();err!=nil{return err}
+   c,err:=Connect(context.WithoutCancel(ctx),AuthorityServiceName)
    if err!=nil{return err}
    err=c.ReclaimPool(cap.root,lane,w.GenerationID)
    return errors.Join(err,c.Close())

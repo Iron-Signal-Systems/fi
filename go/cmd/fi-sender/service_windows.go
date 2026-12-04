@@ -14,6 +14,7 @@ import (
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 
@@ -177,16 +178,19 @@ func (service *fiSenderService) Execute(
 
 	config, err := service.loadConfig()
 	if err != nil {
+        _ = servicediag.ReportFailure(windowsSenderServiceName,fmt.Sprintf("load sender configuration: %v",err))
 		return false, 1
 	}
 
 	ownership, err := acquireAdmittedSenderOwnership(config)
 	if err != nil {
+        _ = servicediag.ReportFailure(windowsSenderServiceName,fmt.Sprintf("acquire sender runtime ownership: %v",err))
 		return false, 1
 	}
 
 	finish := func(runtimeErr error) (bool, uint32) {
 		closeErr := ownership.Close()
+        if closeErr!=nil{_ = reportSenderTerminalError(config,fmt.Errorf("release sender runtime ownership: %w",closeErr))}
 
 		if runtimeErr != nil ||
 			closeErr != nil {

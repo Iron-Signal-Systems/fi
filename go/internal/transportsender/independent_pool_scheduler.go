@@ -127,20 +127,27 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
  eligible,err:=snapshotIndependentRollover(lane.Spool)
  if err!=nil{return err}
  for ctx.Err()==nil{
-  claim,found,err:=nextIndependentClaimAccounted(ctx,lane.Spool,lane.ClaimRoot,c.SourceID,c.MaxGenerationBytes,eligible,c.Working[lane.ID])
+  // A controlled stop closes admission, not an already admitted bounded
+  // custody transaction. Drain one claim, including settlement and durable
+  // closure, then observe cancellation before admitting another claim.
+  claimCtx:=ctx
+  if c.Working[lane.ID]!=nil&&c.Working[lane.ID].TransactionBudget!=0{
+   claimCtx=context.WithoutCancel(ctx)
+  }
+  claim,found,err:=nextIndependentClaimAccounted(claimCtx,lane.Spool,lane.ClaimRoot,c.SourceID,c.MaxGenerationBytes,eligible,c.Working[lane.ID])
   if err!=nil{return err}
   if !found{return nil}
   staged:=filepath.Join(c.Pool,"generation-"+claim.GenerationID)
   if _,err:=os.Lstat(staged);errors.Is(err,os.ErrNotExist){
    var g TransportGeneration
    var err error
-   if a:=c.Working[lane.ID];a!=nil{g,err=sealAccountedWorkingClaim(ctx,c,lane,claim,a)}else{g,err=c.Seal(ctx,lane)}
+   if a:=c.Working[lane.ID];a!=nil{g,err=sealAccountedWorkingClaim(claimCtx,c,lane,claim,a)}else{g,err=c.Seal(ctx,lane)}
    if err!=nil{return err}
    if g.GenerationID!=claim.GenerationID{return errors.New("FI rollover seal changed claim identity")}
    size,err:=poolGenerationSize(g)
    if err!=nil{return err}
    if c.Accounting!=nil{
-    err=stageAccountedPoolGeneration(ctx,c,lane,claim.GenerationID,size)
+    err=stageAccountedPoolGeneration(claimCtx,c,lane,claim.GenerationID,size)
    }else{
     release,e:=p.reserve(size)
     if e!=nil{return e}
@@ -149,7 +156,7 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
    }
    if err!=nil{return err}
   }else if err!=nil{return err}
-  if _,err:=closeIndependentPoolClaimAccounted(ctx,lane.Spool,lane.ClaimRoot,c.Pool,c.SourceID,c.Working[lane.ID]);err!=nil{return err}
+  if _,err:=closeIndependentPoolClaimAccounted(claimCtx,lane.Spool,lane.ClaimRoot,c.Pool,c.SourceID,c.Working[lane.ID]);err!=nil{return err}
   // Any newly published batch is excluded even if sealing crossed another
   // timer boundary. Already retired claim members cannot be selected again.
  }
@@ -240,6 +247,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
  // Report callbacks may be non-concurrent; never hold this lock over I/O
  // except the reporting callback itself.
  var reportMu sync.Mutex
+ var shutdownErr error
  report:=func(lane,stage string,err error){
   reportMu.Lock();defer reportMu.Unlock();c.Report(lane,stage,err)
  }
@@ -265,7 +273,13 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
     delay:=time.Until(next)
     if delay>0&&!waitPoolSchedule(ctx,delay){return}
     err:=rolloverIndependentPoolLane(ctx,c,lane,p)
-    if ctx.Err()!=nil{return}
+    if ctx.Err()!=nil{
+     if err!=nil&&!errors.Is(err,ErrIndependentPoolCapacity)&&err!=ctx.Err(){
+      reportMu.Lock();shutdownErr=errors.Join(shutdownErr,fmt.Errorf("FI lane %s rollover drain: %w",lane.ID,err));reportMu.Unlock()
+      report(lane.ID,"rollover drain",err)
+     }
+     return
+    }
     if err!=nil{
      report(lane.ID,"rollover",err)
      if !errors.Is(err,ErrIndependentPoolCapacity){return}
@@ -297,16 +311,21 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
       continue
      }
     }
+    if ctx.Err()!=nil{return}
     var reclaimErr error
     if c.Accounting!=nil{reclaimErr=reclaimAccountedPoolGeneration(ctx,c,w)}else{reclaimErr=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,w)}
     if err:=reclaimErr;err!=nil{
-     if ctx.Err()==nil{report(lane.ID,"delivery reclamation",err)}
+     if ctx.Err()!=nil&&err!=ctx.Err(){
+      reportMu.Lock();shutdownErr=errors.Join(shutdownErr,fmt.Errorf("FI lane %s reclamation drain: %w",lane.ID,err));reportMu.Unlock()
+     }
+     if ctx.Err()==nil||err!=ctx.Err(){report(lane.ID,"delivery reclamation",err)}
      return
     }
    }
   }()
  }
  wg.Wait()
+ if shutdownErr!=nil{return shutdownErr}
  if ctx.Err()!=nil{return ctx.Err()}
  return fmt.Errorf("FI independent pool scheduler: all lanes stopped")
 }

@@ -133,6 +133,6 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
   Report:func(lane,stage string,err error){fmt.Fprintf(os.Stderr,"FI bounded sender %s %s: %v\n",lane,stage,err)},
  }
  err=transportsender.RunIndependentPoolSchedule(ctx,schedule)
- if ctx.Err()!=nil&&errors.Is(err,ctx.Err()){return nil}
+ if ctx.Err()!=nil&&err==ctx.Err(){return nil}
  return err
 }
