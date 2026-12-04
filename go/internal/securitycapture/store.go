@@ -339,25 +339,59 @@ func(s *Store) SetCapacityAuthority(a capturecapacity.Authority)error{
  return nil
 }
 
-func (s *Store) Append(batch Batch)error{
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.poisoned{return errors.New("Security capture requires restart after ambiguous commit")}
-	if _,err:=validateBatch(batch,s.cursor.RecordID);err!=nil{return err}
-	if s.cursor.Sequence==^uint64(0){return ErrCapacity}
+type preparedAppend struct{
+ before,next Cursor
+ name string
+ stored []byte
+}
+
+func (s *Store) prepareAppendLocked(batch Batch)(preparedAppend,error){
+	if s.poisoned{return preparedAppend{},errors.New("Security capture requires restart after ambiguous commit")}
+	if _,err:=validateBatch(batch,s.cursor.RecordID);err!=nil{return preparedAppend{},err}
+	if s.cursor.Sequence==^uint64(0){return preparedAppend{},ErrCapacity}
 	seg:=Segment{Version:version,Sequence:s.cursor.Sequence+1,PreviousSHA256:s.cursor.SHA256,Batch:batch}
 	var err error
 	seg.SHA256,err=segmentDigest(seg)
-	if err!=nil{return err}
+	if err!=nil{return preparedAppend{},err}
 	raw,err:=json.Marshal(seg)
-	if err!=nil{return err}
+	if err!=nil{return preparedAppend{},err}
 	size:=uint64(len(raw))
-	if size>MaxSegmentBytes{return ErrCapacity}
+	if size>MaxSegmentBytes{return preparedAppend{},ErrCapacity}
 	next,err:=advance(s.cursor,seg,size)
-	if err!=nil{return err}
+	if err!=nil{return preparedAppend{},err}
 	name,stored,err:=encodeStoredSegment(seg.Sequence,raw,s.compress)
-	if err!=nil{return err}
-	charge:=uint64(len(stored))
+	if err!=nil{return preparedAppend{},err}
+ return preparedAppend{before:s.cursor,next:next,name:name,stored:stored},nil
+}
+
+// PrepareAppend retains only one encoded immutable segment for the owning
+// capture callback. A denied reservation performs no durable mutation.
+// The callback may retry after releasing all locks. Reject stale or reused
+// preparations rather than allowing an old bookmark to move the cursor.
+func (s *Store) PrepareAppend(batch Batch)(func()error,error){
+ s.mu.Lock()
+ p,err:=s.prepareAppendLocked(batch)
+ s.mu.Unlock()
+ if err!=nil{return nil,err}
+ return func()error{
+  s.mu.Lock()
+  defer s.mu.Unlock()
+  return s.commitAppendLocked(p)
+ },nil
+}
+
+func (s *Store) Append(batch Batch)error{
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ p,err:=s.prepareAppendLocked(batch)
+ if err!=nil{return err}
+ return s.commitAppendLocked(p)
+}
+
+func (s *Store) commitAppendLocked(p preparedAppend)error{
+ if s.poisoned{return errors.New("Security capture requires restart after ambiguous commit")}
+ if s.cursor!=p.before{return errors.New("Security prepared capture cursor changed")}
+	charge:=uint64(len(p.stored))
 	if charge>s.maxBytes-s.retainedBytes{return ErrCapacity}
 	var finish func(uint64)error
 	if s.capacity!=nil{
@@ -371,14 +405,15 @@ func (s *Store) Append(batch Batch)error{
 		if s.capacity!=nil{return s.capacity.Fail(err)}
 		return err
 	}
-	if err:=writeNew(filepath.Join(s.dir,name),stored);err!=nil{return fail(err)}
+	if err:=writeNew(filepath.Join(s.dir,p.name),p.stored);err!=nil{return fail(err)}
 	if finish!=nil{
 		if err:=finish(charge);err!=nil{return fail(err)}
 	}
-	s.cursor=next
+	s.cursor=p.next
 	s.retainedBytes+=charge
 	return nil
 }
+
 
 func writeNew(path string, raw []byte)(retErr error){
 	f,err:=os.CreateTemp(filepath.Dir(path),".security-capture-*.tmp")

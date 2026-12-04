@@ -44,7 +44,9 @@ func captureSecurityToStoreReady(ctx context.Context,store *securitycapture.Stor
 			batch:=securitycapture.Batch{BookmarkXML:b.BookmarkXML,Events:make([]securitycapture.Event,len(b.Events))}
 			for i,e:=range b.Events{batch.Events[i]=securitycapture.Event{RawXML:e.RawXML,CapturedUTC:e.CapturedUTC}}
 			if !bounded{return store.Append(batch)}
-			return ficustody.RetryCapacityDenial(ctx,func()error{return store.Append(batch)})
+			commit,err:=store.PrepareAppend(batch)
+			if err!=nil{return err}
+			return ficustody.RetryCapacityDenial(ctx,commit)
 		})
 		if err!=nil{return err}
 	}

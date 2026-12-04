@@ -123,3 +123,40 @@ func TestRawCapacitySettlementFailureStopsOwner(t *testing.T){
  recovered,err:=Open(dir,a,MaxSegmentBytes)
  if err!=nil||recovered.Cursor().RecordID!=1{t.Fatalf("durable recovery: %v",err)}
 }
+
+
+func TestPreparedAppendRetriesExactEncodedSegmentWithoutAdvancing(t *testing.T){
+ dir:=t.TempDir()
+ a:=NewAnchor("source","",true)
+ if _,err:=Open(dir,a,MaxSegmentBytes);err!=nil{t.Fatal(err)}
+ s,err:=OpenExistingCompressed(dir,a,MaxSegmentBytes);if err!=nil{t.Fatal(err)}
+ denied:=errors.New("fixture capacity denial")
+ allow:=false
+ var peaks []uint64
+ if err:=s.SetCapacityAuthority(capturecapacity.Authority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   peaks=append(peaks,n)
+   if !allow{return nil,denied}
+   return func(actual uint64)error{if actual!=n{t.Fatal("settlement differs from prepared charge")};return nil},nil
+  },
+  Poison:func()error{t.Fatal("unexpected poison");return nil},
+ });err!=nil{t.Fatal(err)}
+ b:=batch(1,2)
+ want:=b.Events[0].RawXML
+ initial:=s.Cursor()
+ commit,err:=s.PrepareAppend(b);if err!=nil{t.Fatal(err)}
+ // A caller-side change cannot alter a prepared retry.
+ b.Events[0].RawXML="different"
+ for i:=0;i<8;i++{
+  if err:=commit();!errors.Is(err,denied){t.Fatalf("denial %d: %v",i,err)}
+  if s.Cursor()!=initial{t.Fatal("denial advanced cursor")}
+  if _,_,ok,err:=s.ReadNext(initial);err!=nil||ok{t.Fatalf("denial exposed data: %v %v",ok,err)}
+ }
+ allow=true
+ if err:=commit();err!=nil{t.Fatal(err)}
+ seg,next,ok,err:=s.ReadNext(initial)
+ if err!=nil||!ok||next.RecordID!=2||seg.Batch.Events[0].RawXML!=want{t.Fatalf("prepared evidence changed: %v",err)}
+ for _,n:=range peaks{if n!=peaks[0]{t.Fatal("prepared charge changed")}}
+ if len(peaks)!=9{t.Fatal("wrong reservation count")}
+ if err:=commit();err==nil||len(peaks)!=9{t.Fatal("stale prepared append was readmitted")}
+}
