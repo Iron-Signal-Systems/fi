@@ -248,6 +248,24 @@ func legacyPKITrustACLTarget(report Report) (aclTarget, bool) {
 	},true
 }
 
+// Bounded custody is verified as a single complete native placement
+// by verifyIndependentConfigCustody, not via retired anchor-only aliases.
+// Retain every non-custody ACL target, including the helper audit root.
+func configuredACLTargets(c ConfigState,targets []aclTarget)[]aclTarget{
+ if !c.BoundedStorage.Configured(){return targets}
+ kept:=make([]aclTarget,0,len(targets))
+ for _,t:=range targets{
+  switch t.Label{
+  case "FI state directory","FI spool directory","FI stage directory",
+   spoolParentDirectoryACLLabel,generationRawDirectoryACLLabel,collectorWorkDirectoryACLLabel,
+   "FI USN capture directory",nativeCustodyRootACLLabel:
+   continue
+  }
+  kept=append(kept,t)
+ }
+ return kept
+}
+
 func plannedACLTargets(
 	report Report,
 ) []aclTarget {
@@ -338,7 +356,7 @@ func plannedACLTargets(
 		targets = append(targets, target)
 	}
 
-	return targets
+	return configuredACLTargets(report.Config,targets)
 }
 
 func desiredACLAccounts(
@@ -809,7 +827,7 @@ func discoverACLStates(
 
 	seen := make(map[string]struct{})
 
-	for _, target := range targets {
+	for _, target := range configuredACLTargets(report.Config,targets) {
 		path := strings.TrimSpace(target.Path)
 		if path == "" {
 			report.addCheck(

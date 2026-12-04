@@ -479,6 +479,12 @@ func verifyServer2016ACLMutations(
 	evaluateServer2016ACLVerificationContracts(
 		&verification,
 	)
+    if verification.Config.BoundedStorage.Configured(){
+        check,ok:=findCheck(verification,"FI independent custody native contract")
+        if !ok||check.Status!=checkPass{
+            return fmt.Errorf("FI bounded native ACL readback failed after mutation: %s",check.Detail)
+        }
+    }
 
 	verificationPlan :=
 		InstallPlan{}

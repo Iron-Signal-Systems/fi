@@ -11,6 +11,7 @@ import (
  "strings"
  "testing"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/supportingstate"
  "golang.org/x/sys/windows"
@@ -67,6 +68,9 @@ func TestBoundedFreshNativeProvisionAndRollback(t *testing.T){
  if err!=nil||len(witnesses)!=len(plan)||rollback==nil{t.Fatalf("incomplete installation: %v",err)}
  if _,err:=os.Stat(filepath.Join(p.Anchor,"security","capture","anchor.json"));err!=nil{t.Fatal(err)}
  if _,err:=os.Lstat(filepath.Join(p.Anchor,"sender","stage"));!os.IsNotExist(err){t.Fatal("legacy stage created")}
+ if err:=verifyBoundedConfigCustodyPlacement(p,ids.Writers(),guids);err!=nil{t.Fatalf("bounded post-provision ACL verification: %v",err)}
+ wrong:=map[string]string{p.Anchor[:1]:`\\?\volume{00000000-0000-0000-0000-000000000000}\`}
+ if err:=verifyBoundedConfigCustodyPlacement(p,ids.Writers(),wrong);err==nil{t.Fatal("wrong source volume admitted")}
  if err:=rollback();err!=nil{t.Fatal(err)}
  for _,root:=range []string{p.Anchor,p.SenderPool.Path}{if _,err:=os.Lstat(root);!os.IsNotExist(err){t.Fatalf("transaction root retained: %s %v",root,err)}}
 }
@@ -94,4 +98,23 @@ func TestBoundedFreshSupportingSeedRollback(t *testing.T){
  if _,err:=os.Lstat(p.Anchor);!os.IsNotExist(err){t.Fatal("seed prevented exact rollback")}
  report.AD.ComputerSID="S-1-5-21-1-2-3-2000"
  if _,err:=freshSupportingSIDSeed(report,ids);err==nil{t.Fatal("foreign domain seed admitted")}
+}
+
+func TestBoundedACLDiscoveryOmitsOnlyLegacyCustodyTargets(t *testing.T){
+ c:=ConfigState{Path:`C:\ProgramData\FI\config\fi.conf`,StorageLayout:"independent-v1",USNMode:"volume-source-v1",
+  CustodyRoot:`C:\ProgramData\FI\custody`,StageDir:`C:\ProgramData\FI\custody\sender\stage`,
+  SpoolDir:`C:\ProgramData\FI\custody\collector\spool`,StateDir:`C:\ProgramData\FI\custody\collector\state`,
+  USNCaptureDir:`C:\ProgramData\FI\custody\usn\capture`}
+ legacy:=plannedACLTargets(Report{Config:c})
+ c.BoundedStorage=config.BoundedStorageSettings{WorkingMultiplier:3}
+ bounded:=plannedACLTargets(Report{Config:c})
+ if len(legacy)-len(bounded)!=8{t.Fatalf("unexpected ACL target delta: legacy=%d bounded=%d",len(legacy),len(bounded))}
+ for _,target:=range bounded{
+  if strings.EqualFold(target.Path,c.CustodyRoot)||strings.HasPrefix(strings.ToLower(target.Path),strings.ToLower(c.CustodyRoot)+"\\"){t.Fatalf("legacy custody target retained: %s",target.Path)}
+ }
+ for _,label:=range []string{"FI config directory","FI program directory",privilegedAuditDirectoryACLLabel,"FI CRL active file","FI CRL refresher trust config file"}{
+  found:=false
+  for _,target:=range bounded{if target.Label==label{found=true}}
+  if !found{t.Fatalf("non-custody security target removed: %s",label)}
+ }
 }

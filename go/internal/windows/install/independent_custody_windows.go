@@ -15,7 +15,9 @@ import (
 	"path/filepath"
     "strings"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
 	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
     "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/supportingstate"
 	"golang.org/x/sys/windows"
@@ -264,11 +266,35 @@ func verifyIndependentConfigCustody(c ConfigState)error{
  if c.StorageLayout!="independent-v1"{return errors.New("FI independent layout missing")}
  w:=c.IndependentWriters
  if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
+ if c.BoundedStorage.Configured(){
+  // The approved bounded inventory is the sole authority; never attempt
+  // to read back the absent legacy sender/stage or unassigned lanes.
+  installed,path,err:=config.LoadDefault()
+  if err!=nil{return err}
+  if c.Presence!=presencePresent||!strings.EqualFold(path,c.Path)||
+   installed.Storage.Layout!=c.StorageLayout||installed.Storage.CustodyRoot!=c.CustodyRoot||
+   installed.Storage.IndependentWriters!=w||installed.ProducerResources!=c.ProducerResources||
+   installed.Collector.USNMode!=c.USNMode||installed.Source.ID!=c.SourceID||
+   !reflect.DeepEqual(installed.GovernedRoots,c.GovernedRoots)||
+   !sameApprovedBoundedStorage(installed.BoundedStorage,c.BoundedStorage){
+   return errors.New("FI bounded custody readback differs from discovered installed configuration")
+  }
+  native,err:=usn.VerifyBoundedFreshSourcePlacement(installed)
+  if err!=nil{return err}
+  return verifyBoundedConfigCustodyPlacement(native.Placement,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security},native.SourceGUIDs)
+ }
  var l ficustody.IndependentLayout
  var err error
  if c.ProducerResources.Configured(){l,err=ficustody.NewFourProducerWindowsLayout(c.CustodyRoot)}else{l,err=ficustody.NewIndependentWindowsLayout(c.CustodyRoot)}
  if err!=nil{return err}
  _,err=ficustody.VerifyIndependentInstalledLayout(l,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security})
+ return err
+}
+
+// This readback is also safe after activation: only static installed
+// objects are checked, not a pristine seed or empty runtime history.
+func verifyBoundedConfigCustodyPlacement(p ficustody.BoundedPlacement,w ficustody.IndependentWriterSIDs,guids map[string]string)error{
+ _,err:=ficustody.VerifyBoundedInstalledPlacement(p,w,guids)
  return err
 }
 
