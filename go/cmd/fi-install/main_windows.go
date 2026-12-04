@@ -121,6 +121,15 @@ func main() {
 		*apply &&
 			!*planOnly
 
+    // Read-only planning of an explicit deployment must enforce the same
+    // CRL prerequisite as the actual fresh-install path.
+    if !doApply&&*configPath!=""{
+        if err:=install.PreflightFreshCRLAPI(*configPath);err!=nil{
+            fmt.Fprintf(os.Stderr,"FI CRL HTTPS PREFLIGHT: %v\n",err)
+            os.Exit(1)
+        }
+    }
+
     // Development replacement takes place before install.log is opened: Windows
     // cannot remove the old FI state tree while that log file is held open.
     if doApply {

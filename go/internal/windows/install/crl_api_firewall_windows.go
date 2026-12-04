@@ -105,6 +105,16 @@ switch ($env:FI_CRL_FW_OPERATION) {
             Check-Rule $local[0]
             Check-Rule $active[0]
         }
+        $scm = Get-CimInstance -ClassName Win32_Service -Filter "Name='FICRLRefresher'"
+        $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {
+            $_.LocalPort -eq ([uint16]$env:FI_CRL_FW_PORT) -and
+            $_.LocalAddress -in @($env:FI_CRL_FW_LOCAL,'0.0.0.0','::')
+        })
+        foreach ($listener in $listeners) {
+            if ($null -eq $scm -or $scm.ProcessId -le 0 -or $listener.OwningProcess -ne $scm.ProcessId -or $listener.LocalAddress -ne $env:FI_CRL_FW_LOCAL) {
+                throw 'CRL HTTPS bind conflicts with a foreign or wildcard listener'
+            }
+        }
         Write-Output 'FI_CRL_FIREWALL_PREFLIGHT_PASS'
     }
     'create' {
