@@ -155,6 +155,22 @@ func readRetiredFIOwnership(path string)(config.Config,error){
    continue
   }
   if key=="storage.working.rollover_multiplier"{continue}
+  // Producer capacity settings are numeric policy, never ownership.
+  // Recognize only the exact current producer and field inventory. Do
+  // not parse retired capacity values as current runtime configuration;
+  // duplicates and unknown keys still fail closed before any mutation.
+  if strings.HasPrefix(key,"storage.producer."){
+   parts:=strings.Split(key,".")
+   if len(parts)!=4{return config.Config{},fmt.Errorf("invalid retired FI producer key %q",key)}
+   switch parts[2]{
+   case "collector","governed","usn","security":
+   default:return config.Config{},fmt.Errorf("unknown retired FI producer %q",key)
+   }
+   switch parts[3]{
+   case "rollover_size","rollover_multiplier","transaction_headroom","processing_headroom":continue
+   default:return config.Config{},fmt.Errorf("unknown retired FI producer setting %q",key)
+   }
+  }
   if strings.HasPrefix(key,"storage.volume."){
    parts:=strings.Split(key,".")
    if len(parts)!=4||len(parts[2])!=1||parts[2][0]<'A'||parts[2][0]>'Z'{return config.Config{},fmt.Errorf("invalid retired FI volume key %q",key)}

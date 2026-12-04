@@ -368,4 +368,38 @@ sender.pool.path = G:\FI-Pool
  dirs,err:=writeoverOwnedTrees(`C:\ProgramData\FI`,`C:\Program Files\FI`,old,old.GovernedRoots);if err!=nil{t.Fatal(err)}
  if len(dirs)!=4{t.Fatalf("expected data, program, working and pool roots: %v",dirs)}
  if overwriteServices[len(overwriteServices)-1]!="FIStorageAuthority"{t.Fatal("authority must retire after clients")}
+
+ // Regression for replacing the actual independent-capacity 22B layout.
+ // Every current numeric setting must be ignored by ownership discovery,
+ // not passed to filepath.IsAbs or imported as a runtime policy.
+ for _,producer:=range []string{"collector","governed","usn","security"}{
+  for _,field:=range []string{"rollover_size","rollover_multiplier","transaction_headroom","processing_headroom"}{
+   value:="524288000"
+   if field=="rollover_multiplier"{value="3"}
+   if field=="processing_headroom"{value="0";if producer=="security"{value="134217728"}}
+   raw+="storage.producer."+producer+"."+field+" = "+value+"\n"
+  }
+ }
+ if err:=os.WriteFile(p,[]byte(raw),0600);err!=nil{t.Fatal(err)}
+ old,err=readRetiredFIOwnership(p)
+ if err!=nil{t.Fatalf("independent producer ownership discovery: %v",err)}
+ if old.BoundedStorage.IndependentProducerCapacityConfigured(){t.Fatal("retired runtime policies were imported")}
+ dirs,err=writeoverOwnedTrees(`C:\ProgramData\FI`,`C:\Program Files\FI`,old,old.GovernedRoots)
+ if err!=nil{t.Fatal(err)}
+ want:=map[string]bool{`C:\ProgramData\FI`:true,`C:\Program Files\FI`:true,`G:\FI-Work`:true,`G:\FI-Pool`:true}
+ for _,dir:=range dirs{
+  if !want[dir]{t.Fatalf("unexpected or duplicate archival root: %q",dir)}
+  delete(want,dir)
+ }
+ if len(want)!=0{t.Fatalf("missing archival roots: %v",want)}
+ for _,extra:=range []string{
+  "storage.producer.collector.rollover_size = 1",
+  "storage.producer.collector.root = G:\\Unrelated",
+  "storage.producer.unknown.rollover_size = 1",
+  "storage.producer.usn.rollover_size.extra = 1",
+  "storage.producer.security = 1",
+ }{
+  if err:=os.WriteFile(p,[]byte(raw+extra+"\n"),0600);err!=nil{t.Fatal(err)}
+  if _,err:=readRetiredFIOwnership(p);err==nil{t.Fatalf("unknown or duplicate retired producer key accepted: %s",extra)}
+ }
 }
