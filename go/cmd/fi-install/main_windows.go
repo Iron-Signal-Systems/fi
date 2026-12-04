@@ -96,11 +96,24 @@ func main() {
 		"new-install deployment input: governed root; repeat for multiple roots",
 	)
 
+    crlTemplateCA:=flag.String("crl-template-ca","","domain-side CRL template verification/provisioning; exact enterprise CA host\\name")
+    provisionCRLTemplate:=flag.Bool("provision-crl-template",false,"authorize creation and publication of only the dedicated CRL template on the selected CA; never modify existing templates")
     prepareCRLConfig:=flag.String("prepare-crl-config","","write a new deployment configuration with verified dedicated CRL HTTPS machine certificate; no FI installation")
     crlBind:=flag.String("crl-bind","","exact local CRL HTTPS listener IP:port")
     crlBackend:=flag.String("crl-backend","","exact backend source IP")
     crlEnroll:=flag.Bool("crl-enroll",false,"explicitly authorize dedicated CRL server certificate enrollment if no unique valid existing identity")
 	flag.Parse()
+    if *crlTemplateCA!=""||*provisionCRLTemplate{
+        if *crlTemplateCA==""||*prepareCRLConfig!=""||*crlBind!=""||*crlBackend!=""||*crlEnroll||*configPath!=""||*pkiChoice!=""||len(governedRoots)!=0||*receiverAddress!=""||*receiverName!=""||*spoolDir!=""||*stageDir!=""||*stateDir!=""||(*provisionCRLTemplate&&(*planOnly||!*apply)){
+            fmt.Fprintln(os.Stderr,"FI CRL template mode requires -crl-template-ca alone for verification, or with -provision-crl-template for explicitly authorized domain provisioning")
+            os.Exit(1)
+        }
+        if err:=install.RunCRLTemplatePrerequisite(*crlTemplateCA,*provisionCRLTemplate,os.Stdout);err!=nil{
+            fmt.Fprintf(os.Stderr,"FI CRL TEMPLATE PREREQUISITE FAILED: %v\n",err)
+            os.Exit(1)
+        }
+        return
+    }
     if *prepareCRLConfig!=""{
         if *planOnly||!*apply||*configPath==""||*crlBind==""||*crlBackend==""||*pkiChoice!=""||len(governedRoots)!=0||*receiverAddress!=""||*receiverName!=""||*spoolDir!=""||*stageDir!=""||*stateDir!=""{
             fmt.Fprintln(os.Stderr,"CRL configuration preparation requires -config, -prepare-crl-config, -crl-bind, -crl-backend and optional -crl-enroll; no installation flags")

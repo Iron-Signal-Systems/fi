@@ -47,20 +47,9 @@ func PrepareCRLDeploymentConfig(input,output,bind,backend string,enroll bool,w i
  session,err:=openLDAPSession(report.AD.DomainController);if err!=nil{return err}
  defer session.close()
  b:=&nativeApproval1PKIBackend{session:session}
- oid,err:=resolveCertificateTemplateOID(session,report.AD.ConfigurationNamingContext,fiCRLAPIServerTemplateName)
- if err!=nil{return fmt.Errorf("dedicated AD CS template %s unavailable; no shared PKI mutation performed: %w",fiCRLAPIServerTemplateName,err)}
- cas,err:=discoverEnterpriseCertificateAuthorities(session,report.AD.ConfigurationNamingContext)
+ oid,ca,err:=verifyCRLTemplatePublication(session,report.AD.ConfigurationNamingContext)
  if err!=nil{return err}
- common:=enterpriseCAsPublishingAll(cas,[]string{fiTransportClientTemplateName,fiBatchSigningTemplateName,fiReceiverTLSTemplateName,fiCRLAPIServerTemplateName})
- if len(common)!=1{return fmt.Errorf("CRL HTTPS requires one unambiguous common FI issuing CA publishing all four templates; observed=%v; no shared PKI mutation performed",enterpriseCAConfigurations(common))}
- // Enrollment may use any CA offering this template. Refuse ambiguous
- // publication rather than accepting an identity from a different issuer.
- for _,ca:=range cas{
-  if enterpriseCAPublishesTemplate(ca,fiCRLAPIServerTemplateName)&&!strings.EqualFold(ca.Configuration,common[0].Configuration){
-   return fmt.Errorf("CRL HTTPS template is also published by a different CA %s",ca.Configuration)
-  }
- }
- fmt.Fprintf(w,"CRL dedicated issuing CA: %s\n",common[0].Configuration)
+ fmt.Fprintf(w,"CRL dedicated issuing CA: %s\n",ca)
  contract:=pkiEnrollmentContract{ExpectedDNS:dns,TemplateName:fiCRLAPIServerTemplateName,TemplateOID:oid}
  existing,found,err:=b.FindReusable(contract);if err!=nil{return err}
  disposition:="reused"

@@ -10,6 +10,7 @@ import (
  "fmt"
  "os"
  "net"
+ "strings"
  "time"
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/certstore"
@@ -34,7 +35,27 @@ func PreflightFreshCRLAPI(path string)error{
  if now.Before(leaf.NotBefore)||now.After(leaf.NotAfter){return errors.New("CRL HTTPS certificate outside validity period")}
  if err:=verifyLocalMachineCNGPrivateKeyContract(pin);err!=nil{return err}
  if err:=verifyLocalMachineCertificateTrust(pin);err!=nil{return fmt.Errorf("CRL HTTPS server chain: %w",err)}
- return nil
+ // Validate the actual published template OID, not just the leaf EKU.
+ var report Report
+ discoverHost(&report)
+ discoverDomainJoin(&report)
+ if report.Join.Status!="domain"{return errors.New("CRL server identity requires an AD-joined source")}
+ dns,err:=approval1PKIExpectedDNS(report);if err!=nil{return err}
+ if !strings.EqualFold(dns,c.Source.ID){return errors.New("CRL source DNS does not match local machine")}
+ discoverActiveDirectory(&report)
+ if strings.TrimSpace(report.AD.DomainController)==""||strings.TrimSpace(report.AD.ConfigurationNamingContext)==""{return errors.New("AD certificate template authority unavailable")}
+ session,err:=openLDAPSession(report.AD.DomainController);if err!=nil{return err}
+ defer session.close()
+ oid,_,err:=verifyCRLTemplatePublication(session,report.AD.ConfigurationNamingContext)
+ if err!=nil{return err}
+ certificates,err:=snapshotLocalMachinePKICertificates(oid)
+ if err!=nil{return err}
+ for _,certificate:=range certificates{
+  if strings.EqualFold(certificate.CertificateSHA256,pin){
+   return verifyTrackedPKICertificateContract(certificate,pkiEnrollmentContract{ExpectedDNS:dns,TemplateName:fiCRLAPIServerTemplateName,TemplateOID:oid})
+  }
+ }
+ return errors.New("CRL HTTPS certificate does not originate from the dedicated published AD template")
 }
 
 func verifyCRLLocalBind(bind string)error{
@@ -42,4 +63,17 @@ func verifyCRLLocalBind(bind string)error{
  ips,err:=net.InterfaceAddrs();if err!=nil{return err}
  for _,addr:=range ips{ip,_,err:=net.ParseCIDR(addr.String());if err==nil&&ip.Equal(net.ParseIP(host)){return nil}}
  return errors.New("CRL bind IP is not assigned to this Windows host")
+}
+
+// Read-only native LDAP prerequisite; no RSAT dependency on a file server.
+func verifyCRLTemplatePublication(session *ldapSession,nc string)(string,string,error){
+ oid,err:=resolveCertificateTemplateOID(session,nc,fiCRLAPIServerTemplateName)
+ if err!=nil{return "","",fmt.Errorf("dedicated AD CS template %s unavailable: %w",fiCRLAPIServerTemplateName,err)}
+ cas,err:=discoverEnterpriseCertificateAuthorities(session,nc);if err!=nil{return "","",err}
+ common:=enterpriseCAsPublishingAll(cas,[]string{fiTransportClientTemplateName,fiBatchSigningTemplateName,fiReceiverTLSTemplateName,fiCRLAPIServerTemplateName})
+ if len(common)!=1{return "","",fmt.Errorf("CRL HTTPS requires one common issuing CA publishing all FI templates; observed=%v",enterpriseCAConfigurations(common))}
+ for _,ca:=range cas{
+  if enterpriseCAPublishesTemplate(ca,fiCRLAPIServerTemplateName)&&!strings.EqualFold(ca.Configuration,common[0].Configuration){return "","",fmt.Errorf("CRL template also published by different CA %s",ca.Configuration)}
+ }
+ return oid,common[0].Configuration,nil
 }
