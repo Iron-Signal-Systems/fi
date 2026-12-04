@@ -17,41 +17,78 @@ import (
 
 const crlAPIKeyACLLabel = "FI CRL API CNG private key"
 
-// Admit only a protected, administratively owned key with explicit,
-// non-inherited ALLOW ACEs for SYSTEM, Administrators and (optionally)
-// the exact CRL refresher SID. Reject unexpected ACEs rather than erasing
-// permissions on an unrecognized key. This does not touch evidence keys.
-func inspectCRLAPIKeyACL(state ACLState, serviceSID string) (bool, error) {
+const crlKeyCreatorOwnerSID = "S-1-3-0"
+
+type crlKeyACLDisposition struct{
+    granted bool
+    normalize bool
+}
+
+// Windows machine CNG keys may start with an explicit CREATOR OWNER ACE.
+// It is a Windows placeholder, not a third service account. During fresh
+// installation only, recognize that native default and normalize the exact
+// dedicated key DACL. Never admit it in the installed final state.
+func classifyCRLAPIKeyACL(state ACLState, serviceSID string) (crlKeyACLDisposition, error) {
+    var out crlKeyACLDisposition
     sid, err := windows.StringToSid(serviceSID)
-    if err != nil || sid == nil || serviceSID == "S-1-5-18" || serviceSID == "S-1-5-32-544" {
-        return false, errors.New("distinct CRL refresher SID required")
+    if err != nil || sid == nil || !strings.HasPrefix(serviceSID,"S-1-5-21-") {
+        return out, errors.New("distinct domain CRL refresher SID required")
     }
     if !state.Protected || !isAdministrativeOwner(state.Owner) {
-        return false, errors.New("CRL API private key requires a protected, administratively owned DACL")
+        return out, errors.New("CRL API private key requires a protected, administratively owned DACL")
     }
     seen := make(map[string]bool)
     for _, ace := range state.Entries {
         if ace.Type != "ALLOW" || ace.Inherited || ace.Flags != 0 || seen[ace.SID] {
-            return false, errors.New("CRL API key has duplicate, inherited, denied or unsupported ACE")
+            return out, fmt.Errorf("CRL API key has duplicate, inherited, denied or unsupported ACE: sid=%s type=%s flags=0x%02X mask=0x%08X inherited=%t",ace.SID,ace.Type,ace.Flags,ace.Mask,ace.Inherited)
         }
         seen[ace.SID] = true
         switch ace.SID {
         case "S-1-5-18", "S-1-5-32-544":
             if ace.Mask != fileFullControlMask {
-                return false, errors.New("CRL API key administrative ACE must be exact FullControl")
+                return out, fmt.Errorf("CRL API key administrative ACE must be exact FullControl: sid=%s mask=0x%08X",ace.SID,ace.Mask)
             }
         case serviceSID:
             if ace.Mask != cngKeyFileReadMask {
-                return false, errors.New("CRL refresher private key ACE must be exact Read")
+                return out, fmt.Errorf("CRL refresher private key ACE must be exact Read: mask=0x%08X",ace.Mask)
             }
+            out.granted=true
+        case crlKeyCreatorOwnerSID:
+            // Remove this known provider default instead of propagating
+            // it into the final DACL. Only normal file permissions or
+            // generic read/write/execute/all bits may be present.
+            if ace.Mask==0||ace.Mask & ^uint32(fileFullControlMask|0xF0000000)!=0{
+                return out,fmt.Errorf("unsupported CNG CREATOR OWNER ACE mask=0x%08X",ace.Mask)
+            }
+            out.normalize=true
         default:
-            return false, fmt.Errorf("CRL API key has unexpected principal %s", ace.SID)
+            return out, fmt.Errorf("CRL API key has unexpected principal %s mask=0x%08X", ace.SID,ace.Mask)
         }
     }
     if !seen["S-1-5-18"] || !seen["S-1-5-32-544"] {
-        return false, errors.New("CRL API key missing SYSTEM or Administrators ACE")
+        return out, errors.New("CRL API key missing SYSTEM or Administrators ACE")
     }
-    return seen[serviceSID], nil
+    return out, nil
+}
+
+func inspectCRLAPIKeyACL(state ACLState, serviceSID string) (bool,error){
+    disposition,err:=classifyCRLAPIKeyACL(state,serviceSID)
+    if err!=nil{return false,err}
+    if disposition.normalize{return false,errors.New("CRL API key retains native CREATOR OWNER ACE; exact installed DACL not established")}
+    return disposition.granted,nil
+}
+
+func desiredCRLAPIKeyDACL(state ACLState,serviceSID string,previous string)(string,error){
+    disposition,err:=classifyCRLAPIKeyACL(state,serviceSID)
+    if err!=nil{return "",err}
+    if disposition.normalize{
+        // The caller has already bound the exact certificate, machine
+        // key path, administrative owner and authoritative service SID.
+        // Only DACL is written. Owner and SACL are not touched.
+        return fmt.Sprintf("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x%08X;;;%s)",cngKeyFileReadMask,serviceSID),nil
+    }
+    if disposition.granted{return previous,nil}
+    return appendCNGKeyReadACE(previous,serviceSID)
 }
 
 // reconcileCRLAPIKeyACL is a transaction component, to be called only from
@@ -68,13 +105,13 @@ func reconcileCRLAPIKeyACL(settings config.CRLAPISettings, sourceID string, trus
     if err != nil { return nil, err }
     state, err := discoverACL(path, crlAPIKeyACLLabel)
     if err != nil { return nil, err }
-    granted, err := inspectCRLAPIKeyACL(state, serviceSID.String())
+    disposition, err := classifyCRLAPIKeyACL(state, serviceSID.String())
     if err != nil { return nil, err }
-    if granted { return func() error { return nil }, nil }
+    if disposition.granted && !disposition.normalize { return func() error { return nil }, nil }
 
     previous, err := captureNamedSecurityDescriptorSDDL(path)
     if err != nil { return nil, err }
-    desired, err := appendCNGKeyReadACE(previous, serviceSID.String())
+    desired, err := desiredCRLAPIKeyDACL(state, serviceSID.String(),previous)
     if err != nil { return nil, err }
     // Check that the certificate still maps to this key and its DACL has
     // not drifted since inspection. Installer owns an offline transaction.
@@ -88,9 +125,12 @@ func reconcileCRLAPIKeyACL(settings config.CRLAPISettings, sourceID string, trus
     if current != previous { return nil, errors.New("CRL API key DACL changed before mutation") }
     fresh, err := discoverACL(path, crlAPIKeyACLLabel)
     if err != nil { return nil, err }
-    if granted, err := inspectCRLAPIKeyACL(fresh, serviceSID.String()); err != nil || granted {
-        return nil, errors.Join(errors.New("CRL API key ACL changed during inspection"), err)
+    observed,err:=classifyCRLAPIKeyACL(fresh,serviceSID.String())
+    if err!=nil||observed!=disposition{
+        return nil,errors.Join(errors.New("CRL API key ACL changed during inspection"),err)
     }
+    freshDesired,err:=desiredCRLAPIKeyDACL(fresh,serviceSID.String(),current)
+    if err!=nil||freshDesired!=desired{return nil,errors.Join(errors.New("CRL API desired key ACL changed during inspection"),err)}
     rollback := func() error {
         // Restore only this key DACL. Preserve the existing owner and SACL.
         if err := setNamedDACLFromSDDL(path, previous); err != nil { return err }
@@ -104,7 +144,7 @@ func reconcileCRLAPIKeyACL(settings config.CRLAPISettings, sourceID string, trus
     }
     verified, err := discoverACL(path, crlAPIKeyACLLabel)
     if err != nil { return nil, errors.Join(err, rollback()) }
-    granted, err = inspectCRLAPIKeyACL(verified, serviceSID.String())
+    granted, err := inspectCRLAPIKeyACL(verified, serviceSID.String())
     if err != nil || !granted {
         return nil, errors.Join(errors.New("CRL API key ACL readback failed"), err, rollback())
     }
