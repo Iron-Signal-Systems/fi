@@ -511,31 +511,114 @@ func CheckRetiredIndependentSACLTransactions(old config.Config) error {
   !same(old.Storage.USNCaptureDir,usn.Capture)||!same(old.Storage.StageDir,filepath.Join(layout.Root(),"sender","stage")){
   return errors.New("retired FI independent state topology differs from exact installed authority")
  }
- // Every parent and state must be a real directory; never traverse a
- // junction, and never infer an absent independent state is empty.
- dirs:=[]string{root,layout.Root(),filepath.Join(layout.Root(),"sender"),layout.SenderState()}
- for _,id:=range ficustody.ProducerIDs(){
-  p,err:=layout.Producer(id)
-  if err!=nil{return err}
-  dirs=append(dirs,p.Root,p.State)
- }
- for _,dir:=range dirs{
-  info,err:=os.Lstat(dir)
-  if err!=nil{return fmt.Errorf("inspect retired FI state namespace %s: %w",dir,err)}
-  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("retired FI state namespace is not a real directory: %s",dir)}
-  if err:=fiSACLRejectReparse(dir);err!=nil{return err}
-  entries,err:=os.ReadDir(dir)
-  if err!=nil{return fmt.Errorf("enumerate retired FI state namespace %s: %w",dir,err)}
-  for _,entry:=range entries{
-   if strings.HasPrefix(strings.ToLower(entry.Name()),fiSACLJournalPrefix){
-    return fmt.Errorf("legacy SACL rollback artifact requires investigation (original retained): %s",filepath.Join(dir,entry.Name()))
-   }
-  }
- }
+ dirs,err:=retiredIndependentSACLNamespaces(root,old)
+ if err!=nil{return err}
+ if err:=auditRetiredSACLNamespaces(dirs);err!=nil{return err}
  // Older builds used exactly FI/state; its absence is expected in an
  // independent deployment. If it exists, preserve the entire old audit.
  legacy:=filepath.Join(root,"state")
  if _,err:=os.Lstat(legacy);err==nil{return RecoverPendingWindowsSACLTransactions()
  }else if !errors.Is(err,fs.ErrNotExist){return err}
+ return nil
+}
+
+
+type retiredSACLNamespace struct {
+ Path string
+ Required bool
+}
+
+// Retired ownership comes from the installed configuration, not today's
+// source-volume discovery. Every configured bounded working root was a
+// source volume at installation; governed lanes exist only on governed
+// drives, Security and Sender state only on the anchor. Audit unexpected
+// surviving known namespaces too, without requiring them to exist.
+func retiredIndependentSACLNamespaces(root string,old config.Config)([]retiredSACLNamespace,error){
+ anchor:=old.Storage.CustodyRoot
+ same:=func(a,b string)bool{return strings.EqualFold(filepath.Clean(a),filepath.Clean(b))}
+ var dirs []retiredSACLNamespace
+ add:=func(path string,required bool){dirs=append(dirs,retiredSACLNamespace{path,required})}
+ add(root,true)
+ if !old.BoundedStorage.Configured(){
+  l,err:=ficustody.NewFourProducerWindowsLayout(anchor);if err!=nil{return nil,err}
+  add(l.Root(),true)
+  add(filepath.Join(l.Root(),"sender"),true)
+  add(l.SenderState(),true)
+  for _,id:=range l.ProducerIDs(){
+   p,err:=l.Producer(id);if err!=nil{return nil,err}
+   required:=id!=ficustody.SecurityProducer
+   add(p.Root,required);add(p.State,required)
+  }
+  return dirs,nil
+ }
+ b:=old.BoundedStorage
+ if len(b.Volumes)==0||b.PoolPath==""{return nil,errors.New("retired bounded FI storage inventory incomplete")}
+ driveOf:=func(path string)string{
+  v:=filepath.VolumeName(path)
+  if len(v)!=2||v[1]!=':'||!filepath.IsAbs(path){return ""}
+  return strings.ToUpper(v[:1])
+ }
+ overlap:=func(a,b string)bool{
+  x:=strings.ToLower(strings.TrimRight(filepath.Clean(a),`\`))
+  y:=strings.ToLower(strings.TrimRight(filepath.Clean(b),`\`))
+  return x==y||strings.HasPrefix(x,y+`\`)||strings.HasPrefix(y,x+`\`)
+ }
+ anchorDrive:=driveOf(anchor)
+ if anchorDrive==""{return nil,errors.New("invalid retired FI anchor drive")}
+ governed:=map[string]bool{}
+ for _,g:=range old.GovernedRoots{
+  d:=driveOf(g);if d==""{return nil,errors.New("invalid retired governed volume")}
+  governed[d]=true
+ }
+ if len(governed)==0{return nil,errors.New("retired governed volume inventory missing")}
+ inventory:=map[string]string{}
+ for _,v:=range b.Volumes{
+  if driveOf(v.Root)!=v.Drive||inventory[v.Drive]!=""||v.Root==""{return nil,errors.New("invalid or duplicated retired FI working root")}
+  l,err:=ficustody.NewFourProducerWindowsLayout(v.Root);if err!=nil{return nil,err}
+  if !same(l.Root(),v.Root){return nil,errors.New("noncanonical retired FI working root")}
+  if overlap(v.Root,b.PoolPath){return nil,errors.New("retired FI working root overlaps sender pool")}
+  for _,g:=range old.GovernedRoots{if overlap(v.Root,g){return nil,errors.New("retired FI working root overlaps governed data")}}
+  inventory[v.Drive]=l.Root()
+ }
+ if !same(inventory[anchorDrive],anchor)||inventory[driveOf(b.PoolPath)]==""{return nil,errors.New("retired FI anchor or pool volume missing from working inventory")}
+ for d:=range governed{if inventory[d]==""{return nil,errors.New("retired governed volume missing from working inventory")}}
+ for _,g:=range old.GovernedRoots{if overlap(b.PoolPath,g){return nil,errors.New("retired sender pool overlaps governed data")}}
+ for _,v:=range b.Volumes{
+  l,err:=ficustody.NewFourProducerWindowsLayout(v.Root);if err!=nil{return nil,err}
+  add(l.Root(),true)
+  for _,id:=range l.ProducerIDs(){
+   p,err:=l.Producer(id);if err!=nil{return nil,err}
+   required:=id==ficustody.ServerProducer||id==ficustody.USNProducer||
+     (id==ficustody.GovernedProducer&&governed[v.Drive])||
+     (id==ficustody.SecurityProducer&&v.Drive==anchorDrive)
+   add(p.Root,required);add(p.State,required)
+  }
+  add(filepath.Join(l.Root(),"sender"),v.Drive==anchorDrive)
+  add(l.SenderState(),v.Drive==anchorDrive)
+ }
+ add(b.PoolPath,true)
+ return dirs,nil
+}
+
+func auditRetiredSACLNamespaces(dirs []retiredSACLNamespace)error{
+ seen:=map[string]bool{}
+ for _,entry:=range dirs{
+  dir:=entry.Path
+  key:=strings.ToLower(filepath.Clean(dir))
+  if seen[key]{continue}
+  seen[key]=true
+  info,err:=os.Lstat(dir)
+  if errors.Is(err,fs.ErrNotExist)&&!entry.Required{continue}
+  if err!=nil{return fmt.Errorf("inspect retired FI state namespace %s: %w",dir,err)}
+  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("retired FI state namespace is not a real directory: %s",dir)}
+  if err:=fiSACLRejectReparse(dir);err!=nil{return err}
+  entries,err:=os.ReadDir(dir)
+  if err!=nil{return fmt.Errorf("enumerate retired FI state namespace %s: %w",dir,err)}
+  for _,child:=range entries{
+   if strings.HasPrefix(strings.ToLower(child.Name()),fiSACLJournalPrefix){
+    return fmt.Errorf("legacy SACL rollback artifact requires investigation (original retained): %s",filepath.Join(dir,child.Name()))
+   }
+  }
+ }
  return nil
 }

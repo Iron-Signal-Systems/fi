@@ -237,3 +237,62 @@ func TestRetiredIndependentSACLAudit(t *testing.T){
   })
  }
 }
+
+
+func TestRetiredBoundedSACLNamespacesFollowVolumePlacement(t *testing.T){
+ var old config.Config
+ old.Storage.Layout=config.IndependentStorageLayout
+ old.Storage.CustodyRoot=`C:\ProgramData\FI\custody`
+ old.GovernedRoots=[]string{`G:\FI-Test`}
+ old.BoundedStorage.Volumes=[]config.WorkingVolumeSettings{{Drive:"C",Root:old.Storage.CustodyRoot},{Drive:"G",Root:`G:\FI-Work`}}
+ old.BoundedStorage.PoolPath=`G:\FI-Pool`
+ dirs,err:=retiredIndependentSACLNamespaces(`C:\ProgramData\FI`,old)
+ if err!=nil{t.Fatal(err)}
+ got:=map[string]bool{}
+ for _,d:=range dirs{got[d.Path]=d.Required}
+ for path,required:=range map[string]bool{
+  `C:\ProgramData\FI\custody\collector\state`:true,
+  `C:\ProgramData\FI\custody\usn\state`:true,
+  `C:\ProgramData\FI\custody\governed-collector\state`:false,
+  `C:\ProgramData\FI\custody\security\state`:true,
+  `C:\ProgramData\FI\custody\sender\state`:true,
+  `G:\FI-Work\collector\state`:true,
+  `G:\FI-Work\usn\state`:true,
+  `G:\FI-Work\governed-collector\state`:true,
+  `G:\FI-Work\security\state`:false,
+  `G:\FI-Work\sender\state`:false,
+  `G:\FI-Pool`:true,
+ }{
+  value,exists:=got[path]
+  if !exists||value!=required{t.Fatalf("%s: got required=%v exists=%v want %v",path,value,exists,required)}
+ }
+ old.BoundedStorage.Volumes=old.BoundedStorage.Volumes[:1]
+ if _,err:=retiredIndependentSACLNamespaces(`C:\ProgramData\FI`,old);err==nil{t.Fatal("missing retired governed/pool volume accepted")}
+}
+
+func TestRetiredBoundedSACLAuditRequiredAndOptionalNamespaces(t *testing.T){
+ for _,scenario:=range []string{"clean","governed-marker","security-marker","pool-marker","optional-marker","missing-required"}{
+  t.Run(scenario,func(t *testing.T){
+   root:=t.TempDir()
+   var dirs []retiredSACLNamespace
+   for _,name:=range []string{"collector","usn","governed","security","sender","pool"}{
+    path:=filepath.Join(root,name)
+    dirs=append(dirs,retiredSACLNamespace{path,true})
+    if scenario=="missing-required"&&name=="governed"{continue}
+    if err:=os.Mkdir(path,0700);err!=nil{t.Fatal(err)}
+   }
+   optional:=filepath.Join(root,"unused-governed")
+   dirs=append(dirs,retiredSACLNamespace{optional,false})
+   marker:=""
+   if strings.HasSuffix(scenario,"-marker"){
+    dir:=filepath.Join(root,strings.TrimSuffix(scenario,"-marker"))
+    if scenario=="optional-marker"{dir=optional;if err:=os.Mkdir(dir,0700);err!=nil{t.Fatal(err)}}
+    marker=filepath.Join(dir,fiSACLJournalPrefix+"pending.incomplete")
+    if err:=os.WriteFile(marker,[]byte("preserve"),0600);err!=nil{t.Fatal(err)}
+   }
+   err:=auditRetiredSACLNamespaces(dirs)
+   if (err==nil)!=(scenario=="clean"){t.Fatalf("%s: %v",scenario,err)}
+   if marker!=""{if _,err:=os.Stat(marker);err!=nil{t.Fatal("marker removed",err)}}
+  })
+ }
+}
