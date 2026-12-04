@@ -10,6 +10,7 @@ import(
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 func TestBoundedSenderProofAccountingAndIndependentNativeRoots(t *testing.T){
@@ -39,6 +40,13 @@ func TestBoundedSenderProofAccountingAndIndependentNativeRoots(t *testing.T){
  // Sender is deliberately unable to read original queue files.
  if err:=os.RemoveAll(dir);err!=nil{t.Fatal(err)}
  if err:=VerifyBoundedSenderReady(path,guid,seed.WorkingRootSHA256,seed.PoolRootSHA256);err!=nil{t.Fatal(err)}
+ // Exercise the real producer-created proof in the sender release
+ // reader, rather than an independently invented fixture filename.
+ releaseDir:=filepath.Dir(path)
+ if got,err:=spool.ReadCheckpointReleases(releaseDir);err!=nil||len(got)!=0{t.Fatalf("native proof is not release membership: %+v %v",got,err)}
+ member:=spool.ReleasedBatch{BatchID:"usn-batch",ManifestSHA256:strings.Repeat("a",64),DataSHA256:strings.Repeat("b",64),RecordCount:1}
+ if err:=spool.PublishCheckpointRelease(releaseDir,[]spool.ReleasedBatch{member});err!=nil{t.Fatal(err)}
+ if got,err:=spool.ReadCheckpointReleases(releaseDir);err!=nil||len(got)!=1||got[member.BatchID]!=member{t.Fatalf("bounded native attestation blocked USN releases: %+v %v",got,err)}
  for _,hash:=range []string{"",strings.Repeat("f",64)}{
   if err:=VerifyBoundedSenderReady(path,guid,seed.WorkingRootSHA256,hash);err==nil{t.Fatal("unproven pool admitted")}
  }

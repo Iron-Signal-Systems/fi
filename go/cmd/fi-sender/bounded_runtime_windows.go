@@ -139,7 +139,14 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
    return err
   },
   Retryable:retryableSenderTransportState,
-  Report:func(lane,stage string,err error){fmt.Fprintf(os.Stderr,"FI bounded sender %s %s: %v\n",lane,stage,err)},
+  Report:func(lane,stage string,err error){
+   reason:=fmt.Sprintf("FI bounded sender %s %s: %v",lane,stage,err)
+   // A failed lane may exit while SCM still reports Running. Persist
+   // the advisory failure through the OS-managed bounded event channel.
+   // Diagnostic failure must not stop or authorize another lane.
+   _=servicediag.ReportRuntimeFailure("FISender",reason)
+   _,_=fmt.Fprintln(os.Stderr,reason)
+  },
  }
  err=transportsender.RunIndependentPoolSchedule(ctx,schedule)
  if ctx.Err()!=nil&&err==ctx.Err(){return nil}
