@@ -22,6 +22,8 @@ import(
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnraw"
+ "golang.org/x/sys/windows"
 )
 
 // BoundedFreshSeedRoute is a native source joined to its exact installed
@@ -101,15 +103,47 @@ func boundedFreshMonitoredRoots(ctx context.Context,r BoundedFreshSeedRoute)([]u
   if err:=ctx.Err();err!=nil{return nil,err}
   scope:=r.Source.CaptureScopeID
   if i>0{scope=scopeidentity.GovernedRootScopeID(path)}
-  observed,err:=ntfs.CollectPathStructural(ctx,scope,path,path)
+  root,err:=ntfs.ResolveBaselineNamespace(ctx,path)
   if err!=nil{return nil,err}
-  root:=observed.GovernedRoot
-  if root.VolumeIdentity!=r.Source.VolumeIdentity{return nil,usncapture.ErrConflict}
-  if err:=records.ValidateNTFSObjectIdentity(root.ObjectIdentity);err!=nil{return nil,err}
-  out=append(out,usncapture.BoundedMonitoredRoot{Path:path,ScopeID:scope,Identity:root.ObjectIdentity})
+  if root.Volume!=r.Source.VolumeIdentity{return nil,usncapture.ErrConflict}
+  if err:=records.ValidateNTFSObjectIdentity(root.Object);err!=nil{return nil,err}
+  out=append(out,usncapture.BoundedMonitoredRoot{Path:path,ScopeID:scope,Identity:root.Object})
  }
  return out,nil
 }
+// Fresh seed creation and pre-start verification run inside the elevated
+// installer, before FIUSNReader is started. Query only the exact admitted
+// native volume, through the same read-only FSCTL implementation used by
+// the broker. Runtime QueryJournal remains broker-only; no fallback.
+func queryFreshInstallJournal(ctx context.Context,s volumecoverage.Source)(records.USNJournalState,error){
+ var zero records.USNJournalState
+ if ctx==nil||!windows.GetCurrentProcessToken().IsElevated(){return zero,ficustody.ErrAccountingAccess}
+ if err:=ctx.Err();err!=nil{return zero,err}
+ root:=s.RepresentativeRoot
+ if len(root)!=3||root[1:]!=`:\`{return zero,ficustody.ErrAccountingAccess}
+ scope,err:=usncapture.VolumeCaptureScopeID(s.VolumeIdentity)
+ if err!=nil||scope!=s.CaptureScopeID{return zero,errors.Join(err,ficustody.ErrAccountingAccess)}
+ before,err:=queryVolumeIdentity(root)
+ if err!=nil||before!=s.VolumeIdentity{return zero,errors.Join(err,usncapture.ErrConflict)}
+ journal,err:=usnraw.Query(root)
+ if err!=nil{return zero,err}
+ after,err:=queryVolumeIdentity(root)
+ if err!=nil||before!=after{return zero,errors.Join(err,usncapture.ErrConflict)}
+ if err:=ctx.Err();err!=nil{return zero,err}
+ state:=records.USNJournalState{
+  ObservedAt:canonicalNow(),CollectionMethod:CollectionMethod,ScopeID:scope,VolumeIdentity:before,
+  JournalID:strconv.FormatUint(journal.JournalID,10),
+  FirstUSN:strconv.FormatUint(uint64(journal.FirstUSN),10),
+  NextUSN:strconv.FormatUint(uint64(journal.NextUSN),10),
+  LowestValidUSN:strconv.FormatUint(uint64(journal.LowestValidUSN),10),
+  MaxUSN:strconv.FormatUint(uint64(journal.MaxUSN),10),
+  MaximumSize:strconv.FormatUint(journal.MaximumSize,10),
+  AllocationDelta:strconv.FormatUint(journal.AllocationDelta,10),
+ }
+ if err:=records.ValidateUSNJournalState(state);err!=nil{return zero,err}
+ return state,nil
+}
+
 func verifyBoundedFreshJournal(s volumecoverage.Source,original records.USNJournalState,current records.USNJournalState,start string)error{
  if err:=records.ValidateUSNJournalState(current);err!=nil{return err}
  if current.ScopeID!=s.CaptureScopeID||current.VolumeIdentity!=s.VolumeIdentity||current.JournalID!=original.JournalID{return usncapture.ErrConflict}
@@ -139,7 +173,7 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
  for _,r:=range routes{
   if seen[r.Drive]||!strings.EqualFold(p.SourceGUIDs[r.Drive],r.Source.VolumeIdentity.VolumeGUID){return nil,ficustody.ErrAccountingAccess}
   seen[r.Drive]=true
-  first,err:=QueryJournal(ctx,r.Source.CaptureScopeID,r.Source.RepresentativeRoot)
+  first,err:=queryFreshInstallJournal(ctx,r.Source)
   if err!=nil{return nil,err}
   if err:=verifyBoundedFreshJournal(r.Source,first,first,first.NextUSN);err!=nil{return nil,err}
   monitored,err:=boundedFreshMonitoredRoots(ctx,r)
@@ -152,7 +186,7 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
    for j,item:=range plan{if item.Root==r.CustodyRoots[i]&&item.Object.Path==item.Root.Path&&before[j]==w.Identity{found=true;break}}
    if !found{return nil,ficustody.ErrAccountingAccess}
   }
-  last,err:=QueryJournal(ctx,r.Source.CaptureScopeID,r.Source.RepresentativeRoot)
+  last,err:=queryFreshInstallJournal(ctx,r.Source)
   if err!=nil{return nil,err}
   if err:=verifyBoundedFreshJournal(r.Source,first,last,first.NextUSN);err!=nil{return nil,err}
   seed:=usncapture.BoundedSourceSeed{Source:usncapture.Cursor{Version:usncapture.SchemaVersion,ScopeID:r.Source.CaptureScopeID,JournalID:last.JournalID,VolumeIdentity:r.Source.VolumeIdentity,NextUSN:last.NextUSN},WorkingRoot:native.Snapshot.Root,MonitoredRoots:monitored}
@@ -178,7 +212,7 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
  for i,r:=range routes{
   monitored,err:=boundedFreshMonitoredRoots(ctx,r)
   if err!=nil||!reflect.DeepEqual(monitored,out[i].MonitoredRoots){return nil,errors.Join(err,usncapture.ErrConflict)}
-  current,err:=QueryJournal(ctx,r.Source.CaptureScopeID,r.Source.RepresentativeRoot)
+  current,err:=queryFreshInstallJournal(ctx,r.Source)
   if err!=nil{return nil,err}
   if err:=verifyBoundedFreshJournal(r.Source,original[i],current,out[i].Source.NextUSN);err!=nil{return nil,err}
  }
@@ -215,7 +249,7 @@ func VerifyBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,s
   }
   monitored,err:=boundedFreshMonitoredRoots(ctx,r)
   if err!=nil||!reflect.DeepEqual(monitored,seed.MonitoredRoots){return errors.Join(err,usncapture.ErrConflict)}
-  current,err:=QueryJournal(ctx,r.Source.CaptureScopeID,r.Source.RepresentativeRoot)
+  current,err:=queryFreshInstallJournal(ctx,r.Source)
   if err!=nil{return err}
   original:=current
   original.JournalID=seed.Source.JournalID
