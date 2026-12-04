@@ -139,7 +139,13 @@ func runIndependentSecurityProcessing(ctx context.Context,p *securityevent.Captu
   var ok bool
   var err error
   if len(guard)>0{ok,err=guard[0](ctx,next)}else{ok,err=next()}
-  if err!=nil{return err}
+  if err!=nil{
+   // The bounded wrapper has already released the cleanup read guard.
+   // Never wait with it held: authority reclamation needs the write guard.
+   if len(guard)==0||!ficustody.IsCapacityDenial(err){return err}
+   if err:=ficustody.WaitCapacityRetry(ctx);err!=nil{return err}
+   continue
+  }
   if ok{continue}
   cpu,valid:=sample()
   controller.Reconcile(time.Now(),cpu,valid)

@@ -103,7 +103,7 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
  if err:=ctx.Err();err!=nil{return err}
  if err:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"BoundedSecurityStarted",ObservedAt:serviceNow(),Outcome:serviceOutcomeComplete});err!=nil{return err}
  return superviseSecurityLanes(ctx,
-  func(ctx context.Context,admitted func())error{return securityevent.CaptureSecurityToStoreReady(ctx,store,true,admitted)},
+  func(ctx context.Context,admitted func())error{return securityevent.CaptureBoundedSecurityToStoreReady(ctx,store,true,admitted)},
   func(ctx context.Context)error{
    scopes,err:=securityevent.ExpandGovernedScopes(configuredSecurityScopes(base.GovernedRoots))
    if err!=nil{return err}
