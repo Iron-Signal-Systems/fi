@@ -55,22 +55,30 @@ func OpenSenderRuntime(ctx context.Context,c StartupConfig,poolGUID string)(*Sen
  fail:=func(err error)(*SenderRuntime,error){return nil,errors.Join(err,session.Close())}
  stateCap,err:=session.bindAdmittedRoot(state)
  if err!=nil{return fail(err)}
- if stateCap.headroom==0||stateCap.headroom!=c.TransactionHeadroom[state.Spec.Drive]{return fail(ficustody.ErrAccountingAccess)}
+ if c.independentCapacity(){
+  if stateCap.headroom!=0||stateCap.processing!=0{return fail(ficustody.ErrAccountingAccess)}
+ }else if stateCap.headroom==0||stateCap.headroom!=c.TransactionHeadroom[state.Spec.Drive]{return fail(ficustody.ErrAccountingAccess)}
  poolCap,err:=session.bindAdmittedRoot(pool)
  if err!=nil{return fail(err)}
  if poolCap.headroom!=0{return fail(ficustody.ErrAccountingAccess)}
  out:=&SenderRuntime{session:session,State:state,StateCapacity:stateCap,Pool:pool,PoolCapacity:poolCap}
- // Several producers may share the same native working root. Reuse the
- // connection-bound root capability; never create another ledger.
+ // Bind every lane independently. Only the legacy contract reuses
+ // the containing volume capability.
  caps:=map[string]*RootCapacity{state.Identity.FinalPath:stateCap}
  for i,w:=range witnesses{
-  cap:=caps[w.Root.Identity.FinalPath]
-  if cap==nil{
-   cap,err=session.bindAdmittedRoot(w.Root)
+  var cap *RootCapacity
+  if c.independentCapacity(){
+   cap,err=session.bindAdmittedLane(c,w)
    if err!=nil{return fail(err)}
-   caps[w.Root.Identity.FinalPath]=cap
+  }else{
+   cap=caps[w.Root.Identity.FinalPath]
+   if cap==nil{
+    cap,err=session.bindAdmittedRoot(w.Root)
+    if err!=nil{return fail(err)}
+    caps[w.Root.Identity.FinalPath]=cap
+   }
   }
-  if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
+  if cap.headroom==0||!c.independentCapacity()&&cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
   out.Lanes=append(out.Lanes,SenderRuntimeLane{Witness:w,Schedule:routes[i],Capacity:cap})
  }
  return out,nil

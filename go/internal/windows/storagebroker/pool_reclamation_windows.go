@@ -22,6 +22,7 @@ type poolReclaimScope struct{
  route transportsender.IndependentPoolLane
  writers ficustody.IndependentWriterSIDs
  source string
+ accountingID string
  maxNodes uint64
 }
 
@@ -44,11 +45,21 @@ func newPoolReclaimScope(c StartupConfig,roots []ficustody.BoundedRootWitness,so
   !strings.EqualFold(scope.working.VolumeGUID,c.SourceGUIDs[scope.lane.Drive]){
   return zero,ficustody.ErrAccountingAccess
  }
+ if c.independentCapacity(){
+  scope.accountingID,err=ficustody.ProducerAccountingRootID(scope.working.Identity.FinalPath,scope.lane.Producer.ID)
+  if err!=nil{return zero,err}
+ }
  scope.writers=c.Writers
  scope.source=source
  scope.maxNodes=c.MaxInventoryNodes
  return scope,nil
 }
+
+func(s poolReclaimScope) workingRootID()string{
+ if s.accountingID!=""{return s.accountingID}
+ return strings.ToLower(s.working.Identity.FinalPath)
+}
+func(s poolReclaimScope) metadataRootID()string{return strings.ToLower(s.working.Identity.FinalPath)}
 
 // inspect verifies both the durable ACK's native receipt and the exact
 // pool artifacts before and after content validation. The caller must

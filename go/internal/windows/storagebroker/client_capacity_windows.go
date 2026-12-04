@@ -57,10 +57,29 @@ func(s *CapacitySession) bindAdmittedRoot(w ficustody.BoundedRootWitness)(*RootC
  if s==nil||s.client==nil{return nil,ficustody.ErrAccountingAccess}
  r,err:=bindCapacityRoot(s.client,w)
  if err!=nil{return nil,err}
+ return s.verifyCapacity(r,w.Spec.MaxBytes,w.Spec.MinFreeBytes)
+}
+
+func(s *CapacitySession) bindAdmittedLane(c StartupConfig,w ficustody.BoundedRuntimeLaneWitness)(*RootCapacity,error){
+ if !c.independentCapacity(){return s.bindAdmittedRoot(w.Root)}
+ if s==nil||s.client==nil{return nil,ficustody.ErrAccountingAccess}
+ entry,err:=c.laneCapacity(w.Lane)
+ if err!=nil{return nil,err}
+ r,err:=bindCapacityRoot(s.client,w.Root)
+ if err!=nil{return nil,err}
+ r.root,err=ficustody.ProducerAccountingRootID(r.root,w.Lane.Producer.ID)
+ if err!=nil{return nil,err}
+ r,err=s.verifyCapacity(r,entry.LimitBytes,w.Root.Spec.MinFreeBytes)
+ if err!=nil{return nil,err}
+ if r.headroom!=entry.TransactionHeadroomBytes||r.processing!=entry.ProcessingHeadroomBytes{return nil,ficustody.ErrAccountingAccess}
+ return r,nil
+}
+
+func(s *CapacitySession) verifyCapacity(r *RootCapacity,limit,minFree uint64)(*RootCapacity,error){
  u,err:=s.client.Usage(r.root)
  if err!=nil{return nil,err}
  if u.Poisoned{return nil,ficustody.ErrStorageAccountingPoisoned}
- if w.Spec.MaxBytes==0||w.Spec.MinFreeBytes==0||u.LimitBytes!=w.Spec.MaxBytes||u.MinFreeBytes!=w.Spec.MinFreeBytes{return nil,ficustody.ErrAccountingAccess}
+ if limit==0||minFree==0||u.LimitBytes!=limit||u.MinFreeBytes!=minFree{return nil,ficustody.ErrAccountingAccess}
  if u.TransactionHeadroomBytes>=u.LimitBytes||u.ProcessingHeadroomBytes>=u.LimitBytes-u.TransactionHeadroomBytes{return nil,ficustody.ErrAccountingAccess}
  r.headroom=u.TransactionHeadroomBytes
  r.processing=u.ProcessingHeadroomBytes

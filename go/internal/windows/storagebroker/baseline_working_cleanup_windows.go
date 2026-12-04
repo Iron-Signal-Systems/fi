@@ -48,7 +48,7 @@ func newBaselineWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,ro
  if len(out)==0{return nil,ficustody.ErrAccountingAccess}
  return out,nil
 }
-func(b *baselineWorkingCleanup)rootID()string{return strings.ToLower(b.scope.working.Identity.FinalPath)}
+func(b *baselineWorkingCleanup)rootID()string{return b.scope.workingRootID()}
 func baselineReadJSON(path string,out any)error{
  i,err:=os.Lstat(path)
  if err!=nil{return err}
@@ -169,7 +169,7 @@ func(b *baselineWorkingCleanup)publish(dir string,r rooteval.CompletedTaskCleanu
    if existing!=r{return ficustody.ErrReclamationProof}
    return nil
   }else if !errors.Is(err,os.ErrNotExist){return err}
-  res,err:=b.a.ReserveRetirementMetadata(b.rootID(),strings.ToLower(b.scope.working.VolumeGUID),uint64(len(raw)))
+  res,err:=b.a.ReserveRetirementMetadata(b.scope.metadataRootID(),strings.ToLower(b.scope.working.VolumeGUID),uint64(len(raw)))
   if err!=nil{return err}
   poison:=func(e error)error{return errors.Join(e,b.a.PoisonVolume(b.rootID()))}
   stage:=path+".stage"

@@ -11,7 +11,6 @@ import (
  "encoding/hex"
  "errors"
  "fmt"
- "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
@@ -42,7 +41,7 @@ func workingCopyFootprint(w ficustody.BoundedWorkingClaimFootprint)(ficustody.Re
 // exclusively until the authority returns; no delivery is admitted yet.
 func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
  var zero ficustody.ReclamationFootprint
- if root!=strings.ToLower(s.working.Identity.FinalPath){return zero,ficustody.ErrAccountingAccess}
+ if root!=s.workingRootID(){return zero,ficustody.ErrAccountingAccess}
  before,err:=ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
  if err!=nil{return zero,err}
  poolBefore,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
@@ -66,7 +65,7 @@ func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string)(ficu
 // sender's actual execution path delegates instead of deleting locally.
 func reclaimTransferredWorking(ctx context.Context,a *ficustody.StorageAccounting,s poolReclaimScope,id string)(uint64,error){
  if ctx==nil||a==nil||s.route.ID==""{return 0,ficustody.ErrAccountingAccess}
- root:=strings.ToLower(s.working.Identity.FinalPath)
+ root:=s.workingRootID()
  return a.ReclaimVerifiedObject(ctx,root,id,ficustody.VerifiedReclamation{
   Inspect:s.inspectWorking,
   Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
@@ -98,7 +97,7 @@ func newWorkingReclamationHandler(ctx context.Context,a *ficustody.StorageAccoun
  return func(principal,root,lane,id string)error{
   if principal!=senderSID{return ficustody.ErrAccountingAccess}
   scope,ok:=scopes[lane]
-  if !ok||root!=strings.ToLower(scope.working.Identity.FinalPath){return ficustody.ErrAccountingAccess}
+  if !ok||root!=scope.workingRootID(){return ficustody.ErrAccountingAccess}
   _,err:=reclaimTransferredWorking(ctx,a,scope,id)
   return err
  },nil

@@ -25,9 +25,6 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
  if !c.BoundedStorage.Configured()||!c.ProducerResources.Configured()||c.Storage.Layout!=config.IndependentStorageLayout||c.Collector.USNMode!="volume-source-v1"{
   return zero,errors.New("FI storage authority requires installed bounded four-producer configuration")
  }
- // A parsed independent policy must never silently activate the old
- // shared ledger. Remove this guard only with complete runtime binding.
- if c.BoundedStorage.IndependentProducerCapacityConfigured(){return zero,errors.New("FI independent producer capacity activation is not yet integrated")}
  working,pool,err:=c.BoundedStorage.RootSpecs()
  if err!=nil{return zero,err}
  guids:=map[string]string{}
@@ -50,6 +47,9 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
  }
  placement,err:=ficustody.PlanBoundedPlacement(c.Storage.CustodyRoot,working,pool,sourceDrives,governedDrives)
  if err!=nil{return zero,err}
+ if c.BoundedStorage.IndependentProducerCapacityConfigured(){
+  if _,err:=c.BoundedStorage.ProducerCapacityPlan(placement);err!=nil{return zero,err}
+ }
  w:=c.Storage.IndependentWriters
  if err:=w.ValidateForProducers(true);err!=nil{return zero,err}
  if strings.TrimSpace(c.Source.ID)==""||strings.TrimSpace(c.Source.ID)!=c.Source.ID{return zero,errors.New("FI storage authority requires installed source identity")}
@@ -59,6 +59,6 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
   headroom[v.Drive]=2*v.RolloverSize
  }
  if err:=config.ResolvePublicationSettings(&c);err!=nil{return zero,err}
- return StartupConfig{StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
+ return StartupConfig{ProducerCapacity:c.BoundedStorage.ProducerCapacity,StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
 }
 

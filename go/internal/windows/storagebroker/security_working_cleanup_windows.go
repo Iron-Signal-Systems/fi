@@ -46,7 +46,7 @@ func newSecurityWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,ro
  }
  return nil,ficustody.ErrAccountingAccess
 }
-func(t *securityWorkingCleanup)rootID()string{return strings.ToLower(t.scope.working.Identity.FinalPath)}
+func(t *securityWorkingCleanup)rootID()string{return t.scope.workingRootID()}
 
 func(t *securityWorkingCleanup)read(dir string)(*securitycapture.WorkingCleanup,[]byte,error){
  if _,err:=os.Lstat(filepath.Join(dir,securityCleanupStage));!errors.Is(err,os.ErrNotExist){return nil,nil,errors.Join(err,ficustody.ErrReclamationProof)}
@@ -59,7 +59,7 @@ func(t *securityWorkingCleanup)read(dir string)(*securitycapture.WorkingCleanup,
 func(t *securityWorkingCleanup)publish(dir string,old []byte,r securitycapture.WorkingCleanup)error{
  raw,err:=r.Encoded()
  if err!=nil{return err}
- reservation,err:=t.a.ReserveRetirementMetadata(t.rootID(),strings.ToLower(t.scope.working.VolumeGUID),uint64(len(raw)))
+ reservation,err:=t.a.ReserveRetirementMetadata(t.scope.metadataRootID(),strings.ToLower(t.scope.working.VolumeGUID),uint64(len(raw)))
  if err!=nil{return err}
  poison:=func(e error)error{return errors.Join(e,t.a.PoisonVolume(t.rootID()))}
  stage,path:=filepath.Join(dir,securityCleanupStage),filepath.Join(dir,securityCleanupName)
@@ -76,7 +76,7 @@ func(t *securityWorkingCleanup)publish(dir string,old []byte,r securitycapture.W
  got,actual,err:=t.read(dir)
  if err!=nil||got==nil||got.SHA256!=r.SHA256||!bytes.Equal(actual,raw){return poison(errors.Join(err,ficustody.ErrReclamationProof))}
  if err:=reservation.Finish(uint64(len(raw)));err!=nil{return poison(err)}
- if len(old)>0{if err:=t.a.CreditVerifiedReclamation(t.rootID(),uint64(len(old)));err!=nil{return poison(err)}}
+ if len(old)>0{if err:=t.a.CreditVerifiedReclamation(t.scope.metadataRootID(),uint64(len(old)));err!=nil{return poison(err)}}
  return nil
 }
 func(t *securityWorkingCleanup)remove(ctx context.Context,r securitycapture.WorkingCleanup)error{

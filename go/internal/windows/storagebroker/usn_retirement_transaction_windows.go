@@ -35,6 +35,7 @@ type usnRetirementTransaction struct{
  working ficustody.BoundedRootWitness
  writers ficustody.IndependentWriterSIDs
  scope,source,state string
+ accountingID string
  verify usncapture.RetentionCustodyVerifier
 }
 func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness,drive string)(*usnRetirementTransaction,error){
@@ -57,9 +58,10 @@ func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,
  verify,err:=newUSNRetentionCoverageForPolicy(c,roots,drive,sourceOnly)
  if err!=nil{return nil,err}
  if _,err:=ficustody.InspectBoundedRetirementState(working,c.Writers);err!=nil{return nil,err}
- return &usnRetirementTransaction{a:a,working:working,writers:c.Writers,scope:scope,source:source,state:state,verify:verify},nil
+ return &usnRetirementTransaction{a:a,working:working,writers:c.Writers,scope:scope,source:source,state:state,accountingID:scopes[usncapture.RetentionSourceLane].workingRootID(),verify:verify},nil
 }
-func(t *usnRetirementTransaction)rootID()string{return strings.ToLower(t.working.Identity.FinalPath)}
+func(t *usnRetirementTransaction)rootID()string{if t.accountingID!=""{return t.accountingID};return t.metadataRootID()}
+func(t *usnRetirementTransaction)metadataRootID()string{return strings.ToLower(t.working.Identity.FinalPath)}
 func(t *usnRetirementTransaction)readFloor(dir string)(*usncapture.BoundedRetirementRecord,[]byte,error){
  return t.readFloorWithHistory(dir,false)
 }
@@ -87,7 +89,7 @@ func(t *usnRetirementTransaction)readFloorWithHistory(dir string,history bool)(*
 func(t *usnRetirementTransaction)publishFloor(dir string,old []byte,r usncapture.BoundedRetirementRecord)error{
  raw,err:=r.Encoded()
  if err!=nil{return err}
- reservation,err:=t.a.ReserveRetirementMetadata(t.rootID(),strings.ToLower(t.working.VolumeGUID),uint64(len(raw)))
+ reservation,err:=t.a.ReserveRetirementMetadata(t.metadataRootID(),strings.ToLower(t.working.VolumeGUID),uint64(len(raw)))
  if err!=nil{return err}
  poison:=func(err error)error{return errors.Join(err,t.a.PoisonVolume(t.rootID()))}
  stage:=filepath.Join(dir,usnRetirementStageName)
@@ -110,7 +112,7 @@ func(t *usnRetirementTransaction)publishFloor(dir string,old []byte,r usncapture
  if err!=nil||got==nil||got.SHA256!=r.SHA256||!bytes.Equal(actual,raw){return poison(errors.Join(err,ficustody.ErrReclamationProof))}
  if err:=reservation.Finish(uint64(len(raw)));err!=nil{return poison(err)}
  if len(old)>0{
-  if err:=t.a.CreditVerifiedReclamation(t.rootID(),uint64(len(old)));err!=nil{return poison(err)}
+  if err:=t.a.CreditVerifiedReclamation(t.metadataRootID(),uint64(len(old)));err!=nil{return poison(err)}
  }
  return nil
 }

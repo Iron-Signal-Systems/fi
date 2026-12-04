@@ -101,6 +101,7 @@ func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootW
 
 type StartupConfig struct{
  StreamingTargetBatchBytes int64
+ ProducerCapacity ficustody.ProducerCapacityPolicies
  SourceID string
  Placement ficustody.BoundedPlacement
  Writers ficustody.IndependentWriterSIDs
@@ -155,13 +156,16 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   if c.SourceGUIDs[lane.Drive]==""||!strings.EqualFold(c.SourceGUIDs[lane.Drive],sourceByDrive[lane.Drive]){return ficustody.ErrAccountingAccess}
  }
  if len(seen)!=len(c.SourceGUIDs){return ficustody.ErrAccountingAccess}
- inventory,err:=ficustody.MeasureBoundedRootInventory(ctx,roots,c.MaxInventoryNodes)
+ var inventory []ficustody.AccountedRoot
+ if c.independentCapacity(){inventory,err=ficustody.MeasureIndependentProducerInventory(ctx,c.Placement,roots,c.ProducerCapacity,c.MaxInventoryNodes)}else{inventory,err=ficustody.MeasureBoundedRootInventory(ctx,roots,c.MaxInventoryNodes)}
  if err!=nil{return err}
  // Recheck quiescence after potentially lengthy inventory. SCM
  // dependency enforcement is still required to close the start race.
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
- if err:=applyTransactionHeadroom(inventory,roots,c.TransactionHeadroom);err!=nil{return err}
- if err:=applySecurityProcessingHeadroom(inventory,roots,c.Placement.Anchor);err!=nil{return err}
+ if !c.independentCapacity(){
+  if err:=applyTransactionHeadroom(inventory,roots,c.TransactionHeadroom);err!=nil{return err}
+  if err:=applySecurityProcessingHeadroom(inventory,roots,c.Placement.Anchor);err!=nil{return err}
+ }
  a,err:=ficustody.NewStorageAccounting(inventory,ficustody.NativeVolumeFreeBytes)
  if err!=nil{return err}
  principals:=map[string]string{}
@@ -171,7 +175,8 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   if sid==nil||!sid.IsValid(){return ficustody.ErrAccountingAccess}
   principals[role]=sid.String()
  }
- grants,err:=placementGrants(c.Placement,roots,principals)
+ var grants []ficustody.AccountingGrant
+ if c.independentCapacity(){grants,err=independentPlacementGrants(c,roots,principals)}else{grants,err=placementGrants(c.Placement,roots,principals)}
  if err!=nil{return err}
  sessions,err:=ficustody.NewAccountingSessions(a,grants)
  if err!=nil{return err}
