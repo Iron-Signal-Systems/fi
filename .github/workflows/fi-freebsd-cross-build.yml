@@ -75,10 +75,10 @@ jobs:
           sh -n tools/deployment/freebsd/operations/fi_crl_c220_activate.sh
           sh -n tools/deployment/freebsd/operations/fi_crl_c220_client_identity.sh
           if sh tools/deployment/freebsd/operations/fi_crl_c220_client_identity.sh --request fi-receiver.example.org > /tmp/crl-client-host-refusal.txt 2>&1; then
-            echo 'FAIL: foreign host could provision CRL identity' >&2
+            echo 'FAIL: retired utility could provision CRL identity' >&2
             exit 1
           fi
-          grep -Fq 'root inside dedicated fi-crl jail required' /tmp/crl-client-host-refusal.txt
+          grep -Fq 'FI CRL CLIENT IDENTITY RETIRED: no backend client certificate required' /tmp/crl-client-host-refusal.txt
           sh -n tools/deployment/freebsd/operations/fi_crl_c220_jail_prepare.sh
           if sh tools/deployment/freebsd/operations/fi_crl_c220_jail_prepare.sh --audit > /tmp/crl-jail-host-refusal.txt 2>&1; then
             echo 'FAIL: foreign host could prepare CRL jail' >&2

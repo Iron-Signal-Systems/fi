@@ -8,7 +8,6 @@ import (
  "bytes"
  "context"
  "crypto/sha256"
- "crypto/tls"
  "crypto/x509"
  "errors"
  "flag"
@@ -27,7 +26,7 @@ import (
 )
 
 type settings struct {
- configRoot, store, cert, key string
+ configRoot, store string
  seed, recover string
  port, workers int
  interval, retry, timeout time.Duration
@@ -112,10 +111,7 @@ func cycle(ctx context.Context,c settings)error{
  remain:=time.Until(current.NextUpdate)
  if remain<=0{fmt.Println("FI CRL EXPIRED evidence_fail_closed=true");return errors.New("installed CRL expired; signed offline recovery required")}
  if remain<=24*time.Hour{fmt.Println("FI CRL EXPIRY CRITICAL less_than_24h=true")}else if remain<=48*time.Hour{fmt.Println("FI CRL EXPIRY WARNING less_than_48h=true")}
- if err=protectedFile(c.cert,false);err!=nil{return err}
- if err=protectedFile(c.key,true);err!=nil{return err}
- cert,err:=tls.LoadX509KeyPair(c.cert,c.key);if err!=nil{return err}
- result,err:=crlpull.Poll(ctx,crlpull.Policy{Root:root,Issuer:issuer,Installed:current,ClientCertificate:cert,Port:c.port,Workers:c.workers,Timeout:c.timeout},registry)
+ result,err:=crlpull.Poll(ctx,crlpull.Policy{Root:root,Issuer:issuer,Installed:current,Port:c.port,Workers:c.workers,Timeout:c.timeout},registry)
  for source,e:=range result.Failures{fmt.Printf("FI CRL SOURCE FAILED source=%q error=%q\n",source,e.Error())}
  if err!=nil{return err}
  next:=result.Newest.CRL
@@ -146,8 +142,6 @@ func run()error{
  var c settings
  flag.StringVar(&c.configRoot,"config-root","","jail-local read-only public trust and source registry root")
  flag.StringVar(&c.store,"store","","dedicated writable CRL jail mount, read-only in consumer jails")
- flag.StringVar(&c.cert,"client-cert","","existing authorized TLS client certificate PEM")
- flag.StringVar(&c.key,"client-key","","existing authorized TLS client key PEM")
  flag.StringVar(&c.seed,"seed","","verify and initialize a new store from a local CA-signed CRL")
  flag.StringVar(&c.recover,"recover-from","","verify and replace an installed CRL using a separately obtained local CA-signed CRL")
  flag.IntVar(&c.port,"port",8444,"registered Windows CRL HTTPS port")
@@ -159,7 +153,7 @@ func run()error{
  flag.BoolVar(&c.watch,"watch",false,"run continuous polling")
  flag.Parse()
  offline:=c.seed!=""||c.recover!=""
- if flag.NArg()!=0||c.seed!=""&&c.recover!=""||offline&&c.watch||!offline&&(c.cert==""||c.key=="")||c.interval<time.Minute||c.retry<time.Minute||c.watch&&!c.apply{return errors.New("explicit config/store/client identity or one offline operation and valid intervals required; watch requires apply")}
+ if flag.NArg()!=0||c.seed!=""&&c.recover!=""||offline&&c.watch||c.interval<time.Minute||c.retry<time.Minute||c.watch&&!c.apply{return errors.New("explicit config/store or one offline operation and valid intervals required; watch requires apply")}
  if os.Geteuid()!=0{return errors.New("fi-crl jail root required")}
  jailed,err:=unix.SysctlUint32("security.jail.jailed");if err!=nil{return fmt.Errorf("host jail status: %w",err)}
  if jailed!=1{return errors.New("CRL manager requires the dedicated fi-crl jail, not the host")}

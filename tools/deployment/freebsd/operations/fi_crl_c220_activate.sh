@@ -66,14 +66,12 @@ for jail in fi-receiver fi-sor;do
 done
 # A read-only endpoint poll must succeed before replacing any service binary.
 # Only config-defined exact certificate pins can authenticate.
-cert=$(sysrc -n -f "$rcconf" fi_crl_manager_client_cert)
-key=$(sysrc -n -f "$rcconf" fi_crl_manager_client_key)
 port=$(sysrc -n -f "$rcconf" fi_crl_manager_port)
 workers=$(sysrc -n -f "$rcconf" fi_crl_manager_workers)
 timeout=$(sysrc -n -f "$rcconf" fi_crl_manager_timeout)
 [ "$(sysrc -n -f "$rcconf" fi_crl_manager_config_root)" = "$jailconfig" ] || fail 'config root mismatch'
 [ "$(sysrc -n -f "$rcconf" fi_crl_manager_store)" = "$store" ] || fail 'store mismatch'
-jexec fi-crl /usr/local/sbin/fi-crl-manager -config-root "$jailconfig" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout"
+jexec fi-crl /usr/local/sbin/fi-crl-manager -config-root "$jailconfig" -store "$store" -port "$port" -workers "$workers" -timeout "$timeout"
 if [ "$mode" = --audit ];then echo 'FI CRL ACTIVATE AUDIT PASS read_only=true';exit 0;fi
 [ "${FI_CRL_ACTIVATE_APPROVED:-}" = ACTIVATE_MATCHED_CRL_CONSUMERS ] || fail 'explicit activation approval required'
 for spec in 'fi-receiver fi_receiver' 'fi-sor fi_c1_sor_live' 'fi-sor fi_c1_sor_local';do
@@ -104,7 +102,7 @@ s_hash=$(sed -n 's/^SHA256_fi-c1-sor-local=//p' "$private/manifest")
 m_hash=$(sed -n 's/^SHA256_fi-crl-manager=//p' "$private/manifest")
 [ "$(sha256 -q "$manager")" = "$m_hash" ] || fail 'private manifest manager mismatch'
 # Refresh the shared file before activation, not the legacy trust files.
-jexec fi-crl /usr/local/sbin/fi-crl-manager -config-root "$jailconfig" -store "$store" -client-cert "$cert" -client-key "$key" -port "$port" -workers "$workers" -timeout "$timeout" -apply
+jexec fi-crl /usr/local/sbin/fi-crl-manager -config-root "$jailconfig" -store "$store" -port "$port" -workers "$workers" -timeout "$timeout" -apply
 backup=$(mktemp -d /var/db/fi-crl-cutover.XXXXXXXX)
 cp -p "$r_dst" "$backup/fi-receiver"
 cp -p "$s_dst" "$backup/fi-c1-sor-live"

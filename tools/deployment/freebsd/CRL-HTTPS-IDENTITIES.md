@@ -1,7 +1,7 @@
 # FI CRL HTTPS identities — dedicated jail deployment
 
 Status: development engineering; C220 shared store and consumer mounts prepared,
-dedicated fi-crl jail migration and real endpoint acceptance pending.
+dedicated fi-crl jail installed; no-client-identity migration and real endpoint acceptance pending.
 
 ## Authority boundary
 
@@ -57,43 +57,25 @@ before any retry. Do not remove shared trust or force unmount consumers.
 The initial shared-store preparation already performed on C220 is retained;
 a separate fresh-site bootstrap procedure is not supplied by this migration.
 
-## Dedicated TLS roles
+## HTTPS contract — no backend client certificate
 
-Proposed new AD CS templates (not installed templates):
+The backend is an HTTPS client, not a TLS server. No client certificate,
+private key, CSR, AD CS template or enrollment is required. The existing
+certificate issuance process remains unchanged. Do not submit any earlier
+CRL client CSR. The retired identity utility intentionally refuses all
+operations. If an unused key/CSR was generated earlier, remove only those
+two exact files after verifying no client certificate was issued; do not
+alter any existing FI evidence keys or certificates.
 
-| Identity | EKU | SAN | Private key |
-| --- | --- | --- | --- |
-| FI-CRL-Pull-Client | Client Authentication only | Exact configured Windows receiver name | Root-only RSA 3072 inside fi-crl |
-| FI-CRL-API-Server | Server Authentication only | Exact registered Windows source ID | Non-exportable LocalMachine CNG key |
-
-Both must be issued by the existing configured FI transport issuer; exact
-digitalSignature key usage, non-CA basic constraints, and one exact DNS SAN
-are required. Restrict template enrollment to approved principals; no broad
-Enroll or Autoenroll. The CA operator independently validates the identity.
-Do not modify existing templates, CA-wide supplied SAN policy, or existing
-FI evidence certificates. Do not reuse or export evidence private keys.
-
-After verifying the exact Windows configured receiver DNS name, run the
-reviewed identity utility inside fi-crl, not on the host:
-
-```sh
-FI_CRL_IDENTITY_APPROVED=PROVISION_CRL_CLIENT_ONLY \
- sh /protected/path/fi_crl_c220_client_identity.sh --request VERIFIED_RECEIVER_FQDN
-```
-
-Submit only the public CSR at /usr/local/etc/fi-crl-manager/client.csr.pem.
-Retain the private key within the jail. Independently confirm the issued
-leaf's DER SHA-256 fingerprint from the CA issuance record.
-
-```sh
-FI_CRL_IDENTITY_APPROVED=PROVISION_CRL_CLIENT_ONLY \
- sh /protected/path/fi_crl_c220_client_identity.sh --install VERIFIED_RECEIVER_FQDN /absolute/issued-leaf.pem EXPECTED_DER_SHA256
-```
-
-The utility validates the exact identity, roles, pin, key/CSR binding,
-issuer and current CRL. It never enables the manager or overwrites an
-identity. An interrupted request requires review; do not regenerate the key
-automatically. Do not commit keys or certificate artifacts to Git.
+The Windows HTTPS listener uses a suitable existing or separately managed
+server certificate, verified against the registered source DNS name and
+existing issuing trust, with explicit server authentication role, leaf and
+issuer pins. Do not reuse the evidence transport or batch-signing keys.
+No new CA template or enrollment is introduced by the backend. Windows
+must enforce the configured exact backend source IP both at the firewall
+and the application listener; it must not request or require a TLS client
+certificate. The signed CRL is independently validated for issuer,
+signature, validity, monotonic number and consistency before publication.
 
 ## Windows and registry integration
 
@@ -101,12 +83,11 @@ Windows settings:
 - crl.api_bind
 - crl.api_backend_address: exact fi-crl outbound IP, not the host or receiver IP
 - crl.api_server_cert_sha256
-- crl.api_backend_client_cert_sha256
 
 Each enabled Windows source registry entry requires crl_api_certificate_sha256
 and crl_api_issuing_ca_sha256. Preserve existing evidence pins. Use controlled
 immutable configuration maintenance, never grant the manager write access.
-Confirm actual source IP and HTTPS connectivity from inside fi-crl.
+Confirm actual source IP and HTTPS connectivity from inside fi-crl. C220 currently uses 192.168.20.218 after NAT. The former client pin must not be required by Windows.
 
 ## Matched activation and acceptance
 
@@ -118,7 +99,7 @@ consumers for matched cutover. It preserves signed evidence and databases.
 No automatic rollback to old trust is permitted. Keep consumers offline
 after incomplete activation pending journal review.
 
-Validate TLS 1.3 mTLS, correct source and client pins, wrong identity rejection,
+Validate TLS 1.3 without client identity, correct server and issuer pins, wrong identity rejection,
 revoked/expired/invalid/rollback CRL rejection, conflicting CRLs, alternate
 registered source failover and disabled-source exclusion. Verify no redirects,
 Windows LDAP refresh independence, persisted mount behavior, service restart,

@@ -33,7 +33,6 @@ const MaxDERBytes = 4 << 20
 type Policy struct {
  Root, Issuer *x509.Certificate
  Installed *x509.RevocationList
- ClientCertificate tls.Certificate
  Port, Workers int
  Timeout time.Duration
 }
@@ -49,7 +48,7 @@ type Result struct {
  Successful int
 }
 
-// A dedicated TLS identity may not carry evidence or opposite TLS roles.
+// The registered HTTPS server identity may not carry evidence or client TLS roles.
 func dedicatedTLSRole(cert *x509.Certificate, usage x509.ExtKeyUsage, dns string) error {
  if cert==nil || cert.IsCA || !cert.BasicConstraintsValid || cert.KeyUsage!=x509.KeyUsageDigitalSignature ||
   len(cert.ExtKeyUsage)!=1 || cert.ExtKeyUsage[0]!=usage || len(cert.UnknownExtKeyUsage)!=0 {
@@ -73,14 +72,9 @@ func (p Policy) validate(now time.Time) error {
   return errors.New("invalid CRL polling bounds")
  }
  if err := crlpublish.Check(p.Installed,p.Issuer,now,true); err != nil { return fmt.Errorf("installed CRL: %w",err) }
- if len(p.ClientCertificate.Certificate)==0 || p.ClientCertificate.PrivateKey==nil { return errors.New("backend mTLS identity required") }
- leaf,err:=x509.ParseCertificate(p.ClientCertificate.Certificate[0]);if err!=nil{return err}
- if err:=dedicatedTLSRole(leaf,x509.ExtKeyUsageClientAuth,"");err!=nil{return fmt.Errorf("backend client: %w",err)}
- roots:=x509.NewCertPool();roots.AddCert(p.Root)
- intermediates:=x509.NewCertPool();intermediates.AddCert(p.Issuer)
- if err:=leaf.CheckSignatureFrom(p.Issuer);err!=nil{return fmt.Errorf("backend client issuer: %w",err)}
- if _,err=leaf.Verify(x509.VerifyOptions{Roots:roots,Intermediates:intermediates,CurrentTime:now,KeyUsages:[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}});err!=nil{return err}
- return receivertrust.ValidateReceiverCertificateNotRevoked(leaf,p.Installed)
+ // The client sends no certificate. HTTPS authenticates the registered server;
+ // the CRL itself must independently verify against the installed CA.
+ return nil
 }
 
 // Source IDs must be DNS names, not URLs, arbitrary hosts or IP literals.
@@ -108,7 +102,6 @@ func (p Policy) fetchWithDial(ctx context.Context, source transporttrust.SourceA
   MaxResponseHeaderBytes:16384,
   TLSClientConfig:&tls.Config{
    MinVersion:tls.VersionTLS13,RootCAs:roots,ServerName:source.SourceID,
-   Certificates:[]tls.Certificate{p.ClientCertificate},
    VerifyConnection:func(state tls.ConnectionState)error{
     if len(state.VerifiedChains)==0 || len(state.PeerCertificates)==0 { return errors.New("verified HTTPS identity required") }
     leaf:=state.PeerCertificates[0]

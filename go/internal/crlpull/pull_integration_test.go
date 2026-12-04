@@ -60,34 +60,32 @@ func(f pollFixture) leaf(t *testing.T,serial int64,dns string,usage x509.ExtKeyU
  return tls.Certificate{Certificate:[][]byte{der},PrivateKey:key,Leaf:parsed}
 }
 
-func TestCRLHTTPSRealMutualTLS(t *testing.T){
+func TestCRLHTTPSRealServerTLSWithoutClientIdentity(t *testing.T){
  f:=newPollFixture(t)
  installed:=f.crl(t,10,-20*time.Minute,2*time.Hour)
  fresh:=f.crl(t,11,-10*time.Minute,3*time.Hour)
  conflict:=f.crl(t,10,-19*time.Minute,2*time.Hour)
  revoked:=f.crl(t,12,-5*time.Minute,4*time.Hour,2)
- client:=f.leaf(t,3,"backend.example.org",x509.ExtKeyUsageClientAuth)
  server:=f.leaf(t,2,"source.example.org",x509.ExtKeyUsageServerAuth)
- roots:=x509.NewCertPool();roots.AddCert(f.root)
  var hits atomic.Int64
  var mode atomic.Int32
  endpoint:=httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   hits.Add(1)
-  if r.URL.Path!=CurrentPath||r.Method!=http.MethodGet||r.TLS==nil||r.TLS.Version!=tls.VersionTLS13||len(r.TLS.PeerCertificates)!=1||!r.TLS.PeerCertificates[0].Equal(client.Leaf){http.Error(w,"bad request",400);return}
+  if r.URL.Path!=CurrentPath||r.Method!=http.MethodGet||r.TLS==nil||r.TLS.Version!=tls.VersionTLS13||len(r.TLS.PeerCertificates)!=0{http.Error(w,"bad request",400);return}
   if mode.Load()==1{http.Redirect(w,r,"/other",302);return}
   w.Header().Set("Content-Type","application/pkix-crl")
   raw:=fresh.Raw
   switch mode.Load(){case 2:raw=append(append([]byte(nil),fresh.Raw...),0);case 3:raw=conflict.Raw;case 4:raw=revoked.Raw;case 5:w.Header().Set("Content-Type","text/plain");case 6:raw=make([]byte,MaxDERBytes+1)}
   _,_=w.Write(raw)
  }))
- endpoint.TLS=&tls.Config{MinVersion:tls.VersionTLS13,Certificates:[]tls.Certificate{server},ClientAuth:tls.RequireAndVerifyClientCert,ClientCAs:roots}
+ endpoint.TLS=&tls.Config{MinVersion:tls.VersionTLS13,Certificates:[]tls.Certificate{server},ClientAuth:tls.NoClientCert}
  endpoint.StartTLS();defer endpoint.Close()
  dial:=func(ctx context.Context,network,address string)(net.Conn,error){var d net.Dialer;return d.DialContext(ctx,network,endpoint.Listener.Addr().String())}
- policy:=Policy{Root:f.root,Issuer:f.root,Installed:installed,ClientCertificate:client,Port:8444,Workers:2,Timeout:5*time.Second}
+ policy:=Policy{Root:f.root,Issuer:f.root,Installed:installed,Port:8444,Workers:2,Timeout:5*time.Second}
  if err:=policy.validate(time.Now());err!=nil{t.Fatal(err)}
  src:=transporttrust.SourceAuthorization{Enabled:true,SourceID:"source.example.org",CRLAPICertificateSHA256:fmt.Sprintf("%x",sha256.Sum256(server.Leaf.Raw)),CRLAPIIssuingCASHA256:fmt.Sprintf("%x",sha256.Sum256(f.root.Raw))}
  got,err:=policy.fetchWithDial(context.Background(),src,dial)
- if err!=nil||got.CRL==nil||got.CRL.Number.Int64()!=11{t.Fatalf("valid mTLS CRL: %v",err)}
+ if err!=nil||got.CRL==nil||got.CRL.Number.Int64()!=11{t.Fatalf("valid server-authenticated HTTPS CRL without a client identity: %v",err)}
  for _,tc:=range []struct{mode int32;name string}{{1,"redirect"},{2,"trailing DER"},{3,"same-number conflict"},{4,"revoked peer"},{5,"wrong content type"},{6,"oversized body"}}{
   t.Run(tc.name,func(t *testing.T){mode.Store(tc.mode);before:=hits.Load();_,err:=policy.fetchWithDial(context.Background(),src,dial);if err==nil{t.Fatal("invalid response accepted")};if tc.mode==3&&!errors.Is(err,errSignedConflict){t.Fatalf("conflict not classified: %v",err)};if hits.Load()!=before+1{t.Fatal("unexpected request count; redirect may have been followed")}})
  }
