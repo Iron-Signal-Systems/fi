@@ -365,7 +365,7 @@ func main() {
 			os.Exit(1)
 		}
 
-		writeFinalState(receiverPending)
+		_ = receiverPending // executeNewInstall reports its own accepted final state.
 		return
 	}
 
@@ -387,7 +387,7 @@ func main() {
 			os.Exit(1)
 		}
 
-		writeFinalState(receiverPending)
+		writeAcceptedFinalState(receiverPending)
 		return
 	}
 
@@ -854,6 +854,7 @@ func executeNewInstall(
 	}
 
 	if !approval1Result.Approval2Required {
+		writeFinalState(receiverPending)
 		return receiverPending, nil
 	}
 
@@ -892,6 +893,7 @@ func executeNewInstall(
 		inputs,
 		approval2,
 	)
+	if err==nil {writeAcceptedFinalState(receiverPending)}
 	return receiverPending, err
 }
 
@@ -1014,6 +1016,12 @@ func writeFinalState(receiverPending bool) {
 		os.Exit(1)
 	}
 
+	writeAcceptedFinalState(receiverPending)
+}
+
+// The controller already proved configuration convergence; only sample live
+// runtime here, without another complete discovery or rebuilt plan.
+func writeAcceptedFinalState(receiverPending bool) {
 	// The desired-state plan can converge while runtime services are lost
 	// immediately afterward. A full installation is not accepted on a prior
 	// discovery snapshot: prove all six real SCM processes are Running,

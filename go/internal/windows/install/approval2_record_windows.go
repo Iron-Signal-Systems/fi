@@ -152,14 +152,9 @@ func persistApproval2ControllerInstallRecord(
 		result.Rediscovered.Host.BuildNumber != 0 {
 		final = result.Rediscovered
 		finalPlan = result.PostPlan
-	} else {
-		final = backend.Rediscover()
-		finalPlan = backend.BuildPlan(
-			final,
-			inputs,
-			approval1.PKI.Handoff,
-		)
 	}
+	// A failed transaction already has an exact error and rollback outcome.
+	// Do not perform a fresh full discovery or rebuild a plan just to log it.
 
 	recordResult := "PASS"
 	if controllerErr != nil {
@@ -179,6 +174,9 @@ func persistApproval2ControllerInstallRecord(
 		finalPlan,
 	)
 
+	if controllerErr != nil || final.Host.BuildNumber==0 {
+		record.Verification.Final=unavailableInstallRecordVerification()
+	}
 	path, hash, err := writeInstallRecord(
 		record,
 	)

@@ -29,7 +29,8 @@ import (
  "golang.org/x/sys/windows/svc/mgr"
 )
 
-var overwriteServices=[]string{"FISender","FIUSNEngine","FIGovernedRootCollector","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater"}
+// Retire clients before their shared storage authority.
+var overwriteServices=[]string{"FISender","FISecurityEngine","FIUSNEngine","FIGovernedRootCollector","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater","FIStorageAuthority"}
 
 func nestedFIPath(parent,child string)bool{
  p:=strings.TrimRight(strings.ToLower(filepath.Clean(parent)),"\\")
@@ -39,12 +40,14 @@ func nestedFIPath(parent,child string)bool{
 func protectedFIPath(path string)bool{
  if !filepath.IsAbs(path) || len(path)<4 || path[1]!=':' || path[2]!='\\' {return false}
  for _,part:=range strings.Split(filepath.Clean(path),"\\"){
-  if strings.EqualFold(part,"FI"){return true}
+  if strings.EqualFold(part,"FI")||strings.EqualFold(part,"FI-Work")||strings.EqualFold(part,"FI-Pool"){return true}
  }
  return false
 }
 func writeoverOwnedTrees(dataRoot,programRoot string,old config.Config,governed []string)([]string,error){
  choices:=[]string{dataRoot,programRoot,old.Storage.CustodyRoot,old.Storage.USNCaptureDir,old.Storage.SpoolDir,old.Storage.StageDir,old.Storage.StateDir}
+ for _,v:=range old.BoundedStorage.Volumes{choices=append(choices,v.Root)}
+ choices=append(choices,old.BoundedStorage.PoolPath)
  cleaned:=make([]string,0,len(choices))
  for _,p:=range choices{
   if strings.TrimSpace(p)==""{continue}
@@ -136,7 +139,7 @@ func readRetiredFIOwnership(path string)(config.Config,error){
   key,value,ok:=strings.Cut(line,"=")
   if !ok{continue}
   key=strings.TrimSpace(key)
-  if !strings.HasPrefix(key,"storage."){continue}
+  if !strings.HasPrefix(key,"storage.")&&key!="sender.pool.path"{continue}
   value=strings.TrimSpace(value)
   if paths[key]{return config.Config{},fmt.Errorf("duplicate retired FI storage setting %s",key)}
   paths[key]=true
@@ -147,9 +150,22 @@ func readRetiredFIOwnership(path string)(config.Config,error){
    if value!=config.IndependentStorageLayout{return config.Config{},errors.New("unknown retired FI custody layout")}
    result.Storage.Layout=value
    continue
-  case "storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid":
+  case "storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid","storage.security_writer_sid":
    if !strings.HasPrefix(value,"S-1-5-21-"){return config.Config{},errors.New("invalid retired FI writer authority")}
    continue
+  }
+  if key=="storage.working.rollover_multiplier"{continue}
+  if strings.HasPrefix(key,"storage.volume."){
+   parts:=strings.Split(key,".")
+   if len(parts)!=4||len(parts[2])!=1||parts[2][0]<'A'||parts[2][0]>'Z'{return config.Config{},fmt.Errorf("invalid retired FI volume key %q",key)}
+   switch parts[3]{
+   case "rollover_size","min_free":continue
+   case "root":
+    if !filepath.IsAbs(value)||!strings.EqualFold(filepath.VolumeName(value),parts[2]+":"){return config.Config{},fmt.Errorf("invalid retired FI volume root %q",value)}
+    result.BoundedStorage.Volumes=append(result.BoundedStorage.Volumes,config.WorkingVolumeSettings{Drive:parts[2],Root:value})
+    continue
+   default:return config.Config{},fmt.Errorf("unknown retired FI volume setting %q",key)
+   }
   }
   if !filepath.IsAbs(value){return config.Config{},fmt.Errorf("retired FI storage %s must be absolute: %q",key,value)}
   switch key{
@@ -158,6 +174,7 @@ func readRetiredFIOwnership(path string)(config.Config,error){
   case "storage.stage_dir": result.Storage.StageDir=value
   case "storage.state_dir": result.Storage.StateDir=value
   case "storage.usn_capture_dir": result.Storage.USNCaptureDir=value
+  case "sender.pool.path": result.BoundedStorage.PoolPath=value
   default:return config.Config{},fmt.Errorf("unknown retired FI storage ownership %s; refusing reset",key)
   }
  }
@@ -195,7 +212,7 @@ func fiDataRootHasInstalledState(dataRoot string)(bool,error){
  // Route this exact state to the explicit same-volume archival approval.
  entries,err:=os.ReadDir(dataRoot)
  if err!=nil{return false,fmt.Errorf("inspect FI residual data root: %w",err)}
- if isFailedFIv1CustodyOnlyRoots(entries) {
+ if isKnownFIResidualRoots(entries) {
   return true,nil
  }
  // RecoverPendingWindowsSACLTransactions rejects anything except the
@@ -458,6 +475,16 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  if pd==""||pf==""{return "",false,errors.New("missing Windows ProgramData/ProgramFiles")}
  dataRoot,programRoot:=filepath.Join(pd,"FI"),filepath.Join(pf,"FI")
  present,err:=existingFIState(dataRoot,programRoot);if err!=nil{return "",false,err}
+ if !present && strings.TrimSpace(configArgument)!=""{
+  _,proposal,parseErr:=readProposedWriteoverConfig(configArgument)
+  if parseErr==nil&&proposal.BoundedStorage.Configured(){
+   roots:=[]string{proposal.BoundedStorage.PoolPath}
+   for _,v:=range proposal.BoundedStorage.Volumes{roots=append(roots,v.Root)}
+   for _,p:=range roots{
+    if _,err:=os.Lstat(p);err==nil{present=true;break}else if !errors.Is(err,os.ErrNotExist){return "",false,err}
+   }
+  }
+ }
  if !present{return configArgument,false,nil}
  if inline{return "",false,errors.New("existing FI replacement requires one complete, explicitly selected new -config; inline override and prior configuration reuse are forbidden")}
  oldPath:=filepath.Join(dataRoot,"config","fi.conf")
@@ -482,6 +509,7 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  if err:=install.ValidateGovernedRootsForInstall(selected.GovernedRoots);err!=nil{return "",false,err}
  dirs,err:=writeoverOwnedTrees(dataRoot,programRoot,old,append(append([]string{},old.GovernedRoots...),selected.GovernedRoots...))
  if err!=nil{return "",false,err}
+ dirs,err=existingFIArchiveRoots(dirs);if err!=nil{return "",false,err}
  for _,p:=range dirs{if err:=noReparseAncestors(p);err!=nil{return "",false,err}}
  // Existing SACL transaction journals represent unresolved Windows security
  // mutations. Deleting their evidence would make an unsafe rewrite look clean.
@@ -548,3 +576,18 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  retainStaged=true
  return stagedPath,true,nil
 }
+
+ // A partial installation may never have created every configured directory.
+ // Archive only present roots; an absent root is already clean.
+ func existingFIArchiveRoots(dirs []string)([]string,error){
+  var present []string
+  for _,p:=range dirs{
+   if err:=noReparseAncestors(p);err!=nil{return nil,err}
+   info,err:=os.Lstat(p)
+   if errors.Is(err,os.ErrNotExist){continue}
+   if err!=nil{return nil,err}
+   if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,fmt.Errorf("FI replacement root is not a plain directory: %s",p)}
+   present=append(present,p)
+  }
+  return present,nil
+ }

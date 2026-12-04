@@ -60,11 +60,11 @@ func TestFIv1FailedApproval2EvidenceInventoryRejectsForeignEntry(t *testing.T) {
     }
 }
 
-func TestFIv1FailedApproval2EvidenceInventoryRejectsMissingState(t *testing.T) {
+func TestFIv1FailedApproval2EvidenceInventoryAcceptsMissingState(t *testing.T) {
     root:=testFailedFIv1RollbackTree(t)
     if err:=os.RemoveAll(filepath.Join(root,"state"));err!=nil{t.Fatal(err)}
-    if _,err:=inspectFailedFIOnlyRollbackEvidence(root);err==nil{
-        t.Fatal("incomplete rollback-tree layout was accepted")
+    if _,err:=inspectFailedFIOnlyRollbackEvidence(root);err!=nil{
+        t.Fatalf("known partial rollback must be replaceable: %v",err)
     }
 }
 
@@ -85,7 +85,7 @@ func TestFIv1InterruptedReplacementCustodyOnlyRetainedWithoutDeletingEvidence(t 
 }
 
 func TestFIv1InterruptedReplaceRefusesUnknownOrExtraRemnants(t *testing.T){
- for _,extra:=range []string{"unknown","install","state"}{
+ for _,extra:=range []string{"unknown","unrelated"}{
   t.Run(extra,func(t *testing.T){
    root:=testFailedFIv1RollbackTree(t)
    for _,name:=range []string{"install","state"}{

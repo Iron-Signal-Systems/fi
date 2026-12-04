@@ -6,8 +6,6 @@ package main
 
 import (
     "bufio"
-    "crypto/rand"
-    "encoding/hex"
     "errors"
     "fmt"
     "io"
@@ -15,12 +13,10 @@ import (
     "os"
     "path/filepath"
     "strings"
-    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/install"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
     "golang.org/x/sys/windows"
-    "golang.org/x/sys/windows/svc/mgr"
 )
 
 
@@ -44,7 +40,22 @@ func isFailedFIv1CustodyOnlyRoots(entries []os.DirEntry) bool {
     return custody && (len(entries)==1 || audit)
 }
 
-// inspectFailedFIOnlyRollbackEvidence is an inventory, not cleanup authority.
+// A failed installation can leave any subset of these FI-owned trees.
+ // An install-only diagnostic tree is not active FI state.
+ func isKnownFIResidualRoots(entries []os.DirEntry)bool{
+  if len(entries)==0{return false}
+  active:=false
+  for _,e:=range entries{
+   if !e.IsDir(){return false}
+   switch strings.ToLower(e.Name()){
+   case "custody","state","privileged-access":active=true
+   case "install","config":
+   default:return false
+   }
+  }
+  return active
+ }
+ // inspectFailedFIOnlyRollbackEvidence is an inventory, not cleanup authority.
 // The failed Approval 2 transaction can leave original FI custody and Windows
 // Security evidence behind after deleting its config, binaries and services.
 // Never classify those retained bytes as a clean host, and never discard them
@@ -79,10 +90,8 @@ func inspectFailedFIOnlyRollbackEvidence(dataRoot string) (int, error) {
         }
         expected[key]=true
     }
-    completeFailedInstall:=expected["custody"] && expected["install"] && expected["state"] &&
-        (len(entries)==3 || (len(entries)==4 && expected["privileged-access"]))
-    if !completeFailedInstall && !isFailedFIv1CustodyOnlyRoots(entries){
-        return 0,errors.New("FI retained evidence must contain only custody or exactly custody/install/state, optionally with privileged-access")
+    if !isKnownFIResidualRoots(entries){
+        return 0,errors.New("FI retained evidence contains no recognized active FI tree")
     }
     count := 0
     err = filepath.WalkDir(dataRoot, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -128,115 +137,57 @@ func retireFailedFIOnlyRollbackEvidence(
     dataRoot, programRoot, newConfig string,
     reader io.Reader, writer io.Writer,
 ) (string, bool, error) {
-    if !filepath.IsAbs(programRoot) {
-        return "", false, errors.New("FI program path must be absolute")
+    if !filepath.IsAbs(programRoot) || !filepath.IsAbs(dataRoot) {
+        return "",false,errors.New("FI replacement roots must be absolute")
     }
-    if _, err := os.Lstat(programRoot); err == nil {
-        return "", false, errors.New("FI program directory exists but prior fi.conf is absent; rollback evidence archival forbidden")
-    } else if !errors.Is(err, os.ErrNotExist) {
-        return "", false, err
-    }
-    manager, err := mgr.Connect()
-    if err != nil {
-        return "", false, err
-    }
-    for _, name := range overwriteServices {
-        service, openErr := manager.OpenService(name)
-        if openErr == nil {
-            service.Close()
-            manager.Disconnect()
-            return "", false, fmt.Errorf("FI service %s still exists; cannot archive rolled-back install", name)
-        }
-        if !errors.Is(openErr, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-            manager.Disconnect()
-            return "", false, fmt.Errorf("inspect FI service %s: %w", name, openErr)
-        }
-    }
-    if err := manager.Disconnect(); err != nil {
-        return "", false, err
-    }
-    // An interrupted v1 replacement can leave detached baseline workers
-    // alive even when all SCM registrations have been retired. Do not
-    // archive or reuse their source directory while those processes exist.
-    if err := verifyNoFIRuntimeProcesses(); err != nil {
-        return "", false, err
-    }
-    if nestedFIPath(dataRoot, newConfig) {
-        return "", false, errors.New("new FI configuration cannot be within the retained rollback tree")
-    }
+    if err:=preflightOwnedFIServices(programRoot);err!=nil{return "",false,err}
+    exe,err:=os.Executable();if err!=nil{return "",false,err}
+    if nestedFIPath(programRoot,exe){return "",false,errors.New("FI replacement installer cannot run from installed FI program tree")}
     _, selected, err := readProposedWriteoverConfig(newConfig)
-    if err != nil {
-        return "", false, fmt.Errorf("validate fresh FI v1 config: %w", err)
-    }
-    if err := usn.VerifyVolumeSourceStorageIsolation(selected); err != nil {
-        return "", false, fmt.Errorf("fresh FI v1 source storage isolation: %w", err)
-    }
-    if err := install.ValidateGovernedRootsForInstall(selected.GovernedRoots); err != nil {
-        return "", false, err
-    }
-    count, err := inspectFailedFIOnlyRollbackEvidence(dataRoot)
-    if err != nil {
-        return "", false, err
-    }
-    // The original SACL transaction journal lives under FI/state. An
-    // interrupted authorized REPLACE may already have removed that directory
-    // before failing on a protected custody child. Preserve the complete
-    // surviving custody tree, but do not claim SACL rollback or silently make
-    // ordinary installer startup permissive. Only this explicitly inventoried
-    // custody-only recovery can proceed without the absent FI/state journal.
-    entries,err:=os.ReadDir(dataRoot)
-    if err!=nil{return "",false,fmt.Errorf("inspect retained FI recovery root: %w",err)}
-    custodyOnly:=isFailedFIv1CustodyOnlyRoots(entries)
-    if !custodyOnly{
-        if err:=install.RecoverPendingWindowsSACLTransactions();err!=nil{
-            return "",false,fmt.Errorf("pending Windows SACL journal prevents archival: %w",err)
+    if err != nil {return "",false,fmt.Errorf("validate fresh FI config: %w",err)}
+    if err:=usn.VerifyVolumeSourceStorageIsolation(selected);err!=nil{return "",false,err}
+    if err:=install.ValidateGovernedRootsForInstall(selected.GovernedRoots);err!=nil{return "",false,err}
+    dirs,err:=writeoverOwnedTrees(dataRoot,programRoot,selected,selected.GovernedRoots)
+    if err!=nil{return "",false,err}
+    for _,p:=range dirs{if nestedFIPath(p,newConfig){return "",false,fmt.Errorf("new FI config lies inside replacement root %s",p)}}
+    dirs,err=existingFIArchiveRoots(dirs);if err!=nil{return "",false,err}
+    // Only known FI top-level remnants are accepted. No child walk is needed
+    // to rename an entire directory on the same volume; no child is followed
+    // or removed. Preserve any legacy SACL journal under its original root.
+    if entries,err:=os.ReadDir(dataRoot);err==nil{
+        for _,entry:=range entries{
+            switch strings.ToLower(entry.Name()){
+            case "custody","state","privileged-access","install","config":
+                if !entry.IsDir(){return "",false,fmt.Errorf("unexpected FI residual file %s",entry.Name())}
+            default:return "",false,fmt.Errorf("unrecognized FI residual entry %s",entry.Name())
+            }
         }
+        if _,err:=os.Lstat(filepath.Join(dataRoot,"state"));err==nil{
+            if err:=install.RecoverPendingWindowsSACLTransactions();err!=nil{return "",false,err}
+        }else if !errors.Is(err,os.ErrNotExist){return "",false,err}
+    }else if !errors.Is(err,os.ErrNotExist){return "",false,err}
+    release:=install.Discover().Package
+    if !release.ManifestValid||!release.PayloadHashesMatch||!release.InstallerAuthenticodeTrusted||
+       !release.InstallerAuthenticodeSignerAuthorized||!release.AuthenticodeFilesTrusted||
+       !release.AuthenticodeSignersAuthorized||!release.AuthenticodeSignerIdentitiesComplete{
+        return "",false,fmt.Errorf("signed FI replacement package invalid: %s",release.Error)
     }
-    release := install.Discover().Package
-    if !release.ManifestValid || !release.PayloadHashesMatch ||
-        !release.InstallerAuthenticodeTrusted ||
-        !release.InstallerAuthenticodeSignerAuthorized ||
-        !release.AuthenticodeFilesTrusted ||
-        !release.AuthenticodeSignersAuthorized ||
-        !release.AuthenticodeSignerIdentitiesComplete {
-        return "", false, fmt.Errorf("signed FI development replacement package invalid: %s", release.Error)
+    fmt.Fprintln(writer,"FI FRESH REPLACEMENT: incomplete prior installation; retire existing FI services and archive present FI-owned roots.")
+    for _,p:=range dirs{fmt.Fprintf(writer,"ARCHIVE FI-OWNED: %s\n",p)}
+    fmt.Fprintln(writer,"AD, PKI and governed files are preserved. No old FI state is imported.")
+    fmt.Fprintln(writer,"Type REPLACE to authorize FI-only replacement, or anything else to abort:")
+    fmt.Fprint(writer,"> ")
+    if reader==nil{return "",false,errors.New("FI replacement consent missing")}
+    scan:=bufio.NewScanner(reader)
+    if !scan.Scan()||!fiReplacementConfirmed(scan.Text()){return "",false,errors.New("FI replacement not approved; original state unchanged")}
+    if err:=retireOwnedFIServices(programRoot);err!=nil{return "",false,err}
+    if err:=verifyNoFIRuntimeProcesses();err!=nil{return "",false,err}
+    if len(dirs)>0{
+        archives,err:=archiveFIOnlyTrees(dirs);if err!=nil{return "",false,err}
+        if err:=verifyFreshFIArchiveBoundary(dirs,archives);err!=nil{return "",false,err}
+        for _,a:=range archives{fmt.Fprintf(writer,"PRESERVED FI TREE: %s -> %s\n",a.From,a.To)}
     }
-    var nonce [12]byte
-    if _, err := rand.Read(nonce[:]); err != nil {
-        return "", false, err
-    }
-    target := filepath.Join(filepath.Dir(dataRoot),
-        "FI-retained-"+time.Now().UTC().Format("20060102T150405Z")+"-"+hex.EncodeToString(nonce[:]))
-    if _, err := os.Lstat(target); err == nil {
-        return "", false, fmt.Errorf("FI evidence archive already exists: %s", target)
-    } else if !errors.Is(err, os.ErrNotExist) {
-        return "", false, err
-    }
-    if custodyOnly {
-        fmt.Fprintln(writer,"FI INTERRUPTED REPLACE: original FI/state and SACL rollback journal directory already absent; no original rollback journal is inferred or restored.")
-    }
-    fmt.Fprintf(writer, "FI FAILED-INSTALL EVIDENCE: %d original entries preserved\n", count)
-    fmt.Fprintf(writer, "ARCHIVE ORIGINAL (SAME VOLUME): %s -> %s\n", dataRoot, target)
-    fmt.Fprintln(writer, "No FI services or installed FI program exist; no old fi.conf is available.")
-    fmt.Fprintln(writer, "This is NOT a compatibility upgrade. No old FI source state will be imported.")
-    fmt.Fprintln(writer, "No FI-owned evidence is deleted. New v1 installation starts from clean custody.")
-    fmt.Fprintln(writer, "Type REPLACE to move the failed-install evidence to the protected archive path, or anything else to abort:")
-    fmt.Fprint(writer, "> ")
-    if reader == nil {
-        return "", false, errors.New("FI rollback archival requires operator input")
-    }
-    scan := bufio.NewScanner(reader)
-    if !scan.Scan() || !fiReplacementConfirmed(scan.Text()) {
-        return "", false, errors.New("FI rollback archival not approved; original state unchanged")
-    }
-    if err := os.Rename(dataRoot, target); err != nil {
-        return "", false, fmt.Errorf("retain FI rollback evidence atomically: %w", err)
-    }
-    if err := verifyFreshFIArchiveBoundary(
-        []string{dataRoot}, []fiRetainedTree{{From:dataRoot,To:target}},
-    ); err != nil {
-        return "", false, fmt.Errorf("interrupted FI replacement clean boundary not proven: %w", err)
-    }
-    fmt.Fprintf(writer, "PRESERVED FI ROLLBACK EVIDENCE: %s\n", target)
-    return newConfig, false, nil
+    if err:=verifyRetiredFIServices();err!=nil{return "",false,err}
+    fmt.Fprintln(writer,"FI replacement complete; starting fresh installation.")
+    return newConfig,true,nil
 }

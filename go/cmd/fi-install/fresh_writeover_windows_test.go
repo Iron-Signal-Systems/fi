@@ -105,7 +105,7 @@ storage.usn_capture_dir = C:\ProgramData\FI\usn-capture
   }
   if err==nil{t.Errorf("%s: unsafe or incomplete inventory accepted",name)}
  }
- want:=map[string]bool{"FICollector":true,"FIGovernedRootCollector":true,"FIUSNEngine":true,"FISender":true,"FIObjReader":true,"FIUSNReader":true,"FICRLRefresher":true,"FIRootConfigUpdater":true}
+ want:=map[string]bool{"FICollector":true,"FIGovernedRootCollector":true,"FIUSNEngine":true,"FISecurityEngine":true,"FISender":true,"FIObjReader":true,"FIUSNReader":true,"FICRLRefresher":true,"FIRootConfigUpdater":true,"FIStorageAuthority":true}
  for _,name:=range overwriteServices{
   if !want[name]{t.Fatalf("unreviewed or duplicate retirement service: %s",name)}
   delete(want,name)
@@ -342,4 +342,30 @@ func TestFIReplacementRejectsDetachedRuntimeWorkers(t *testing.T){
    t.Errorf("unrelated/installer process %q blocked REPLACE",name)
   }
  }
+}
+
+func TestRetiredBoundedFIIncludesEveryVolumeAndPool(t *testing.T){
+ raw:=`version_id: 1.1
+governed_root: G:\FI-Test
+storage.custody_root = C:\ProgramData\FI\custody
+storage.spool_dir = C:\ProgramData\FI\custody\collector\spool
+storage.stage_dir = G:\FI-Pool
+storage.state_dir = C:\ProgramData\FI\custody\collector\state
+storage.usn_capture_dir = C:\ProgramData\FI\custody\usn\capture
+storage.security_writer_sid = S-1-5-21-100-200-300-400
+storage.working.rollover_multiplier = 3
+storage.volume.C.root = C:\ProgramData\FI\custody
+storage.volume.C.rollover_size = 500000
+storage.volume.C.min_free = 100000
+storage.volume.G.root = G:\FI-Work
+storage.volume.G.rollover_size = 500000
+storage.volume.G.min_free = 100000
+sender.pool.path = G:\FI-Pool
+`
+ p:=filepath.Join(t.TempDir(),"fi.conf")
+ if err:=os.WriteFile(p,[]byte(raw),0600);err!=nil{t.Fatal(err)}
+ old,err:=readRetiredFIOwnership(p);if err!=nil{t.Fatal(err)}
+ dirs,err:=writeoverOwnedTrees(`C:\ProgramData\FI`,`C:\Program Files\FI`,old,old.GovernedRoots);if err!=nil{t.Fatal(err)}
+ if len(dirs)!=4{t.Fatalf("expected data, program, working and pool roots: %v",dirs)}
+ if overwriteServices[len(overwriteServices)-1]!="FIStorageAuthority"{t.Fatal("authority must retire after clients")}
 }
