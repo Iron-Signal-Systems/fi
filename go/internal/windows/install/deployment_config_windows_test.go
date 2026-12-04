@@ -383,6 +383,13 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
   WorkingMultiplier:3,PoolPath:`G:\FI-Pool`,PoolMode:"time",PoolMaxSize:50<<30,PoolOutageWindow:24*time.Hour,DeliveryWorkers:4,
   Volumes:[]config.WorkingVolumeSettings{{Drive:"G",Root:`G:\FI-Work`,RolloverSize:500<<20,MinFree:8<<30},{Drive:"C",Root:inputs.CustodyRoot,RolloverSize:500<<20,MinFree:8<<30}},
  }
+ inputs.BoundedStorage.ProducerCapacity.Collector.RolloverBytes=500<<20
+ inputs.BoundedStorage.ProducerCapacity.Collector.WorkingMultiplier=3
+ inputs.BoundedStorage.ProducerCapacity.Collector.TransactionHeadroomBytes=500<<20
+ inputs.BoundedStorage.ProducerCapacity.Governed=inputs.BoundedStorage.ProducerCapacity.Collector
+ inputs.BoundedStorage.ProducerCapacity.USN=inputs.BoundedStorage.ProducerCapacity.Collector
+ inputs.BoundedStorage.ProducerCapacity.Security=inputs.BoundedStorage.ProducerCapacity.Collector
+ inputs.BoundedStorage.ProducerCapacity.Security.ProcessingHeadroomBytes=128<<20
  inputs.OperationalTuning=ApprovedOperationalTuning{
   CollectionEvery:2*time.Minute,SupportingRefreshEvery:20*time.Minute,USNEvery:9*time.Minute,WindowsSecurityEvery:45*time.Second,ReceiverTimeout:40*time.Second,
   Sender:config.SenderSettings{GenerationInterval:4*time.Minute,GenerationMaxEncodedBytes:8<<30,GenerationTransferTimeout:time.Hour,PollInterval:3*time.Second,RetryBackoff:7*time.Second,RecoveryTimeout:time.Hour},
@@ -399,6 +406,10 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
  if err!=nil{t.Fatal(err)}
  if !sameApprovedBoundedStorage(loaded.Inputs.BoundedStorage,cloneApprovedBoundedStorage(inputs.BoundedStorage))||loaded.NormalizedSHA256!=proposal.NormalizedSHA256{t.Fatal("bounded approval round trip changed")}
  if loaded.Inputs.OperationalTuning!=inputs.OperationalTuning||loaded.Inputs.ProducerResources.Publication!=inputs.ProducerResources.Publication{t.Fatal("file proposal lost nondefault operational values")}
+ changedCapacity:=inputs
+ changedCapacity.BoundedStorage.ProducerCapacity.Security.RolloverBytes=600<<20
+ capacity,err:=buildDeploymentConfigProposalWithIsolation(report,changedCapacity,deploymentConfigSourceManual,"","",contractOnly)
+ if err!=nil||capacity.DigestSHA256==proposal.DigestSHA256{t.Fatal("producer capacity not bound to approval",err)}
  changedTuning:=inputs
  changedTuning.OperationalTuning.Sender.GenerationInterval=3*time.Minute
  tuned,err:=buildDeploymentConfigProposalWithIsolation(report,changedTuning,deploymentConfigSourceManual,"","",contractOnly)

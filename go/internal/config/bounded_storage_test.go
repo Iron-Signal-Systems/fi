@@ -34,6 +34,24 @@ func TestBoundedStorageProposal(t *testing.T){
  "sender.pool.outage_window = 24h\n"+
  "sender.pool.max_size = 50G\n"+
  "sender.delivery_workers = 4\n"
+ // All four allocations are explicit; omission of one must not fall
+ // back to the physical volume's shared budget.
+ capacity:=""
+ for _,p:=range []string{"collector","governed","usn","security"}{
+  capacity+="storage.producer."+p+".rollover_size = 500M\n"+
+   "storage.producer."+p+".rollover_multiplier = 3\n"+
+   "storage.producer."+p+".transaction_headroom = 500M\n"+
+   "storage.producer."+p+".processing_headroom = 0\n"
+ }
+ independent,err:=ParseDeploymentProposal(strings.NewReader(base+settings+capacity))
+ if err!=nil{t.Fatal(err)}
+ if !independent.BoundedStorage.IndependentProducerCapacityConfigured()||independent.BoundedStorage.ProducerCapacity.USN.RolloverBytes!=500<<20{t.Fatal("independent storage policy lost")}
+ for _,bad:=range []string{
+  strings.Replace(capacity,"storage.producer.security.rollover_size = 500M\n","",1),
+  strings.Replace(capacity,"storage.producer.usn.rollover_multiplier = 3","storage.producer.usn.rollover_multiplier = 2",1),
+  strings.Replace(capacity,"storage.producer.collector.transaction_headroom = 500M","storage.producer.collector.transaction_headroom = 1500M",1),
+  capacity+"storage.producer.sender.rollover_size = 500M\n",
+ }{if _,err:=ParseDeploymentProposal(strings.NewReader(base+settings+bad));err==nil{t.Fatal("invalid independent capacity accepted")}}
  cfg,err:=ParseDeploymentProposal(strings.NewReader(base+settings))
  if err!=nil{t.Fatal(err)}
  b:=cfg.BoundedStorage

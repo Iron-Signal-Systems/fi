@@ -22,6 +22,7 @@ type WorkingVolumeSettings struct{
 
 type BoundedStorageSettings struct{
  WorkingMultiplier uint64
+ ProducerCapacity ficustody.ProducerCapacityPolicies
  Volumes []WorkingVolumeSettings
  PoolPath,PoolMode string
  PoolMaxSize uint64
@@ -30,11 +31,12 @@ type BoundedStorageSettings struct{
 }
 
 func (b BoundedStorageSettings) Configured()bool{
- return b.WorkingMultiplier!=0||len(b.Volumes)!=0||b.PoolPath!=""||b.PoolMode!=""||
+ return b.IndependentProducerCapacityConfigured()||b.WorkingMultiplier!=0||len(b.Volumes)!=0||b.PoolPath!=""||b.PoolMode!=""||
  b.PoolMaxSize!=0||b.PoolOutageWindow!=0||b.DeliveryWorkers!=0
 }
 
 func assignBoundedStorageSetting(b *BoundedStorageSettings,key,raw string)(bool,error){
+ if handled,err:=assignProducerCapacitySetting(&b.ProducerCapacity,key,raw);handled{return true,err}
  switch key{
  case "storage.working.rollover_multiplier":
   n,err:=strconv.ParseUint(raw,10,64)
@@ -140,6 +142,9 @@ func validateBoundedStorage(c *Config,deployment bool)error{
  for _,g:=range c.GovernedRoots{
   if len(g)<1||!drives[strings.ToUpper(g[:1])]{return fmt.Errorf("FI governed root %q has no configured working volume",g)}
   if storageRootsOverlap(pool,g){return fmt.Errorf("FI sender pool overlaps governed root %q",g)}
+ }
+ if b.IndependentProducerCapacityConfigured(){
+  if err:=b.ProducerCapacity.Validate();err!=nil{return err}
  }
  sort.Slice(b.Volumes,func(i,j int)bool{return b.Volumes[i].Drive<b.Volumes[j].Drive})
  // Installed configuration still requires all four distinct writer SIDs.

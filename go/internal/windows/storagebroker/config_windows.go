@@ -25,6 +25,9 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
  if !c.BoundedStorage.Configured()||!c.ProducerResources.Configured()||c.Storage.Layout!=config.IndependentStorageLayout||c.Collector.USNMode!="volume-source-v1"{
   return zero,errors.New("FI storage authority requires installed bounded four-producer configuration")
  }
+ // A parsed independent policy must never silently activate the old
+ // shared ledger. Remove this guard only with complete runtime binding.
+ if c.BoundedStorage.IndependentProducerCapacityConfigured(){return zero,errors.New("FI independent producer capacity activation is not yet integrated")}
  working,pool,err:=c.BoundedStorage.RootSpecs()
  if err!=nil{return zero,err}
  guids:=map[string]string{}
