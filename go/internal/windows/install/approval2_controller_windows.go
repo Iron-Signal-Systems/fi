@@ -699,6 +699,11 @@ func executeApproval2ControllerWithBackend(
 	}
 
 	if postPlan.HasBlockers() {
+		for _, action := range postPlan.Actions {
+			if action.Action == planActionBlocked {
+				fmt.Fprintf(writer, "POST-APPROVAL-2 PLAN BLOCKED: %s / %s: %s\n", action.Authority, action.Target, action.Detail)
+			}
+		}
 		return rollbackAll(
 			errors.New(
 				"post-Approval-2 plan contains blockers",

@@ -724,3 +724,21 @@ func approval2ControllerConvergedPlan(
 
 	return post
 }
+
+func TestApproval2ControllerReportsPostPlanBlockerBeforeRollback(t *testing.T) {
+ t.Parallel()
+ approval1, approval := approval2ControllerTestState(t)
+ postPlan := approval2ControllerConvergedPlan(approval1.Approval2Plan)
+ postPlan.Actions = append(postPlan.Actions, PlanAction{
+  Action: planActionBlocked, Authority: "RUNTIME", Target: boundedAuthorityName,
+  Detail: "synthetic runtime plan blocker",
+ })
+ backend := &fakeApproval2ControllerBackend{
+  plans: []InstallPlan{approval1.Approval2Plan,postPlan},
+  rediscoveries: []Report{approval1.Rediscovered,approval1.Rediscovered},
+ }
+ var output bytes.Buffer
+ result,err:=executeApproval2ControllerWithBackend(&output,approval1,PlanInputs{},approval,backend)
+ if err==nil||!result.RollbackAttempted{t.Fatal("post-plan blocker failed to trigger rollback")}
+ if !strings.Contains(output.String(),"POST-APPROVAL-2 PLAN BLOCKED: RUNTIME / FIStorageAuthority: synthetic runtime plan blocker"){t.Fatalf("operator transcript hid blocker: %s",output.String())}
+}

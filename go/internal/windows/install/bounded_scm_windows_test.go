@@ -30,3 +30,24 @@ func TestBoundedSCMContractsPreserveIndependentWriters(t *testing.T){
  ids.Security.Account=""
  if _,err:=approval2ConfiguredServiceContracts(ids,true,false);err==nil{t.Fatal("incomplete writer inventory accepted")}
 }
+
+// Every service registered by the bounded installer must also be known to
+// rediscovery, controlled restart and final process-image verification.
+func TestBoundedSCMRuntimeImageContractsAgree(t *testing.T) {
+ var ids DesiredFIIdentities
+ ids.Independent = true
+ ids.Security.Account = "domain\\security$"
+ contracts, err := approval2ConfiguredServiceContracts(ids, true, true)
+ if err != nil { t.Fatal(err) }
+ if len(contracts) != 10 { t.Fatalf("expected ten contracts, got %d",len(contracts)) }
+ for _, c := range contracts {
+  image, ok := expectedFIServiceExecutablePath(c.Name)
+  if !ok || image != c.Executable || finalFIServiceImage[c.Name] != image {
+   t.Fatalf("%s: inconsistent executable contract: SCM=%q rediscovery=%q final=%q", c.Name,c.Executable,image,finalFIServiceImage[c.Name])
+  }
+  command, err := fiServiceBinaryPathForExecutable(c.Name,image)
+  if err != nil || command != c.Path { t.Fatalf("%s: inconsistent command: got %q want %q: %v",c.Name,command,c.Path,err) }
+ }
+ if _,ok:=expectedFIServiceExecutablePath("FIUnknown");ok{t.Fatal("unknown service accepted")}
+ if _,err:=fiServiceBinaryPathForExecutable("FIUnknown",contracts[0].Executable);err==nil{t.Fatal("unknown dispatch accepted")}
+}
