@@ -6,6 +6,7 @@
 package main
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
  "context"
  "crypto/sha256"
  "encoding/hex"
@@ -31,8 +32,7 @@ import (
 // A separate bounded operational diagnostics policy is still required.
 func reportSenderTerminalError(cfg senderConfig,err error)error{
  if !cfg.BoundedCustody{return persistSenderRuntimeError(err)}
- _,writeErr:=fmt.Fprintln(os.Stderr,"FI bounded sender:",err)
- return writeErr
+ return servicediag.ReportFailure("FISender",err.Error())
 }
 
 func awaitBoundedLaneProof(ctx context.Context,l storagebroker.SenderRuntimeLane,pool ficustody.BoundedRootWitness,poll time.Duration)error{

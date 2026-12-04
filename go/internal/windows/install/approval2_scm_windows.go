@@ -7,6 +7,7 @@
 package install
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
 	"errors"
 	"fmt"
 	"strings"
@@ -520,6 +521,9 @@ func startApproval2CreatedServices(
                 }
                 return fmt.Errorf("service FISender start failed: %w; durable startup cause: %s",
                     err,detail)
+            }
+            if servicediag.Supported(name){
+                if detail,diagErr:=servicediag.LatestFailure(name,startedAt);diagErr==nil{return fmt.Errorf("service %s start failed: %w; startup cause: %s",name,err,detail)}
             }
 			return fmt.Errorf("service %s start failed: %w", name, err)
 		}

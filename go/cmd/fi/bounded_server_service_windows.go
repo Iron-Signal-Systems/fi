@@ -5,7 +5,8 @@
 
 package main
 
-import(
+import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
  "context"
  "errors"
  "fmt"
@@ -44,8 +45,11 @@ func(r *boundedBaselineRuntime) serverRoutes()([]boundedServerEvaluation,context
 
 func runBoundedServerCollectorService(base config.Config)error{
  report:=func(r serviceRuntimeRecord)error{
-  _,err:=fmt.Fprintf(os.Stderr,"FI Collector %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)
-  return err
+  if r.RecordKind=="BoundedServerCollectorFailed"{return servicediag.ReportFailure("FICollector",r.Error)}
+  // SCM does not guarantee a writable stderr handle.
+  // Diagnostics must not veto source readiness or evidence processing.
+  _,_=fmt.Fprintf(os.Stderr,"FICollector %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)
+  return nil
  }
  return svc.Run(windowsServiceName,&fiIndependentUSNService{
   failureKind:"BoundedServerCollectorFailed",appendRecord:report,
@@ -66,9 +70,9 @@ func runBoundedServerCollector(ctx context.Context,base config.Config,report ser
  if err!=nil||!storage.bounded{return errors.Join(err,ficustody.ErrAccountingAccess)}
  identity,err:=process.CurrentIdentity()
  if err!=nil{return err}
- if _,_,err:=storage.loadSIDs(identity,newObservedSIDSet());err!=nil{return err}
- if err:=storage.recoverRelease();err!=nil{return err}
- if _,err:=storage.recoverInterrupted();err!=nil{return err}
+ if _,_,err:=storage.loadSIDs(identity,newObservedSIDSet());err!=nil{return fmt.Errorf("load supporting SID seed: %w",err)}
+ if err:=storage.recoverRelease();err!=nil{return fmt.Errorf("recover supporting release: %w",err)}
+ if _,err:=storage.recoverInterrupted();err!=nil{return fmt.Errorf("recover supporting operations: %w",err)}
  for _,gap:=range r.discovery.Gaps{
   if err:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"ServerVolumeCoverageGap",ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,ScopeID:gap.NativeVolumeName,Error:gap.Code+": "+gap.Detail});err!=nil{return err}
  }

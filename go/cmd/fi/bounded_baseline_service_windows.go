@@ -6,6 +6,7 @@
 package main
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
  "context"
  "errors"
  "fmt"
@@ -62,27 +63,27 @@ func openBoundedBaselineRuntime(ctx context.Context,base config.Config,id ficust
  r.runtime,err=storagebroker.OpenProducerRuntime(capCtx,startup,id,spool.ReplayLimits{
   MaxBatchRecords:base.Spool.MaxBatchRecords,MaxRecordBytes:base.Spool.MaxRecordBytes,TargetBatchBytes:base.Spool.TargetBatchBytes,
  })
- if err!=nil{return fail(err)}
+ if err!=nil{return fail(fmt.Errorf("open bounded %s producer runtime: %w",id,err))}
  for _,drive:=range r.runtime.Drives(){
   lane,err:=r.runtime.Lane(drive)
   if err!=nil{return fail(err)}
   owner,err:=runtimeowner.AcquirePath(filepath.Join(lane.Witness.Lane.Producer.State,runtimeowner.DefaultLockFileName))
-  if err!=nil{return fail(err)}
+  if err!=nil{return fail(fmt.Errorf("acquire %s/%s runtime ownership: %w",id,drive,err))}
   r.owners=append(r.owners,owner)
  }
- if err:=process.InstallProducerCPUJob(settings.MaxCPUPercent);err!=nil{return fail(err)}
+ if err:=process.InstallProducerCPUJob(settings.MaxCPUPercent);err!=nil{return fail(fmt.Errorf("install %s CPU job: %w",id,err))}
  sampler,err:=process.NewProducerCPUSampler(settings.MaxCPUPercent)
  if err!=nil{return fail(err)}
  admission,err:=newBaselineAdaptiveAdmission(settings,sampler.Sample)
  if err!=nil{return fail(err)}
  workerCtx:=context.WithValue(ctx,baselineAdmissionKey{},admission)
- if err:=r.runtime.BindSpoolRouting();err!=nil{return fail(err)}
+ if err:=r.runtime.BindSpoolRouting();err!=nil{return fail(fmt.Errorf("bind %s spool routing: %w",id,err))}
  for _,drive:=range r.runtime.Drives(){
   lane,err:=r.runtime.Lane(drive)
   if err!=nil{return fail(err)}
   local,err:=withBoundedBaselineLane(workerCtx,lane)
   if err!=nil{return fail(err)}
-  if _,err:=lane.Spool.RecoverPrepared();err!=nil{return fail(err)}
+  if _,err:=lane.Spool.RecoverPrepared();err!=nil{return fail(fmt.Errorf("recover %s/%s spool: %w",id,drive,err))}
   r.contexts[drive]=local
  }
  if err:=ctx.Err();err!=nil{return fail(err)}
@@ -130,8 +131,11 @@ func(r *boundedBaselineRuntime) governedRoutes(ctx context.Context,base config.C
 
 func runBoundedGovernedCollectorService(base config.Config,path string)error{
  report:=func(r serviceRuntimeRecord)error{
-  _,err:=fmt.Fprintf(os.Stderr,"FI Governed %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)
-  return err
+  if r.RecordKind=="BoundedGovernedCollectorFailed"{return servicediag.ReportFailure("FIGovernedRootCollector",r.Error)}
+  // SCM does not guarantee a writable stderr handle.
+  // Diagnostics must not veto source readiness or evidence processing.
+  _,_=fmt.Fprintf(os.Stderr,"FIGovernedRootCollector %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)
+  return nil
  }
  return svc.Run(governedRootCollectorServiceName,&fiIndependentUSNService{
   failureKind:"BoundedGovernedCollectorFailed",appendRecord:report,

@@ -6,6 +6,7 @@
 package main
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
  "context"
  "errors"
  "fmt"
@@ -46,8 +47,11 @@ func runBoundedUSNEngineService(base config.Config,path string)error{
  // diagnostic file in a working root. Persistent operational health
  // reporting still requires its own reviewed bounded policy.
  report:=func(r serviceRuntimeRecord)error{
-  _,err:=fmt.Fprintf(os.Stderr,"FI USN %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)
-  return err
+  if r.RecordKind=="BoundedUSNEngineFailed"{return servicediag.ReportFailure("FIUSNEngine",r.Error)}
+  // SCM does not guarantee a writable stderr handle.
+  // Diagnostics must not veto source readiness or evidence processing.
+  _,_=fmt.Fprintf(os.Stderr,"FIUSNEngine %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)
+  return nil
  }
  return svc.Run(independentUSNServiceName,&fiIndependentUSNService{
   appendRecord:report,failureKind:"BoundedUSNEngineFailed",

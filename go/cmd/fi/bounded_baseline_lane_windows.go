@@ -127,8 +127,8 @@ func reportBaselineEvent(ctx context.Context,stateDir string,event map[string]an
   if !baselineStateContains(l.state,stateDir){return ficustody.ErrAccountingAccess}
   raw,err:=json.Marshal(event)
   if err!=nil{return err}
-  _,err=fmt.Fprintln(os.Stderr,string(raw))
-  return err
+  _,_=fmt.Fprintln(os.Stderr,string(raw))
+  return nil
  }
  return appendRootEvaluationEvent(stateDir,event)
 }

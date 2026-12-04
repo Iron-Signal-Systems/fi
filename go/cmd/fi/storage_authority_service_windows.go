@@ -6,6 +6,7 @@
 package main
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
  "context"
  "errors"
  "fmt"
@@ -65,7 +66,11 @@ func(s *fiStorageAuthorityService) Execute(_ []string,requests <-chan svc.Change
     statuses<-current
    }
   case err:=<-done:
-   if !stopping{stop();return false,1}
+   if !stopping{
+    if err==nil{err=errors.New("FI storage authority exited unexpectedly")}
+    _=servicediag.ReportFailure(storagebroker.AuthorityServiceName,err.Error())
+    stop();return false,1
+   }
    if err!=nil&&!errors.Is(err,context.Canceled){return false,1}
    return false,0
   case req,ok:=<-requests:

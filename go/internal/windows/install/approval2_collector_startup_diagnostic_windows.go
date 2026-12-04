@@ -6,6 +6,7 @@
 package install
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,7 @@ func readFICollectorStartupFailureFromInstalledConfig(startedAt time.Time) (stri
 	if err != nil {
 		return "", fmt.Errorf("load installed FI configuration for startup evidence: %w", err)
 	}
+ if value.BoundedStorage.Configured(){return servicediag.LatestFailure("FICollector",startedAt)}
 	return readFICollectorStartupFailureSince(value.Storage.StateDir, startedAt)
 }
 
@@ -115,6 +117,7 @@ func readFICollectorStartupFailureSince(stateDir string, startedAt time.Time) (s
 func readFISenderStartupFailureFromInstalledConfig(startedAt time.Time)(string,error){
     value,_,err:=config.LoadDefault()
     if err!=nil{return "",fmt.Errorf("load installed FI config for sender error: %w",err)}
+    if value.BoundedStorage.Configured(){return servicediag.LatestFailure("FISender",startedAt)}
     return readFISenderStartupFailureSince(value.Storage.StateDir,startedAt)
 }
 

@@ -6,6 +6,7 @@
 package main
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
  "context"
  "errors"
  "fmt"
@@ -33,8 +34,11 @@ func runBoundedSecurityEngineService(base config.Config)error{
  // Until the accounted operational diagnostics journal is implemented,
  // do not append unbounded runtime logs inside the working root.
  report:=func(r serviceRuntimeRecord)error{
-  _,err:=fmt.Fprintf(os.Stderr,"FI Security %s %s %s\n",r.RecordKind,r.Outcome,r.Error)
-  return err
+  if r.RecordKind=="IndependentSecurityEngineFailed"{return servicediag.ReportFailure("FISecurityEngine",r.Error)}
+  // SCM does not guarantee a writable stderr handle.
+  // Diagnostics must not veto source readiness or evidence processing.
+  _,_=fmt.Fprintf(os.Stderr,"FISecurityEngine %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)
+  return nil
  }
  return svc.Run(independentSecurityServiceName,&fiIndependentUSNService{
   failureKind:"IndependentSecurityEngineFailed",appendRecord:report,
