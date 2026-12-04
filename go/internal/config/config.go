@@ -389,7 +389,11 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
 	}
     if err:=validateProducerResources(&value,seenSettings,deployment);err!=nil{return Config{},err}
     if err:=validateBoundedStorage(&value,deployment);err!=nil{return Config{},err}
-    if err:=value.CRLAPI.Validate();err!=nil{return Config{},err}
+    if deployment{
+        if err:=value.CRLAPI.ValidateDeployment();err!=nil{return Config{},err}
+    }else{
+        if err:=value.CRLAPI.Validate();err!=nil{return Config{},err}
+    }
     if !deployment&&value.Storage.Layout==IndependentStorageLayout{
         if err:=value.Storage.IndependentWriters.ValidateForProducers(value.ProducerResources.Configured());err!=nil{return Config{},err}
     }
