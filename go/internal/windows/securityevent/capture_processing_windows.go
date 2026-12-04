@@ -217,6 +217,16 @@ func (p *CaptureProcessor) recover() error {
 	default:
 		return errors.New("Security processing checkpoint differs from pending transaction")
 	}
+	// An exact retention receipt proves release completed on the earlier
+	// attempt. In bounded mode the authority may not yet have removed
+	// pending/group. Do not recreate a release already claimed by sender.
+	if p.capacity!=nil&&p.verified{
+		if _,err:=os.Lstat(p.retentionPath(t.After.Cursor.Sequence));err==nil{
+			// Re-derive the receipt from the exact verified transaction.
+			// Existing receipt comparison is read-only and fails closed.
+			return p.persistRetentionReceipt(t)
+		}else if !errors.Is(err,os.ErrNotExist){return err}
+	}
 	if err := p.release(append([]spool.ReleasedBatch(nil), t.Members...)); err != nil { return err }
 	// Preserve exact checkpoint membership before retiring the pending
 	// transaction and frozen preparation. This is producer-side provenance,

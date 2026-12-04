@@ -100,8 +100,10 @@ func TestReplayCapacityDenialAndRetry(t *testing.T){
  }
  want-=uint64(len(first.data))
  if growth!=want||settled!=len(batches){t.Fatalf("growth=%d want=%d settled=%d",growth,want,settled)}
+ // A fully published retry must succeed even with no free capacity.
+ deny=true
  two,err:=publishReplayGroupAccounted(context.Background(),dir,g,a)
- if err!=nil||!reflect.DeepEqual(one,two)||growth!=want||settled!=2*len(batches)||calls!=1+2*len(batches){t.Fatalf("retry recharged or changed membership: %d %d %v",growth,settled,err)}
+ if err!=nil||!reflect.DeepEqual(one,two)||growth!=want||settled!=len(batches)||calls!=1+len(batches){t.Fatalf("retry recharged or changed membership: %d %d %v",growth,settled,err)}
 }
 
 func TestReplayCapacityPoisonsUncertainFailure(t *testing.T){

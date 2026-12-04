@@ -218,8 +218,50 @@ func replayBatchFootprint(physical,work string,m Manifest)(uint64,error){
  return used,nil
 }
 
+// An unreleased deterministic batch can already be fully published after
+// a previous processing attempt. Verify its exact final bytes without
+// recreating private copies, reserving capacity or mutating the namespace.
+// Incomplete publication still uses the existing recovery path.
+func verifyCompletedReplayBatch(physical,work string,b replayBatch,manifestBytes []byte)(ReleasedBatch,bool,error){
+ m:=b.manifest
+ name:="batch-"+m.BatchID+".manifest.json"
+ dataPath,manifestPath:=filepath.Join(physical,m.DataFile),filepath.Join(physical,name)
+ for _,path:=range []string{filepath.Join(work,m.DataFile),filepath.Join(work,name),dataPath+".fi-publish-open",manifestPath+".fi-publish-open"}{
+  if _,err:=os.Lstat(path);err==nil{return ReleasedBatch{},false,nil}else if !errors.Is(err,os.ErrNotExist){return ReleasedBatch{},false,err}
+ }
+ for _,path:=range []string{dataPath,manifestPath}{
+  if _,err:=os.Lstat(path);errors.Is(err,os.ErrNotExist){return ReleasedBatch{},false,nil}else if err!=nil{return ReleasedBatch{},false,err}
+ }
+ sum:=sha256.Sum256(manifestBytes)
+ digest:=hex.EncodeToString(sum[:])
+ // Prove both files using read-only handles. Never create or repair them here.
+ verify:=func(path string,want []byte)error{
+  info,err:=os.Lstat(path)
+  if err!=nil{return err}
+  if !info.Mode().IsRegular()||info.Size()!=int64(len(want)){return errors.New("FI completed replay artifact size or type differs")}
+  f,err:=os.Open(path)
+  if err!=nil{return err}
+  actual,err:=f.Stat()
+  if err!=nil||!os.SameFile(info,actual){_ =f.Close();return errors.New("FI completed replay artifact identity changed")}
+  h:=sha256.New()
+  n,readErr:=io.Copy(h,io.LimitReader(f,int64(len(want))+1))
+  if err:=errors.Join(readErr,f.Close());err!=nil{return err}
+  expected:=sha256.Sum256(want)
+  if n!=int64(len(want))||!bytes.Equal(h.Sum(nil),expected[:]){return errors.New("FI completed replay artifact digest differs")}
+  return nil
+ }
+ if err:=verify(dataPath,b.data);err!=nil{return ReleasedBatch{},false,err}
+ if err:=verify(manifestPath,manifestBytes);err!=nil{return ReleasedBatch{},false,err}
+ member,err:=ReleasedBatchReference(manifestPath,digest,m.DataSHA256,m.RecordCount)
+ return member,err==nil,err
+}
+
 func publishReplayBatch(physical,work string,b replayBatch,manifestBytes []byte,capacity *BatchCapacityAuthority)(member ReleasedBatch,err error){
  m:=b.manifest
+ if prior,ok,e:=verifyCompletedReplayBatch(physical,work,b,manifestBytes);e!=nil{
+  if capacity!=nil{return member,errors.Join(ErrBatchCapacityAuthority,e,capacity.Poison())}
+  return member,e
+ }else if ok{return prior,nil}
  if capacity!=nil{
   if len(manifestBytes)>maxAccountedManifestBytes{return member,ErrBatchCapacityAuthority}
   before,e:=replayBatchFootprint(physical,work,m)

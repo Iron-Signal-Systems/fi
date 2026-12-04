@@ -12,6 +12,7 @@ import(
  "testing"
  "time"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
@@ -73,8 +74,15 @@ func TestFrozenSecurityGroupConservesRawBoundariesAndRelease(t *testing.T){
  if err:=os.Remove(p.pending());err!=nil{t.Fatal(err)}
  files,err=CompletedProcessingArtifacts(path,store.InitialCursor())
  if err!=nil||len(files)!=1||!strings.HasSuffix(files[0].Name,".group"){t.Fatalf("interrupted cleanup: %+v %v",files,err)}
- // Replay must preserve exact receipt bytes.
+ // The bounded producer must not reissue the completed release while
+ // the authority is waiting to retire the pending transaction.
  if err:=writeCaptureProcessing(p.pending(),tx);err!=nil{t.Fatal(err)}
+ p.capacity=&capturecapacity.Authority{Reserve:func(uint64)(func(uint64)error,error){t.Fatal("completed receipt reserved again");return nil,nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ beforeCalls:=calls
+ if err:=p.recover();err!=nil{t.Fatal(err)}
+ if calls!=beforeCalls{t.Fatal("completed release issued again")}
+ if _,err:=os.Stat(p.pending());err!=nil{t.Fatal("producer removed authority-owned pending")}
+ p.capacity=nil
  if err:=p.recover();err!=nil{t.Fatal(err)}
  replay,err:=p.ReadRetentionReceipt(v.After.Sequence)
  if err!=nil||replay.SHA256!=receipt.SHA256{t.Fatal("retention receipt replay changed")}
