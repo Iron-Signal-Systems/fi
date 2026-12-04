@@ -113,6 +113,12 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
   initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
   if err!=nil{return err}
   if err:=t.reclaimCompletedProcessing(ctx,initial);err!=nil{return err}
+  // Drain a bounded number of already eligible groups per pass. The
+  // cleanup guard must return to processing regularly; no backlog-sized
+  // exclusive lock or five-second penalty per tiny receipt.
+  deadline:=time.Now().Add(500*time.Millisecond)
+  for groups:=0;groups<8;groups++{
+  if groups>0&&!time.Now().Before(deadline){break}
   before:=initial
   if prior!=nil{before=prior.After()}
   receipt,ok,err:=securityevent.NextWorkingCleanupReceipt(t.state,initial,before)
@@ -129,7 +135,12 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
   next,ok,err:=securitycapture.PrepareWorkingCleanup(ctx,t.source,t.anchor,prior,before,receipt.After,verify)
   if err!=nil||!ok{return err}
   if err:=t.publish(dir,old,next);err!=nil{return err}
-  return t.remove(ctx,next)
+  if err:=t.remove(ctx,next);err!=nil{return err}
+  old,err=next.Encoded()
+  if err!=nil{return err}
+  prior=&next
+  }
+  return nil
  })
  return errors.Join(err,guard.Close())
 }

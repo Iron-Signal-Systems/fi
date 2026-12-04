@@ -91,6 +91,22 @@ func TestFrozenSecurityGroupConservesRawBoundariesAndRelease(t *testing.T){
  reopened,err:=openCaptureProcessor(store,path,false,func([]spool.ReleasedBatch)error{return nil},true)
  if err!=nil{t.Fatal(err)}
  if _,err:=reopened.ReadRetentionReceipt(v.After.Sequence);err!=nil{t.Fatal(err)}
+ // A newer pending transaction may block its own raw interval only.
+ // The older group remains eligible for sender-custody verification.
+ if err:=store.Append(securitycapture.Batch{BookmarkXML:"<BookmarkList><Bookmark Channel=\"Security\" RecordId=\"21\" IsCurrent=\"true\"/></BookmarkList>",Events:[]securitycapture.Event{{RawXML:"<Event><System><Channel>Security</Channel><EventRecordID>21</EventRecordID></System></Event>",CapturedUTC:time.Now().UTC()}}});err!=nil{t.Fatal(err)}
+ later:=captureProcessingTransaction{Version:captureProcessingVersion,Before:reopened.current,After:captureProcessingCheckpoint{captureProcessingVersion,reopened.current.AnchorSHA256,store.Cursor()},Members:members,GroupSegments:1}
+ if err:=writeCaptureProcessing(reopened.pending(),later);err!=nil{t.Fatal(err)}
+ got,ok,err:=NextWorkingCleanupReceipt(path,store.InitialCursor(),store.InitialCursor())
+ if err!=nil||!ok||got.SHA256!=receipt.SHA256{t.Fatalf("older receipt blocked by later pending: %v %v",ok,err)}
+ if err:=writeCaptureProcessing(path,later.After);err!=nil{t.Fatal(err)}
+ got,ok,err=NextWorkingCleanupReceipt(path,store.InitialCursor(),store.InitialCursor())
+ if err!=nil||!ok||got.SHA256!=receipt.SHA256{t.Fatalf("older receipt blocked after later checkpoint: %v %v",ok,err)}
+ if _,ok,err:=NextWorkingCleanupReceipt(path,store.InitialCursor(),later.Before.Cursor);err!=nil||ok{t.Fatalf("pending interval eligible: %v %v",ok,err)}
+ later.Before.Cursor.SHA256=strings.Repeat("b",64)
+ if err:=writeCaptureProcessing(reopened.pending(),later);err!=nil{t.Fatal(err)}
+ if _,_,err:=NextWorkingCleanupReceipt(path,store.InitialCursor(),store.InitialCursor());err==nil{t.Fatal("incorrect pending boundary accepted")}
+ if err:=os.Remove(reopened.pending());err!=nil{t.Fatal(err)}
+ if err:=writeCaptureProcessing(path,reopened.current);err!=nil{t.Fatal(err)}
  receipt.Segments[0].IgnoredEvents=0
  if err:=writeCaptureProcessing(reopened.retentionPath(v.After.Sequence),receipt);err!=nil{t.Fatal(err)}
  if _,err:=reopened.ReadRetentionReceipt(v.After.Sequence);err==nil{t.Fatal("changed retention receipt accepted")}

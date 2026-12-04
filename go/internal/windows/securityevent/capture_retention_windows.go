@@ -166,7 +166,23 @@ func NextWorkingCleanupReceipt(path string,initial,before securitycapture.Cursor
  if err:=readCaptureProcessing(path,&cp);errors.Is(err,os.ErrNotExist)&&before==initial{return zero,false,nil}else if err!=nil{return zero,false,err}
  if cp.Version!=captureProcessingVersion||cp.AnchorSHA256!=initial.SHA256||cp.Cursor.Sequence<before.Sequence{return zero,false,securitycapture.ErrCorrupt}
  if cp.Cursor==before{return zero,false,nil}
- if _,err:=os.Lstat(path+".pending");!errors.Is(err,os.ErrNotExist){if err==nil{return zero,false,nil};return zero,false,err}
+ // A later incomplete transaction requires its own raw interval, not
+ // all earlier completed groups. Preserve the exact Before boundary
+ // that recover() uses to verify the pending source chain.
+ ceiling:=cp.Cursor
+ var pending captureProcessingTransaction
+ if err:=readCaptureProcessing(path+".pending",&pending);err==nil{
+  b,a:=pending.Before,pending.After
+  if pending.Version!=captureProcessingVersion||b.Version!=captureProcessingVersion||a.Version!=captureProcessingVersion||
+   b.AnchorSHA256!=initial.SHA256||a.AnchorSHA256!=initial.SHA256||
+   a.Cursor.Sequence<=b.Cursor.Sequence||a.Cursor.RecordID<=b.Cursor.RecordID||
+   a.Cursor.Bytes<=b.Cursor.Bytes||a.Cursor.Records<=b.Cursor.Records||
+   !validSecurityRetentionHash(b.Cursor.SHA256)||!validSecurityRetentionHash(a.Cursor.SHA256)||
+   (cp!=b&&cp!=a)||b.Cursor.Sequence<before.Sequence||
+   (b.Cursor.Sequence==before.Sequence&&b.Cursor!=before){return zero,false,securitycapture.ErrCorrupt}
+  ceiling=b.Cursor
+ }else if !errors.Is(err,os.ErrNotExist){return zero,false,err}
+ if ceiling==before{return zero,false,nil}
  entries,err:=os.ReadDir(filepath.Dir(path))
  if err!=nil{return zero,false,err}
  prefix:=filepath.Base(path)+".retention-"
@@ -177,10 +193,11 @@ func NextWorkingCleanupReceipt(path string,initial,before securitycapture.Cursor
   if err!=nil||fmt.Sprintf("%020d.json",n)!=strings.TrimPrefix(e.Name(),prefix){return zero,false,securitycapture.ErrCorrupt}
   if n<=before.Sequence{continue}
   if n>cp.Cursor.Sequence{return zero,false,securitycapture.ErrCorrupt}
+  if n>ceiling.Sequence{return zero,false,nil}
   var r SecurityRetentionReceipt
   if err:=readCaptureProcessing(filepath.Join(filepath.Dir(path),e.Name()),&r);err!=nil{return zero,false,err}
   if err:=validateSecurityRetentionReceipt(r,initial.SHA256);err!=nil{return zero,false,err}
-  if r.Before!=before||r.After.Sequence!=n||n==cp.Cursor.Sequence&&r.After!=cp.Cursor{return zero,false,securitycapture.ErrCorrupt}
+  if r.Before!=before||r.After.Sequence!=n||n==ceiling.Sequence&&r.After!=ceiling{return zero,false,securitycapture.ErrCorrupt}
   return r,true,nil
  }
  return zero,false,nil
