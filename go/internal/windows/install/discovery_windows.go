@@ -357,15 +357,28 @@ func discoverConfig(report *Report) {
 		fmt.Sprintf("%s version=%s", path, value.VersionID),
 	)
 
-	for _, root := range value.GovernedRoots {
-		discoverPath(report, "governed root", root)
-	}
-	discoverPath(report, "spool directory", value.Storage.SpoolDir)
-	discoverPath(report, "stage directory", value.Storage.StageDir)
-	discoverPath(report, "state directory", value.Storage.StateDir)
-    if value.Collector.USNMode=="volume-source-v1"{
-        discoverPath(report,"original volume USN source directory",value.Storage.USNCaptureDir)
-    }
+    discoverConfiguredStoragePaths(report)
+}
+
+// Discovery and final convergence must inspect the same physical roots
+// provisioned by the selected custody layout. Legacy config aliases in a
+// bounded proposal are parser compatibility fields, not installed objects.
+func discoverConfiguredStoragePaths(report *Report){
+ c:=report.Config
+ for _,root:=range c.GovernedRoots{discoverPath(report,"governed root",root)}
+ if c.BoundedStorage.Configured(){
+  working,pool,err:=c.BoundedStorage.RootSpecs()
+  if err!=nil{report.addCheck(checkFail,"FI bounded storage paths",err.Error());return}
+  for _,root:=range working{discoverPath(report,"FI bounded working root "+root.Drive,root.Path)}
+  discoverPath(report,"FI bounded sender pool",pool.Path)
+  // Exact native identities, lane inventory and ACLs are verified by
+  // verifyIndependentConfigCustody during ACL discovery.
+  return
+ }
+ discoverPath(report,"spool directory",c.SpoolDir)
+ discoverPath(report,"stage directory",c.StageDir)
+ discoverPath(report,"state directory",c.StateDir)
+ if c.USNMode=="volume-source-v1"{discoverPath(report,"original volume USN source directory",c.USNCaptureDir)}
 }
 
 func discoverHost(report *Report) {

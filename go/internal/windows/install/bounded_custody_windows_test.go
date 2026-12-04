@@ -118,3 +118,25 @@ func TestBoundedACLDiscoveryOmitsOnlyLegacyCustodyTargets(t *testing.T){
   if !found{t.Fatalf("non-custody security target removed: %s",label)}
  }
 }
+
+func TestBoundedStorageDiscoveryUsesPhysicalRootsNotLegacyStage(t *testing.T){
+ p,_,_:=boundedFreshFixture(t)
+ for _,root:=range []string{p.Anchor,p.SenderPool.Path}{
+  if err:=os.Mkdir(root,0700);err!=nil{t.Fatal(err)}
+ }
+ report:=Report{Config:ConfigState{StorageLayout:"independent-v1",USNMode:"volume-source-v1",
+  CustodyRoot:p.Anchor,StageDir:filepath.Join(p.Anchor,"sender","stage"),
+  SpoolDir:filepath.Join(p.Anchor,"collector","spool"),StateDir:filepath.Join(p.Anchor,"collector","state"),
+  USNCaptureDir:filepath.Join(p.Anchor,"usn","capture"),
+  BoundedStorage:config.BoundedStorageSettings{WorkingMultiplier:3,
+   Volumes:[]config.WorkingVolumeSettings{{Drive:p.Anchor[:1],Root:p.Anchor,RolloverSize:1<<20,MinFree:1}},
+   PoolPath:p.SenderPool.Path,PoolMode:"size",PoolMaxSize:1<<20,DeliveryWorkers:4}}}
+ discoverConfiguredStoragePaths(&report)
+ if len(report.Checks)!=2{t.Fatalf("bounded discovery inspected obsolete paths: %+v",report.Checks)}
+ for _,c:=range report.Checks{if c.Status!=checkPass{t.Fatalf("bounded root discovery failed: %+v",c)}}
+ if err:=os.Remove(p.SenderPool.Path);err!=nil{t.Fatal(err)}
+ report.Checks=nil
+ discoverConfiguredStoragePaths(&report)
+ check,ok:=findCheck(report,"FI bounded sender pool")
+ if !ok||check.Status!=checkFail{t.Fatal("missing physical sender pool accepted")}
+}
