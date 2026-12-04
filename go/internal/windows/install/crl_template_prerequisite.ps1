@@ -36,11 +36,13 @@ function Get-ADObject {
     param([string]$Server,[string]$Identity,[string]$SearchBase,[string]$LDAPFilter,[string[]]$Properties)
     if ($Server -ine $DC) { throw 'Unexpected directory server' }
     $base = if ($Identity) { $Identity } else { $SearchBase }
+    if (-not $base -or ($base -ine $PKI -and -not $base.EndsWith(","+$PKI,[StringComparison]::OrdinalIgnoreCase))) { throw 'Directory read escaped PKI scope' }
     $entry = Open-Entry $base
-    $search = New-Object System.DirectoryServices.DirectorySearcher -ArgumentList $entry
+    $search = New-Object System.DirectoryServices.DirectorySearcher -ArgumentList (,$entry)
     try {
         $search.SearchScope = if ($Identity) { [System.DirectoryServices.SearchScope]::Base } else { [System.DirectoryServices.SearchScope]::Subtree }
         $search.Filter = if ($Identity) { '(objectClass=*)' } else { $LDAPFilter }
+        $search.ReferralChasing = [System.DirectoryServices.ReferralChasingOption]::None
         $search.PageSize = 200
         $results = $search.FindAll()
         try {

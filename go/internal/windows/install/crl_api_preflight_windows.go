@@ -43,8 +43,12 @@ func PreflightFreshCRLAPI(path string)error{
   _,err:=discoverCRLDomainTemplate(report,session)
   return err
  }
+ domain,err:=discoverCRLDomainTemplate(report,session)
+ if err!=nil{return err}
+ if domain.State!="ready"{return errors.New("explicit CRL certificate pin requires verified published template; use automatic enrollment for provisioning")}
  oid,_,err:=verifyCRLTemplatePublication(session,report.AD.ConfigurationNamingContext)
  if err!=nil{return err}
+ if oid!=domain.OID{return errors.New("dedicated CRL template OID changed during preflight")}
  pin:=c.CRLAPI.ServerCertificateSHA256
  leaf,err:=certstore.LoadLocalMachineCertificate(certstore.StoreMy,pin)
  if err!=nil{return fmt.Errorf("dedicated CRL HTTPS server certificate not installed: %w",err)}
