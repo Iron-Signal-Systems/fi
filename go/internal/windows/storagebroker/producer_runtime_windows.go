@@ -52,7 +52,12 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
   if err!=nil{return fail(fmt.Errorf("bind storage accounting root %s: %w",w.Root.Spec.Path,err))}
   if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
   paths:=w.Lane.Producer
-  lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:cap.Reserve,Poison:cap.Poison})
+  reserve:=cap.Reserve
+  if id==ficustody.SecurityProducer{
+   if cap.processing==0{return fail(ficustody.ErrAccountingAccess)}
+   reserve=cap.ReserveProcessing
+  }
+  lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:reserve,Poison:cap.Poison})
   if err!=nil{return fail(fmt.Errorf("construct accounted lane spool %s: %w",paths.Spool,err))}
   out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Capacity:cap,Spool:lane}
   out.ordered=append(out.ordered,w.Lane.Drive)

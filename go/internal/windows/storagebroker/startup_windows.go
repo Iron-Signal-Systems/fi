@@ -90,6 +90,7 @@ func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootW
    if allowed[role][id]{
     grant.Roots=append(grant.Roots,id)
     if role=="FISender"&&r.Spec.Role==ficustody.BoundedWorkingRoot{grant.TransactionRoots=append(grant.TransactionRoots,id)}
+    if role=="FISecurityEngine"&&r.Spec.Role==ficustody.BoundedWorkingRoot&&strings.EqualFold(r.Spec.Path,p.Anchor){grant.ProcessingRoots=append(grant.ProcessingRoots,id)}
    }
   }
   if len(grant.Roots)==0{return nil,ficustody.ErrAccountingAccess}
@@ -159,6 +160,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  // dependency enforcement is still required to close the start race.
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
  if err:=applyTransactionHeadroom(inventory,roots,c.TransactionHeadroom);err!=nil{return err}
+ if err:=applySecurityProcessingHeadroom(inventory,roots,c.Placement.Anchor);err!=nil{return err}
  a,err:=ficustody.NewStorageAccounting(inventory,ficustody.NativeVolumeFreeBytes)
  if err!=nil{return err}
  principals:=map[string]string{}
@@ -225,5 +227,26 @@ func applyTransactionHeadroom(inventory []ficustody.AccountedRoot,roots []ficust
   count++
  }
  if count!=len(headroom){return ficustody.ErrAccountingAccess}
+ return nil
+}
+
+
+// Reserve two fifths of the existing ordinary producer allowance on the
+// Security anchor. This never increases the hard cap or reduces the
+// independently protected sender transaction budget.
+func applySecurityProcessingHeadroom(inventory []ficustody.AccountedRoot,roots []ficustody.BoundedRootWitness,anchor string)error{
+ if len(inventory)!=len(roots)||anchor==""{return ficustody.ErrAccountingAccess}
+ count:=0
+ for i,w:=range roots{
+  if w.Spec.Role!=ficustody.BoundedWorkingRoot||!strings.EqualFold(w.Spec.Path,anchor){continue}
+  r:=&inventory[i]
+  if r.ID!=strings.ToLower(w.Identity.FinalPath)||r.TransactionHeadroomBytes>=r.LimitBytes{return ficustody.ErrAccountingAccess}
+  ordinary:=r.LimitBytes-r.TransactionHeadroomBytes
+  n:=ordinary/5*2
+  if n==0{return ficustody.ErrAccountingAccess}
+  r.ProcessingHeadroomBytes=n
+  count++
+ }
+ if count!=1{return ficustody.ErrAccountingAccess}
  return nil
 }

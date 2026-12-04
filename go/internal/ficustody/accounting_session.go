@@ -23,6 +23,8 @@ type AccountingGrant struct{
  Roots []string
  // Trusted native installer grant, never a client request field.
  TransactionRoots []string
+ // Separate authenticated operation, never a client-selected arbitrary root.
+ ProcessingRoots []string
 }
 
 // AccountingSessions is the trusted server-side authorization layer.
@@ -33,11 +35,12 @@ type AccountingSessions struct{
  accounting *StorageAccounting
  grants map[string]map[string]string
  transactions map[string]map[string]bool
+ processing map[string]map[string]bool
 }
 
 func NewAccountingSessions(a *StorageAccounting,grants []AccountingGrant)(*AccountingSessions,error){
  if a==nil||len(grants)==0{return nil,ErrAccountingAccess}
- b:=&AccountingSessions{accounting:a,grants:map[string]map[string]string{},transactions:map[string]map[string]bool{}}
+ b:=&AccountingSessions{accounting:a,grants:map[string]map[string]string{},transactions:map[string]map[string]bool{},processing:map[string]map[string]bool{}}
  for _,g:=range grants{
   if g.Principal==""||len(g.Roots)==0||b.grants[g.Principal]!=nil{return nil,ErrAccountingAccess}
   allowed:=map[string]string{}
@@ -51,6 +54,12 @@ func NewAccountingSessions(a *StorageAccounting,grants []AccountingGrant)(*Accou
    if allowed[root]==""||tx[root]{return nil,ErrAccountingAccess}
    tx[root]=true
   }
+  process:=map[string]bool{}
+  for _,root:=range g.ProcessingRoots{
+   if allowed[root]==""||tx[root]||process[root]||a.roots[root].roots[root].processing==0{return nil,ErrAccountingAccess}
+   process[root]=true
+  }
+  b.processing[g.Principal]=process
   b.transactions[g.Principal]=tx
   b.grants[g.Principal]=allowed
  }
@@ -67,6 +76,7 @@ type AccountingSession struct{
  accounting *StorageAccounting
  allowed map[string]string
  transactions map[string]bool
+ processing map[string]bool
  pending map[string]sessionAllocation
  touched map[string]bool
  closed bool
@@ -76,7 +86,7 @@ type AccountingSession struct{
 // listener must establish the exact service identity before calling it.
 func(b *AccountingSessions) OpenAuthenticated(principal string)(*AccountingSession,error){
  if b==nil||b.grants[principal]==nil{return nil,ErrAccountingAccess}
- return &AccountingSession{accounting:b.accounting,allowed:b.grants[principal],transactions:b.transactions[principal],
+ return &AccountingSession{accounting:b.accounting,allowed:b.grants[principal],transactions:b.transactions[principal],processing:b.processing[principal],
   pending:map[string]sessionAllocation{},touched:map[string]bool{}},nil
 }
 
@@ -84,17 +94,23 @@ func(b *AccountingSessions) OpenAuthenticated(principal string)(*AccountingSessi
 // volume GUID supplied by a client is accepted. Session synchronization
 // covers only bookkeeping and the native free-space probe, never file I/O.
 func(s *AccountingSession) Reserve(root string,bytes uint64)(string,error){
+ return s.reserve(root,bytes,false)
+}
+func(s *AccountingSession) ReserveProcessing(root string,bytes uint64)(string,error){
+ return s.reserve(root,bytes,true)
+}
+func(s *AccountingSession) reserve(root string,bytes uint64,processing bool)(string,error){
  s.mu.Lock()
  defer s.mu.Unlock()
  if s.closed{return "",ErrAccountingSessionClosed}
  volume:=s.allowed[root]
- if volume==""{return "",ErrAccountingAccess}
+ if volume==""||(processing&&!s.processing[root]){return "",ErrAccountingAccess}
  if len(s.pending)>=maxAccountingSessionReservations{return "",ErrWorkingCapacity}
  var random [32]byte
  if _,err:=rand.Read(random[:]);err!=nil{return "",err}
  id:=hex.EncodeToString(random[:])
  if _,exists:=s.pending[id];exists{return "",ErrAccountingAccess}
- reservation,err:=s.accounting.reserve(root,volume,bytes,s.transactions[root])
+ reservation,err:=s.accounting.reserveClass(root,volume,bytes,s.transactions[root],processing)
  if err!=nil{return "",err}
  s.pending[id]=sessionAllocation{root:root,reservation:reservation}
  s.touched[root]=true

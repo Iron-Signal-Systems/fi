@@ -40,6 +40,7 @@ type RootCapacity struct{
  client capacityConnection
  root string
  headroom uint64
+ processing uint64
 }
 
 func(s *CapacitySession) BindRoot(spec ficustody.BoundedRootSpec,writers ficustody.IndependentWriterSIDs,expectedGUID string)(*RootCapacity,error){
@@ -60,8 +61,9 @@ func(s *CapacitySession) bindAdmittedRoot(w ficustody.BoundedRootWitness)(*RootC
  if err!=nil{return nil,err}
  if u.Poisoned{return nil,ficustody.ErrStorageAccountingPoisoned}
  if w.Spec.MaxBytes==0||w.Spec.MinFreeBytes==0||u.LimitBytes!=w.Spec.MaxBytes||u.MinFreeBytes!=w.Spec.MinFreeBytes{return nil,ficustody.ErrAccountingAccess}
- if u.TransactionHeadroomBytes>=u.LimitBytes{return nil,ficustody.ErrAccountingAccess}
+ if u.TransactionHeadroomBytes>=u.LimitBytes||u.ProcessingHeadroomBytes>=u.LimitBytes-u.TransactionHeadroomBytes{return nil,ficustody.ErrAccountingAccess}
  r.headroom=u.TransactionHeadroomBytes
+ r.processing=u.ProcessingHeadroomBytes
  return r,nil
 }
 
@@ -74,8 +76,20 @@ func bindCapacityRoot(c capacityConnection,w ficustody.BoundedRootWitness)(*Root
 }
 
 func(r *RootCapacity) Reserve(bytes uint64)(func(uint64)error,error){
+ return r.reserve(bytes,false)
+}
+func(r *RootCapacity) ReserveProcessing(bytes uint64)(func(uint64)error,error){
+ return r.reserve(bytes,true)
+}
+func(r *RootCapacity) reserve(bytes uint64,processing bool)(func(uint64)error,error){
  if r==nil||r.client==nil||bytes==0{return nil,ficustody.ErrAccountingAccess}
- id,err:=r.client.Reserve(r.root,bytes)
+ var id string
+ var err error
+ if processing{
+  c,ok:=r.client.(interface{ReserveProcessing(string,uint64)(string,error)})
+  if !ok||r.processing==0{return nil,ficustody.ErrAccountingAccess}
+  id,err=c.ReserveProcessing(r.root,bytes)
+ }else{id,err=r.client.Reserve(r.root,bytes)}
  if err!=nil{return nil,err}
  // Never issue another settlement for an ambiguous response or retry.
  // Any failure in the first settlement is handled as uncertain by the

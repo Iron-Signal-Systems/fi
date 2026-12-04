@@ -67,7 +67,7 @@ func validAccountingRequest(q accountingRequest)bool{
  if q.Version!=accountingWireVersion||len(q.Root)>256{return false}
  if q.Op!="reclaim-pool"&&q.Op!="reclaim-working"&&q.Lane!=""{return false}
  switch q.Op{
- case "reserve":return q.Root!=""&&q.ID==""&&q.Bytes>0
+ case "reserve","reserve-processing":return q.Root!=""&&q.ID==""&&q.Bytes>0
  case "finish":return q.Root==""&&validAccountingID(q.ID)
  case "usage","poison":return q.Root!=""&&q.ID==""&&q.Bytes==0
  case "reclaim-pool","reclaim-working":return q.Root!=""&&q.Bytes==0&&len(q.Lane)<=80&&validReclamationObjectID(q.Lane)&&len(q.ID)<=160&&validReclamationObjectID(q.ID)
@@ -139,6 +139,7 @@ func ServeAccountingConnectionWithReclamation(rw io.ReadWriter,b *AccountingSess
   err=nil
   switch q.Op{
   case "reserve":reply.ID,err=session.Reserve(q.Root,q.Bytes)
+  case "reserve-processing":reply.ID,err=session.ReserveProcessing(q.Root,q.Bytes)
   case "finish":err=session.Finish(q.ID,q.Bytes)
   case "usage":reply.Usage,err=session.Usage(q.Root)
   case "poison":err=session.Poison(q.Root)
@@ -180,7 +181,7 @@ func(c *AccountingClient) call(q accountingRequest)(accountingResponse,error){
  if out.Version!=accountingWireVersion{return fail(ErrAccountingWire)}
  err:=accountingRemoteError(out.Code)
  if errors.Is(err,ErrAccountingWire){return fail(err)}
- if q.Op=="reserve"&&err==nil{
+ if (q.Op=="reserve"||q.Op=="reserve-processing")&&err==nil{
   if !validAccountingID(out.ID){return fail(ErrAccountingWire)}
  }else if out.ID!=""{return fail(ErrAccountingWire)}
  if (q.Op!="usage"||err!=nil)&&out.Usage!=(StorageUsage{}){return fail(ErrAccountingWire)}
@@ -192,6 +193,9 @@ func(c *AccountingClient) call(q accountingRequest)(accountingResponse,error){
 }
 func(c *AccountingClient) Reserve(root string,n uint64)(string,error){
  r,err:=c.call(accountingRequest{Op:"reserve",Root:root,Bytes:n});return r.ID,err
+}
+func(c *AccountingClient) ReserveProcessing(root string,n uint64)(string,error){
+ r,err:=c.call(accountingRequest{Op:"reserve-processing",Root:root,Bytes:n});return r.ID,err
 }
 func(c *AccountingClient) Finish(id string,n uint64)error{
  _,err:=c.call(accountingRequest{Op:"finish",ID:id,Bytes:n});return err

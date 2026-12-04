@@ -116,3 +116,33 @@ func TestTransactionHeadroomIsRoleBoundAndProtectsPhysicalVolume(t *testing.T){
  if err!=nil||u.UsedBytes!=500||u.TransactionHeadroomBytes!=1000||u.LimitBytes!=1500{t.Fatalf("usage %+v %v",u,err)}
  if _,err:=NewAccountingSessions(a,[]AccountingGrant{{Principal:"bad",Roots:[]string{"pool"},TransactionRoots:[]string{"working"}}});err==nil{t.Fatal("foreign transaction grant accepted")}
 }
+
+
+func TestSecurityProcessingAllowanceCannotBeConsumedByCaptureOrPeers(t *testing.T){
+ a,err:=NewStorageAccounting([]AccountedRoot{
+  {ID:"working",VolumeID:"volume",LimitBytes:1500,MinFreeBytes:100,TransactionHeadroomBytes:1000,ProcessingHeadroomBytes:200},
+  {ID:"pool",VolumeID:"volume",LimitBytes:5000,MinFreeBytes:100},
+ },func(string)(uint64,error){return 10000,nil})
+ if err!=nil{t.Fatal(err)}
+ b,err:=NewAccountingSessions(a,[]AccountingGrant{
+  {Principal:"collector",Roots:[]string{"working"}},
+  {Principal:"security",Roots:[]string{"working"},ProcessingRoots:[]string{"working"}},
+  {Principal:"sender",Roots:[]string{"working","pool"},TransactionRoots:[]string{"working"}},
+ })
+ if err!=nil{t.Fatal(err)}
+ collector:=mustAccountingSession(t,b,"collector")
+ security:=mustAccountingSession(t,b,"security")
+ sender:=mustAccountingSession(t,b,"sender")
+ id,err:=collector.Reserve("working",300);if err!=nil{t.Fatal(err)}
+ if err:=collector.Finish(id,300);err!=nil{t.Fatal(err)}
+ if _,err:=security.Reserve("working",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("capture consumed processing allowance: %v",err)}
+ if _,err:=collector.ReserveProcessing("working",1);!errors.Is(err,ErrAccountingAccess){t.Fatalf("peer used processing allowance: %v",err)}
+ id,err=security.ReserveProcessing("working",200);if err!=nil{t.Fatal(err)}
+ if _,err:=security.ReserveProcessing("working",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("processing consumed sender reserve: %v",err)}
+ tx,err:=sender.Reserve("working",1000);if err!=nil{t.Fatal(err)}
+ if _,err:=sender.Reserve("working",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("hard cap exceeded: %v",err)}
+ if err:=security.Finish(id,150);err!=nil{t.Fatal(err)}
+ if err:=sender.Finish(tx,0);err!=nil{t.Fatal(err)}
+ if err:=a.CreditVerifiedReclamation("working",150);err!=nil{t.Fatal(err)}
+ if _,err:=security.ReserveProcessing("working",200);err!=nil{t.Fatal("processing did not resume after reclamation",err)}
+}
