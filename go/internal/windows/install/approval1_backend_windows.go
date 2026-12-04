@@ -19,6 +19,8 @@ import (
 )
 
 type approval1PKIHandoff struct {
+    CRLServerCertificateSHA256 string
+    CRLServerTemplateOID string
 	BatchCertificateSHA256     string
 	BatchTemplateOID           string
 	CRLDestinationPath         string
@@ -106,6 +108,13 @@ func (backend *server2016Approval1Backend) ApplyPKI(
 		)
 	}
 
+    if backend.inputs.CRLAPI.AutomaticCertificate(){
+        crlIdentity,err:=enrollApprovedCRLIdentity(before,plan,backend.inputs,&backend.pki,backend.session,handoff)
+        if err!=nil{return result,err}
+        handoff.CRLServerCertificateSHA256=crlIdentity.CertificateSHA256
+        handoff.CRLServerTemplateOID=crlIdentity.TemplateOID
+        result.Detail+=fmt.Sprintf("; crl=%s:%s",crlIdentity.Disposition,crlIdentity.CertificateSHA256)
+    }
 	backend.handoff = handoff
 	return result, nil
 }
@@ -114,6 +123,11 @@ func (backend *server2016Approval1Backend) BuildPlan(
 	report Report,
 	inputs PlanInputs,
 ) InstallPlan {
+    if backend.handoff.CRLServerCertificateSHA256!=""{
+        resolved,err:=resolveCRLAPIHandoff(inputs,backend.handoff)
+        if err!=nil{return InstallPlan{Actions:[]PlanAction{{Action:planActionBlocked,Authority:"PKI",Target:"FI CRL API",Detail:err.Error()}}}}
+        inputs=resolved
+    }
 	plan := BuildPlanWithInputs(
 		report,
 		inputs,
@@ -187,6 +201,10 @@ func (handoff approval1PKIHandoff) complete() bool {
 }
 
 func (handoff approval1PKIHandoff) validate() error {
+    if handoff.CRLServerCertificateSHA256!=""||handoff.CRLServerTemplateOID!=""{
+        if !validSHA256Hex(handoff.CRLServerCertificateSHA256)||handoff.CRLServerTemplateOID==""{return errors.New("incomplete dedicated CRL server identity handoff")}
+        if strings.EqualFold(handoff.CRLServerCertificateSHA256,handoff.TransportCertificateSHA256)||strings.EqualFold(handoff.CRLServerCertificateSHA256,handoff.BatchCertificateSHA256){return errors.New("CRL handoff reuses evidence identity")}
+    }
 	if err := validateApproval1PKIIdentityHandoff(
 		handoff,
 	); err != nil {

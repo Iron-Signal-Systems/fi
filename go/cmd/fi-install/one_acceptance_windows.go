@@ -221,3 +221,18 @@ func verifyApprovedConfigUnchanged(proposal *install.DeploymentConfigProposal) e
     }
     return nil
 }
+
+// Permit precisely the enrollment-derived pin in the previously approved
+// CRL ACL/firewall action. No authority, action, endpoint, account, or
+// other local detail may change. verifyPostPKIPlan checks the full result.
+func (accepted *wholeInstallAcceptance) bindDerivedCRLCertificate(before,after install.PlanInputs)error{
+ if !accepted.InfrastructureApproved||!before.CRLAPI.AutomaticCertificate(){return errors.New("CRL enrollment not authorized by whole-install approval")}
+ expected,err:=before.CRLAPI.ResolveAutomaticCertificate(after.CRLAPI.ServerCertificateSHA256)
+ if err!=nil||expected!=after.CRLAPI{return errors.New("CRL enrollment changed approved network settings or returned invalid identity")}
+ key:=actionKey(install.PlanAction{Authority:"ACL",Target:"FI CRL API dedicated key and scoped firewall"})
+ action,ok:=accepted.ApprovedLocal[key]
+ if !ok||action.Action!="RECONCILE"||strings.Count(action.Detail,"server_sha256=auto;")!=1{return errors.New("automatic CRL key/firewall action not approved")}
+ action.Detail=strings.Replace(action.Detail,"server_sha256=auto;","server_sha256="+expected.ServerCertificateSHA256+";",1)
+ accepted.ApprovedLocal[key]=action
+ return nil
+}

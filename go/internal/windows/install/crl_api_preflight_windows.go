@@ -23,18 +23,10 @@ func PreflightFreshCRLAPI(path string)error{
  raw,err:=os.ReadFile(path);if err!=nil{return err}
  c,err:=config.ParseDeploymentProposal(bytes.NewReader(raw));if err!=nil{return err}
  if !c.CRLAPI.Configured(){return errors.New("required CRL HTTPS settings missing: crl.api_bind, crl.api_backend_address, crl.api_server_cert_sha256")}
- if err:=c.CRLAPI.Validate();err!=nil{return err}
+ if err:=c.CRLAPI.ValidateDeployment();err!=nil{return err}
  if err:=verifyCRLLocalBind(c.CRLAPI.Bind);err!=nil{return err}
- scope,err:=crlAPIFirewallScopeFor(c.CRLAPI);if err!=nil{return err}
+ scope,err:=crlAPIFirewallScopeForDeployment(c.CRLAPI);if err!=nil{return err}
  if err:=runCRLAPIFirewall(scope,"preflight","");err!=nil{return err}
- pin:=c.CRLAPI.ServerCertificateSHA256
- leaf,err:=certstore.LoadLocalMachineCertificate(certstore.StoreMy,pin)
- if err!=nil{return fmt.Errorf("dedicated CRL HTTPS server certificate not installed: %w",err)}
- if err:=validateCRLAPIServerRole(leaf,c.Source.ID);err!=nil{return err}
- now:=time.Now()
- if now.Before(leaf.NotBefore)||now.After(leaf.NotAfter){return errors.New("CRL HTTPS certificate outside validity period")}
- if err:=verifyLocalMachineCNGPrivateKeyContract(pin);err!=nil{return err}
- if err:=verifyLocalMachineCertificateTrust(pin);err!=nil{return fmt.Errorf("CRL HTTPS server chain: %w",err)}
  // Validate the actual published template OID, not just the leaf EKU.
  var report Report
  discoverHost(&report)
@@ -48,6 +40,17 @@ func PreflightFreshCRLAPI(path string)error{
  defer session.close()
  oid,_,err:=verifyCRLTemplatePublication(session,report.AD.ConfigurationNamingContext)
  if err!=nil{return err}
+ // Automatic enrollment is an explicitly approved future PKI action.
+ // Preflight never enrolls or mutates shared AD.
+ if c.CRLAPI.AutomaticCertificate(){return nil}
+ pin:=c.CRLAPI.ServerCertificateSHA256
+ leaf,err:=certstore.LoadLocalMachineCertificate(certstore.StoreMy,pin)
+ if err!=nil{return fmt.Errorf("dedicated CRL HTTPS server certificate not installed: %w",err)}
+ if err:=validateCRLAPIServerRole(leaf,c.Source.ID);err!=nil{return err}
+ now:=time.Now()
+ if now.Before(leaf.NotBefore)||now.After(leaf.NotAfter){return errors.New("CRL HTTPS certificate outside validity period")}
+ if err:=verifyLocalMachineCNGPrivateKeyContract(pin);err!=nil{return err}
+ if err:=verifyLocalMachineCertificateTrust(pin);err!=nil{return fmt.Errorf("CRL HTTPS server chain: %w",err)}
  certificates,err:=snapshotLocalMachinePKICertificates(oid)
  if err!=nil{return err}
  for _,certificate:=range certificates{

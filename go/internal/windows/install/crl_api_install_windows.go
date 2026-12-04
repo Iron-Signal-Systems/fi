@@ -26,7 +26,7 @@ func planCRLAPI(plan *InstallPlan, report Report) {
     action:=PlanAction{Authority:"ACL",Target:crlAPIInstallTarget,Action:planActionBlocked}
     switch {
     case report.Config.Presence==presenceAbsent && plan.Mode=="NEW INSTALL":
-        if err:=settings.Validate();err!=nil{action.Detail=err.Error();break}
+        if err:=settings.ValidateDeployment();err!=nil{action.Detail=err.Error();break}
         action.Action=planActionReconcile
         action.Detail=crlAPIApprovalDetail(settings,report.Config.SourceID,report.Config.ReceiverName)
     case report.Config.Presence==presencePresent:

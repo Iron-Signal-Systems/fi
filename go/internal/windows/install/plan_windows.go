@@ -166,6 +166,7 @@ func BuildPlanWithInputs(
 	planActiveDirectory(&plan, report, identities, identityErr)
 	planLocalGMSAs(&plan, report, identities, identityErr)
 	planPKI(&plan, report, inputs)
+    planAutomaticCRLEnrollment(&plan,report,inputs)
 	planPrivileges(&plan, report, identities, identityErr)
 	planLocalGroups(&plan, report, identities, identityErr)
 	planACLs(&plan, report)
@@ -519,12 +520,7 @@ func planConfiguration(
 		)
 	}
 
-    // Retain the fail-closed installer boundary until the native PKI
-    // transaction and exact post-enrollment config handoff are connected.
-    if proposal.CRLAPI.AutomaticCertificate(){
-        plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"FI CRL API",Detail:"automatic CRL enrollment requires the verified installer PKI handoff; not enabled in this development revision"});return
-    }
-    if err := proposal.CRLAPI.Validate(); err != nil {
+    if err := proposal.CRLAPI.ValidateDeployment(); err != nil {
         plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"FI CRL API",Detail:err.Error()});return
     }
 	if err := validateProposedConfigPaths(proposal); err != nil {

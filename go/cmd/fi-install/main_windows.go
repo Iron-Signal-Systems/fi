@@ -872,6 +872,14 @@ func executeNewInstall(
 		return false, err
 	}
 
+    if inputs.CRLAPI.AutomaticCertificate(){
+        resolved,err:=install.ResolveApprovedCRLAPIInputs(inputs,approval1Result)
+        if err!=nil{return false,err}
+        if err:=accepted.bindDerivedCRLCertificate(inputs,resolved);err!=nil{return false,err}
+        inputs=resolved
+        fmt.Fprintf(installOutput,"FI CRL PKI HANDOFF: PASS certificate=%s bind=%s backend=%s\n",inputs.CRLAPI.ServerCertificateSHA256,inputs.CRLAPI.Bind,inputs.CRLAPI.BackendAddress)
+    }
+
 	// No second decision prompt. An unreachable receiver stops safely;
 	// the approved sender plan must not change without operator acceptance.
 	receiverProbe, err := install.ProbeApproval1ReceiverActivation(approval1Result, inputs)

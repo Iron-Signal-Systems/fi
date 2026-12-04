@@ -31,10 +31,15 @@ type crlAPIFirewallScope struct {
 }
 
 func crlAPIFirewallScopeFor(settings config.CRLAPISettings) (crlAPIFirewallScope, error) {
+    if err:=settings.Validate();err!=nil{return crlAPIFirewallScope{},err}
+    return crlAPIFirewallScopeForDeployment(settings)
+}
+
+func crlAPIFirewallScopeForDeployment(settings config.CRLAPISettings) (crlAPIFirewallScope, error) {
     if !settings.Configured() {
         return crlAPIFirewallScope{}, errors.New("CRL API is not configured")
     }
-    if err := settings.Validate(); err != nil { return crlAPIFirewallScope{}, err }
+    if err := settings.ValidateDeployment(); err != nil { return crlAPIFirewallScope{}, err }
     host, port, err := net.SplitHostPort(settings.Bind)
     if err != nil { return crlAPIFirewallScope{}, err }
     ip := net.ParseIP(host)
