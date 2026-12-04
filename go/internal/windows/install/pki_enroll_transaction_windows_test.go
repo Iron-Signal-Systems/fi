@@ -257,3 +257,16 @@ func TestVerifyTrackedPKICertificateContractRejectsBatchEKU(
 		)
 	}
 }
+
+func TestTrackedCRLServerEnrollmentRoleIsSeparate(t *testing.T){
+ contract:=pkiEnrollmentContract{ExpectedDNS:"iss-fs-22b.iss.local",TemplateName:fiCRLAPIServerTemplateName,TemplateOID:"1.2.3.6"}
+ cert:=localMachinePKICertificate{CertificateSHA256:"0123456789abcdef",CommonName:contract.ExpectedDNS,DNSNames:[]string{contract.ExpectedDNS},ExtendedKeyUsagePresent:true,ExtKeyUsage:[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},KeyUsage:x509.KeyUsageDigitalSignature,PublicKeyAlgorithm:x509.RSA,PublicKeyBits:3072,TemplateOID:contract.TemplateOID}
+ if err:=validatePKIEnrollmentContract(contract);err!=nil{t.Fatal(err)}
+ if err:=verifyTrackedPKICertificateContract(cert,contract);err!=nil{t.Fatal(err)}
+ for _,eku:=range [][]x509.ExtKeyUsage{{x509.ExtKeyUsageClientAuth},{x509.ExtKeyUsageServerAuth,x509.ExtKeyUsageClientAuth},nil}{
+  bad:=cert;bad.ExtKeyUsage=eku
+  if err:=verifyTrackedPKICertificateContract(bad,contract);err==nil{t.Fatal("invalid CRL server role admitted")}
+ }
+ bad:=cert;bad.TemplateOID="1.2.3.4"
+ if err:=verifyTrackedPKICertificateContract(bad,contract);err==nil{t.Fatal("wrong certificate template accepted")}
+}

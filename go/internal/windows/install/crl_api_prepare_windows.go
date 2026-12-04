@@ -10,7 +10,6 @@ import (
  "errors"
  "fmt"
  "io"
- "net"
  "os"
  "path/filepath"
  "strings"
@@ -32,13 +31,9 @@ func PrepareCRLDeploymentConfig(input,output,bind,backend string,enroll bool,w i
  raw,err:=os.ReadFile(in);if err!=nil{return err}
  c,err:=config.ParseDeploymentProposal(bytes.NewReader(raw));if err!=nil{return err}
  if c.CRLAPI.Configured(){return errors.New("input already contains CRL settings; use the exact prepared configuration or supply an unconfigured proposal")}
- settings:=config.CRLAPISettings{Bind:bind,BackendAddress:backend,ServerCertificateSHA256:strings.Repeat("0",64)}
+ settings:=config.CRLAPISettings{Bind:bind,BackendAddress:backend,ServerCertificateSHA256:strings.Repeat("a",64)}
  if err:=settings.Validate();err!=nil{return err}
- host,_,err:=net.SplitHostPort(bind);if err!=nil{return err}
- ips,err:=net.InterfaceAddrs();if err!=nil{return err}
- local:=false
- for _,addr:=range ips{ip,_,err:=net.ParseCIDR(addr.String());if err==nil&&ip.Equal(net.ParseIP(host)){local=true;break}}
- if !local{return errors.New("CRL bind IP is not assigned to this Windows host")}
+ if err:=verifyCRLLocalBind(bind);err!=nil{return err}
  var report Report
  discoverHost(&report)
  discoverDomainJoin(&report)
