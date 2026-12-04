@@ -23,11 +23,17 @@ import (
 // validateCRLAPIServerRole verifies the dedicated API leaf contract, never
 // treating an evidence certificate or a wildcard DNS identity as an API identity.
 func validateCRLAPIServerRole(leaf *x509.Certificate, sourceID string, evidence ...*x509.Certificate) error {
-    if leaf == nil || leaf.IsCA || !leaf.BasicConstraintsValid ||
-        leaf.KeyUsage != x509.KeyUsageDigitalSignature ||
+    if leaf == nil {
+        return errors.New("CRL API certificate is unavailable")
+    }
+    // AD CS end-entity templates can omit Basic Constraints entirely.
+    // Absence does not grant CA authority (RFC 5280 section 4.2.1.9).
+    // Reject CA=true, certificate signing, and any additional KU/EKU.
+    // Retain all template, DNS, key, chain and revocation checks.
+    if leaf.IsCA || leaf.KeyUsage != x509.KeyUsageDigitalSignature ||
         len(leaf.ExtKeyUsage) != 1 || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth ||
         len(leaf.UnknownExtKeyUsage) != 0 {
-        return errors.New("CRL API certificate requires a non-CA digital-signature serverAuth-only role")
+        return fmt.Errorf("CRL API certificate role mismatch: is_ca=%t basic_constraints_valid=%t key_usage=0x%X eku=%v unknown_eku=%v; expected non-CA digital-signature serverAuth-only leaf", leaf.IsCA, leaf.BasicConstraintsValid, uint32(leaf.KeyUsage), leaf.ExtKeyUsage, leaf.UnknownExtKeyUsage)
     }
     if sourceID == "" || strings.Contains(sourceID, "*") ||
         len(leaf.DNSNames) != 1 || !strings.EqualFold(leaf.DNSNames[0], sourceID) ||

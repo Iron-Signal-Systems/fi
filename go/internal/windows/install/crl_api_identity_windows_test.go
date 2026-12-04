@@ -6,7 +6,10 @@
 package install
 
 import (
+    "crypto/rand"
     "crypto/rsa"
+    "crypto/x509/pkix"
+    "time"
     "crypto/x509"
     "math/big"
     "testing"
@@ -26,6 +29,9 @@ func TestCRLAPIServerRoleRequiresSeparateExactIdentity(t *testing.T) {
     }
     evidence := &x509.Certificate{RawSubjectPublicKeyInfo: []byte("evidence-test-key")}
     if err := validateCRLAPIServerRole(makeLeaf(), name, evidence); err != nil { t.Fatal(err) }
+    noConstraints := makeLeaf()
+    noConstraints.BasicConstraintsValid = false
+    if err := validateCRLAPIServerRole(noConstraints, name, evidence); err != nil { t.Fatalf("valid end entity without optional Basic Constraints: %v",err) }
     for _, tc := range []struct{
         name string
         change func(*x509.Certificate)
@@ -35,7 +41,8 @@ func TestCRLAPIServerRoleRequiresSeparateExactIdentity(t *testing.T) {
         {"client role", func(c *x509.Certificate){ c.ExtKeyUsage = append(c.ExtKeyUsage, x509.ExtKeyUsageClientAuth) }},
         {"CA", func(c *x509.Certificate){ c.IsCA = true }},
         {"key encipherment", func(c *x509.Certificate){ c.KeyUsage |= x509.KeyUsageKeyEncipherment }},
-        {"missing basic constraints", func(c *x509.Certificate){ c.BasicConstraintsValid = false }},
+        {"CA without basic constraints", func(c *x509.Certificate){ c.BasicConstraintsValid = false; c.IsCA = true }},
+        {"certificate signing", func(c *x509.Certificate){ c.KeyUsage |= x509.KeyUsageCertSign }},
         {"short key", func(c *x509.Certificate){ c.PublicKey = &rsa.PublicKey{N: new(big.Int).Lsh(big.NewInt(1), 2047), E: 65537} }},
         {"evidence key reuse", func(c *x509.Certificate){ c.RawSubjectPublicKeyInfo = evidence.RawSubjectPublicKeyInfo }},
     } {
@@ -46,5 +53,32 @@ func TestCRLAPIServerRoleRequiresSeparateExactIdentity(t *testing.T) {
                 t.Fatal("invalid CRL API certificate role accepted")
             }
         })
+    }
+}
+
+
+// Exercise real DER parsing, not just manually constructed Go certificate
+// structs. An AD CS style signing-only TLS leaf may omit Basic Constraints.
+func TestCRLAPIRoleAcceptsDEREndEntityWithoutBasicConstraints(t *testing.T){
+    key,err:=rsa.GenerateKey(rand.Reader,3072)
+    if err!=nil{t.Fatal(err)}
+    now:=time.Now()
+    const dns="server.example.org"
+    template:=&x509.Certificate{
+        SerialNumber:big.NewInt(1),
+        Subject:pkix.Name{CommonName:dns},
+        NotBefore:now.Add(-time.Hour),NotAfter:now.Add(time.Hour),
+        KeyUsage:x509.KeyUsageDigitalSignature,
+        ExtKeyUsage:[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+        DNSNames:[]string{dns},
+    }
+    for _,explicit:=range []bool{false,true}{
+        template.BasicConstraintsValid=explicit
+        der,err:=x509.CreateCertificate(rand.Reader,template,template,&key.PublicKey,key)
+        if err!=nil{t.Fatal(err)}
+        leaf,err:=x509.ParseCertificate(der)
+        if err!=nil{t.Fatal(err)}
+        if leaf.BasicConstraintsValid!=explicit||leaf.IsCA{t.Fatal("unexpected parsed Basic Constraints")}
+        if err:=validateCRLAPIServerRole(leaf,dns);err!=nil{t.Fatalf("explicit=%t: %v",explicit,err)}
     }
 }
