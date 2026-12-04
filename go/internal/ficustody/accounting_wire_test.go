@@ -176,7 +176,7 @@ func TestAccountingWireProcessingSaturationAndRecovery(t *testing.T){
   u,err:=security.Usage("working")
   if err!=nil||u.UsedBytes!=0||u.ReservedBytes!=0||u.VolumeReservedBytes!=0||u.Poisoned{t.Fatalf("cycle %d leaked capacity: %+v %v",i,u,err)}
  }
- for _,pair:=range []struct{c *AccountingClient;done chan error}{{security,sd},{collector,cd},{sender,td}}{
+ for _,pair:=range []struct{c *AccountingClient;done <-chan error}{{security,sd},{collector,cd},{sender,td}}{
   if err:=pair.c.Close();err!=nil{t.Fatal(err)}
   if err:=<-pair.done;err!=nil{t.Fatal(err)}
  }
