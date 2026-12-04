@@ -96,7 +96,26 @@ func main() {
 		"new-install deployment input: governed root; repeat for multiple roots",
 	)
 
+    prepareCRLConfig:=flag.String("prepare-crl-config","","write a new deployment configuration with verified dedicated CRL HTTPS machine certificate; no FI installation")
+    crlBind:=flag.String("crl-bind","","exact local CRL HTTPS listener IP:port")
+    crlBackend:=flag.String("crl-backend","","exact backend source IP")
+    crlEnroll:=flag.Bool("crl-enroll",false,"explicitly authorize dedicated CRL server certificate enrollment if no unique valid existing identity")
 	flag.Parse()
+    if *prepareCRLConfig!=""{
+        if *planOnly||!*apply||*configPath==""||*crlBind==""||*crlBackend==""||*pkiChoice!=""||len(governedRoots)!=0||*receiverAddress!=""||*receiverName!=""||*spoolDir!=""||*stageDir!=""||*stateDir!=""{
+            fmt.Fprintln(os.Stderr,"CRL configuration preparation requires -config, -prepare-crl-config, -crl-bind, -crl-backend and optional -crl-enroll; no installation flags")
+            os.Exit(1)
+        }
+        if err:=install.PrepareCRLDeploymentConfig(*configPath,*prepareCRLConfig,*crlBind,*crlBackend,*crlEnroll,os.Stdout);err!=nil{
+            fmt.Fprintf(os.Stderr,"FI CRL CONFIG PREPARATION FAILED: %v\n",err)
+            os.Exit(1)
+        }
+        return
+    }
+    if *crlBind!=""||*crlBackend!=""||*crlEnroll{
+        fmt.Fprintln(os.Stderr,"CRL preparation flags require -prepare-crl-config")
+        os.Exit(1)
+    }
 
 	doApply :=
 		*apply &&

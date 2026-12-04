@@ -7,6 +7,7 @@
 package install
 
 import (
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/certstore"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 const (
 	fiBatchSigningTemplateName    = "FI-Batch-Signing"
 	fiTransportClientTemplateName = "FI-Transport-Client"
+    fiCRLAPIServerTemplateName = "FI-CRL-API-Server"
 )
 
 type pkiEnrollmentContract struct {
@@ -317,7 +319,7 @@ func validatePKIEnrollmentContract(
 		contract.TemplateName,
 	) {
 	case fiTransportClientTemplateName,
-		fiBatchSigningTemplateName:
+		fiBatchSigningTemplateName, fiCRLAPIServerTemplateName:
 	default:
 		return fmt.Errorf(
 			"unsupported FI certificate template %q",
@@ -355,6 +357,11 @@ func verifyTrackedPKIEnrollment(
 		return err
 	}
 
+    if contract.TemplateName==fiCRLAPIServerTemplateName{
+        leaf,err:=certstore.LoadLocalMachineCertificate(certstore.StoreMy,certificate.CertificateSHA256)
+        if err!=nil{return err}
+        if err=validateCRLAPIServerRole(leaf,contract.ExpectedDNS);err!=nil{return err}
+    }
 	if err := verifyLocalMachineCNGPrivateKeyContract(
 		certificate.CertificateSHA256,
 	); err != nil {
@@ -463,6 +470,12 @@ func verifyTrackedPKICertificateContract(
 			)
 		}
 
+    case fiCRLAPIServerTemplateName:
+        if certificate.KeyUsage!=x509.KeyUsageDigitalSignature||
+            !certificate.ExtendedKeyUsagePresent||len(certificate.ExtKeyUsage)!=1||
+            certificate.ExtKeyUsage[0]!=x509.ExtKeyUsageServerAuth||len(certificate.UnknownExtKeyUsage)!=0{
+            return errors.New("CRL HTTPS certificate requires digital signature and server authentication only")
+        }
 	case fiBatchSigningTemplateName:
 		if certificate.KeyUsage !=
 			x509.KeyUsageDigitalSignature {

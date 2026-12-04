@@ -29,5 +29,6 @@ func PreflightFreshCRLAPI(path string)error{
  now:=time.Now()
  if now.Before(leaf.NotBefore)||now.After(leaf.NotAfter){return errors.New("CRL HTTPS certificate outside validity period")}
  if err:=verifyLocalMachineCNGPrivateKeyContract(pin);err!=nil{return err}
+ if err:=verifyLocalMachineCertificateTrust(pin);err!=nil{return fmt.Errorf("CRL HTTPS server chain: %w",err)}
  return nil
 }
