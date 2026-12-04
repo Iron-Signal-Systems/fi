@@ -16,6 +16,8 @@ import (
 // No byte-credit operation is provided. Native custody and reclamation
 // authority must be admitted independently before production activation.
 type IndependentWorkingAccounting struct{
+ // DirectPool keeps only receipts and the original source on working storage.
+ DirectPool bool
  Reserve func(uint64)(func(uint64)error,error)
  Poison func()error
  // TransactionBudget is this lane's share of protected working space.

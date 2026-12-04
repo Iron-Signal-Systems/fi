@@ -178,11 +178,19 @@ func commitIndependentPoolHandoffAccounted(ctx context.Context,source,claimRoot,
  if !admitted{
   // Before initial admission, prove the exact signed object from the
   // original claim and prove every source member is still present.
-  local,err:=transportgeneration.LoadSealedGeneration(filepath.Join(dir,"sealed","generation-"+c.GenerationID))
-  if err!=nil{return zero,err}
-  original,err:=transportgeneration.WritePublishedGeneration(io.Discard,local)
-  if err!=nil{return zero,err}
-  if original!=transfer{return zero,errors.New("FI pool object does not match original signed generation")}
+  if !c.DirectPool{
+   local,err:=transportgeneration.LoadSealedGeneration(filepath.Join(dir,"sealed","generation-"+c.GenerationID))
+   if err!=nil{return zero,err}
+   original,err:=transportgeneration.WritePublishedGeneration(io.Discard,local)
+   if err!=nil{return zero,err}
+   if original!=transfer{return zero,errors.New("FI pool object does not match original signed generation")}
+  }else{
+   // The direct path already verified the signed canonical membership.
+   // Its immutable intent is the authority, not a redundant local copy.
+   for _,name:=range []string{"snapshot","sealed"}{
+    if _,err:=os.Lstat(filepath.Join(dir,name));!errors.Is(err,os.ErrNotExist){return zero,errors.New("FI direct pool claim contains unexpected local copy")}
+   }
+  }
   if _,err:=os.Lstat(retiredDir);!errors.Is(err,os.ErrNotExist){return zero,errors.New("FI unexpected source retirement before pool admission")}
   for _,a:=range artifacts{
    if err:=ctx.Err();err!=nil{return zero,err}

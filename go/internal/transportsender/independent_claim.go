@@ -31,6 +31,8 @@ type IndependentClaim struct{
  ProducerSpool string
  GenerationID string
  Members []IndependentSnapshotProof
+ // Omit false to preserve exact legacy claim digests and replay identity.
+ DirectPool bool `json:",omitempty"`
 }
 
 func independentClaimSHA(s string)bool{
@@ -148,7 +150,7 @@ func beginIndependentClaimAccounted(ctx context.Context,source,root,sourceID str
  if err!=nil{return IndependentClaim{},err}
  physical,err:=spool.PhysicalSpoolDir(source)
  if err!=nil{return IndependentClaim{},err}
- c:=IndependentClaim{Version:independentClaimVersion,SourceID:sourceID,ProducerSpool:physical,GenerationID:id}
+ c:=IndependentClaim{Version:independentClaimVersion,SourceID:sourceID,ProducerSpool:physical,GenerationID:id,DirectPool:a!=nil&&a.DirectPool}
  // The sender has read-only access to this producer-owned catalog.
  // A finalized manifest is not by itself eligible for delivery.
  released,err:=spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(source),"release"))

@@ -31,7 +31,17 @@ const (
 	sealedExtension     = ".figz"
 )
 
+// ArtifactExpectation binds an explicit source member to its original digest.
+// Zero Bytes means the exact length is discovered from the admitted file.
+type ArtifactExpectation struct {
+ SHA256 string
+ Bytes uint64
+}
+
 type Config struct {
+ // Nil preserves the frozen-directory contract. A nonnil map selects only
+ // explicitly admitted immutable artifacts in a live producer directory.
+ Artifacts map[string]ArtifactExpectation
 	FrozenDir             string
 	GenerationID          string
 	MaxReadBytesPerSecond uint64
@@ -63,7 +73,15 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 
 	started := time.Now()
 
-	entries, err := os.ReadDir(config.FrozenDir)
+	var names []string
+ if config.Artifacts!=nil {
+  for name,want:=range config.Artifacts{
+   digest,err:=hex.DecodeString(want.SHA256)
+   if !validEntryName(name)||name=="."||name==".."||err!=nil||len(digest)!=sha256.Size||strings.ToLower(want.SHA256)!=want.SHA256{return Result{},errors.New("invalid explicit FI generation artifact expectation")}
+   names=append(names,name)
+  }
+ }else{
+ entries, err := os.ReadDir(config.FrozenDir)
 	if err != nil {
 		return Result{}, fmt.Errorf(
 			"read frozen FI generation directory: %w",
@@ -71,7 +89,7 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 		)
 	}
 
-	names := make([]string, 0, len(entries))
+	names = make([]string, 0, len(entries))
 
 	for _, entry := range entries {
 		name := entry.Name()
@@ -109,6 +127,7 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 		names = append(names, name)
 	}
 
+ }
 	if len(names) == 0 {
 		return Result{}, errors.New(
 			"frozen FI generation contains no artifacts",
@@ -215,6 +234,16 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 			name,
 		)
 
+  var expected ArtifactExpectation
+  var initial os.FileInfo
+  if config.Artifacts!=nil{
+   expected=config.Artifacts[name]
+   var err error
+   initial,err=os.Lstat(path)
+   if err!=nil||!initial.Mode().IsRegular()||initial.Size()<=0||expected.Bytes!=0&&uint64(initial.Size())!=expected.Bytes{
+    _=encoder.Close();return Result{},errors.Join(err,fmt.Errorf("FI explicit artifact %q differs from admitted structure",name))
+   }
+  }
 		file, err := os.Open(path)
 		if err != nil {
 			_ = encoder.Close()
@@ -225,6 +254,11 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 			)
 		}
 
+  artifactHash:=sha256.New()
+  if initial!=nil{
+   opened,err:=file.Stat()
+   if err!=nil||!os.SameFile(initial,opened)||initial.Size()!=opened.Size(){_=file.Close();_=encoder.Close();return Result{},errors.Join(err,errors.New("FI explicit artifact changed during open"))}
+  }
 		var fileBytes uint64
 
 		for {
@@ -234,6 +268,10 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 			)
 
 			if n > 0 {
+    if initial!=nil{
+     if uint64(n)>uint64(initial.Size())-fileBytes{_=file.Close();_=encoder.Close();return Result{},errors.New("FI explicit artifact grew during sealing")}
+     _,_=artifactHash.Write(buffer[:n])
+    }
 				if err := writeCanonicalChunk(
 					canonicalWriter,
 					buffer[:n],
@@ -284,6 +322,12 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 			)
 		}
 
+  if initial!=nil{
+   after,err:=os.Lstat(path)
+   if err!=nil||!os.SameFile(initial,after)||initial.Size()!=after.Size()||!initial.ModTime().Equal(after.ModTime())||fileBytes!=uint64(initial.Size())||hex.EncodeToString(artifactHash.Sum(nil))!=expected.SHA256{
+    _=encoder.Close();return Result{},errors.Join(err,fmt.Errorf("FI explicit artifact %q changed or differs from released digest",name))
+   }
+  }
 		if err := writeCanonicalFileEnd(
 			canonicalWriter,
 			fileBytes,

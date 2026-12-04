@@ -44,6 +44,9 @@ type IndependentPoolSchedule struct{
  // Bounded runtime must enforce the exact derived ceiling on both
  // canonical and encoded streams; legacy diagnostic Seal is separate.
  SealBounded func(context.Context,IndependentPoolLane,uint64)(TransportGeneration,error)
+ // SealDirect writes the signed generation directly into its admitted pool.
+ // Its limit is the exact reserved encoded ceiling, not a working quota.
+ SealDirect func(context.Context,IndependentPoolLane,uint64)(TransportGeneration,error)
  // Deliver must return only after exact durable ACK persistence or an error.
  Deliver func(context.Context,IndependentPoolWork)error
  // Required with Working. The runtime must use the accounted ACK path.
@@ -119,10 +122,16 @@ func poolGenerationSize(g TransportGeneration)(uint64,error){
 // Pool exhaustion defers ownership transfer without deleting source data.
 func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,lane IndependentPoolLane,p *PoolReservation)error{
  if a:=c.Working[lane.ID];a!=nil&&a.TransactionBudget!=0{
-  limit,err:=WorkingGenerationCeiling(a.TransactionBudget,c.MaxGenerationBytes)
-  if err!=nil{return err}
-  if c.SealBounded==nil{return errors.New("FI bounded lane has no ceiling-aware sealer")}
-  c.MaxGenerationBytes=limit
+  if a.DirectPool{
+   if c.SealDirect==nil||c.Accounting==nil||a.TransactionBudget<8<<20{return errors.New("FI direct pool lane lacks bounded custody authority")}
+   if c.MaxPoolBytes<=1<<20{return ErrIndependentPoolCapacity}
+   if c.MaxGenerationBytes>c.MaxPoolBytes-(1<<20){c.MaxGenerationBytes=c.MaxPoolBytes-(1<<20)}
+  }else{
+   limit,err:=WorkingGenerationCeiling(a.TransactionBudget,c.MaxGenerationBytes)
+   if err!=nil{return err}
+   if c.SealBounded==nil{return errors.New("FI bounded lane has no ceiling-aware sealer")}
+   c.MaxGenerationBytes=limit
+  }
  }
  eligible,err:=snapshotIndependentRollover(lane.Spool)
  if err!=nil{return err}
@@ -139,6 +148,10 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
   if !found{return nil}
   staged:=filepath.Join(c.Pool,"generation-"+claim.GenerationID)
   if _,err:=os.Lstat(staged);errors.Is(err,os.ErrNotExist){
+   if claim.DirectPool{
+    if a:=c.Working[lane.ID];a==nil||!a.DirectPool{return errors.New("FI direct pool claim requires approved direct mode")}
+    if err:=stageDirectAccountedPoolGeneration(claimCtx,c,lane,claim);err!=nil{return err}
+   }else{
    var g TransportGeneration
    var err error
    if a:=c.Working[lane.ID];a!=nil{g,err=sealAccountedWorkingClaim(claimCtx,c,lane,claim,a)}else{g,err=c.Seal(ctx,lane)}
@@ -155,6 +168,7 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
     release()
    }
    if err!=nil{return err}
+   }
   }else if err!=nil{return err}
   if _,err:=closeIndependentPoolClaimAccounted(claimCtx,lane.Spool,lane.ClaimRoot,c.Pool,c.SourceID,c.Working[lane.ID]);err!=nil{return err}
   // Any newly published batch is excluded even if sealing crossed another
@@ -200,7 +214,7 @@ func poolWorkHasAcknowledgement(w IndependentPoolWork,sourceID string)(bool,erro
 
 func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
  if c.SourceID==""||c.MaxPoolBytes==0||c.MaxGenerationBytes==0||c.RolloverInterval<=0||c.PollInterval<=0||c.RetryBackoff<=0||
-  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||(c.Seal==nil&&c.SealBounded==nil)||(c.Working==nil&&c.Deliver==nil)||(c.Working!=nil&&c.DeliverAccounted==nil)||c.Retryable==nil||c.Report==nil{
+  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||(c.Seal==nil&&c.SealBounded==nil&&c.SealDirect==nil)||(c.Working==nil&&c.Deliver==nil)||(c.Working!=nil&&c.DeliverAccounted==nil)||c.Retryable==nil||c.Report==nil{
   return errors.New("invalid FI independent pool schedule")
  }
  if c.Accounting!=nil{
@@ -214,8 +228,13 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
    a:=c.Working[l.ID]
    if err:=a.validate();err!=nil{return err}
    if a.TransactionBudget!=0{
-    if c.AdmitLane==nil||c.SealBounded==nil||a.ReclaimWorking==nil||c.Accounting==nil||c.Accounting.ReclaimGeneration==nil{return errors.New("FI bounded lane requires ceiling-aware sealing and authority reclamation")}
-    if _,err:=WorkingGenerationCeiling(a.TransactionBudget,c.MaxGenerationBytes);err!=nil{return err}
+    if c.AdmitLane==nil||a.ReclaimWorking==nil||c.Accounting==nil||c.Accounting.ReclaimGeneration==nil{return errors.New("FI bounded lane requires native admission and authority reclamation")}
+    if a.DirectPool{
+     if c.SealDirect==nil||a.TransactionBudget<8<<20||c.MaxPoolBytes<=1<<20{return errors.New("FI direct pool lane lacks bounded seal or receipt capacity")}
+    }else{
+     if c.SealBounded==nil{return errors.New("FI bounded lane requires ceiling-aware sealing")}
+     if _,err:=WorkingGenerationCeiling(a.TransactionBudget,c.MaxGenerationBytes);err!=nil{return err}
+    }
    }else if c.Seal==nil{return errors.New("FI legacy accounted lane requires sealer")}
   }else if c.Seal==nil{return errors.New("FI legacy lane requires sealer")}
   ids[l.ID],spools[l.Spool],claims[l.ClaimRoot]=true,true,true

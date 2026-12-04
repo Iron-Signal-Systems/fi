@@ -41,6 +41,8 @@ var ErrEncodedLimitExceeded = errors.New(
 )
 
 type CreateConfig struct {
+ // Exact selected immutable members, or nil for a frozen directory.
+ Artifacts map[string]generationsealer.ArtifactExpectation
 	BatchSigner             crypto.Signer
 	BatchSigningCertificate *x509.Certificate
 
@@ -216,6 +218,7 @@ func CreateSealedGeneration(
 			ctx,
 			generationsealer.Config{
 				FrozenDir: config.FrozenDir,
+                Artifacts: config.Artifacts,
 
 				GenerationID: config.GenerationID,
 

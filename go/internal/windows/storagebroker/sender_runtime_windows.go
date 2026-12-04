@@ -23,6 +23,7 @@ type SenderRuntimeLane struct{
  Capacity *RootCapacity
 }
 type SenderRuntime struct{
+ directPool bool
  session *CapacitySession
  State ficustody.BoundedRootWitness
  StateCapacity *RootCapacity
@@ -61,7 +62,7 @@ func OpenSenderRuntime(ctx context.Context,c StartupConfig,poolGUID string)(*Sen
  poolCap,err:=session.bindAdmittedRoot(pool)
  if err!=nil{return fail(err)}
  if poolCap.headroom!=0{return fail(ficustody.ErrAccountingAccess)}
- out:=&SenderRuntime{session:session,State:state,StateCapacity:stateCap,Pool:pool,PoolCapacity:poolCap}
+ out:=&SenderRuntime{directPool:c.independentCapacity(),session:session,State:state,StateCapacity:stateCap,Pool:pool,PoolCapacity:poolCap}
  // Bind every lane independently. Only the legacy contract reuses
  // the containing volume capability.
  caps:=map[string]*RootCapacity{state.Identity.FinalPath:stateCap}
@@ -119,6 +120,7 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
   if _,err:=transportsender.WorkingGenerationCeiling(budget,^uint64(0));err!=nil{return nil,err}
   out[lane.Schedule.ID]=&transportsender.IndependentWorkingAccounting{
    TransactionBudget:budget,
+   DirectPool:s.directPool,
    Reserve:func(n uint64)(func(uint64)error,error){
     finish,err:=cap.Reserve(n)
     if errors.Is(err,ficustody.ErrWorkingCapacity)||errors.Is(err,ficustody.ErrVolumeReserve){return nil,errors.Join(transportsender.ErrIndependentPoolCapacity,err)}

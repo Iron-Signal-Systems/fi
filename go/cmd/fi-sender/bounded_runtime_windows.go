@@ -120,6 +120,15 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
    })
    return generation,errors.Join(err,identity.Close())
   },
+  SealDirect:func(ctx context.Context,lane transportsender.IndependentPoolLane,limit uint64)(transportsender.TransportGeneration,error){
+   identity,err:=certstore.LoadLocalMachineSigningIdentity(cfg.BatchSigningCertificateSHA256)
+   if err!=nil{return transportsender.TransportGeneration{},err}
+   generation,err:=transportsender.SealIndependentClaimDirect(ctx,lane.Spool,lane.ClaimRoot,startup.Placement.SenderPool.Path,transportsender.GenerationSealConfig{
+    SourceID:cfg.SourceID,BatchSigner:identity.Signer,BatchSigningCertificate:identity.Certificate,
+    MaxCanonicalBytes:limit,MaxEncodedBytes:limit,
+   })
+   return generation,errors.Join(err,identity.Close())
+  },
   DeliverAccounted:func(ctx context.Context,w transportsender.IndependentPoolWork,a *transportsender.IndependentWorkingAccounting)error{
    attempt,cancel:=context.WithTimeout(ctx,cfg.GenerationTransferTimeout)
    defer cancel()
