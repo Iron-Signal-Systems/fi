@@ -138,7 +138,7 @@ func withPinnedUSNQueue(w BoundedRootWitness,s IndependentWriterSIDs,scope strin
 // reparse points, alternate paths and native volume drift.
 func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint)(ReclamationFootprint,error){
  var zero ReclamationFootprint
- if ctx==nil||(!validUSNRetirementName(name)&&!validSecurityWorkingName(name)&&name!="tasks.jsonl")||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||len(sha)!=64{return zero,ErrReclamationProof}
+ if ctx==nil||(!validUSNRetirementName(name)&&!validSecurityWorkingName(name)&&!validSecurityProcessingArtifact(name)&&name!="tasks.jsonl")||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||len(sha)!=64{return zero,ErrReclamationProof}
  if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}
  if err:=ctx.Err();err!=nil{return zero,err}
  path:=filepath.Join(queue,name)
@@ -319,6 +319,56 @@ func DeleteBoundedBaselineTasks(ctx context.Context,w BoundedRootWitness,s Indep
  if expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
  return withPinnedBaselineRun(w,s,id,scope,run,func(dir string,a IndependentObjectWitness)error{
   got,err:=boundedUSNFile(ctx,dir,a,"tasks.jsonl",sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
+  return err
+ })
+}
+
+func validSecurityProcessingArtifact(name string)bool{
+ switch name{case "security-processing.json.pending","security-processing.json.group","security-processing.json.stage":return true}
+ return false
+}
+
+func withPinnedSecurityState(w BoundedRootWitness,s IndependentWriterSIDs,fn func(string,IndependentObjectWitness)error)error{
+ root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity)||w.Spec.Role!=BoundedWorkingRoot{return errors.Join(err,ErrReclamationProof)}
+ l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if err!=nil{return err}
+ p,err:=l.Producer(SecurityProducer)
+ if err!=nil{return err}
+ actual,err:=InspectBoundedLeaf(l,s,SecurityProducer,ACLProducerState)
+ if err!=nil{return err}
+ rel,err:=filepath.Rel(w.Spec.Path,p.State)
+ if err!=nil||!filepath.IsLocal(rel){return ErrReclamationProof}
+ paths:=[]string{w.Spec.Path}
+ for _,part:=range strings.Split(rel,"\\"){paths=append(paths,filepath.Join(paths[len(paths)-1],part))}
+ var handles []windows.Handle
+ defer func(){for i:=len(handles)-1;i>=0;i--{_ =windows.CloseHandle(handles[i])}}()
+ expected:=w.Identity.FinalPath
+ for i,path:=range paths{
+  h,got,err:=openIndependentObject(path,true,false)
+  if err!=nil{return err}
+  handles=append(handles,h)
+  if i>0{expected=strings.TrimRight(expected,"\\")+"\\"+filepath.Base(path)}
+  if !nativePathMatch(got,w.Identity,expected)||i==0&&got.FileIndex!=w.Identity.FileIndex||i==len(paths)-1&&got.FileIndex!=actual.FileIndex{return ErrReclamationProof}
+ }
+ return fn(p.State,actual)
+}
+
+func MeasureBoundedSecurityProcessingArtifact(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,name,sha string,size uint64)(ReclamationFootprint,error){
+ var result ReclamationFootprint
+ if !validSecurityProcessingArtifact(name){return result,ErrReclamationProof}
+ err:=withPinnedSecurityState(w,s,func(dir string,a IndependentObjectWitness)error{
+  var err error
+  result,err=boundedUSNFile(ctx,dir,a,name,sha,size,false,ReclamationFootprint{})
+  return err
+ })
+ return result,err
+}
+func DeleteBoundedSecurityProcessingArtifact(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,name,sha string,size uint64,expected ReclamationFootprint)error{
+ if !validSecurityProcessingArtifact(name)||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
+ return withPinnedSecurityState(w,s,func(dir string,a IndependentObjectWitness)error{
+  got,err:=boundedUSNFile(ctx,dir,a,name,sha,size,true,expected)
   if err==nil&&got!=expected{return ErrReclamationProof}
   return err
  })

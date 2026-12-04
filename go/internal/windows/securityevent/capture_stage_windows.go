@@ -18,6 +18,7 @@ import (
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
 	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
 	"github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
@@ -95,6 +96,7 @@ func (p *CaptureProcessor) clearCompletedStage()error{
 		v.Prepared.BookmarkXML!=p.current.Cursor.BookmarkXML{
 		return errors.New("frozen Security stage does not match completed checkpoint")
 	}
+	if p.capacity!=nil{return ficustody.ErrWorkingCapacity}
 	if _,err:=os.Lstat(p.pending());!errors.Is(err,os.ErrNotExist){
 		return errors.New("Security stage release not yet completed")
 	}

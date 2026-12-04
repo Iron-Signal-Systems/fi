@@ -112,6 +112,7 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
   if recoveryOnly{return nil}
   initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
   if err!=nil{return err}
+  if err:=t.reclaimCompletedProcessing(ctx,initial);err!=nil{return err}
   before:=initial
   if prior!=nil{before=prior.After()}
   receipt,ok,err:=securityevent.NextWorkingCleanupReceipt(t.state,initial,before)
@@ -164,4 +165,29 @@ func ReadSecurityWorkingCleanup(w ficustody.BoundedRootWitness,s ficustody.Indep
   return nil
  })
  return r,err
+}
+
+
+// The same cleanup write guard that protects raw retirement prevents a
+// producer from replacing these exact processing artifacts during proof
+// verification and measured unlink. Pending is always retired first.
+func(t *securityWorkingCleanup)reclaimCompletedProcessing(ctx context.Context,initial securitycapture.Cursor)error{
+ files,err:=securityevent.CompletedProcessingArtifacts(t.state,initial)
+ if err!=nil{return err}
+ w,s:=t.scope.working,t.scope.writers
+ for _,file:=range files{
+  f:=file
+  _,err:=t.a.ReclaimVerifiedObject(ctx,t.rootID(),f.Name,ficustody.VerifiedReclamation{
+   Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+    if root!=t.rootID()||id!=f.Name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+    return ficustody.MeasureBoundedSecurityProcessingArtifact(ctx,w,s,f.Name,f.SHA256,f.Bytes)
+   },
+   Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
+    if root!=t.rootID()||id!=f.Name{return ficustody.ErrAccountingAccess}
+    return ficustody.DeleteBoundedSecurityProcessingArtifact(ctx,w,s,f.Name,f.SHA256,f.Bytes,before)
+   },
+  })
+  if err!=nil{return err}
+ }
+ return nil
 }

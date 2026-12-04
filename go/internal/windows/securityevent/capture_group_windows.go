@@ -16,6 +16,7 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
@@ -122,6 +123,7 @@ func(p *CaptureProcessor)clearCompletedGroup()error{
  if err!=nil{return err}
  if v.After.Sequence>p.current.Cursor.Sequence{return nil}
  if v.After!=p.current.Cursor{return errors.New("Security frozen group differs from completed cursor")}
+ if p.capacity!=nil{return ficustody.ErrWorkingCapacity}
  if _,err:=os.Lstat(p.pending());!errors.Is(err,os.ErrNotExist){return errors.New("Security group release still pending")}
  return os.Remove(p.groupStagePath())
 }

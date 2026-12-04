@@ -224,6 +224,10 @@ func (p *CaptureProcessor) recover() error {
 	if p.verified {
 		if err := p.persistRetentionReceipt(t); err != nil { return err }
 	}
+	// In bounded mode the authority measures and retires this completed
+	// transaction and its frozen preparation together. Do not lose the
+	// accounting footprint by unlinking the file in the producer.
+	if p.capacity!=nil{return nil}
 	return os.Remove(p.pending())
 }
 
@@ -245,6 +249,9 @@ func (p *CaptureProcessor) ProcessNext(ctx context.Context, controller *adaptive
 	if err := readCaptureProcessing(p.path, &p.current); err != nil { return false, err }
 	if err := p.validateCheckpoint(p.current); err != nil { return false, err }
 	if err := p.recover(); err != nil { return false, err }
+	if p.capacity!=nil{
+		if _,err:=os.Lstat(p.pending());err==nil{return false,nil}else if !errors.Is(err,os.ErrNotExist){return false,err}
+	}
 	if _,err:=os.Lstat(p.groupStagePath());!errors.Is(err,os.ErrNotExist){
 		return false,errors.New("Security single-segment processing cannot adopt frozen group")
 	}

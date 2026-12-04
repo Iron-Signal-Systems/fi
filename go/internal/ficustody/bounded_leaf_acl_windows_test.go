@@ -38,8 +38,13 @@ func TestSecurityWorkingCleanupGrantIsDirectChildOnly(t *testing.T){
   w,err:=BoundedLeafACL(s,SecurityProducer,role)
   if err!=nil{t.Fatal(err)}
   n:=0
-  for _,a:=range w.Entries{if a.SID==StorageAuthorityServiceSID{n++;if role!=ACLProducerCapture||a.Flags!=0||a.Mask!=0x40{t.Fatal("excess Security authority grant")}}}
-  if role==ACLProducerCapture&&n!=1||role!=ACLProducerCapture&&n!=0{t.Fatal("unexpected grant inventory")}
+  for _,a:=range w.Entries{if a.SID==StorageAuthorityServiceSID{
+   n++
+   if role==ACLProducerCapture&&a.Flags==0&&a.Mask==0x40{continue}
+   if role==ACLProducerState&&a.Flags==(windows.OBJECT_INHERIT_ACE|windows.INHERIT_ONLY_ACE)&&a.Mask==0x10000{continue}
+   t.Fatal("excess Security authority grant")
+  }}
+  if (role==ACLProducerCapture||role==ACLProducerState)&&n!=1||role==ACLProducerSpool&&n!=0{t.Fatal("unexpected grant inventory")}
   if err:=ValidateBoundedLeafACL(w,s,SecurityProducer,role);err!=nil{t.Fatal(err)}
  }
  for _,name:=range []string{"segment-00000000000000000001.json","segment-00000000000000000001.json.gz"}{if !validSecurityWorkingName(name){t.Fatal(name)}}
