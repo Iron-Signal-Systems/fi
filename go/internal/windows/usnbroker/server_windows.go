@@ -50,6 +50,7 @@ type authoritySnapshot struct {
 	governedRoots []string
 	volumes       []string
 	serverSources map[string]serverbaseline.Source
+    serverStateRoots map[string]string // immutable, installed bounded placement
 }
 
 // FI v1 raw-journal authority is the verified local NTFS source inventory,
@@ -169,6 +170,18 @@ func Serve(ctx context.Context, governedRoots []string, hostSources []volumecove
 // ServeReady signals native listener admission only after the exact role
 // descriptor has been constructed and the exclusive first pipe exists.
 func ServeReady(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string, ready func(), independent ...bool) error {
+ return serveReady(ctx,governedRoots,hostSources,stateRoot,nil,ready,independent...)
+}
+
+// ServeReadyWithStateRoots is the bounded installed runtime entry point.
+// Routes must be derived from the trusted configuration/native inventory,
+// never a pipe request. There is no legacy root fallback in this mode.
+func ServeReadyWithStateRoots(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoots map[string]string, ready func()) error {
+ if stateRoots==nil{return errors.New("FI bounded broker requires volume-local state roots")}
+ return serveReady(ctx,governedRoots,hostSources,"",stateRoots,ready,true,true)
+}
+
+func serveReady(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string, stateRoots map[string]string, ready func(), independent ...bool) error {
  if len(independent)>2{return errors.New("FI broker ambiguous mode")}
  separate:=len(independent)>=1&&independent[0]
  four:=len(independent)==2&&independent[1]
@@ -177,11 +190,14 @@ func ServeReady(ctx context.Context, governedRoots []string, hostSources []volum
 		ctx = context.Background()
 	}
 
-	if stateRoot==""{return errors.New("FI privileged server-baseline SACL auditing requires durable custody state root")}
+	if stateRoot==""&&stateRoots==nil{return errors.New("FI privileged server-baseline SACL auditing requires durable custody state root")}
 	authority, err := newAuthoritySnapshot(governedRoots,hostSources)
 	if err != nil {
 		return err
 	}
+    if stateRoots!=nil {
+        if err:=authority.bindServerStateRoots(stateRoots);err!=nil{return err}
+    }
 
 	collectorSID, _, _, err := windows.LookupSID("", `NT SERVICE\`+CollectorServiceName)
 	if err != nil {

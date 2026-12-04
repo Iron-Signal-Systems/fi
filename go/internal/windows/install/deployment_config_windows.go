@@ -141,6 +141,7 @@ func loadDeploymentConfigProposalWithIsolation(
 
 	inputs := PlanInputs{
         IndependentCustody:parsed.Storage.Layout==config.IndependentStorageLayout,
+        OperationalTuning:approvedOperationalTuning(parsed),
         ProducerResources:parsed.ProducerResources,
         BoundedStorage:cloneApprovedBoundedStorage(parsed.BoundedStorage),
         CRLAPI:parsed.CRLAPI,
@@ -203,6 +204,7 @@ func loadDeploymentConfigProposalWithIsolation(
             USNObservationEvery:inputs.USNObservationEvery,
             USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
             ProducerResources:inputs.ProducerResources,
+            OperationalTuning:inputs.OperationalTuning,
             BoundedStorage:cloneApprovedBoundedStorage(inputs.BoundedStorage),
             CRLAPI:inputs.CRLAPI,
             BaselineMaxCPUPercent:inputs.BaselineMaxCPUPercent,
@@ -220,7 +222,7 @@ func loadDeploymentConfigProposalWithIsolation(
 
 	if !sameApproval2OperationalConfig(parsed, canonical) {
 		return DeploymentConfigProposal{}, fmt.Errorf(
-			"FI deployment configuration %s does not match the exact supported FI 1.1 operational contract; fixed collector/spool/sender/receiver-timeout/troubleshoot values and derived source.id must match the configuration FI will install",
+			"FI deployment configuration %s does not match the approved FI 1.1 operational contract; all approved tuning, derived source identity and security-sensitive fields must round-trip exactly",
 			absolutePath,
 		)
 	}

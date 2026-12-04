@@ -292,6 +292,8 @@ func approval2OperationalConfigValue(
         return config.Config{},fmt.Errorf("baseline.server_workers must be 1-%d, got %d",config.MaxBaselineWorkers,value.Baseline.ServerWorkers)
     }
 
+    if err:=applyApprovedOperationalTuning(&value,proposal.OperationalTuning);err!=nil{return config.Config{},err}
+    if err:=config.ResolvePublicationSettings(&value);err!=nil{return config.Config{},err}
     // Fresh installation always begins with NO verified inventory completion.
     // Service mode will not infer it from the existence of USN anchors.
     for _,root:=range value.GovernedRoots{
@@ -885,6 +887,7 @@ func renderDeploymentOperationalConfig(value config.Config)([]byte,error){
  return renderOperationalConfig(value,true)
 }
 func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
+    if err:=config.ResolvePublicationSettings(&value);err!=nil{return nil,err}
 	var builder strings.Builder
 
 	fmt.Fprintf(&builder, "version_id: %s\n\n", value.VersionID)
@@ -954,6 +957,10 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
     }
     if value.ProducerResources.Configured(){
         p:=value.ProducerResources
+        if value.BoundedStorage.Configured(){
+            t:=p.Publication
+            fmt.Fprintf(&builder,"spool.streaming_target_batch_bytes = %d\nbaseline.checkpoint_every = %s\nbaseline.checkpoint_entries = %d\nusn.publication_every = %s\nusn.publication_group_max_bytes = %d\n",t.StreamingTargetBatchBytes,t.BaselineCheckpointEvery,t.BaselineCheckpointEntries,t.USNPublicationEvery,t.USNGroupMaxBytes)
+        }
         for _,item:=range []struct{prefix string;min,max,cpu int}{
             {"collector",p.Collector.MinWorkers,p.Collector.MaxWorkers,p.Collector.MaxCPUPercent},
             {"governed",p.Governed.MinWorkers,p.Governed.MaxWorkers,p.Governed.MaxCPUPercent},
@@ -1029,6 +1036,7 @@ func sameApproval2OperationalConfig(
 	left config.Config,
 	right config.Config,
 ) bool {
+    if config.ResolvePublicationSettings(&left)!=nil||config.ResolvePublicationSettings(&right)!=nil{return false}
 	if left.VersionID != right.VersionID ||
 		len(left.GovernedRoots) != len(right.GovernedRoots) {
 		return false

@@ -46,6 +46,7 @@ func(r *boundedBaselineRuntime) serverRoutes()([]boundedServerEvaluation,context
 func runBoundedServerCollectorService(base config.Config)error{
  report:=func(r serviceRuntimeRecord)error{
   if r.RecordKind=="BoundedServerCollectorFailed"{return servicediag.ReportFailure("FICollector",r.Error)}
+  if r.Error!=""{_ =servicediag.ReportRuntimeFailure("FICollector",fmt.Sprintf("%s scope=%s outcome=%s: %s",r.RecordKind,r.ScopeID,r.Outcome,r.Error))}
   // SCM does not guarantee a writable stderr handle.
   // Diagnostics must not veto source readiness or evidence processing.
   _,_=fmt.Fprintf(os.Stderr,"FICollector %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)

@@ -45,6 +45,16 @@ func ReportFailure(service,reason string)error{
  if err!=nil{return err}
  return errors.Join(log.Error(failureID,message(reason)),log.Close())
 }
+
+// 7102 is operational degradation, not a service-startup failure (7101).
+// SCM stdout/stderr are not durable logs. Never make this advisory record
+// a prerequisite to evidence publication or cursor advancement.
+func ReportRuntimeFailure(service,reason string)error{
+ if !Supported(service)||strings.TrimSpace(reason)==""{return errors.New("invalid FI runtime failure")}
+ log,err:=eventlog.Open(service)
+ if err!=nil{return err}
+ return errors.Join(log.Warning(7102,message(reason)),log.Close())
+}
 var api=syscall.NewLazyDLL("wevtapi.dll")
 var query=api.NewProc("EvtQuery")
 var next=api.NewProc("EvtNext")

@@ -34,6 +34,7 @@ type InstallPlan struct {
 }
 
 type PlanInputs struct {
+    OperationalTuning ApprovedOperationalTuning
     CRLAPI config.CRLAPISettings
     IndependentCustody bool
     ProducerResources config.ProducerResourceSettings
@@ -62,7 +63,7 @@ type PlanInputs struct {
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
-	return !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && !inputs.BoundedStorage.Configured() && len(inputs.GovernedRoots) == 0 &&
+	return inputs.OperationalTuning==(ApprovedOperationalTuning{}) && !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && !inputs.BoundedStorage.Configured() && len(inputs.GovernedRoots) == 0 &&
 		strings.TrimSpace(inputs.ReceiverAddress) == "" &&
 		strings.TrimSpace(inputs.ReceiverName) == "" &&
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
@@ -445,6 +446,7 @@ func planConfiguration(
         USNObservationEvery:inputs.USNObservationEvery,
         USNObservationMaxObjectsPerSegment:inputs.USNObservationMaxObjectsPerSegment,
         ProducerResources:inputs.ProducerResources,
+        OperationalTuning:inputs.OperationalTuning,
         BoundedStorage:cloneApprovedBoundedStorage(inputs.BoundedStorage),
         CRLAPI:inputs.CRLAPI,
         BaselineMaxCPUPercent: inputs.BaselineMaxCPUPercent,
@@ -542,10 +544,16 @@ func planConfiguration(
         plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"independent native custody layout",Detail:fmt.Sprintf("%d independent producers; canonical paths and role accounts approved here; AD-verified distinct SIDs bound during local config creation",count)})
     }
     if proposal.BoundedStorage.Configured()&&len(missing)==0{
-        if _,err:=approval2OperationalConfigValue(proposal);err!=nil{
+        resolved,err:=approval2OperationalConfigValue(proposal)
+        if err!=nil{
             plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"FI bounded storage",Detail:err.Error()})
             return
         }
+        proposal.OperationalTuning=approvedOperationalTuning(resolved)
+        proposal.ProducerResources=resolved.ProducerResources
+        t:=proposal.OperationalTuning
+        p:=proposal.ProducerResources.Publication
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI approved operational tuning",Detail:fmt.Sprintf("collection=%s supporting=%s security=%s usn_refresh=%s receiver_timeout=%s sender=%+v spool=%+v publication=%+v",t.CollectionEvery,t.SupportingRefreshEvery,t.WindowsSecurityEvery,t.USNEvery,t.ReceiverTimeout,t.Sender,t.Spool,p)})
         b:=proposal.BoundedStorage
         plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI bounded storage",Detail:fmt.Sprintf("working multiplier=%d pool=%s mode=%s hard_max_bytes=%d outage_window=%s delivery_workers=%d",b.WorkingMultiplier,b.PoolPath,b.PoolMode,b.PoolMaxSize,b.PoolOutageWindow,b.DeliveryWorkers)})
         for _,v:=range b.Volumes{

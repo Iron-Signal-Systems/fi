@@ -20,6 +20,7 @@ type ProducerResourceSettings struct {
 	Governed adaptivework.Settings
 	USN adaptivework.Settings
 	Security adaptivework.Settings
+    Publication PublicationSettings
 }
 
 func (p ProducerResourceSettings) Configured() bool {return p!=(ProducerResourceSettings{})}
@@ -35,6 +36,7 @@ func (p *ProducerResourceSettings) lane(prefix string)*adaptivework.Settings{
 }
 
 func assignProducerResourceSetting(p *ProducerResourceSettings,key,raw string)(bool,error){
+    if handled,err:=assignPublicationSetting(&p.Publication,key,raw);handled{return true,err}
 	prefix,field,ok:=strings.Cut(key,".")
 	if !ok{return false,nil}
 	lane:=p.lane(prefix)
@@ -63,6 +65,7 @@ func assignProducerResourceSetting(p *ProducerResourceSettings,key,raw string)(b
 func validateProducerResources(value *Config,seen map[string]struct{},deployment bool)error{
 	p:=&value.ProducerResources
 	if !p.Configured(){return nil}
+	if err:=ResolvePublicationSettings(value);err!=nil{return err}
 	if value.VersionID!=Version11||value.Storage.Layout!=IndependentStorageLayout||value.Collector.USNMode!="volume-source-v1"{
 		return errors.New("adaptive producer settings require the independent volume-source configuration")
 	}

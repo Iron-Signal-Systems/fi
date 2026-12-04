@@ -61,6 +61,7 @@ type Check struct {
 }
 
 type ConfigState struct {
+    OperationalTuning ApprovedOperationalTuning
     CRLAPI config.CRLAPISettings
 	GovernedRoots   []string
 	Presence        string
@@ -334,6 +335,7 @@ func discoverConfig(report *Report) {
         StorageLayout:value.Storage.Layout,
         IndependentWriters:value.Storage.IndependentWriters,
         ProducerResources:value.ProducerResources,
+        OperationalTuning:approvedOperationalTuning(value),
         BoundedStorage:cloneApprovedBoundedStorage(value.BoundedStorage),
         CRLAPI:value.CRLAPI,
         USNMode: value.Collector.USNMode,

@@ -231,6 +231,8 @@ func streamBaselineJournalWithInterval(
 
     var uncommitted rooteval.Counters
     lastCommit:=time.Now()
+    lane,bounded:=baselineLaneFromContext(ctx)
+    if bounded&&lane.publication.BaselineCheckpointEvery>0{interval=lane.publication.BaselineCheckpointEvery}
     ticker:=time.NewTicker(interval)
     defer ticker.Stop()
     checkpoint:=func()error{
@@ -246,7 +248,11 @@ func streamBaselineJournalWithInterval(
 
     for{
         if err:=ctx.Err();err!=nil{return err}
-        if uncommitted.Entries>0&&time.Since(lastCommit)>=interval{
+        // Release bounded completed work ahead of the five-minute sender
+        // rollover when a large baseline is accumulating private batches.
+        // This is a producer checkpoint, not an extra transport generation.
+        pressure:=bounded&&lane.publication.BaselineCheckpointEntries>0&&uint64(uncommitted.Entries)>=uint64(lane.publication.BaselineCheckpointEntries)
+        if uncommitted.Entries>0&&(time.Since(lastCommit)>=interval||pressure){
             if err:=checkpoint();err!=nil{return err}
         }
         if journal.CompletionHead()==view.Tail(){

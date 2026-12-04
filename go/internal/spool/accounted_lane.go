@@ -21,9 +21,16 @@ type AccountedLane struct{
  policy Policy
  capacity BatchCapacityAuthority
  releaseMu sync.Mutex
+ streamingTargetBatchBytes int64
 }
 
-func NewAccountedLane(p Policy,a BatchCapacityAuthority)(*AccountedLane,error){
+func NewAccountedLane(p Policy,a BatchCapacityAuthority,streamingTarget ...int64)(*AccountedLane,error){
+ target:=p.TargetBatchBytes
+ if len(streamingTarget)>1{return nil,ErrBatchCapacityAuthority}
+ if len(streamingTarget)==1{
+  target=streamingTarget[0]
+  if target<=0||target>p.TargetBatchBytes{return nil,ErrBatchCapacityAuthority}
+ }
  if p.ReleaseDirectory==""||a.Reserve==nil||a.Poison==nil{return nil,ErrBatchCapacityAuthority}
  if _,configured:=currentPolicy();configured||accountedLaneMode(){return nil,errors.New("FI explicit accounted lanes must be constructed before startup binding")}
  if err:=validatePolicy(p);err!=nil{return nil,err}
@@ -36,13 +43,18 @@ func NewAccountedLane(p Policy,a BatchCapacityAuthority)(*AccountedLane,error){
  info,err:=os.Lstat(filepath.Join(state,"spool-publish-boundary.lock"))
  if err!=nil{return nil,err}
  if !info.Mode().IsRegular(){return nil,errors.New("FI explicit lane publication lock is not an installed regular file")}
- return &AccountedLane{policy:p,capacity:a},nil
+ return &AccountedLane{policy:p,capacity:a,streamingTargetBatchBytes:target},nil
 }
 
+// Ordinary streaming uses the independently configured target. Frozen
+// replay retains the original configured spool policy and wire partition.
 func(l *AccountedLane) NewWriter(collector CollectorIdentity)(*Writer,error){
  if l==nil{return nil,ErrBatchCapacityAuthority}
  if !laneAdmitted(l){return nil,ErrBatchCapacityAuthority}
- return newWriter(l.policy.Directory,l.policy.MaxBatchRecords,collector,l.policy,true,&l.capacity,true)
+ p:=l.policy
+ if l.streamingTargetBatchBytes<=0||l.streamingTargetBatchBytes>p.TargetBatchBytes{return nil,ErrBatchCapacityAuthority}
+ p.TargetBatchBytes=l.streamingTargetBatchBytes
+ return newWriter(p.Directory,p.MaxBatchRecords,collector,p,true,&l.capacity,true)
 }
 func(l *AccountedLane) ReplayLimits()ReplayLimits{
  return ReplayLimits{l.policy.MaxBatchRecords,l.policy.MaxRecordBytes,l.policy.TargetBatchBytes}

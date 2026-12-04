@@ -12,7 +12,9 @@ import (
 	"os"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 	"github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/storagebroker"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
 	"golang.org/x/sys/windows/svc"
@@ -65,10 +67,27 @@ func (service *fiUSNReaderService) Execute(
 	if err := usnbroker.ValidateNativeSourceAuthority(governedRoots,plan.Sources);err != nil {
 		return readerFailure("native source authority",err)
 	}
+    // Reuse the same placement resolver used by the bounded producers.
+    // Only the installed config and discovered source inventory supply routes.
+    var stateRoots map[string]string
+    if value.BoundedStorage.Configured(){
+        startup,err:=storagebroker.StartupConfigFromSources(value,plan.Sources)
+        if err!=nil{return readerFailure("bounded server state placement",err)}
+        stateRoots=make(map[string]string,len(startup.SourceGUIDs))
+        for drive:=range startup.SourceGUIDs{
+            lane,err:=startup.Placement.Lane(drive,ficustody.ServerProducer)
+            if err!=nil{return readerFailure("bounded server state route",err)}
+            stateRoots[drive]=lane.Producer.State
+        }
+    }
 
 	done := make(chan error, 1)
     admitted:=make(chan struct{})
 	go func() {
+        if stateRoots!=nil{
+            done <- usnbroker.ServeReadyWithStateRoots(ctx,governedRoots,plan.Sources,stateRoots,func(){close(admitted)})
+            return
+        }
 		done <- usnbroker.ServeReady(ctx, governedRoots,plan.Sources,value.Storage.StateDir,func(){close(admitted)},value.Storage.Layout==config.IndependentStorageLayout,value.ProducerResources.Configured())
 	}()
     // A registered service is not ready merely because its broker

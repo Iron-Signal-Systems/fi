@@ -55,6 +55,7 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
   if v.RolloverSize==0||v.RolloverSize>^uint64(0)/2{return zero,errors.New("FI working transaction headroom overflow")}
   headroom[v.Drive]=2*v.RolloverSize
  }
- return StartupConfig{TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
+ if err:=config.ResolvePublicationSettings(&c);err!=nil{return zero,err}
+ return StartupConfig{StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
 }
 

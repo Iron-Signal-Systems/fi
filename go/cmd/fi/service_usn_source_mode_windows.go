@@ -340,10 +340,12 @@ func runServiceUSNSourceProcessingLoop(
         }
         if err!=nil {
             if ctx.Err()!=nil{return nil}
-            // Source corruption or a missing segment is not a recoverable
-            // processing delay. The service fails closed, never rebases.
+            // Ambiguous publication is not a retryable raw source delay.
+            // Preserve the intent and all original evidence, fail this
+            // processing lane closed and keep independent raw capture alive.
             if errors.Is(err,usncapture.ErrCorrupt)||
-                errors.Is(err,usncapture.ErrGap)||errors.Is(err,usncapture.ErrReleasePending){
+                errors.Is(err,usncapture.ErrGap)||errors.Is(err,usncapture.ErrReleasePending)||
+                errors.Is(err,usncapture.ErrAmbiguousPublication)||errors.Is(err,spool.ErrBatchCapacityAuthority){
                 return err
             }
             now:=time.Now()

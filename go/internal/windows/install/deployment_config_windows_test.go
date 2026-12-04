@@ -383,6 +383,12 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
   WorkingMultiplier:3,PoolPath:`G:\FI-Pool`,PoolMode:"time",PoolMaxSize:50<<30,PoolOutageWindow:24*time.Hour,DeliveryWorkers:4,
   Volumes:[]config.WorkingVolumeSettings{{Drive:"G",Root:`G:\FI-Work`,RolloverSize:500<<20,MinFree:8<<30},{Drive:"C",Root:inputs.CustodyRoot,RolloverSize:500<<20,MinFree:8<<30}},
  }
+ inputs.OperationalTuning=ApprovedOperationalTuning{
+  CollectionEvery:2*time.Minute,SupportingRefreshEvery:20*time.Minute,USNEvery:9*time.Minute,WindowsSecurityEvery:45*time.Second,ReceiverTimeout:40*time.Second,
+  Sender:config.SenderSettings{GenerationInterval:4*time.Minute,GenerationMaxEncodedBytes:8<<30,GenerationTransferTimeout:time.Hour,PollInterval:3*time.Second,RetryBackoff:7*time.Second,RecoveryTimeout:time.Hour},
+  Spool:config.SpoolSettings{MaxBatchRecords:12345,MaxRecordBytes:16<<20,TargetBatchBytes:64<<20},
+ }
+ inputs.ProducerResources.Publication=config.PublicationSettings{StreamingTargetBatchBytes:16<<20,BaselineCheckpointEvery:45*time.Second,BaselineCheckpointEntries:2048,USNPublicationEvery:2*time.Minute,USNGroupMaxBytes:96<<20}
  contractOnly:=func(config.Config)error{return nil}
  proposal,err:=buildDeploymentConfigProposalWithIsolation(report,inputs,deploymentConfigSourceManual,"","",contractOnly)
  if err!=nil{t.Fatal(err)}
@@ -392,6 +398,11 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
  loaded,err:=loadDeploymentConfigProposalWithIsolation(report,path,contractOnly)
  if err!=nil{t.Fatal(err)}
  if !sameApprovedBoundedStorage(loaded.Inputs.BoundedStorage,cloneApprovedBoundedStorage(inputs.BoundedStorage))||loaded.NormalizedSHA256!=proposal.NormalizedSHA256{t.Fatal("bounded approval round trip changed")}
+ if loaded.Inputs.OperationalTuning!=inputs.OperationalTuning||loaded.Inputs.ProducerResources.Publication!=inputs.ProducerResources.Publication{t.Fatal("file proposal lost nondefault operational values")}
+ changedTuning:=inputs
+ changedTuning.OperationalTuning.Sender.GenerationInterval=3*time.Minute
+ tuned,err:=buildDeploymentConfigProposalWithIsolation(report,changedTuning,deploymentConfigSourceManual,"","",contractOnly)
+ if err!=nil||tuned.DigestSHA256==proposal.DigestSHA256{t.Fatal("operational tuning not bound to approval",err)}
  changed:=inputs
  changed.BoundedStorage=cloneApprovedBoundedStorage(inputs.BoundedStorage)
  changed.BoundedStorage.DeliveryWorkers=3
@@ -406,7 +417,7 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
  if err!=nil{t.Fatal("bounded installed config rendering",err)}
  parsed,err:=config.Parse(strings.NewReader(string(installed)))
  if err!=nil{t.Fatal(err)}
- if !sameApprovedBoundedStorage(parsed.BoundedStorage,cloneApprovedBoundedStorage(inputs.BoundedStorage))||parsed.Storage.IndependentWriters!=value.Storage.IndependentWriters||parsed.Sender.GenerationInterval!=5*time.Minute{t.Fatal("installed configuration lost approved settings")}
+ if !sameApprovedBoundedStorage(parsed.BoundedStorage,cloneApprovedBoundedStorage(inputs.BoundedStorage))||parsed.Storage.IndependentWriters!=value.Storage.IndependentWriters||approvedOperationalTuning(parsed)!=inputs.OperationalTuning||parsed.ProducerResources.Publication!=inputs.ProducerResources.Publication{t.Fatal("installed configuration lost approved settings")}
  value.Storage.IndependentWriters.Security=""
  if _,err:=renderApproval2OperationalConfig(value);err==nil{t.Fatal("bounded runtime accepted missing Security identity")}
 }

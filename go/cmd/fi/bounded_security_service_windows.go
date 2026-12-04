@@ -35,6 +35,7 @@ func runBoundedSecurityEngineService(base config.Config)error{
  // do not append unbounded runtime logs inside the working root.
  report:=func(r serviceRuntimeRecord)error{
   if r.RecordKind=="IndependentSecurityEngineFailed"{return servicediag.ReportFailure("FISecurityEngine",r.Error)}
+  if r.Error!=""{_ =servicediag.ReportRuntimeFailure("FISecurityEngine",fmt.Sprintf("%s scope=%s outcome=%s: %s",r.RecordKind,r.ScopeID,r.Outcome,r.Error))}
   // SCM does not guarantee a writable stderr handle.
   // Diagnostics must not veto source readiness or evidence processing.
   _,_=fmt.Fprintf(os.Stderr,"FISecurityEngine %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)

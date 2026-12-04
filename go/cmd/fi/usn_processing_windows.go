@@ -17,6 +17,7 @@ import (
     "strings"
     "time"
 
+    "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
@@ -217,7 +218,10 @@ func commitUSNProcessedRelease(store *usncapture.Store,seg usncapture.Segment,pr
     return nil
 }
 
-func appendCapturedUSNInterval(ctx context.Context,writer *spool.Writer,seg usncapture.Segment,projections []usncapture.ScopedProjection)error{
+// The bounded path can prepare exact record payloads before the durable
+// publication intent; the legacy path continues to use its spool writer.
+type usnIntervalRecordWriter interface{Append(string,string,any)error; Abandon()error}
+func appendCapturedUSNInterval(ctx context.Context,writer usnIntervalRecordWriter,seg usncapture.Segment,projections []usncapture.ScopedProjection)error{
     // The original retained source interval is always published first, even when
     // a File ID cannot be resolved into ANY governed-root ancestry. Do not
     // create one oversized batch payload: every USN_RECORD_V2 gets its own
@@ -273,6 +277,8 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
  poll:=time.Second
  if len(pollEvery)>0{poll=pollEvery[0]}
  if poll<=0{return false,errors.New("FI source publication poll interval must be positive")}
+ publicationEvery,groupMaxBytes,tuningErr:=usnPublicationSettings(ctx,spool.AccountedGroupPublicationEnabled())
+ if tuningErr!=nil{return false,tuningErr}
  window:=new(usncapture.PublicationWindow)
  var segments []usncapture.Segment
  var intervals []usncapture.PublicationInterval
@@ -284,7 +290,7 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
   added,resume,full,pollErr:=window.Poll(store)
   if pollErr!=nil{return false,pollErr}
   if len(segments)==0&&len(added)==0{return false,nil}
-  if deadline.IsZero(){deadline=time.Now().Add(spool.IndependentPublicationInterval)}
+  if deadline.IsZero(){deadline=time.Now().Add(publicationEvery)}
   recovering=resume
   // Directory link history is a real chronological dependency. Index
   // the durable suffix in source order before the independent read-only
@@ -322,6 +328,24 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
   // the entire exact group from retained unreleased finalized spool.
   batches,err=findPublishedUSNGroupBatches(ctx,spoolDir,segments)
   if err!=nil{return false,err}
+ }else if spool.AccountedGroupPublicationEnabled(){
+  // Select only a never-frozen contiguous prefix under capacity pressure.
+  // Every retained interval stays in original custody until proven release.
+  for {
+   records:=&usnReservedRecords{maxBytes:groupMaxBytes}
+   var prepErr error
+   for _,interval:=range intervals{
+    if prepErr=appendCapturedUSNInterval(ctx,records,interval.Segment,interval.Projections);prepErr!=nil{break}
+   }
+   attempted:=false
+   if prepErr==nil{
+    batches,attempted,err=spool.PublishReservedGroupForSpool(ctx,spoolDir,collector,records.records,func()error{return store.BeginPublicationGroup(segments)},groupMaxBytes)
+   }else{err=prepErr}
+   if err==nil{break}
+   if attempted||len(intervals)==1||(!ficustody.IsCapacityDenial(err)&&!errors.Is(err,spool.ErrReservedGroupTooLarge)){return false,err}
+   n:=(len(intervals)+1)/2
+   intervals=intervals[:n];segments=segments[:n]
+  }
  }else{
   writer,err:=spool.NewWriter(spoolDir,spool.DefaultBatchSize,collector)
   if err!=nil{return false,err}

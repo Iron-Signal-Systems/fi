@@ -32,14 +32,18 @@ type boundedBaselineLane struct{
  volumeGUID string
  producer ficustody.ProducerID
  capacity capturecapacity.Authority
+ publication config.PublicationSettings
 }
-func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntimeLane)(context.Context,error){
+func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntimeLane,tuning ...config.PublicationSettings)(context.Context,error){
+ if len(tuning)>1{return ctx,ficustody.ErrAccountingAccess}
+ var publication config.PublicationSettings
+ if len(tuning)==1{publication=tuning[0]}
  if ctx==nil||l.Capacity==nil||l.Spool==nil{return ctx,ficustody.ErrAccountingAccess}
  paths:=l.Witness.Lane.Producer
  if paths.ID!=ficustody.ServerProducer&&paths.ID!=ficustody.GovernedProducer{return ctx,ficustody.ErrAccountingAccess}
  if !filepath.IsAbs(paths.State)||!filepath.IsAbs(paths.Spool)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.State)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.Spool){return ctx,ficustody.ErrAccountingAccess}
  return context.WithValue(ctx,boundedBaselineLaneKey{},boundedBaselineLane{
-  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},
+  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},publication:publication,
  }),nil
 }
 func baselineStateContains(root,path string)bool{

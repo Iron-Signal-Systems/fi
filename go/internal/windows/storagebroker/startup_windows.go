@@ -100,6 +100,7 @@ func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootW
 }
 
 type StartupConfig struct{
+ StreamingTargetBatchBytes int64
  SourceID string
  Placement ficustody.BoundedPlacement
  Writers ficustody.IndependentWriterSIDs

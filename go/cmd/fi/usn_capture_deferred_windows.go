@@ -78,6 +78,9 @@ func captureUSNDeferredOnceWithReaders(
   // No disk write for an FI-only window, or it would self-trigger forever.
   return true,nil
  }
- if err:=source.PersistPrepared(prepared,store);err!=nil{return false,err}
+ // A clean capacity denial occurs before the raw segment/cursor write.
+ // Retry the very same in-memory PreparedRead, outside the Store lock;
+ // never perform another native read or call Step while it is pending.
+ if err:=ficustody.RetryCapacityDenial(ctx,func()error{return source.PersistPrepared(prepared,store)});err!=nil{return false,err}
  return true,nil
 }

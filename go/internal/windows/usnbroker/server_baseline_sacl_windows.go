@@ -97,6 +97,10 @@ func (authority authoritySnapshot) authorizeServerBaselineSACL(stateRoot string,
     !validBaselineBrokerToken(value.BaselineRunID){
   return serverbaseline.Source{},errors.New("server-baseline privileged source/run identity mismatch")
  }
+ if authority.serverStateRoots!=nil{
+  stateRoot=authority.serverStateRoots[strings.ToUpper(drive)]
+  if stateRoot==""{return serverbaseline.Source{},errors.New("FI bounded server-baseline authority has no route for source volume")}
+ }
  if err:=serverbaseline.VerifyActiveReadAuthority(stateRoot,source,value.BaselineRunID);err!=nil{
   return serverbaseline.Source{},fmt.Errorf("original server-baseline run not authorized: %w",err)
  }

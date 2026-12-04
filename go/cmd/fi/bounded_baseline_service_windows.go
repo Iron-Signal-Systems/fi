@@ -49,6 +49,7 @@ func (r *boundedBaselineRuntime) Close()error{
 // volume-local evaluators. No producer waits for a peer service or takes
 // a peer state lock. All reservations remain valid through worker drain.
 func openBoundedBaselineRuntime(ctx context.Context,base config.Config,id ficustody.ProducerID)(*boundedBaselineRuntime,error){
+ if err:=config.ResolvePublicationSettings(&base);err!=nil{return nil,err}
  if ctx==nil||!base.BoundedStorage.Configured()||!base.ProducerResources.Configured()||(id!=ficustody.ServerProducer&&id!=ficustody.GovernedProducer){return nil,ficustody.ErrAccountingAccess}
  settings:=base.ProducerResources.Collector
  if id==ficustody.GovernedProducer{settings=base.ProducerResources.Governed}
@@ -81,7 +82,7 @@ func openBoundedBaselineRuntime(ctx context.Context,base config.Config,id ficust
  for _,drive:=range r.runtime.Drives(){
   lane,err:=r.runtime.Lane(drive)
   if err!=nil{return fail(err)}
-  local,err:=withBoundedBaselineLane(workerCtx,lane)
+  local,err:=withBoundedBaselineLane(workerCtx,lane,base.ProducerResources.Publication)
   if err!=nil{return fail(err)}
   if _,err:=lane.Spool.RecoverPrepared();err!=nil{return fail(fmt.Errorf("recover %s/%s spool: %w",id,drive,err))}
   r.contexts[drive]=local
@@ -132,6 +133,7 @@ func(r *boundedBaselineRuntime) governedRoutes(ctx context.Context,base config.C
 func runBoundedGovernedCollectorService(base config.Config,path string)error{
  report:=func(r serviceRuntimeRecord)error{
   if r.RecordKind=="BoundedGovernedCollectorFailed"{return servicediag.ReportFailure("FIGovernedRootCollector",r.Error)}
+  if r.Error!=""{_ =servicediag.ReportRuntimeFailure("FIGovernedRootCollector",fmt.Sprintf("%s scope=%s outcome=%s: %s",r.RecordKind,r.ScopeID,r.Outcome,r.Error))}
   // SCM does not guarantee a writable stderr handle.
   // Diagnostics must not veto source readiness or evidence processing.
   _,_=fmt.Fprintf(os.Stderr,"FIGovernedRootCollector %s %s %s %s\n",r.RecordKind,r.ScopeID,r.Outcome,r.Error)
