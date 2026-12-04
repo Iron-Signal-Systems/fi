@@ -54,7 +54,7 @@ func(f pollFixture) crl(t *testing.T,n int64,updated,expires time.Duration,revok
 func(f pollFixture) leaf(t *testing.T,serial int64,dns string,usage x509.ExtKeyUsage)tls.Certificate{
  t.Helper()
  key,err:=rsa.GenerateKey(rand.Reader,3072);if err!=nil{t.Fatal(err)}
- leaf:=&x509.Certificate{SerialNumber:big.NewInt(serial),Subject:pkix.Name{CommonName:dns},DNSNames:[]string{dns},NotBefore:f.now.Add(-time.Hour),NotAfter:f.now.Add(24*time.Hour),BasicConstraintsValid:true,KeyUsage:x509.KeyUsageDigitalSignature,ExtKeyUsage:[]x509.ExtKeyUsage{usage}}
+ leaf:=&x509.Certificate{SerialNumber:big.NewInt(serial),Subject:pkix.Name{CommonName:dns},DNSNames:[]string{dns},NotBefore:f.now.Add(-time.Hour),NotAfter:f.now.Add(24*time.Hour),BasicConstraintsValid:false,KeyUsage:x509.KeyUsageDigitalSignature,ExtKeyUsage:[]x509.ExtKeyUsage{usage}}
  der,err:=x509.CreateCertificate(rand.Reader,leaf,f.root,&key.PublicKey,f.key);if err!=nil{t.Fatal(err)}
  parsed,err:=x509.ParseCertificate(der);if err!=nil{t.Fatal(err)}
  return tls.Certificate{Certificate:[][]byte{der},PrivateKey:key,Leaf:parsed}
@@ -67,6 +67,12 @@ func TestCRLHTTPSRealServerTLSWithoutClientIdentity(t *testing.T){
  conflict:=f.crl(t,10,-19*time.Minute,2*time.Hour)
  revoked:=f.crl(t,12,-5*time.Minute,4*time.Hour,2)
  server:=f.leaf(t,2,"source.example.org",x509.ExtKeyUsageServerAuth)
+ if server.Leaf.BasicConstraintsValid||server.Leaf.IsCA{t.Fatal("fixture must be an AD CS-style non-CA TLS leaf without Basic Constraints")}
+ for _,tc:=range []struct{name string;change func(*x509.Certificate)}{
+  {"CA",func(c *x509.Certificate){c.IsCA=true}},
+  {"certificate signing",func(c *x509.Certificate){c.KeyUsage|=x509.KeyUsageCertSign}},
+  {"client EKU",func(c *x509.Certificate){c.ExtKeyUsage=[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}},
+ }{t.Run(tc.name,func(t *testing.T){leaf:=*server.Leaf;tc.change(&leaf);if dedicatedTLSRole(&leaf,x509.ExtKeyUsageServerAuth,"source.example.org")==nil{t.Fatal("invalid TLS role accepted")}})}
  var hits atomic.Int64
  var mode atomic.Int32
  endpoint:=httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){

@@ -50,7 +50,9 @@ type Result struct {
 
 // The registered HTTPS server identity may not carry evidence or client TLS roles.
 func dedicatedTLSRole(cert *x509.Certificate, usage x509.ExtKeyUsage, dns string) error {
- if cert==nil || cert.IsCA || !cert.BasicConstraintsValid || cert.KeyUsage!=x509.KeyUsageDigitalSignature ||
+ // AD CS end-entity TLS certificates need not contain Basic Constraints.
+ // CA=true and certificate-signing usage remain forbidden.
+ if cert==nil || cert.IsCA || cert.KeyUsage!=x509.KeyUsageDigitalSignature ||
   len(cert.ExtKeyUsage)!=1 || cert.ExtKeyUsage[0]!=usage || len(cert.UnknownExtKeyUsage)!=0 {
   return errors.New("dedicated CRL TLS role required")
  }
