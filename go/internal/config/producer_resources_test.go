@@ -25,7 +25,7 @@ func TestIndependentProducerResourceProposal(t *testing.T){
 	d:=adaptivework.DefaultSettings()
 	collector:=d;collector.MaxWorkers=8
 	security:=d;security.MaxCPUPercent=65
-	want:=ProducerResourceSettings{collector,d,d,security}
+	want:=ProducerResourceSettings{Collector:collector,Governed:d,USN:d,Security:security}
 	if value.ProducerResources!=want{t.Fatalf("got %+v want %+v",value.ProducerResources,want)}
 	if _,err:=Parse(strings.NewReader(independentStorageFixture()+"\ncollector.workers_max = 8\n"));err==nil{
 		t.Fatal("runtime accepted adaptive settings without independent Security SID")

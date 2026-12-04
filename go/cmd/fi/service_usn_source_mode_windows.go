@@ -340,12 +340,29 @@ func runServiceUSNSourceProcessingLoop(
         }
         if err!=nil {
             if ctx.Err()!=nil{return nil}
-            // Ambiguous publication is not a retryable raw source delay.
-            // Preserve the intent and all original evidence, fail this
-            // processing lane closed and keep independent raw capture alive.
+            // An unresolved publication must not return an error to the
+            // shared supervisor: that would cancel raw capture on every
+            // volume. Quiesce this processing lane without replaying its
+            // intent, advancing its cursor, or repeatedly reading its spool.
+            // A supervised restart after reconciliation can retry recovery.
+            if errors.Is(err,usncapture.ErrAmbiguousPublication)||errors.Is(err,spool.ErrBatchCapacityAuthority){
+                report:=serviceRuntimeRecord{
+                    Version:serviceRuntimeVersion,RecordKind:"USNScopedProcessing",
+                    ObservedAt:serviceNow(),ScopeID:volumeScopeID,
+                    Outcome:serviceOutcomePartial,Error:err.Error(),
+                    CaptureNextUSN:store.CaptureCursor().NextUSN,
+                    ProcessedNextUSN:store.ProcessingCursor().NextUSN,
+                }
+                // Diagnostics are best effort here: a reporting failure must
+                // not cause the shared supervisor to stop raw capture.
+                _ = appendRecord(report)
+                <-ctx.Done()
+                return nil
+            }
+            // Corruption, missing source evidence and an unresolved release
+            // retain the existing fatal continuity policy.
             if errors.Is(err,usncapture.ErrCorrupt)||
-                errors.Is(err,usncapture.ErrGap)||errors.Is(err,usncapture.ErrReleasePending)||
-                errors.Is(err,usncapture.ErrAmbiguousPublication)||errors.Is(err,spool.ErrBatchCapacityAuthority){
+                errors.Is(err,usncapture.ErrGap)||errors.Is(err,usncapture.ErrReleasePending){
                 return err
             }
             now:=time.Now()

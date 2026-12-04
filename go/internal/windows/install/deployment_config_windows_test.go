@@ -97,7 +97,7 @@ func TestDeploymentConfigFileRejectsUnsupportedFixedValue(t *testing.T) {
 	if err == nil {
 		t.Fatal("unsupported fixed config unexpectedly accepted")
 	}
-	if !strings.Contains(err.Error(), "exact supported FI 1.1 operational contract") {
+	if !strings.Contains(err.Error(), "approved FI 1.1 operational contract") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

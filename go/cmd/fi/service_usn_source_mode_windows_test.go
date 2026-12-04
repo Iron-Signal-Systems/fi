@@ -94,6 +94,16 @@ func TestVolumeSourceServiceProcessingAmbiguityDoesNotStopRawCapture(t *testing.
         store.ProcessingCursor().NextUSN!="100"{
         cancel();t.Fatal("independent raw capture or processed cursor lost custody")
     }
+    // The blocked lane must remain admitted without processing later
+    // captured intervals, and without returning to the shared supervisor.
+    select{
+    case err:=<-done:
+        cancel();t.Fatalf("blocked lane stopped the supervisor: %v",err)
+    case <-time.After(50*time.Millisecond):
+    }
+    if store.ProcessingCursor().NextUSN!="100"{
+        cancel();t.Fatal("blocked lane advanced past ambiguous publication")
+    }
     cancel()
     select{
     case err:=<-done:
