@@ -38,11 +38,13 @@ func PreflightFreshCRLAPI(path string)error{
  if strings.TrimSpace(report.AD.DomainController)==""||strings.TrimSpace(report.AD.ConfigurationNamingContext)==""{return errors.New("AD certificate template authority unavailable")}
  session,err:=openLDAPSession(report.AD.DomainController);if err!=nil{return err}
  defer session.close()
+ // Automatic enrollment may plan creation or publication, never mutate.
+ if c.CRLAPI.AutomaticCertificate(){
+  _,err:=discoverCRLDomainTemplate(report,session)
+  return err
+ }
  oid,_,err:=verifyCRLTemplatePublication(session,report.AD.ConfigurationNamingContext)
  if err!=nil{return err}
- // Automatic enrollment is an explicitly approved future PKI action.
- // Preflight never enrolls or mutates shared AD.
- if c.CRLAPI.AutomaticCertificate(){return nil}
  pin:=c.CRLAPI.ServerCertificateSHA256
  leaf,err:=certstore.LoadLocalMachineCertificate(certstore.StoreMy,pin)
  if err!=nil{return fmt.Errorf("dedicated CRL HTTPS server certificate not installed: %w",err)}

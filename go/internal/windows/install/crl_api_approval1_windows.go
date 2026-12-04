@@ -19,10 +19,10 @@ func crlEnrollmentPlanSuffix(report Report,inputs PlanInputs,session *ldapSessio
  if report.Config.Presence!=presenceAbsent||report.Trust.Presence!=presenceAbsent{return "",pkiEnrollmentContract{},errors.New("automatic CRL enrollment requires absent local FI configuration and trust")}
  if err:=inputs.CRLAPI.ValidateDeployment();err!=nil{return "",pkiEnrollmentContract{},err}
  dns,err:=approval1PKIExpectedDNS(report);if err!=nil{return "",pkiEnrollmentContract{},err}
- oid,ca,err:=verifyCRLTemplatePublication(session,report.AD.ConfigurationNamingContext);if err!=nil{return "",pkiEnrollmentContract{},err}
- contract:=pkiEnrollmentContract{ExpectedDNS:dns,TemplateName:fiCRLAPIServerTemplateName,TemplateOID:oid}
- if err:=validatePKIEnrollmentContract(contract);err!=nil{return "",pkiEnrollmentContract{},err}
- suffix:=fmt.Sprintf("; reuse or enroll dedicated CRL HTTPS machine certificate template=%s oid=%s ca=%s dns=%s bind=%s backend=%s; derive verified certificate SHA256 before local install",contract.TemplateName,oid,ca,dns,inputs.CRLAPI.Bind,inputs.CRLAPI.BackendAddress)
+ domain,err:=discoverCRLDomainTemplate(report,session);if err!=nil{return "",pkiEnrollmentContract{},err}
+ contract:=pkiEnrollmentContract{ExpectedDNS:dns,TemplateName:fiCRLAPIServerTemplateName,TemplateOID:domain.OID}
+ if domain.State!="create"{if err:=validatePKIEnrollmentContract(contract);err!=nil{return "",pkiEnrollmentContract{},err}}
+ suffix:=crlDomainEnrollmentSuffix(domain,contract,inputs)
  return suffix,contract,nil
 }
 
@@ -42,12 +42,20 @@ func planAutomaticCRLEnrollment(plan *InstallPlan,report Report,inputs PlanInput
 }
 
 func enrollApprovedCRLIdentity(before Report,plan InstallPlan,inputs PlanInputs,backend approval1PKIBackend,session *ldapSession,handoff approval1PKIHandoff)(approval1PKIIdentityResult,error){
- suffix,contract,err:=crlEnrollmentPlanSuffix(before,inputs,session);if err!=nil{return approval1PKIIdentityResult{},err}
+ domain,err:=discoverCRLDomainTemplate(before,session);if err!=nil{return approval1PKIIdentityResult{},err}
+ dns,err:=approval1PKIExpectedDNS(before);if err!=nil{return approval1PKIIdentityResult{},err}
+ contract:=pkiEnrollmentContract{ExpectedDNS:dns,TemplateName:fiCRLAPIServerTemplateName,TemplateOID:domain.OID}
+ suffix:=crlDomainEnrollmentSuffix(domain,contract,inputs)
  count:=0
  for _,action:=range plan.Actions{
   if action.Authority=="PKI"&&action.Target=="FI transport PKI"&&action.Action==planActionReconcile&&strings.HasSuffix(action.Detail,suffix){count++}
  }
  if count!=1{return approval1PKIIdentityResult{},errors.New("dedicated CRL enrollment contract changed after approval")}
+ oid,err:=applyApprovedCRLDomainTemplate(domain);if err!=nil{return approval1PKIIdentityResult{},err}
+ observed,ca,err:=verifyCRLTemplatePublication(session,before.AD.ConfigurationNamingContext);if err!=nil{return approval1PKIIdentityResult{},err}
+ if observed!=oid||!strings.EqualFold(ca,domain.CA){return approval1PKIIdentityResult{},errors.New("native CRL publication readback differs from approved domain result")}
+ contract.TemplateOID=oid
+ if err:=validatePKIEnrollmentContract(contract);err!=nil{return approval1PKIIdentityResult{},err}
  result,err:=ensureApproval1PKIIdentity(backend,contract);if err!=nil{return result,err}
  // The tracked enrollment already verifies template, DNS, CNG and trust.
  // Also require the same issuer/root as transport and a distinct SPKI
@@ -73,4 +81,8 @@ func resolveCRLAPIHandoff(inputs PlanInputs,handoff approval1PKIHandoff)(PlanInp
 func ResolveApprovedCRLAPIInputs(inputs PlanInputs,result Approval1ControllerResult)(PlanInputs,error){
  if !result.PKI.Applied||!result.PKI.Durable||!result.OldPlanInvalidated{return PlanInputs{},errors.New("CRL enrollment has not crossed approved durable PKI boundary")}
  return resolveCRLAPIHandoff(inputs,result.PKI.Handoff)
+}
+
+func crlDomainEnrollmentSuffix(domain crlDomainTemplatePlan,contract pkiEnrollmentContract,inputs PlanInputs)string{
+ return fmt.Sprintf("; shared CRL template=%s operation=%s oid=%s ca=%s dc=%s domain_plan_sha256=%s; reuse or enroll dedicated machine certificate dns=%s bind=%s backend=%s; derive verified certificate SHA256 before local install",contract.TemplateName,domain.State,domain.OID,domain.CA,domain.DC,domain.Digest,contract.ExpectedDNS,inputs.CRLAPI.Bind,inputs.CRLAPI.BackendAddress)
 }
