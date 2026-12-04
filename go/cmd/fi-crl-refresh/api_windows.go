@@ -23,12 +23,6 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/certstore"
 )
 
-func explicitEKU(c *x509.Certificate,role x509.ExtKeyUsage)bool{
- if c==nil||c.IsCA||c.KeyUsage&x509.KeyUsageDigitalSignature==0{return false}
- for _,v:=range c.ExtKeyUsage{if v==role{return true}}
- return false
-}
-
 // The API controller and LDAP refresh loop share only the atomically
 // installed CA-signed CRL file. A listener or LDAP failure cannot serialize
 // the other engine. Disabled API is the compatibility state.
@@ -77,7 +71,7 @@ func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config,d
  identity,err:=certstore.LoadLocalMachineSigningIdentity(settings.ServerCertificateSHA256);if err!=nil{return fmt.Errorf("CRL API CNG server identity: %w",err)}
  defer identity.Close()
  leaf:=identity.Certificate
- if !explicitEKU(leaf,x509.ExtKeyUsageServerAuth){return errors.New("CRL API identity requires explicit server-auth EKU")}
+ if err:=crlpublish.ValidateHTTPSLeaf(leaf,operational.Source.ID);err!=nil{return err}
  if err=leaf.CheckSignatureFrom(issuer);err!=nil{return err}
  roots:=x509.NewCertPool();roots.AddCert(root)
  intermediates:=x509.NewCertPool();intermediates.AddCert(issuer)
@@ -97,25 +91,7 @@ func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config,d
   return crl,nil
  }
  tlsConfig:=crlServerTLSConfig(cert)
- handler:=http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-  if r.Method!=http.MethodGet{w.Header().Set("Allow","GET");http.Error(w,"method not allowed",http.StatusMethodNotAllowed);return}
-  if r.TLS==nil||!crlBackendAllowed(r.RemoteAddr,settings.BackendAddress){http.Error(w,"unauthorized",http.StatusForbidden);return}
-  crl,err:=current();if err!=nil{http.Error(w,"CRL authorization or freshness unavailable",http.StatusServiceUnavailable);return}
-  hash:=fmt.Sprintf("%x",sha256.Sum256(crl.Raw))
-  w.Header().Set("Cache-Control","no-store")
-  switch r.URL.Path{
-  case "/api/v1/crl/current":
-   etag:="\""+hash+"\""
-   w.Header().Set("ETag",etag)
-   if r.Header.Get("If-None-Match")==etag{w.WriteHeader(http.StatusNotModified);return}
-   w.Header().Set("Content-Type","application/pkix-crl")
-   _,_=w.Write(crl.Raw)
-  case "/api/v1/crl/status","/api/v1/health":
-   w.Header().Set("Content-Type","application/json")
-   _=json.NewEncoder(w).Encode(map[string]any{"status":"valid","issuer":crl.Issuer.String(),"crl_number":crl.Number.String(),"this_update":crl.ThisUpdate.UTC(),"next_update":crl.NextUpdate.UTC(),"sha256":hash})
-  default:http.NotFound(w,r)
-  }
- })
+ handler:=crlAPIHandler(settings.BackendAddress,current)
  server:=&http.Server{TLSConfig:tlsConfig,Handler:handler,ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:10*time.Second,IdleTimeout:5*time.Second,MaxHeaderBytes:8192}
  server.SetKeepAlivesEnabled(false)
  listener,err:=net.Listen("tcp",settings.Bind);if err!=nil{return err};defer listener.Close()
@@ -174,4 +150,28 @@ func crlBackendAllowed(remote,backend string)bool{
  if err!=nil{return false}
  a,b:=net.ParseIP(host),net.ParseIP(backend)
  return a!=nil&&b!=nil&&a.Equal(b)
+}
+
+// Serve the already validated CA-signed CRL. The production callback checks
+// the current configuration, CRL signature, freshness and revocation.
+func crlAPIHandler(backend string,current func()(*x509.RevocationList,error))http.Handler{
+ return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.Method!=http.MethodGet{w.Header().Set("Allow","GET");http.Error(w,"method not allowed",http.StatusMethodNotAllowed);return}
+  if r.TLS==nil||!crlBackendAllowed(r.RemoteAddr,backend){http.Error(w,"unauthorized",http.StatusForbidden);return}
+  crl,err:=current();if err!=nil{http.Error(w,"CRL authorization or freshness unavailable",http.StatusServiceUnavailable);return}
+  hash:=fmt.Sprintf("%x",sha256.Sum256(crl.Raw))
+  w.Header().Set("Cache-Control","no-store")
+  switch r.URL.Path{
+  case "/api/v1/crl/current":
+   etag:="\""+hash+"\""
+   w.Header().Set("ETag",etag)
+   if r.Header.Get("If-None-Match")==etag{w.WriteHeader(http.StatusNotModified);return}
+   w.Header().Set("Content-Type","application/pkix-crl")
+   _,_=w.Write(crl.Raw)
+  case "/api/v1/crl/status","/api/v1/health":
+   w.Header().Set("Content-Type","application/json")
+   _=json.NewEncoder(w).Encode(map[string]any{"status":"valid","issuer":crl.Issuer.String(),"crl_number":crl.Number.String(),"this_update":crl.ThisUpdate.UTC(),"next_update":crl.NextUpdate.UTC(),"sha256":hash})
+  default:http.NotFound(w,r)
+  }
+ })
 }
