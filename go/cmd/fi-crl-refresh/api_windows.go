@@ -50,7 +50,7 @@ func runCombinedCRLRuntime(ctx context.Context,c runtimeConfig,d runtimeDependen
 func runAPIController(ctx context.Context,c runtimeConfig,d runtimeDependencies){
  for ctx.Err()==nil{
   operational,_,err:=config.LoadDefault()
-  if err==nil&&!operational.CRLAPI.Configured(){return}
+  if err==nil&&!operational.CRLAPI.Configured(){err=errors.New("required FI CRL HTTPS configuration missing")}
   if err==nil{err=serveCRLAPI(ctx,c,operational,d)}
   if ctx.Err()!=nil{return}
   if err==nil{err=errors.New("CRL API stopped unexpectedly")}
@@ -84,32 +84,23 @@ func serveCRLAPI(ctx context.Context,c runtimeConfig,operational config.Config,d
  if _,err=leaf.Verify(x509.VerifyOptions{Roots:roots,Intermediates:intermediates,DNSName:operational.Source.ID,KeyUsages:[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}});err!=nil{return err}
  cert,err:=identity.TLSCertificate();if err!=nil{return err}
  if !issuer.Equal(root){cert.Certificate=append(cert.Certificate,issuer.Raw)}
- current:=func(peer *x509.Certificate)(*x509.RevocationList,error){
+ current:=func()(*x509.RevocationList,error){
   // Configuration changes revoke the active API authorization immediately;
   // a controlled service restart selects a new listener identity.
   nowConfig,_,err:=config.LoadDefault();if err!=nil{return nil,err}
   if nowConfig.CRLAPI!=settings||nowConfig.Receiver!=operational.Receiver||nowConfig.Source!=operational.Source{return nil,errors.New("FI CRL API configuration changed")}
   nowTrust,err:=config.LoadTransportTrust(c.TrustConfigPath);if err!=nil{return nil,err}
   if nowTrust!=trust{return nil,errors.New("FI transport trust configuration changed")}
-  if !explicitEKU(peer,x509.ExtKeyUsageClientAuth)||fmt.Sprintf("%x",sha256.Sum256(peer.Raw))!=settings.BackendClientCertificateSHA256{return nil,errors.New("unconfigured backend certificate")}
-  if err:=peer.CheckSignatureFrom(issuer);err!=nil{return nil,err}
-  if _,err:=peer.Verify(x509.VerifyOptions{Roots:roots,Intermediates:intermediates,DNSName:operational.Receiver.Name,KeyUsages:[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}});err!=nil{return nil,err}
   crl,err:=receivertrust.LoadCRL(trust.TransportCRLPath);if err!=nil{return nil,err}
   if err=crlpublish.Check(crl,issuer,time.Now(),true);err!=nil{return nil,err}
-  if err=receivertrust.ValidateReceiverCertificateNotRevoked(peer,crl);err!=nil{return nil,err}
   if err=receivertrust.ValidateReceiverCertificateNotRevoked(leaf,crl);err!=nil{return nil,err}
   return crl,nil
  }
- tlsConfig:=&tls.Config{Certificates:[]tls.Certificate{cert},ClientCAs:roots,ClientAuth:tls.RequireAndVerifyClientCert,MinVersion:tls.VersionTLS13,SessionTicketsDisabled:true,
-  VerifyConnection:func(state tls.ConnectionState)error{
-   if len(state.PeerCertificates)==0||len(state.VerifiedChains)==0{return errors.New("authenticated FI backend required")}
-   _,err:=current(state.PeerCertificates[0]);return err
-  },
- }
+ tlsConfig:=crlServerTLSConfig(cert)
  handler:=http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Method!=http.MethodGet{w.Header().Set("Allow","GET");http.Error(w,"method not allowed",http.StatusMethodNotAllowed);return}
-  if r.TLS==nil||len(r.TLS.PeerCertificates)==0{http.Error(w,"unauthorized",http.StatusForbidden);return}
-  crl,err:=current(r.TLS.PeerCertificates[0]);if err!=nil{http.Error(w,"CRL authorization or freshness unavailable",http.StatusServiceUnavailable);return}
+  if r.TLS==nil||!crlBackendAllowed(r.RemoteAddr,settings.BackendAddress){http.Error(w,"unauthorized",http.StatusForbidden);return}
+  crl,err:=current();if err!=nil{http.Error(w,"CRL authorization or freshness unavailable",http.StatusServiceUnavailable);return}
   hash:=fmt.Sprintf("%x",sha256.Sum256(crl.Raw))
   w.Header().Set("Cache-Control","no-store")
   switch r.URL.Path{
@@ -171,4 +162,16 @@ func(c *limitedCRLConn)Close()error{
  err:=c.Conn.Close()
  c.once.Do(c.release)
  return err
+}
+
+// Server authentication only. The exact configured backend IP is enforced
+// at socket admission and again on the request, never by a forwarded header.
+func crlServerTLSConfig(cert tls.Certificate)*tls.Config{
+ return &tls.Config{Certificates:[]tls.Certificate{cert},ClientAuth:tls.NoClientCert,MinVersion:tls.VersionTLS13,SessionTicketsDisabled:true}
+}
+func crlBackendAllowed(remote,backend string)bool{
+ host,_,err:=net.SplitHostPort(remote)
+ if err!=nil{return false}
+ a,b:=net.ParseIP(host),net.ParseIP(backend)
+ return a!=nil&&b!=nil&&a.Equal(b)
 }

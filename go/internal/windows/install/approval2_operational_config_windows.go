@@ -993,7 +993,7 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
         if err:=renderApprovedBoundedStorage(&builder,value.BoundedStorage);err!=nil{return nil,err}
     }
 	if value.CRLAPI.Configured(){
-		fmt.Fprintf(&builder,"\ncrl.api_bind = %s\ncrl.api_backend_address = %s\ncrl.api_server_cert_sha256 = %s\ncrl.api_backend_client_cert_sha256 = %s\n",value.CRLAPI.Bind,value.CRLAPI.BackendAddress,value.CRLAPI.ServerCertificateSHA256,value.CRLAPI.BackendClientCertificateSHA256)
+		fmt.Fprintf(&builder,"\ncrl.api_bind = %s\ncrl.api_backend_address = %s\ncrl.api_server_cert_sha256 = %s\n",value.CRLAPI.Bind,value.CRLAPI.BackendAddress,value.CRLAPI.ServerCertificateSHA256)
 	}
 	fmt.Fprintf(
 		&builder,

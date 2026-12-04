@@ -189,6 +189,11 @@ func createCRLAPIFirewall(settings config.CRLAPISettings) (func() error, error) 
     scope, err := crlAPIFirewallScopeFor(settings)
     if err != nil { return nil, err }
     if err := verifyCRLAPIFirewallService(); err != nil { return nil, err }
+    // A fresh local replacement can preserve an exact previously installed
+    // FI rule. It is not owned by the new transaction and is not rolled back.
+    if err := runCRLAPIFirewall(scope, "verify", ""); err == nil {
+        return func() error { return nil }, nil
+    }
     var random [16]byte
     if _, err := rand.Read(random[:]); err != nil { return nil, err }
     token := hex.EncodeToString(random[:])

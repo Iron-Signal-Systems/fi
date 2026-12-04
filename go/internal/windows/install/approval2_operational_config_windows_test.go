@@ -205,7 +205,6 @@ func TestApproval2CRLAPIConfigCannotBeSilentlyDiscarded(t *testing.T) {
         Bind: "192.0.2.20:8444",
         BackendAddress: "192.0.2.21",
         ServerCertificateSHA256: strings.Repeat("a", 64),
-        BackendClientCertificateSHA256: strings.Repeat("b", 64),
     }
     if sameApproval2OperationalConfig(value, configured) || sameApproval2OperationalConfig(configured, value) {
         t.Fatal("comparison accepted loss of approved CRL API authorization")
@@ -217,8 +216,8 @@ func TestApproval2CRLAPIConfigCannotBeSilentlyDiscarded(t *testing.T) {
     if !sameApproval2OperationalConfig(parsed, configured) {
         t.Fatal("CRL API configuration did not round-trip exactly")
     }
-    parsed.CRLAPI.BackendClientCertificateSHA256 = strings.Repeat("c", 64)
+    parsed.CRLAPI.BackendAddress = "192.0.2.22"
     if sameApproval2OperationalConfig(parsed, configured) {
-        t.Fatal("comparison accepted changed backend certificate authorization")
+        t.Fatal("comparison accepted changed backend IP authorization")
     }
 }

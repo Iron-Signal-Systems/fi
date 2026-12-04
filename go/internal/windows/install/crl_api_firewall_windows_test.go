@@ -19,7 +19,6 @@ func TestCRLAPIFirewallScopeExactAddresses(t *testing.T) {
     settings := config.CRLAPISettings{
         Bind: "192.0.2.20:8444", BackendAddress: "192.0.2.21",
         ServerCertificateSHA256: strings.Repeat("a", 64),
-        BackendClientCertificateSHA256: strings.Repeat("b", 64),
     }
     scope, err := crlAPIFirewallScopeFor(settings)
     if err != nil { t.Fatal(err) }

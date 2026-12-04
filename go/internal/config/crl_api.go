@@ -12,10 +12,9 @@ type CRLAPISettings struct {
  Bind string
  BackendAddress string
  ServerCertificateSHA256 string
- BackendClientCertificateSHA256 string
 }
 
-func(s CRLAPISettings)Configured()bool{return s.Bind!=""||s.BackendAddress!=""||s.ServerCertificateSHA256!=""||s.BackendClientCertificateSHA256!=""}
+func(s CRLAPISettings)Configured()bool{return s.Bind!=""||s.BackendAddress!=""||s.ServerCertificateSHA256!=""}
 
 func(s CRLAPISettings)Validate()error{
  if !s.Configured(){return nil}
@@ -27,8 +26,6 @@ func(s CRLAPISettings)Validate()error{
  backend:=net.ParseIP(s.BackendAddress)
  if backend==nil||!backend.IsGlobalUnicast()||backend.String()!=s.BackendAddress||ip.IsLoopback()||(ip.To4()==nil)!=(backend.To4()==nil){return errors.New("crl.api_backend_address must be one canonical unicast IP matching listener family")}
  if _,err:=parseSHA256Fingerprint("crl.api_server_cert_sha256",s.ServerCertificateSHA256);err!=nil{return err}
- if _,err:=parseSHA256Fingerprint("crl.api_backend_client_cert_sha256",s.BackendClientCertificateSHA256);err!=nil{return err}
- if s.ServerCertificateSHA256==s.BackendClientCertificateSHA256{return errors.New("CRL API server and backend client certificates must differ")}
  return nil
 }
 
@@ -39,7 +36,7 @@ func assignCRLAPISetting(s *CRLAPISettings,key,raw string)(bool,error){
  case "crl.api_server_cert_sha256":
   v,err:=parseSHA256Fingerprint(key,raw);s.ServerCertificateSHA256=v;return true,err
  case "crl.api_backend_client_cert_sha256":
-  v,err:=parseSHA256Fingerprint(key,raw);s.BackendClientCertificateSHA256=v;return true,err
+  return true,errors.New("obsolete crl.api_backend_client_cert_sha256: remove this setting; HTTPS uses the server identity and exact backend IP")
  default:return false,nil
  }
 }

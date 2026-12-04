@@ -115,6 +115,11 @@ func main() {
             fmt.Fprintf(os.Stderr,"FI PKI choice preflight: %v\n",err)
             os.Exit(1)
         }
+        // Validate the required CRL API before retiring any existing FI state.
+        if err:=install.PreflightFreshCRLAPI(*configPath);err!=nil{
+            fmt.Fprintf(os.Stderr,"FI CRL HTTPS PREFLIGHT: %v\n",err)
+            os.Exit(1)
+        }
         selected,replacing,err:=freshOverwriteFI(*configPath,inline,os.Stdin,os.Stdout)
         if err!=nil{
             fmt.Fprintf(os.Stderr,"FI FRESH REPLACEMENT BLOCKED: %v\n",err)

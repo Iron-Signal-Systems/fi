@@ -16,8 +16,8 @@ import (
 const crlAPIInstallTarget = "FI CRL API dedicated key and scoped firewall"
 
 func crlAPIApprovalDetail(settings config.CRLAPISettings, source, receiver string) string {
-    return fmt.Sprintf("fresh install; source=%s receiver=%s bind=%s backend=%s server_sha256=%s client_sha256=%s; exact refresher Read ACL and Domain service/program TCP rule before start",
-        source, receiver, settings.Bind, settings.BackendAddress, settings.ServerCertificateSHA256, settings.BackendClientCertificateSHA256)
+    return fmt.Sprintf("fresh install; source=%s receiver=%s bind=%s backend=%s server_sha256=%s; exact refresher Read ACL and Domain service/program TCP rule before start",
+        source, receiver, settings.Bind, settings.BackendAddress, settings.ServerCertificateSHA256)
 }
 
 func planCRLAPI(plan *InstallPlan, report Report) {
