@@ -27,7 +27,9 @@ const maxClients=32
 const pipeBuffer=8192
 const pipeRejectRemote=0x8
 const firstInstance=0x00080000
-const clientAccess=windows.FILE_READ_DATA|windows.FILE_WRITE_DATA|windows.SYNCHRONIZE
+// Read-only metadata is needed for native pipe identity queries. Never
+// include FILE_APPEND_DATA (FILE_CREATE_PIPE_INSTANCE) or GENERIC_WRITE.
+const clientAccess=windows.FILE_READ_DATA|windows.FILE_WRITE_DATA|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE
 const clientSQOS=0x00110000 // SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
 const ioBudget=30*time.Minute
 const connectBudget=10*time.Second
@@ -234,11 +236,11 @@ func Connect(ctx context.Context,authorityService string)(*ficustody.AccountingC
    if e!=nil||ok==0||pid==0||pid!=status.ProcessId||status.CurrentState!=windows.SERVICE_RUNNING{
     _=windows.CloseHandle(h)
     if ok!=0{pidErr=nil}
-    return nil,errors.Join(ficustody.ErrAccountingAccess,e,pidErr)
+    return nil,fmt.Errorf("verify storage pipe server SCM PID (expected=%d observed=%d state=%d): %w",status.ProcessId,pid,status.CurrentState,errors.Join(ficustody.ErrAccountingAccess,e,pidErr))
    }
    return ficustody.NewAccountingClient(&stream{ctx:ctx,h:h})
   }
-  if !errors.Is(err,windows.ERROR_PIPE_BUSY)&&!errors.Is(err,windows.ERROR_FILE_NOT_FOUND){return nil,err}
+  if !errors.Is(err,windows.ERROR_PIPE_BUSY)&&!errors.Is(err,windows.ERROR_FILE_NOT_FOUND){return nil,fmt.Errorf("open storage accounting pipe %s: %w",PipePath,err)}
   if time.Now().After(deadline){return nil,context.DeadlineExceeded}
   timer:=time.NewTimer(100*time.Millisecond)
   select{case <-ctx.Done():timer.Stop();return nil,ctx.Err();case <-timer.C:}

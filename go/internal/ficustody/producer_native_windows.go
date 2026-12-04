@@ -51,13 +51,13 @@ func openIndependentObject(path string,directory,readACL bool)(windows.Handle,In
  if readACL{access|=uint32(windows.READ_CONTROL)}
  h,err:=windows.CreateFile(wide,access,windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
   nil,windows.OPEN_EXISTING,windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
- if err!=nil{return windows.InvalidHandle,IndependentObjectWitness{},err}
+ if err!=nil{return windows.InvalidHandle,IndependentObjectWitness{},fmt.Errorf("open native custody object %s (access=0x%08x): %w",path,access,err)}
  fail:=func(e error)(windows.Handle,IndependentObjectWitness,error){
   _=windows.CloseHandle(h)
   return windows.InvalidHandle,IndependentObjectWitness{},e
  }
  var info windows.ByHandleFileInformation
- if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return fail(err)}
+ if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return fail(fmt.Errorf("GetFileInformationByHandle %s: %w",path,err))}
  if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0 ||
   (info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY!=0)!=directory ||
   (!directory&&info.NumberOfLinks!=1){
@@ -73,7 +73,7 @@ func openIndependentObject(path string,directory,readACL bool)(windows.Handle,In
  // VOLUME_NAME_GUID | FILE_NAME_NORMALIZED. Bound the native path buffer.
  buf:=make([]uint16,32768)
  n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),1)
- if err!=nil{return fail(err)}
+ if err!=nil{return fail(fmt.Errorf("GetFinalPathNameByHandle %s: %w",path,err))}
  if n==0||n>=uint32(len(buf)){return fail(errors.New("invalid FI native final path length"))}
  final:=windows.UTF16ToString(buf[:n])
  if !strings.HasPrefix(strings.ToLower(final),"\\\\?\\volume{")||
@@ -117,7 +117,7 @@ func inspectIndependentPath(root,path string,directory bool)(IndependentObjectWi
   if !last{continue}
   sd,err:=windows.GetSecurityInfo(child,windows.SE_FILE_OBJECT,
    windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-  if err!=nil{return IndependentObjectWitness{},CustodyACLWitness{},err}
+  if err!=nil{return IndependentObjectWitness{},CustodyACLWitness{},fmt.Errorf("read native custody DACL %s: %w",parentPath,err)}
   acl,digest,err:=decodeCustodyACLWitness(sd)
   if err!=nil{return IndependentObjectWitness{},CustodyACLWitness{},err}
   w.ACLSHA256=digest

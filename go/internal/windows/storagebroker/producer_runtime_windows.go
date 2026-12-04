@@ -8,6 +8,7 @@ package storagebroker
 import (
  "context"
  "errors"
+ "fmt"
  "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
@@ -39,20 +40,20 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
  var witnesses []ficustody.BoundedRuntimeLaneWitness
  for _,lane:=range selected{
   w,err:=ficustody.AdmitBoundedRuntimeLane(c.Placement,c.Writers,lane.Drive,ficustody.IndependentRuntimeRole{Producer:id},c.SourceGUIDs[lane.Drive])
-  if err!=nil{return nil,err}
+  if err!=nil{return nil,fmt.Errorf("admit native %s lane on %s (%s): %w",id,lane.Drive,lane.WorkingRoot,err)}
   witnesses=append(witnesses,w)
  }
  session,err:=OpenCapacitySession(ctx)
- if err!=nil{return nil,err}
+ if err!=nil{return nil,fmt.Errorf("connect authenticated storage accounting session: %w",err)}
  fail:=func(err error)(*ProducerRuntime,error){return nil,errors.Join(err,session.Close())}
  out:=&ProducerRuntime{session:session,lanes:map[string]ProducerRuntimeLane{}}
  for _,w:=range witnesses{
   cap,err:=session.bindAdmittedRoot(w.Root)
-  if err!=nil{return fail(err)}
+  if err!=nil{return fail(fmt.Errorf("bind storage accounting root %s: %w",w.Root.Spec.Path,err))}
   if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
   paths:=w.Lane.Producer
   lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:cap.Reserve,Poison:cap.Poison})
-  if err!=nil{return fail(err)}
+  if err!=nil{return fail(fmt.Errorf("construct accounted lane spool %s: %w",paths.Spool,err))}
   out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Capacity:cap,Spool:lane}
   out.ordered=append(out.ordered,w.Lane.Drive)
  }

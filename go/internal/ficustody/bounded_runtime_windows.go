@@ -42,12 +42,12 @@ func admitBoundedRuntimeLane(p BoundedPlacement,s IndependentWriterSIDs,drive st
  if err!=nil{return out,err}
  tokenRole:=role.Producer
  if role.Sender{tokenRole=""}
- if err:=c.identity(s,tokenRole,role.Sender);err!=nil{return out,err}
+ if err:=c.identity(s,tokenRole,role.Sender);err!=nil{return out,fmt.Errorf("verify native writer token: %w",err)}
  var spec BoundedRootSpec
  for _,w:=range p.Working{if w.Drive==drive{spec=w;break}}
  if spec.Path!=lane.WorkingRoot||spec.Role!=BoundedWorkingRoot{return out,ErrAccountingAccess}
  root,err:=c.root(spec,s,sourceGUID)
- if err!=nil{return out,err}
+ if err!=nil{return out,fmt.Errorf("inspect native working root %s: %w",spec.Path,err)}
  if root.Spec!=spec||!strings.EqualFold(root.VolumeGUID,sourceGUID)||root.Identity.FileIndex==0||len(root.Identity.ACLSHA256)!=64||!strings.HasPrefix(strings.ToLower(root.Identity.FinalPath),strings.ToLower(root.VolumeGUID)){return out,ErrAccountingAccess}
  l,err:=NewFourProducerWindowsLayout(spec.Path)
  if err!=nil{return out,err}
@@ -62,7 +62,7 @@ func admitBoundedRuntimeLane(p BoundedPlacement,s IndependentWriterSIDs,drive st
   out.Objects=append(out.Objects,w)
   return nil
  }
- if err:=accept(c.parent(l,s,role.Producer,ACLProducerParent));err!=nil{return BoundedRuntimeLaneWitness{},err}
+ if err:=accept(c.parent(l,s,role.Producer,ACLProducerParent));err!=nil{return BoundedRuntimeLaneWitness{},fmt.Errorf("verify native producer parent %s/%s: %w",drive,role.Producer,err)}
  leaves:=[]IndependentACLRole{ACLProducerState,ACLProducerWork,ACLProducerSpool,ACLProducerRelease,ACLPublicationLock}
  if role.Sender{
   leaves=[]IndependentACLRole{ACLProducerSpool,ACLProducerRelease,ACLPublicationLock,ACLSenderFrozen}

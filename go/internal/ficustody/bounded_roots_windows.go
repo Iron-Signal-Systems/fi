@@ -76,7 +76,7 @@ func openBoundedRoot(path string)(IndependentObjectWitness,CustodyACLWitness,str
   }
   if !last{continue}
   sd,err:=windows.GetSecurityInfo(child,windows.SE_FILE_OBJECT,windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-  if err!=nil{return zero,acl,"",err}
+  if err!=nil{return zero,acl,"",fmt.Errorf("read bounded root DACL %s: %w",current,err)}
   acl,digest,err:=decodeCustodyACLWitness(sd)
   if err!=nil{return zero,acl,"",err}
   w.ACLSHA256=digest
