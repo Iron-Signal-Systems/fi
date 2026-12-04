@@ -80,6 +80,12 @@ jobs:
           fi
           grep -Fq 'FI CRL CLIENT IDENTITY RETIRED: no backend client certificate required' /tmp/crl-client-host-refusal.txt
           sh -n tools/deployment/freebsd/operations/fi_crl_c220_jail_prepare.sh
+          sh -n tools/deployment/freebsd/operations/fi_crl_c220_jail_upgrade.sh
+          if sh tools/deployment/freebsd/operations/fi_crl_c220_jail_upgrade.sh --audit > /tmp/crl-jail-upgrade-refusal.txt 2>&1; then
+            echo 'FAIL: foreign host could upgrade CRL jail' >&2
+            exit 1
+          fi
+          grep -Fq 'physical root@c220 required' /tmp/crl-jail-upgrade-refusal.txt
           if sh tools/deployment/freebsd/operations/fi_crl_c220_jail_prepare.sh --audit > /tmp/crl-jail-host-refusal.txt 2>&1; then
             echo 'FAIL: foreign host could prepare CRL jail' >&2
             exit 1
