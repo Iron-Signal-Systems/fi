@@ -132,7 +132,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   g:=b.route.Group
   a:=capturecapacity.Authority{Reserve:b.lane.Capacity.Reserve,Poison:b.lane.Capacity.Poison}
   maxBytes:=snapshot.USNCaptureMaxBytes
-  if maxBytes>b.lane.Witness.Root.Spec.MaxBytes{maxBytes=b.lane.Witness.Root.Spec.MaxBytes}
+  if maxBytes>b.lane.Capacity.LimitBytes(){maxBytes=b.lane.Capacity.LimitBytes()}
   retired,err:=storagebroker.ReadUSNRetirementForStartup(b.lane.Witness.Root,startup.Writers,b.route.QueueDir,b.seed)
   if err!=nil{return err}
   b.store,err=usncapture.OpenBoundedAccountedAtRetirement(b.route.QueueDir,b.seed,maxBytes,a,retired)

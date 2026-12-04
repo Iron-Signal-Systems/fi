@@ -70,5 +70,8 @@ func verifyBoundedFreshSourcePlacement(value config.Config,sources []volumecover
  }
  placement,err:=ficustody.PlanBoundedPlacement(value.Storage.CustodyRoot,working,pool,drives,governed)
  if err!=nil{return zero,err}
+ if value.BoundedStorage.IndependentProducerCapacityConfigured(){
+  if err:=config.ValidateIndependentCapacityForPlacement(value,placement);err!=nil{return zero,err}
+ }
  return BoundedFreshSourcePlacement{Placement:placement,SourceGUIDs:guids,Sources:append([]volumecoverage.Source(nil),sources...)},nil
 }

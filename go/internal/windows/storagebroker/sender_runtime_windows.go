@@ -117,7 +117,11 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
   cap:=lane.Capacity
   if cap==nil||lane.Schedule.ID==""||out[lane.Schedule.ID]!=nil{return nil,ficustody.ErrAccountingAccess}
   budget:=cap.headroom/counts[cap.root]
-  if _,err:=transportsender.WorkingGenerationCeiling(budget,^uint64(0));err!=nil{return nil,err}
+  if s.directPool{
+   // Direct pool sealing reserves payload bytes only in the pool. The
+   // lane's protected space need only admit its bounded claim receipts.
+   if counts[cap.root]!=1||budget<8<<20{return nil,ficustody.ErrAccountingAccess}
+  }else if _,err:=transportsender.WorkingGenerationCeiling(budget,^uint64(0));err!=nil{return nil,err}
   out[lane.Schedule.ID]=&transportsender.IndependentWorkingAccounting{
    TransactionBudget:budget,
    DirectPool:s.directPool,

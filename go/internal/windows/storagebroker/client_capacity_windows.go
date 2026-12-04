@@ -39,6 +39,7 @@ func OpenCapacitySession(ctx context.Context)(*CapacitySession,error){
 type RootCapacity struct{
  client capacityConnection
  root string
+ limit uint64
  headroom uint64
  processing uint64
 }
@@ -81,6 +82,7 @@ func(s *CapacitySession) verifyCapacity(r *RootCapacity,limit,minFree uint64)(*R
  if u.Poisoned{return nil,ficustody.ErrStorageAccountingPoisoned}
  if limit==0||minFree==0||u.LimitBytes!=limit||u.MinFreeBytes!=minFree{return nil,ficustody.ErrAccountingAccess}
  if u.TransactionHeadroomBytes>=u.LimitBytes||u.ProcessingHeadroomBytes>=u.LimitBytes-u.TransactionHeadroomBytes{return nil,ficustody.ErrAccountingAccess}
+ r.limit=u.LimitBytes
  r.headroom=u.TransactionHeadroomBytes
  r.processing=u.ProcessingHeadroomBytes
  return r,nil
@@ -133,6 +135,13 @@ func(s *CapacitySession) Close()error{
  return s.client.Close()
 }
 
+
+// LimitBytes is the admitted logical capacity, never the containing
+// physical working-root metadata bound.
+func(r *RootCapacity) LimitBytes()uint64{
+ if r==nil{return 0}
+ return r.limit
+}
 
 func(r *RootCapacity) ProcessingBudget()uint64{
  if r==nil{return 0}

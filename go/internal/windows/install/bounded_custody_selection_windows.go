@@ -17,9 +17,10 @@ import(
 // the legacy single-root path on a failed bounded preflight.
 func provisionApprovedBoundedCustody(report Report,value config.Config,ids IndependentFIIdentities)(func()error,error){
  if !value.BoundedStorage.Configured(){return nil,errors.New("FI bounded installation selection missing")}
- // The new approval contract cannot be deployed through the old shared
- // storage authority. This fence is removed with full runtime integration.
- if value.BoundedStorage.IndependentProducerCapacityConfigured(){return nil,errors.New("FI independent producer capacity activation is not yet integrated")}
+ // Fresh bounded installations must select explicit independent producer
+ // budgets. Older installed configurations remain readable for diagnostics;
+ // do not silently install the superseded shared-volume capacity design.
+ if !value.BoundedStorage.IndependentProducerCapacityConfigured(){return nil,errors.New("FI fresh bounded installation requires explicit independent producer storage policies")}
  w:=ids.Writers()
  if value.Storage.IndependentWriters!=(config.IndependentWriterSettings{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}){return nil,errors.New("FI bounded custody identity differs from approved configuration")}
  native,err:=usn.VerifyBoundedFreshSourcePlacement(value)

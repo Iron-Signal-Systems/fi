@@ -94,7 +94,7 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
  anchor:=securitycapture.NewAnchor(base.Source.ID,"",true)
  floor,err:=storagebroker.ReadSecurityWorkingCleanup(lane.Witness.Root,startup.Writers,paths.Capture,anchor)
  if err!=nil{return err}
- store,err:=securitycapture.OpenExistingCompressedAtWorkingCleanup(paths.Capture,anchor,lane.Witness.Root.Spec.MaxBytes,floor)
+ store,err:=securitycapture.OpenExistingCompressedAtWorkingCleanup(paths.Capture,anchor,lane.Capacity.LimitBytes(),floor)
  if err!=nil{return err}
  a:=capturecapacity.Authority{Reserve:lane.Capacity.Reserve,Poison:lane.Capacity.Poison}
  if err:=store.SetCapacityAuthority(a);err!=nil{return err}

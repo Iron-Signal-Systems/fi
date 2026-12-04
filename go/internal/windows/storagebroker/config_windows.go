@@ -48,7 +48,7 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
  placement,err:=ficustody.PlanBoundedPlacement(c.Storage.CustodyRoot,working,pool,sourceDrives,governedDrives)
  if err!=nil{return zero,err}
  if c.BoundedStorage.IndependentProducerCapacityConfigured(){
-  if _,err:=c.BoundedStorage.ProducerCapacityPlan(placement);err!=nil{return zero,err}
+  if err:=config.ValidateIndependentCapacityForPlacement(c,placement);err!=nil{return zero,err}
  }
  w:=c.Storage.IndependentWriters
  if err:=w.ValidateForProducers(true);err!=nil{return zero,err}
