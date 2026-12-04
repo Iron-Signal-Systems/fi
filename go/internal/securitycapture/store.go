@@ -394,6 +394,7 @@ func (s *Store) commitAppendLocked(p preparedAppend)error{
 	charge:=uint64(len(p.stored))
 	if charge>s.maxBytes-s.retainedBytes{return ErrCapacity}
 	var finish func(uint64)error
+	var err error
 	if s.capacity!=nil{
 		// Compression is in memory. The temporary object becomes the final
 		// object through same-directory promotion, not a second data copy.
