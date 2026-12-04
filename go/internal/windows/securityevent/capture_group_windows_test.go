@@ -53,6 +53,7 @@ func TestFrozenSecurityGroupConservesRawBoundariesAndRelease(t *testing.T){
  bad=tx;bad.Members=append([]spool.ReleasedBatch(nil),members...);bad.Members[0].DataSHA256=strings.Repeat("b",64)
  if err:=p.verifyFrozenGroupRelease(bad);err==nil{t.Fatal("tampered membership accepted")}
  if err:=writeCaptureProcessing(p.pending(),tx);err!=nil{t.Fatal(err)}
+ if files,err:=CompletedProcessingArtifacts(path,store.InitialCursor());err!=nil||len(files)!=0{t.Fatalf("uncommitted group eligible: %v %v",files,err)}
  if err:=p.recover();err!=nil{t.Fatal(err)}
  if calls!=1||p.Cursor()!=v.After{t.Fatal("group release did not commit exact cursor")}
  receipt,err:=p.ReadRetentionReceipt(v.After.Sequence)
@@ -60,8 +61,19 @@ func TestFrozenSecurityGroupConservesRawBoundariesAndRelease(t *testing.T){
   t.Fatalf("missing exact retention receipt: %+v %v",receipt,err)
  }
  for _,seg:=range receipt.Segments{if seg.SelectedEvents!=0||seg.IgnoredEvents!=1{t.Fatal("selection counts lost")}}
- // Simulate a crash after durable receipt publication, before removal
- // of the pending transaction. Replay must preserve exact receipt bytes.
+ // A completed group is eligible only with the exact receipt and pending
+ // membership. Simulate authority retirement interrupted after pending.
+ if err:=writeCaptureProcessing(p.pending(),tx);err!=nil{t.Fatal(err)}
+ files,err:=CompletedProcessingArtifacts(path,store.InitialCursor())
+ if err!=nil||len(files)!=2||!strings.HasSuffix(files[0].Name,".pending")||!strings.HasSuffix(files[1].Name,".group")||files[0].Bytes==0||files[1].Bytes==0{t.Fatalf("completed artifacts: %+v %v",files,err)}
+ bad=tx;bad.Selected=1
+ if err:=writeCaptureProcessing(p.pending(),bad);err!=nil{t.Fatal(err)}
+ if _,err:=CompletedProcessingArtifacts(path,store.InitialCursor());err==nil{t.Fatal("tampered pending eligible")}
+ if err:=writeCaptureProcessing(p.pending(),tx);err!=nil{t.Fatal(err)}
+ if err:=os.Remove(p.pending());err!=nil{t.Fatal(err)}
+ files,err=CompletedProcessingArtifacts(path,store.InitialCursor())
+ if err!=nil||len(files)!=1||!strings.HasSuffix(files[0].Name,".group"){t.Fatalf("interrupted cleanup: %+v %v",files,err)}
+ // Replay must preserve exact receipt bytes.
  if err:=writeCaptureProcessing(p.pending(),tx);err!=nil{t.Fatal(err)}
  if err:=p.recover();err!=nil{t.Fatal(err)}
  replay,err:=p.ReadRetentionReceipt(v.After.Sequence)
