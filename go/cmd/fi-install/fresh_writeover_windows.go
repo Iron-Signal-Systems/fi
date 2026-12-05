@@ -346,7 +346,33 @@ func retireOwnedFIServices(programRoot string)error{
 
 // fiReplacementConfirmed deliberately requires one exact keyword. It does
 // not accept old writeover prompts, prefixes, or casual yes/no answers.
-type fiRetainedTree struct{ From,To string }
+type fiRetainedDirectoryIdentity struct {
+ VolumeSerial uint32
+ FileIndex uint64
+}
+type fiRetainedTree struct{
+ From,To string
+ Identity fiRetainedDirectoryIdentity
+}
+
+// A retained name is not proof of ownership. Capture the kernel directory
+// identity before archival and require the same object after the rename.
+// No child traversal or following a reparse point is permitted.
+func retainedDirectoryIdentity(path string)(fiRetainedDirectoryIdentity,error){
+ var zero fiRetainedDirectoryIdentity
+ if err:=noReparseAncestors(path);err!=nil{return zero,err}
+ name,err:=windows.UTF16PtrFromString(path)
+ if err!=nil{return zero,err}
+ h,err:=windows.CreateFile(name,windows.FILE_READ_ATTRIBUTES,windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,nil,windows.OPEN_EXISTING,windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
+ if err!=nil{return zero,err}
+ defer windows.CloseHandle(h)
+ var info windows.ByHandleFileInformation
+ if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return zero,err}
+ if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY==0||info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0{return zero,errors.New("FI retained identity is not a plain directory")}
+ id:=fiRetainedDirectoryIdentity{VolumeSerial:info.VolumeSerialNumber,FileIndex:uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow)}
+ if id.FileIndex==0{return zero,errors.New("FI retained directory has no native file identity")}
+ return id,nil
+}
 
 // Preflight every tree before the FIRST mutation. A directory rename within
 // the same parent is an NTFS same-volume move: no recursion, no child delete,
@@ -373,14 +399,20 @@ func archiveFIOnlyTrees(dirs []string)([]fiRetainedTree,error){
   if _,err:=os.Lstat(archived);err==nil{
    return nil,fmt.Errorf("FI retained archive path already exists: %s",archived)
   }else if !errors.Is(err,os.ErrNotExist){return nil,err}
-  planned=append(planned,fiRetainedTree{From:p,To:archived})
+  id,err:=retainedDirectoryIdentity(p)
+  if err!=nil{return nil,fmt.Errorf("verify original FI archival identity %q: %w",p,err)}
+  planned=append(planned,fiRetainedTree{From:p,To:archived,Identity:id})
  }
  var archived []fiRetainedTree
  for _,item:=range planned{
+  current,err:=retainedDirectoryIdentity(item.From)
+  if err!=nil||current!=item.Identity{return archived,errors.Join(err,fmt.Errorf("FI archival source identity changed: %q",item.From))}
   if err:=os.Rename(item.From,item.To);err!=nil{
    return archived,fmt.Errorf("FI-only archival of %q failed (previous archives retained): %w",item.From,err)
   }
   archived=append(archived,item)
+  current,err=retainedDirectoryIdentity(item.To)
+  if err!=nil||current!=item.Identity{return archived,errors.Join(err,fmt.Errorf("FI retained identity differs after archival: %q",item.To))}
  }
  return archived,nil
 }
@@ -413,6 +445,10 @@ func verifyFreshFIArchiveBoundary(originals []string, archived []fiRetainedTree)
   info,err:=os.Lstat(entry.To)
   if err!=nil{return fmt.Errorf("FI replacement evidence archive missing %q: %w",entry.To,err)}
   if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("FI replacement archive is not a directory: %q",entry.To)}
+  id,err:=retainedDirectoryIdentity(entry.To)
+  if err!=nil||entry.Identity.FileIndex==0||id!=entry.Identity{
+   return errors.Join(err,fmt.Errorf("FI replacement archive is not the original directory: %q",entry.To))
+  }
   if _,err:=os.Lstat(entry.From);err==nil{
    return fmt.Errorf("FI replacement original root still active: %q",entry.From)
   }else if !errors.Is(err,os.ErrNotExist){

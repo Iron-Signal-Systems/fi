@@ -403,3 +403,17 @@ sender.pool.path = G:\FI-Pool
   if _,err:=readRetiredFIOwnership(p);err==nil{t.Fatalf("unknown or duplicate retired producer key accepted: %s",extra)}
  }
 }
+
+func TestFreshArchiveBoundaryRejectsSameNameReplacement(t *testing.T){
+ root:=filepath.Join(t.TempDir(),"FI")
+ if err:=os.Mkdir(root,0700);err!=nil{t.Fatal(err)}
+ archived,err:=archiveFIOnlyTrees([]string{root})
+ if err!=nil{t.Fatal(err)}
+ if err:=verifyFreshFIArchiveBoundary([]string{root},archived);err!=nil{t.Fatal(err)}
+ if archived[0].Identity.FileIndex==0{t.Fatal("archive has no native identity")}
+ // Preserve the actual original, then create another directory under its
+ // exact retained name. A valid name must not replace native ownership.
+ if err:=os.Rename(archived[0].To,archived[0].To+"-original");err!=nil{t.Fatal(err)}
+ if err:=os.Mkdir(archived[0].To,0700);err!=nil{t.Fatal(err)}
+ if err:=verifyFreshFIArchiveBoundary([]string{root},archived);err==nil{t.Fatal("same-name substitute accepted as retained FI evidence")}
+}
