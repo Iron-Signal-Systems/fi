@@ -336,7 +336,7 @@ WHERE source_id=$1 AND generation_id=$2
     if err:=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
         return fmt.Errorf("C1 direct USN proof: refuse Accepted on incomplete source or selective NTFS evidence: %w",err)
     }
-    return nil
+    return verifyC1V1AcceptedOrigins(ctx,tx,id)
 }
 
 // The publisher writes ONLY a compact journal row. All approved canonical tables

@@ -78,8 +78,29 @@ RETURNING source_batch_id
     fixture:=testUSNScopedCapturePayload()
     rawDigest:=sha256.Sum256([]byte("fi disposable retained volume interval"))
     payload.SourceBatchSHA256=fmt.Sprintf("%x",rawDigest)
-    var originalBatchID int64
-    if err:=tx.QueryRow(ctx,"SELECT source_batch_id FROM fi.source_record WHERE source_record_id=$1",originalRecordID).Scan(&originalBatchID);err!=nil{t.Fatal(err)}
+    // Separate raw generation with its own exact three-row ledger.
+    var rawGenerationID,originalBatchID int64
+    if err:=tx.QueryRow(ctx,`
+INSERT INTO fi.recorded_generation (
+ receipt_version,descriptor_version,source_id,generation_id,
+ canonical_version,data_encoding,artifact_count,source_bytes,
+ canonical_bytes,canonical_sha256,encoded_data_bytes,encoded_data_sha256,
+ metadata_bytes,metadata_sha256,transfer_bytes,transfer_sha256,
+ batch_count,data_bytes,record_count,receipt_bytes,receipt_sha256,ingest_version)
+VALUES ('ci/1','ci/1',$1,'ci-disposable-usn-volume-origin',
+ 'fi-canonical/0.1','none',2,1536,1536,$2,1536,$2,120,$2,1656,$2,
+ 1,1536,3,120,$2,'ci-only') RETURNING recorded_generation_id
+`,sourceID,rawDigest[:]).Scan(&rawGenerationID);err!=nil{t.Fatal(err)}
+    if err:=tx.QueryRow(ctx,`
+INSERT INTO fi.source_batch (
+ recorded_generation_id,manifest_artifact_name,data_artifact_name,manifest_version,
+ batch_id,target_batch_size,record_count,data_bytes,data_sha256,data_file,
+ collector_executable_path,collector_executable_sha256,created_at,completed_at,
+ manifest_bytes,manifest_sha256)
+VALUES ($1,'ci-usn-volume.manifest.json','ci-usn-volume.jsonl','fi-spool-manifest/0.1',
+ 'ci-usn-volume',1536,3,1536,$2,'ci-usn-volume.jsonl',
+ 'CI-FICollector.exe',$2,$3,$3,120,$2) RETURNING source_batch_id
+`,rawGenerationID,rawDigest[:],time.Now().UTC()).Scan(&originalBatchID);err!=nil{t.Fatal(err)}
     insertRaw:=func(kind string,ordinal int64)int64{
         var id int64
         if err:=tx.QueryRow(ctx,`
@@ -93,17 +114,36 @@ VALUES ($1,$2,$3,$4,$5,$6,512,$7,$8) RETURNING source_record_id
         CollectionMethod:"WindowsNTFSUSNJournalV0",CaptureScopeID:payload.CaptureScopeID,
         JournalID:payload.JournalID,VolumeIdentity:payload.VolumeIdentity,
         StartUSN:payload.StartUSN,NextUSN:payload.NextUSN,SourceBatchSHA256:payload.SourceBatchSHA256,SourceRecordCount:2}
-    headerID:=insertRaw("USNVolumeHeader",10001)
+    headerID:=insertRaw("USNVolumeHeader",1)
     if err:=projectUSNVolumeHeader(ctx,tx,sourceID,headerID,payload.CaptureScopeID,header);err!=nil{t.Fatal(err)}
     for i:=0;i<2;i++{
         change:=usnVolumeChangePayload{Version:header.Version,CaptureScopeID:header.CaptureScopeID,
             JournalID:header.JournalID,StartUSN:header.StartUSN,NextUSN:header.NextUSN,
             SourceBatchSHA256:header.SourceBatchSHA256,SourceRecordCount:2,RecordOrdinal:i,Change:fixture.Included[0].Source}
-        if err:=projectUSNVolumeChange(ctx,tx,sourceID,insertRaw("USNVolumeChange",10002+int64(i)),payload.CaptureScopeID,change);err!=nil{t.Fatal(err)}
+        if err:=projectUSNVolumeChange(ctx,tx,sourceID,insertRaw("USNVolumeChange",2+int64(i)),payload.CaptureScopeID,change);err!=nil{t.Fatal(err)}
+    }
+    demand:=c1V1Demand{interval:c1V1SelectiveInterval(payload),volume:payload.VolumeIdentity,
+        identity:payload.FileIdentity,triggers:[]string{payload.TriggerUSNs[0]},
+        counts:map[string]int64{payload.TriggerUSNs[0]:2}}
+    prior,err:=c1V1AcceptedProof(ctx,tx,sourceID,demand)
+    if err!=nil{t.Fatalf("real PG18 preadmission read: %v",err)}
+    if ready,_,e:=c1V1Decide(demand,prior,c1V1Proof{});e!=nil||ready{
+        t.Fatalf("unaccepted external raw evidence admitted: %t %v",ready,e)
+    }
+    if _,err:=tx.Exec(ctx,`
+INSERT INTO fi.ingest_journal(attempt_id,event_sequence,source_id,generation_id,transfer_sha256,
+ outcome,stage,records_seen,records_committed,ingest_version)
+VALUES ('ci-v1-volume-accepted',1,$1,'ci-disposable-usn-volume-origin',$2,
+ 'Accepted','GenerationAccepted',3,3,'ci-only')
+`,sourceID,rawDigest[:]);err!=nil{t.Fatal(err)}
+    accepted,err:=c1V1AcceptedProof(ctx,tx,sourceID,demand)
+    if err!=nil{t.Fatalf("real PG18 accepted-origin read: %v",err)}
+    if ready,local,e:=c1V1Decide(demand,accepted,c1V1Proof{});e!=nil||!ready||local{
+        t.Fatalf("accepted external raw evidence not admitted: %t %t %v",ready,local,e)
     }
     digest:=sha256.Sum256([]byte("fi real postgres18 independently observed outcome fixture"))
     var observedRecordID int64
-    err:=tx.QueryRow(ctx,`
+    err=tx.QueryRow(ctx,`
 INSERT INTO fi.source_record(
  source_batch_id,record_ordinal,version,record_kind,scope_id,
  written_at,record_bytes,record_sha256,ingest_version)
@@ -140,6 +180,12 @@ RETURNING source_record_id
     );err!=nil{
         t.Fatalf("real direct C1 source-bound USN acceptance gate rejected valid evidence: %v",err)
     }
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_unaccepted_origin");err!=nil{t.Fatal(err)}
+    if _,err:=tx.Exec(ctx,"DELETE FROM fi.ingest_journal WHERE source_id=$1 AND generation_id='ci-disposable-usn-volume-origin'",sourceID);err!=nil{t.Fatal(err)}
+    if err:=c1VerifyDirectCanonicalUSNInSnapshot(ctx,tx,sourceID,"ci-disposable-usn-later-observation");err==nil{
+        t.Fatal("B publication gate admitted external source without Accepted")
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_unaccepted_origin");err!=nil{t.Fatal(err)}
     var status,reason string
     var triggers int64
     err=tx.QueryRow(ctx,`

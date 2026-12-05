@@ -253,8 +253,13 @@ func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGenera
     if owner!=nil{
         owner.mu.Lock()
         if ready{delete(owner.deferredPlans,key)}else if len(owner.deferredPlans)<c1V1DeferredPlanCache{
-            if owner.deferredPlans==nil{owner.deferredPlans=make(map[c1ReadyGenerationKey]*c1V1Plan)}
-            owner.deferredPlans[key]=p
+            // The global deferred cache also has an aggregate trigger cap.
+            total:=p.triggers
+            for k,v:=range owner.deferredPlans{if k!=key{total+=v.triggers}}
+            if total<=c1V1MaxTriggers{
+                if owner.deferredPlans==nil{owner.deferredPlans=make(map[c1ReadyGenerationKey]*c1V1Plan)}
+                owner.deferredPlans[key]=p
+            }
         }
         owner.mu.Unlock()
     }
