@@ -172,3 +172,23 @@ func TestExpandedExclusionHeaderBindingAndProjectionGate(t *testing.T){
   if err:=validateUSNVolumeExclusionBinding(h,r);err==nil{t.Fatal("expanded policy admitted without witness")}
  }
 }
+
+func readActualWindowsExpandedReceipt(t *testing.T,path string)records.USNCustodyExclusionReceipt{
+ t.Helper()
+ raw,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
+ var r records.USNCustodyExclusionReceipt
+ decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.DisallowUnknownFields()
+ if err:=decoder.Decode(&r);err!=nil{t.Fatal(err)}
+ var extra any
+ if err:=decoder.Decode(&extra);err!=io.EOF{t.Fatal("trailing Windows expanded receipt data")}
+ if err:=records.ValidateUSNCustodyExclusionReceipt(r);err!=nil{t.Fatal(err)}
+ if r.Version!=records.USNCustodyExclusionExpandedVersion||r.Policy!=records.USNCustodyExclusionExpanded||r.OriginalRecordCount!=3||r.RetainedRecordCount!=1||r.ExcludedRecordCount!=2||r.StartUSN!="100"||r.NextUSN!="300"||r.CustodyRootIdentity==nil||r.CustodyRootIdentity.FileReferenceNumber!="5"||r.SenderPoolRootIdentity!=nil{t.Fatalf("unexpected durable Windows v3 receipt: %+v",r)}
+ return r
+}
+func TestActualWindowsExpandedExclusionWireFixture(t *testing.T){
+ path:=os.Getenv("FI_WINDOWS_EXPANDED_EXCLUSION_FIXTURE")
+ if path==""{t.Skip("SHA-pinned Windows durable emitter fixture not selected")}
+ r:=readActualWindowsExpandedReceipt(t,path)
+ h:=usnVolumeHeaderPayload{Version:USNVolumeWithExclusionsVersion,CaptureScopeID:r.CaptureScopeID,JournalID:r.JournalID,VolumeIdentity:r.VolumeIdentity,StartUSN:r.StartUSN,NextUSN:r.NextUSN,SourceBatchSHA256:r.RetainedBatchSHA256,SourceRecordCount:r.RetainedRecordCount}
+ if err:=validateUSNVolumeExclusionBinding(h,r);err!=nil{t.Fatal(err)}
+}

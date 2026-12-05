@@ -11,6 +11,7 @@ import(
  "crypto/sha256"
  "encoding/hex"
  "encoding/json"
+ "os"
  "testing"
  "time"
 
@@ -246,6 +247,52 @@ RETURNING source_record_id
  }
  if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_multi_root_receipt");err!=nil{t.Fatal(err)}
  readAttestation("RetainedCompleteReceiptAttested",true)
+ // Exercise v3 with and without a sender pool on the real engine.
+ for _,withPool:=range []bool{false,true}{
+  if _,err:=tx.Exec(ctx,"SAVEPOINT fi_expanded_receipt");err!=nil{t.Fatal(err)}
+  if _,err:=tx.Exec(ctx,"DELETE FROM fi.usn_custody_exclusion WHERE source_record_id=$1",receiptRecord);err!=nil{t.Fatal(err)}
+  expanded:=receipt
+  expanded.Version=records.USNCustodyExclusionExpandedVersion
+  expanded.Policy=records.USNCustodyExclusionExpanded
+  if withPool{expanded.SenderPoolRootIdentity=multi.SenderPoolRootIdentity}
+  if err:=projectUSNCustodyExclusion(ctx,tx,sourceID,receiptRecord,h.CaptureScopeID,expanded);err!=nil{t.Fatalf("native expanded projection pool=%t: %v",withPool,err)}
+  var version,policy string
+  var absent bool
+  err:=tx.QueryRow(ctx,`SELECT receipt_version,policy,
+   sender_pool_root_identity_method IS NULL AND sender_pool_root_file_reference_number IS NULL AND sender_pool_root_file_sequence_number IS NULL
+   FROM fi.usn_custody_exclusion WHERE source_record_id=$1`,receiptRecord).Scan(&version,&policy,&absent)
+  if err!=nil||version!=expanded.Version||policy!=expanded.Policy||absent==withPool{t.Fatalf("expanded readback pool=%t version=%s policy=%s absent=%t err=%v",withPool,version,policy,absent,err)}
+  readAttestation("RetainedCompleteReceiptAttested",true)
+  clauses:=[]string{"native_witness_sha256=NULL","receipt_version='fi-usn-source-exclusion/1'","sender_pool_root_file_reference_number=5"}
+  if withPool{clauses=append(clauses,"sender_pool_root_file_sequence_number=NULL")}
+  for _,clause:=range clauses{
+   if _,err:=tx.Exec(ctx,"SAVEPOINT fi_invalid_expanded");err!=nil{t.Fatal(err)}
+   if _,err:=tx.Exec(ctx,"UPDATE fi.usn_custody_exclusion SET "+clause+" WHERE source_record_id=$1",receiptRecord);err==nil{t.Fatalf("SQL accepted invalid expanded receipt: %s",clause)}
+   if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_invalid_expanded");err!=nil{t.Fatal(err)}
+   if _,err:=tx.Exec(ctx,"RELEASE SAVEPOINT fi_invalid_expanded");err!=nil{t.Fatal(err)}
+  }
+  if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_expanded_receipt");err!=nil{t.Fatal(err)}
+  if _,err:=tx.Exec(ctx,"RELEASE SAVEPOINT fi_expanded_receipt");err!=nil{t.Fatal(err)}
+ }
+ if path:=os.Getenv("FI_WINDOWS_EXPANDED_EXCLUSION_FIXTURE");path!=""{
+  emitted:=readActualWindowsExpandedReceipt(t,path)
+  batch:=addBatch("ci-volume-expanded-windows-wire",1)
+  var record int64
+  err:=tx.QueryRow(ctx,`INSERT INTO fi.source_record
+   (source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
+   VALUES($1,1,$2,'USNCustodyExclusion',$3,$4,512,$5,$6) RETURNING source_record_id`,batch,SpoolRecordVersion,emitted.CaptureScopeID,stamp,fake[:],IngestVersion).Scan(&record)
+  if err!=nil{t.Fatal(err)}
+  if err:=projectUSNCustodyExclusion(ctx,tx,sourceID,record,emitted.CaptureScopeID,emitted);err!=nil{t.Fatalf("actual Windows expanded receipt PostgreSQL projection: %v",err)}
+  var matched bool
+  err=tx.QueryRow(ctx,`SELECT receipt_version=$2 AND policy=$3 AND start_usn=$4::numeric AND next_usn=$5::numeric AND journal_id=$6::numeric
+   AND original_record_count=$7 AND retained_record_count=$8 AND excluded_record_count=$9
+   AND encode(original_read_sha256,'hex')=$10 AND encode(retained_batch_sha256,'hex')=$11
+   AND encode(excluded_records_sha256,'hex')=$12 AND encode(native_witness_sha256,'hex')=$13
+   AND encode(before_state_sha256,'hex')=$14 AND encode(after_state_sha256,'hex')=$15
+   AND sender_pool_root_identity_method IS NULL AND sender_pool_root_file_reference_number IS NULL AND sender_pool_root_file_sequence_number IS NULL
+   FROM fi.usn_custody_exclusion WHERE source_record_id=$1`,record,emitted.Version,emitted.Policy,emitted.StartUSN,emitted.NextUSN,emitted.JournalID,emitted.OriginalRecordCount,emitted.RetainedRecordCount,emitted.ExcludedRecordCount,emitted.OriginalReadSHA256,emitted.RetainedBatchSHA256,emitted.ExcludedRecordsSHA256,emitted.NativeWitnessSHA256,emitted.BeforeStateSHA256,emitted.AfterStateSHA256).Scan(&matched)
+  if err!=nil||!matched{t.Fatalf("actual Windows v3 PostgreSQL readback mismatch: %v",err)}
+ }
  // The SQL view must fail closed if a matching receipt contradicts the
  // retained source count, even though its own arithmetic remains valid.
  if _,err:=tx.Exec(ctx,"SAVEPOINT fi_v1_receipt_mismatch");err!=nil{t.Fatal(err)}

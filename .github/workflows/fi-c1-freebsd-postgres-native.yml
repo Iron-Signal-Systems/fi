@@ -80,7 +80,7 @@ jobs:
       - name: Checkout exact Windows multi-root exclusion issuer
         uses: actions/checkout@v4
         with:
-          ref: 'bc2c46b5666d04883d86183d6bb8c3d3d663282e'
+          ref: '5da0090fe1f015c38e19f76fd743c3060c0d9b9d'
           path: windows-multiroot-issuer
           persist-credentials: false
       - name: Reject malformed FreeBSD PostgreSQL and C220 read-only gate shell syntax
@@ -212,14 +212,18 @@ jobs:
             (cd windows-issuer/go && FI_WINDOWS_EXCLUSION_FIXTURE="$exclusion_fixture" go test -count=1 -run '^TestEmitActualWindowsCustodyExclusionReceiptForBackend$' ./internal/ficustody)
             (cd go && FI_WINDOWS_EXCLUSION_FIXTURE="$exclusion_fixture" go test -count=1 -run '^TestRealWindowsGoTypeExclusionWireFixture$' ./internal/recordingest)
             git config --global --add safe.directory "$(pwd -P)/windows-multiroot-issuer"
-            [ "$(git -C windows-multiroot-issuer rev-parse HEAD)" = 'bc2c46b5666d04883d86183d6bb8c3d3d663282e' ]
+            [ "$(git -C windows-multiroot-issuer rev-parse HEAD)" = '5da0090fe1f015c38e19f76fd743c3060c0d9b9d' ]
             multi_fixture="$(mktemp /var/tmp/fi-windows-multiroot-exclusion-wire.XXXXXXXX)"
             trap 'rm -f "$fixture" "$delegated_fixture" "$exclusion_fixture" "$multi_fixture"' EXIT
             (cd windows-multiroot-issuer/go && FI_WINDOWS_MULTIROOT_EXCLUSION_FIXTURE="$multi_fixture" go test -count=1 -run '^TestEmitActualWindowsMultiRootReceiptForBackend$' ./internal/ficustody)
             (cd go && FI_WINDOWS_MULTIROOT_EXCLUSION_FIXTURE="$multi_fixture" go test -count=1 -run '^TestActualWindowsMultiRootExclusionWireFixture$' ./internal/recordingest)
-            (cd go && go test -count=1 -run '^TestMultiRootExclusionHeaderBindingAndProjectionGate$' ./internal/recordingest)
+            expanded_fixture="$(mktemp /var/tmp/fi-windows-expanded-exclusion-wire.XXXXXXXX)"
+            trap 'rm -f "$fixture" "$delegated_fixture" "$exclusion_fixture" "$multi_fixture" "$expanded_fixture"' EXIT
+            (cd windows-multiroot-issuer/go && FI_WINDOWS_EXPANDED_EXCLUSION_FIXTURE="$expanded_fixture" go test -count=1 -run '^TestExpandedDeferredCaptureRecoversExactDurableChain$' ./internal/ficustody)
+            (cd go && FI_WINDOWS_EXPANDED_EXCLUSION_FIXTURE="$expanded_fixture" go test -count=1 -run '^TestActualWindowsExpandedExclusionWireFixture$' ./internal/recordingest)
+            (cd go && go test -count=1 -run '^Test(MultiRoot|Expanded)ExclusionHeaderBindingAndProjectionGate$' ./internal/recordingest)
             [ -f windows-multiroot-issuer/go/go.mod ]
-            [ "$(git -C windows-multiroot-issuer rev-parse HEAD)" = 'bc2c46b5666d04883d86183d6bb8c3d3d663282e' ]
+            [ "$(git -C windows-multiroot-issuer rev-parse HEAD)" = '5da0090fe1f015c38e19f76fd743c3060c0d9b9d' ]
             rm -rf -- windows-multiroot-issuer
             # The second checkout is temporary evidence, not an FI source
             # change. Remove only its exact CI-owned tree after both tests,
@@ -238,4 +242,4 @@ jobs:
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1BGroupAndFinalProofShareTypedRootMap$' -v ./internal/recordingest)
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1(P6VolumeUSNSplitPreservesFiveFamiliesAndExactSignedSource|P6VolumeUSNFailureRetainsPendingSourceAndForbidsFinish|IndependentUSNVolumeJobsOverlapButStatefulJobsAreFenced)$' -v ./internal/recordingest)
             sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
-            GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
+            FI_WINDOWS_EXPANDED_EXCLUSION_FIXTURE="$expanded_fixture" GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh
