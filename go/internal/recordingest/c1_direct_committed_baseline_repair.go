@@ -20,6 +20,7 @@ import (
     "fmt"
     "io"
     "os"
+    "sort"
 
     "github.com/jackc/pgx/v5"
 )
@@ -50,19 +51,19 @@ type c1BaselineRepairRow struct {
 // unexpectedly loses its LF delimiters. ReadBytes would allocate the entire
 // corrupt batch before noticing a limit; ReadSlice enforces it incrementally.
 func c1ReadBoundedSignedRecord(reader *bufio.Reader)([]byte,error){
-    if reader==nil{return nil,errors.New("FI C1 baseline repair: missing bounded signed reader")}
+    if reader==nil{return nil,errors.New("FI C1 typed repair: missing bounded signed reader")}
     raw:=make([]byte,0,4096)
     for{
         piece,err:=reader.ReadSlice('\n')
         if len(piece)>c1BaselineRepairMaxRecordBytes-len(raw){
-            return nil,errors.New("FI C1 baseline repair: signed record exceeds 256 MiB")
+            return nil,errors.New("FI C1 typed repair: signed record exceeds 256 MiB")
         }
         raw=append(raw,piece...)
         if err==nil{return raw,nil}
         if errors.Is(err,bufio.ErrBufferFull){continue}
         if errors.Is(err,io.EOF){
             if len(raw)==0{return nil,io.EOF}
-            return nil,errors.New("FI C1 baseline repair: signed record missing LF framing")
+            return nil,errors.New("FI C1 typed repair: signed record missing LF framing")
         }
         return nil,err
     }
@@ -78,14 +79,35 @@ func c1RepairableBaselineKind(kind string)bool {
 // typed-only repair; no rewrite or fallback to Windows sender is permitted.
 func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfig,
     g *PreparedGeneration)(C1DirectBaselineRepairReport,error){
+    return repairC1DirectCommittedTyped(ctx,c,g,false)
+}
+
+// Only the four v1 volume-source kinds are permitted by the separate USN
+// recovery authorization. A completed source ledger is mandatory.
+func c1USNRepairRank(kind string)int{
+    switch kind{
+    case "USNVolumeHeader":return 1
+    case "USNVolumeChange":return 2
+    case "USNCustodyExclusion":return 3
+    case "USNSelectiveObservation":return 4
+    default:return 0
+    }
+}
+func RepairC1DirectCommittedUSN(ctx context.Context,c C1SoRLocalConfig,
+    g *PreparedGeneration)(C1DirectBaselineRepairReport,error){
+    return repairC1DirectCommittedTyped(ctx,c,g,true)
+}
+
+func repairC1DirectCommittedTyped(ctx context.Context,c C1SoRLocalConfig,
+    g *PreparedGeneration,usn bool)(C1DirectBaselineRepairReport,error){
     var result C1DirectBaselineRepairReport
     if ctx==nil||g==nil||c.AllowReplay||c.Custody.BenchmarkClone||
         c.Custody.ReceiverVerifiedCacheRoot==""||
         c.Custody.VerifiedCacheRoot!="" {
-        return result,errors.New("FI C1 baseline repair: exact receiver-authenticated signed source required")
+        return result,errors.New("FI C1 typed repair: exact receiver-authenticated signed source required")
     }
     plan,audit,err:=c1DirectCommittedRecoverySourcePlan(ctx,c,g,false)
-    if err!=nil{return result,fmt.Errorf("FI C1 baseline repair: signed ledger preflight: %w",err)}
+    if err!=nil{return result,fmt.Errorf("FI C1 typed repair: signed ledger preflight: %w",err)}
     result.SourceID,result.GenerationID=audit.SourceID,audit.GenerationID
     result.SignedBatches,result.SignedRecords=audit.SignedBatches,audit.SignedRecords
     result.AcceptedEvents=audit.AcceptedEvents
@@ -96,7 +118,7 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
     var lease bool
     if err=conn.QueryRow(ctx,"SELECT pg_try_advisory_lock($1::bigint)",
         c1BaselineRepairAdvisoryLock).Scan(&lease);err!=nil{return result,err}
-    if !lease{return result,errors.New("FI C1 baseline repair: another operator repair holds the SQL lease")}
+    if !lease{return result,errors.New("FI C1 typed repair: another operator repair holds the SQL lease")}
 
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return result,err}
@@ -108,20 +130,21 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
     auditRows:=func(rows []privateP6Record)error{
         if len(rows)==0{return nil}
         states,e:=c1AuditCommittedRowStates(ctx,tx,rows,"fi")
-        if e!=nil{return fmt.Errorf("FI C1 baseline repair: signed row audit: %w",e)}
+        if e!=nil{return fmt.Errorf("FI C1 typed repair: signed row audit: %w",e)}
         for i,state:=range states{
             if !state.ParentCommitted||state.SourceRecordID<=0{
-                return errors.New("FI C1 baseline repair: source ledger is not completely committed")
+                return errors.New("FI C1 typed repair: source ledger is not completely committed")
             }
             if state.TypedRootCommitted{continue}
             row:=rows[i]
-            if !c1RepairableBaselineKind(row.prepared.Record.RecordKind){
-                return fmt.Errorf("FI C1 baseline repair: missing non-baseline typed record kind %s; no specialized repair authorized",
+            if (!usn&&!c1RepairableBaselineKind(row.prepared.Record.RecordKind))||
+                (usn&&c1USNRepairRank(row.prepared.Record.RecordKind)==0){
+                return fmt.Errorf("FI C1 typed repair: missing kind %s outside explicit repair authorization",
                     row.prepared.Record.RecordKind)
             }
             if len(missing)>=c1BaselineRepairMaxMissing||
                 int64(len(row.prepared.RawRecordBytes))>c1BaselineRepairMaxMissingRawBytes-missingBytes{
-                return errors.New("FI C1 baseline repair: bounded missing-record memory capacity exceeded")
+                return errors.New("FI C1 typed repair: bounded missing-record memory capacity exceeded")
             }
             missingBytes+=int64(len(row.prepared.RawRecordBytes))
             missing=append(missing,c1BaselineRepairRow{record:row,sourceRecordID:state.SourceRecordID})
@@ -132,14 +155,14 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
         if err=ctx.Err();err!=nil{break}
         if b.DataPath==""||b.Manifest.RecordCount<=0||b.Manifest.DataBytes<=0||
             i>=len(plan.SQLIDs)||plan.SQLIDs[i]<=0{
-            err=errors.New("FI C1 baseline repair: incomplete signed batch identity")
+            err=errors.New("FI C1 typed repair: incomplete signed batch identity")
             break
         }
         var info os.FileInfo
         info,err=os.Lstat(b.DataPath)
         if err!=nil{break}
         if !info.Mode().IsRegular()||info.Size()!=b.Manifest.DataBytes{
-            err=fmt.Errorf("FI C1 baseline repair: signed batch %d is not a regular exact-size file",i)
+            err=fmt.Errorf("FI C1 typed repair: signed batch %d is not a regular exact-size file",i)
             break
         }
         var f *os.File
@@ -155,18 +178,18 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
             raw,readErr=c1ReadBoundedSignedRecord(reader)
             if errors.Is(readErr,io.EOF)&&len(raw)==0{break}
             if readErr!=nil{
-                err=fmt.Errorf("FI C1 baseline repair: unterminated or unreadable signed record batch=%d: %w",i,readErr)
+                err=fmt.Errorf("FI C1 typed repair: unterminated or unreadable signed record batch=%d: %w",i,readErr)
                 break
             }
             if len(raw)==0||raw[len(raw)-1]!='\n'||len(raw)>c1BaselineRepairMaxRecordBytes{
-                err=errors.New("FI C1 baseline repair: unbounded or unterminated signed source record")
+                err=errors.New("FI C1 typed repair: unbounded or unterminated signed source record")
                 break
             }
             _,_=digest.Write(raw)
             count++
             byteCount+=int64(len(raw))
             if count>int64(b.Manifest.RecordCount)||byteCount>b.Manifest.DataBytes{
-                err=errors.New("FI C1 baseline repair: source exceeded signed batch counts or bytes")
+                err=errors.New("FI C1 typed repair: source exceeded signed batch counts or bytes")
                 break
             }
             var prepared SourceRecord
@@ -187,13 +210,13 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
         if err=auditRows(rows);err!=nil{break}
         if count!=int64(b.Manifest.RecordCount)||byteCount!=b.Manifest.DataBytes||
             hex.EncodeToString(digest.Sum(nil))!=b.Manifest.DataSHA256{
-            err=fmt.Errorf("FI C1 baseline repair: signed batch %d SHA/count/byte proof mismatch",i)
+            err=fmt.Errorf("FI C1 typed repair: signed batch %d SHA/count/byte proof mismatch",i)
             break
         }
         scanned+=count
     }
     if err==nil&&scanned!=audit.SignedRecords{
-        err=fmt.Errorf("FI C1 baseline repair: original signed source rows %d != %d",scanned,audit.SignedRecords)
+        err=fmt.Errorf("FI C1 typed repair: original signed source rows %d != %d",scanned,audit.SignedRecords)
     }
     if err!=nil{
         _=tx.Rollback(context.Background())
@@ -201,6 +224,13 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
     }
     if err=tx.Commit(ctx);err!=nil{return result,err}
     result.PreviouslyMissing=int64(len(missing))
+    if usn{
+        // Original header/events must exist before dependent observations.
+        // Keep original signed order within each kind and never rewrite parents.
+        sort.SliceStable(missing,func(i,j int)bool{
+            return c1USNRepairRank(missing[i].record.prepared.Record.RecordKind)<c1USNRepairRank(missing[j].record.prepared.Record.RecordKind)
+        })
+    }
 
     // Project ONLY missing server baseline typed children. No source_record,
     // source_batch, recorded_generation, journal or custody row is written.
@@ -222,11 +252,31 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
                 e=writeTx.QueryRow(ctx,`SELECT NOT EXISTS (
                     SELECT 1 FROM fi.server_baseline_collection_error WHERE source_record_id=$1)`,
                     item.sourceRecordID).Scan(&notCommitted)
+            case "USNVolumeHeader":
+                if !usn{e=errors.New("FI C1 typed repair: USN mode required");break}
+                e=writeTx.QueryRow(ctx,`SELECT NOT EXISTS (
+                    SELECT 1 FROM fi.usn_volume_header WHERE source_record_id=$1)`,
+                    item.sourceRecordID).Scan(&notCommitted)
+            case "USNVolumeChange":
+                if !usn{e=errors.New("FI C1 typed repair: USN mode required");break}
+                e=writeTx.QueryRow(ctx,`SELECT NOT EXISTS (
+                    SELECT 1 FROM fi.usn_volume_change WHERE source_record_id=$1)`,
+                    item.sourceRecordID).Scan(&notCommitted)
+            case "USNCustodyExclusion":
+                if !usn{e=errors.New("FI C1 typed repair: USN mode required");break}
+                e=writeTx.QueryRow(ctx,`SELECT NOT EXISTS (
+                    SELECT 1 FROM fi.usn_custody_exclusion WHERE source_record_id=$1)`,
+                    item.sourceRecordID).Scan(&notCommitted)
+            case "USNSelectiveObservation":
+                if !usn{e=errors.New("FI C1 typed repair: USN mode required");break}
+                e=writeTx.QueryRow(ctx,`SELECT NOT EXISTS (
+                    SELECT 1 FROM fi.usn_selective_observation WHERE source_record_id=$1)`,
+                    item.sourceRecordID).Scan(&notCommitted)
             default:
-                e=errors.New("FI C1 baseline repair: unapproved typed projection")
+                e=errors.New("FI C1 typed repair: unapproved typed projection")
             }
             if e!=nil||!notCommitted{
-                if e==nil{e=errors.New("FI C1 baseline repair: typed row appeared after signed read-only audit")}
+                if e==nil{e=errors.New("FI C1 typed repair: typed row appeared after signed read-only audit")}
                 break
             }
             e=ProjectSourceRecord(ctx,writeTx,audit.SourceID,item.sourceRecordID,
@@ -235,20 +285,20 @@ func RepairC1DirectCommittedServerBaseline(ctx context.Context,c C1SoRLocalConfi
         }
         if e!=nil{
             _=writeTx.Rollback(context.Background())
-            return result,fmt.Errorf("FI C1 baseline repair: typed-only batch %d: %w",start,e)
+            return result,fmt.Errorf("FI C1 typed repair: typed-only batch %d: %w",start,e)
         }
         if e=writeTx.Commit(ctx);e!=nil{
-            return result,fmt.Errorf("FI C1 baseline repair: SQL commit uncertain; inspect exact typed state before rerun: %w",e)
+            return result,fmt.Errorf("FI C1 typed repair: SQL commit uncertain; inspect exact typed state before rerun: %w",e)
         }
         result.TypedInserted+=int64(end-start)
     }
     // The original strict audit remains authoritative. This test must now
     // prove all signed typed rows and USN dependencies before any later B run.
     _,proved,e:=c1DirectCommittedRecoveryPlan(ctx,c,g)
-    if e!=nil{return result,fmt.Errorf("FI C1 baseline repair: typed rows written but strict final read-only coverage failed (Accepted still withheld): %w",e)}
+    if e!=nil{return result,fmt.Errorf("FI C1 typed repair: typed rows written but strict final read-only coverage failed (Accepted still withheld): %w",e)}
     if proved.CommittedRecords!=audit.SignedRecords||proved.AcceptedEvents!=0||
         result.TypedInserted!=result.PreviouslyMissing{
-        return result,errors.New("FI C1 baseline repair: strict post-repair accounting conflict")
+        return result,errors.New("FI C1 typed repair: strict post-repair accounting conflict")
     }
     return result,nil
 }

@@ -31,8 +31,8 @@ func TestC1GovernedPendingPlanContainsOnlyAdditiveIsolatedDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 15 {
-        t.Fatalf("expected fourteen checksum-pinned migrations and lifecycle DDL, got %d", len(plan))
+	if len(plan) != 16 {
+        t.Fatalf("expected fifteen checksum-pinned migrations and lifecycle DDL, got %d", len(plan))
 	}
 	if plan[0].Name != "0001_relational.sql" ||
 		plan[4].Name != "0005_usn_capture_binding.sql" ||
@@ -45,7 +45,8 @@ func TestC1GovernedPendingPlanContainsOnlyAdditiveIsolatedDDL(t *testing.T) {
         plan[11].Name != "0012_server_baseline_delegated_coverage.sql" ||
         plan[12].Name != "0013_usn_multi_root_exclusion.sql" ||
         plan[13].Name != "0014_usn_expanded_exclusion_policy.sql" ||
-        plan[14].Name != "c1_governed_pending_control" {
+        plan[14].Name != "0015_usn_selective_volume_binding.sql" ||
+        plan[15].Name != "c1_governed_pending_control" {
 		t.Fatal("C1 pending: unapproved source migration order")
 	}
 	for _, step := range plan {

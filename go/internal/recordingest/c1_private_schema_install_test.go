@@ -84,3 +84,15 @@ func TestC1ExpandedExclusionPolicyOnlyMigration(t *testing.T){
   t.Fatal("expanded exclusion must change only the two existing policy constraints")
  }
 }
+
+func TestC1V1SelectiveVolumeBindingMigrationIsolation(t *testing.T){
+    plan,err:=C1PrivateSchemaPlan()
+    if err!=nil{t.Fatal(err)}
+    sql:=plan[14].SQL
+    if !strings.Contains(sql,"ALTER TABLE fi_recovery_projection.usn_selective_observation")||
+        !strings.Contains(sql,"REFERENCES fi_recovery_projection.usn_volume_header(source_record_id)")||
+        strings.Contains(sql,"REFERENCES fi_recovery_projection.usn_scoped_capture")||
+        strings.Contains(sql,"UPDATE ")||strings.Contains(sql,"DELETE ")||strings.Contains(sql,"TRUNCATE "){
+        t.Fatal("v1 selective binding must be FK-only and retain immutable source evidence")
+    }
+}

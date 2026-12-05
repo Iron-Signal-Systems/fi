@@ -47,3 +47,12 @@ func TestC1BaselineRecoverySignedLineFraming(t *testing.T){
     }
     if _,err=c1ReadBoundedSignedRecord(nil);err==nil{t.Fatal("nil signed source reader accepted")}
 }
+
+func TestC1V1USNRepairOnlyAdmitsVolumeSourceKinds(t *testing.T){
+    for i,kind:=range []string{"USNVolumeHeader","USNVolumeChange","USNCustodyExclusion","USNSelectiveObservation"}{
+        if c1USNRepairRank(kind)!=i+1||c1RepairableBaselineKind(kind){t.Fatalf("incorrect separate v1 USN repair rank: %s",kind)}
+    }
+    for _,kind:=range []string{"USNScopedCapture","USNReadBoundary","USNObjectObservation","FileObservation","ServerBaselineObservation","WindowsSecurityCoverage",""}{
+        if c1USNRepairRank(kind)!=0{t.Fatalf("unapproved USN recovery kind: %s",kind)}
+    }
+}

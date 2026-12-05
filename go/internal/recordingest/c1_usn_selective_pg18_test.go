@@ -18,7 +18,7 @@ import (
 
 // On REAL disposable PostgreSQL 18, project an independently scheduled
 // Windows-style missing File-ID outcome against the exact original signed
-// scoped source, then independently reject forged trigger/source/NTFS status.
+// volume source, then independently reject forged trigger/source/NTFS status.
 // All added records live under a SAVEPOINT and are rolled back.
 func proveSelectiveUSNPostgres18Outcome(
     t *testing.T,ctx context.Context,tx pgx.Tx,
@@ -73,18 +73,8 @@ RETURNING source_batch_id
 `,observationGenerationID,secondDigest[:],time.Now().UTC()).Scan(&batchID);err!=nil{t.Fatal(err)}
     payload:=testUSNSelectiveSourceOutcome()
     payload.TriggerUSNs=[]string{payload.TriggerUSNs[0],payload.TriggerUSNs[0]}
-    // The source fixture uses a fresh timestamp for each signed record.
-    // Bind the independently observed outcome to the EXACT original
-    // already-projected USN source, not a new logically similar batch.
-    if err:=tx.QueryRow(ctx,`
-SELECT encode(source_batch_sha256,'hex')
-FROM fi.usn_scoped_capture
-WHERE source_record_id=$1
-`,originalRecordID).Scan(&payload.SourceBatchSHA256);err!=nil{
-        t.Fatalf("lookup exact original signed USN source SHA-256: %v",err)
-    }
-    // Build actual volume-header and event projections in this disposable
-    // fixture. No synthetic scoped capture is used by the v1 observer.
+    // Build volume-header and event projections in the disposable fixture.
+    // The observer is bound only to retained volume evidence.
     fixture:=testUSNScopedCapturePayload()
     rawDigest:=sha256.Sum256([]byte("fi disposable retained volume interval"))
     payload.SourceBatchSHA256=fmt.Sprintf("%x",rawDigest)
@@ -123,6 +113,13 @@ RETURNING source_record_id
         digest[:],IngestVersion).Scan(&observedRecordID)
     if err!=nil{t.Fatalf("create disposable signed selective source: %v",err)}
 
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_wrong_digest");err!=nil{t.Fatal(err)}
+    wrong:=payload
+    wrong.SourceBatchSHA256=fmt.Sprintf("%x",secondDigest)
+    if err:=projectUSNSelectiveObservation(ctx,tx,sourceID,observedRecordID,wrong.GovernedScopeID,wrong);err==nil{
+        t.Fatal("v1 A accepted selective observation without exact volume digest")
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_wrong_digest");err!=nil{t.Fatal(err)}
     if err:=projectUSNSelectiveObservation(ctx,tx,sourceID,
         observedRecordID,payload.GovernedScopeID,payload);err!=nil{
         t.Fatalf("real postgres18 source-bound selective outcome rejected: %v",err)

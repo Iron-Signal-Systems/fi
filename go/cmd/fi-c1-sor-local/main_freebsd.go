@@ -51,6 +51,7 @@ func main() {
     recoveryAudit:=f.Bool("reconcile-committed-audit",false,"read-only exact unaccepted canonical generation and typed SQL audit")
     recoveryAccept:=f.Bool("reconcile-committed-accept",false,"operator-approved reverify via separate B and journal-only Accepted; no SQL replay")
     recoveryBaselineRepair:=f.Bool("reconcile-committed-baseline-repair",false,"operator-approved insert-only missing server-baseline typed evidence; Accepted remains withheld")
+    recoveryUSNRepair:=f.Bool("reconcile-committed-usn-repair",false,"operator-approved insert-only missing v1 USN typed evidence; Accepted remains withheld")
     staging:=f.String("staging-root","","disposable local fast-pool scratch for receiver-verified batch extraction; never receiver custody")
     preflight:=f.Bool("preflight",false,"read-only: verify local mode, custody mounts and DB without staging or ingestion")
     cloneRoot:=f.String("benchmark-clone-root","","explicit isolated C220 benchmark PGDATA root; enforces physical worker/publisher cluster identity")
@@ -71,6 +72,7 @@ func main() {
     if *recoveryAudit{selectedRecoveryModes++}
     if *recoveryAccept{selectedRecoveryModes++}
     if *recoveryBaselineRepair{selectedRecoveryModes++}
+    if *recoveryUSNRepair{selectedRecoveryModes++}
     if selectedRecoveryModes>1 {
         fatal(errors.New("FI C1 recovery: audit, typed repair and publication modes are mutually exclusive"))
     }
@@ -149,7 +151,7 @@ func main() {
     if *cloneRoot!=""{
         if e:=recordingest.PreflightC1SoRBenchmarkClone(ctx,config,*cloneRoot,*cloneSystemID);e!=nil{fatal(e)}
     }
-    if *recoveryAudit||*recoveryAccept||*recoveryBaselineRepair{
+    if *recoveryAudit||*recoveryAccept||*recoveryBaselineRepair||*recoveryUSNRepair{
         if *source==""||*gen==""||*ready!=""||*continuous||*preflight||
            *replay||*cloneRoot!=""||*cloneSystemID!=""||*cacheRoot!=""||
            *receiverCache=="" {
@@ -157,24 +159,27 @@ func main() {
         }
         // An active normal C1 worker must never overlap the operator's
         // independent read-only proof and exact journal publication.
-        if *recoveryAccept||*recoveryBaselineRepair{
+        if *recoveryAccept||*recoveryBaselineRepair||*recoveryUSNRepair{
             if st,e:=os.Lstat("/var/run/fi-c1-sor-live.pid");e==nil||!errors.Is(e,os.ErrNotExist){
                 _=st
                 fatal(errors.New("FI C1 recovery: live C1 PID file exists or is uninspectable; do not publish"))
             }
             expectedApproval:="ACCEPT_REVERIFIED_"+*gen
             if *recoveryBaselineRepair{expectedApproval="REPAIR_MISSING_BASELINE_"+*gen}
+            if *recoveryUSNRepair{expectedApproval="REPAIR_MISSING_USN_"+*gen}
             if os.Getenv("FI_C1_RECOVERY_APPROVED")!=expectedApproval{
                 fatal(errors.New("FI C1 recovery: exact generation-scoped FI_C1_RECOVERY_APPROVED required"))
             }
         }
         signed,e:=recordingest.LoadC1SoRReceiverVerifiedCache(ctx,config,*gen)
         if e!=nil{fatal(e)}
-        if *recoveryBaselineRepair{
-            result,repairErr:=recordingest.RepairC1DirectCommittedServerBaseline(ctx,config,signed)
+        if *recoveryBaselineRepair||*recoveryUSNRepair{
+            repair:=recordingest.RepairC1DirectCommittedServerBaseline
+            if *recoveryUSNRepair{repair=recordingest.RepairC1DirectCommittedUSN}
+            result,repairErr:=repair(ctx,config,signed)
             closeErr:=signed.Close()
             if repairErr=errors.Join(repairErr,closeErr);repairErr!=nil{fatal(repairErr)}
-            fmt.Printf("FI C1 BASELINE TYPED REPAIR COMPLETE source=%s generation=%s signed_records=%d previously_missing=%d typed_inserted=%d accepted=0 independent_B_required=true custody_preserved=true ready_unchanged=true\\n",
+            fmt.Printf("FI C1 TYPED REPAIR COMPLETE source=%s generation=%s signed_records=%d previously_missing=%d typed_inserted=%d accepted=0 independent_B_required=true custody_preserved=true ready_unchanged=true\\n",
                 result.SourceID,result.GenerationID,result.SignedRecords,result.PreviouslyMissing,result.TypedInserted)
             return
         }
