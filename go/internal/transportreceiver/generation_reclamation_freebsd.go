@@ -133,6 +133,15 @@ func reclaimAcceptedGeneration(c Config,a generationready.Acceptance)error{
         if !st.Mode().IsRegular()||st.Mode().Perm()!=0400||uint64(st.Size())!=receipt.TransferBytes{return errors.New("FI reclamation unsafe original custody")}
     }else if !errors.Is(e,os.ErrNotExist){return e}
 
+    // A retry after an interrupted reclaim can republish a fresh exact
+    // cache while the prior private retiring directory remains. Finish
+    // that prior removal before moving any newly published cache.
+    if st,e:=os.Lstat(retiring);e==nil{
+        if !st.IsDir()||st.Mode().Perm()&022!=0{return errors.New("FI reclamation unsafe retiring cache")}
+        if e=os.RemoveAll(retiring);e!=nil{return e}
+        if e=reclaimSync(c.GenerationVerifiedCacheRoot);e!=nil{return e}
+    }else if !errors.Is(e,os.ErrNotExist){return e}
+
     // Validate the exact receiver cache marker before atomically removing
     // it from the published namespace. A private retiring directory is
     // resumable even if recursive removal was interrupted.
