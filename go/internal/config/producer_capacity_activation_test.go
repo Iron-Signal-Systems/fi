@@ -14,7 +14,6 @@ func TestIndependentCapacityActivationPreflight(t *testing.T){
   Sender:SenderSettings{GenerationMaxEncodedBytes:1<<30},
   BoundedStorage:BoundedStorageSettings{WorkingMultiplier:3,ProducerCapacity:ficustody.ProducerCapacityPolicies{Collector:v,Governed:v,USN:v,Security:v}},
  }
- c.BoundedStorage.ProducerCapacity.Security.ProcessingHeadroomBytes=128<<20
  p,err:=ficustody.PlanBoundedPlacement(`C:\FI-Work`,[]ficustody.BoundedRootSpec{
   {Role:ficustody.BoundedWorkingRoot,Drive:"C",Path:`C:\FI-Work`,MaxBytes:1500<<20,MinFreeBytes:8<<30},
   {Role:ficustody.BoundedWorkingRoot,Drive:"G",Path:`G:\FI-Work`,MaxBytes:1500<<20,MinFreeBytes:8<<30},
@@ -23,7 +22,7 @@ func TestIndependentCapacityActivationPreflight(t *testing.T){
  c.ProducerResources.Publication.StreamingTargetBatchBytes=32<<20
  if err:=ValidateIndependentCapacityForPlacement(c,p);err!=nil{t.Fatal(err)}
  for _,mutate:=range []func(*Config){
-  func(x *Config){x.BoundedStorage.ProducerCapacity.Security.ProcessingHeadroomBytes=0},
+  func(x *Config){x.BoundedStorage.ProducerCapacity.Security.RolloverBytes=16<<20},
   func(x *Config){x.Sender.GenerationMaxEncodedBytes=64<<20},
   func(x *Config){x.BoundedStorage.ProducerCapacity.USN.RolloverBytes=32<<20},
  }{

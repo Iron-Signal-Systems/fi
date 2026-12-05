@@ -15,7 +15,6 @@ import (
 type ProducerCapacityPolicy struct {
 	RolloverBytes uint64
 	WorkingMultiplier uint64
-	ProcessingHeadroomBytes uint64
 }
 
 func (p ProducerCapacityPolicy) Limit() (uint64, error) {
@@ -24,12 +23,6 @@ func (p ProducerCapacityPolicy) Limit() (uint64, error) {
 		return 0, errors.New("FI producer working allocation invalid or overflows")
 	}
 	limit := p.RolloverBytes*p.WorkingMultiplier
-	if p.ProcessingHeadroomBytes >= limit {
-		return 0, errors.New("FI producer protected headroom exceeds working allocation")
-	}
-	if limit-p.ProcessingHeadroomBytes < p.RolloverBytes {
-		return 0, errors.New("FI producer ordinary capacity cannot hold one rollover")
-	}
 	return limit,nil
 }
 
@@ -91,15 +84,10 @@ func ProducerAccountingRootID(nativeRoot string,id ProducerID) (string,error) {
 	return result,nil
 }
 
-func divideCapacity(total uint64,n,i int)uint64 {
-	v:=total/uint64(n)
-	if uint64(i)<total%uint64(n){v++}
-	return v
-}
-
 // PlanProducerCapacity binds each native lane to its producer's one shared
 // working budget. Sender receipts no longer reserve producer headroom.
-// The remaining Security processing allowance is a separate contract.
+// Transitional Security conversion protection is derived from one existing
+// rollover within the shared allocation; no separately configurable quota.
 func PlanProducerCapacity(p BoundedPlacement, policies ProducerCapacityPolicies)([]ProducerLaneCapacity,error) {
 	if err:=policies.Validate();err!=nil{return nil,err}
 	seen:=map[string]bool{}
@@ -117,10 +105,9 @@ func PlanProducerCapacity(p BoundedPlacement, policies ProducerCapacityPolicies)
 		sort.Slice(lanes,func(i,j int)bool{return lanes[i].Drive<lanes[j].Drive})
 		policy,_:=policies.For(id)
 		limit,_:=policy.Limit()
-		for i,lane:=range lanes{
-			n:=len(lanes)
-			entry:=ProducerLaneCapacity{Lane:lane,LimitBytes:limit,
-				ProcessingHeadroomBytes:divideCapacity(policy.ProcessingHeadroomBytes,n,i)}
+		for _,lane:=range lanes{
+			entry:=ProducerLaneCapacity{Lane:lane,LimitBytes:limit}
+			if id==SecurityProducer{entry.ProcessingHeadroomBytes=policy.RolloverBytes}
 			if entry.ProcessingHeadroomBytes>=entry.LimitBytes||
 				entry.LimitBytes-entry.ProcessingHeadroomBytes<policy.RolloverBytes{
 				return nil,fmt.Errorf("FI producer %s has insufficient capacity for %s lane",id,lane.Drive)

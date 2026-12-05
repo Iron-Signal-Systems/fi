@@ -388,7 +388,6 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
  inputs.BoundedStorage.ProducerCapacity.Governed=inputs.BoundedStorage.ProducerCapacity.Collector
  inputs.BoundedStorage.ProducerCapacity.USN=inputs.BoundedStorage.ProducerCapacity.Collector
  inputs.BoundedStorage.ProducerCapacity.Security=inputs.BoundedStorage.ProducerCapacity.Collector
- inputs.BoundedStorage.ProducerCapacity.Security.ProcessingHeadroomBytes=128<<20
  inputs.OperationalTuning=ApprovedOperationalTuning{
   CollectionEvery:2*time.Minute,SupportingRefreshEvery:20*time.Minute,USNEvery:9*time.Minute,WindowsSecurityEvery:45*time.Second,ReceiverTimeout:40*time.Second,
   Sender:config.SenderSettings{GenerationInterval:4*time.Minute,GenerationMaxEncodedBytes:8<<30,GenerationTransferTimeout:time.Hour,PollInterval:3*time.Second,RetryBackoff:7*time.Second,RecoveryTimeout:time.Hour},

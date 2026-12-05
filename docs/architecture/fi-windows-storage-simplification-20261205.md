@@ -21,3 +21,7 @@ Status: staged engineering, not release acceptance. Fresh installs only. Replace
 
 ## First implementation slice
 Retry the same rollover snapshot on an explicit pool capacity denial using the configured retry backoff. Mixed errors with uncertain mutation must not be retried. Remaining gates are not implemented by this slice.
+
+### Transitional Security conversion protection
+
+The independent producer policy no longer accepts or renders `processing_headroom`. Until durable per-segment conversion admission replaces the legacy protected reservation class, Security derives that internal allowance from one configured rollover, **within** its existing working allocation, never in addition to it. Other producers have zero processing allowance. This is an intermediate safety constraint, not completion of the no-fixed-headroom architecture gate.

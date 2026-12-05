@@ -38,9 +38,7 @@ func ValidateIndependentCapacityForPlacement(c Config,p ficustody.BoundedPlaceme
  const securityMetadata=28<<20
  for _,entry:=range plan{
   name:=fmt.Sprintf("%s on %s:",entry.Lane.Producer.ID,entry.Lane.Drive)
-  policy,err:=c.BoundedStorage.ProducerCapacity.For(entry.Lane.Producer.ID)
-  if err!=nil{return err}
-  ordinary:=entry.LimitBytes-policy.ProcessingHeadroomBytes
+  ordinary:=entry.LimitBytes-entry.ProcessingHeadroomBytes
   if ordinary<=peak{return fmt.Errorf("FI %s ordinary allocation cannot admit a maximum streaming batch and checkpoint",name)}
   if entry.Lane.Producer.ID==ficustody.SecurityProducer&&entry.ProcessingHeadroomBytes<=securityMetadata{return fmt.Errorf("FI %s Security protected processing allocation must exceed %d",name,securityMetadata)}
  }

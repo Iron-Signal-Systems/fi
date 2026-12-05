@@ -31,7 +31,6 @@ func independentCapacityFixture(t *testing.T)(StartupConfig,[]ficustody.BoundedR
  }
  policy:=ficustody.ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3}
  policies:=ficustody.ProducerCapacityPolicies{Collector:policy,Governed:policy,USN:policy,Security:policy}
- policies.Security.ProcessingHeadroomBytes=128<<20
  return StartupConfig{Placement:p,ProducerCapacity:policies,SourceGUIDs:map[string]string{"C":cGUID,"G":gGUID},SourceID:"fixture",MaxInventoryNodes:1000},roots
 }
 

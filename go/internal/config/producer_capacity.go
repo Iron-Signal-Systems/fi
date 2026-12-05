@@ -33,15 +33,12 @@ func assignProducerCapacitySetting(p *ficustody.ProducerCapacityPolicies,key,raw
 	case "rollover_multiplier":
 		n,err=strconv.ParseUint(raw,10,64)
 		if err==nil&&(n<3||n>16){err=errors.New("multiplier must be 3 through 16")}
-	case "processing_headroom":
-		if raw!="0"{n,err=parsePositiveUint64(key,raw)}
 	default:return true,fmt.Errorf("unknown FI producer capacity field %q",parts[3])
 	}
 	if err!=nil{return true,fmt.Errorf("%s: %w",key,err)}
 	switch parts[3]{
 	case "rollover_size":owner.RolloverBytes=n
 	case "rollover_multiplier":owner.WorkingMultiplier=n
-	case "processing_headroom":owner.ProcessingHeadroomBytes=n
 	}
 	return true,nil
 }

@@ -30,8 +30,11 @@ func TestIndependentProducerCapacitySharesBudgetAcrossVolumes(t *testing.T){
  for _,entry:=range plan{
   id,err:=ProducerLaneID(entry.Lane);if err!=nil{t.Fatal(err)}
   if entry.LimitBytes!=1500<<20{t.Fatalf("lane partition remains: %+v",entry)}
+  expected:=uint64(0)
+  if entry.Lane.Producer.ID==SecurityProducer{expected=500<<20}
+  if entry.ProcessingHeadroomBytes!=expected{t.Fatalf("unexpected derived conversion protection: %+v",entry)}
   headroom[entry.Lane.Producer.ID]+=entry.TransactionHeadroomBytes
-  inventory=append(inventory,AccountedRoot{ID:id,VolumeID:entry.Lane.Drive,ProducerID:entry.Lane.Producer.ID,LimitBytes:entry.LimitBytes,MinFreeBytes:8<<30,TransactionHeadroomBytes:entry.TransactionHeadroomBytes})
+  inventory=append(inventory,AccountedRoot{ID:id,VolumeID:entry.Lane.Drive,ProducerID:entry.Lane.Producer.ID,LimitBytes:entry.LimitBytes,MinFreeBytes:8<<30,TransactionHeadroomBytes:entry.TransactionHeadroomBytes,ProcessingHeadroomBytes:entry.ProcessingHeadroomBytes})
  }
  for id,n:=range headroom{if n!=0{t.Fatalf("headroom %s: %d",id,n)}}
  a,err:=NewStorageAccounting(inventory,func(string)(uint64,error){return 100<<30,nil});if err!=nil{t.Fatal(err)}
@@ -52,7 +55,7 @@ func TestIndependentProducerCapacitySharesBudgetAcrossVolumes(t *testing.T){
 func TestIndependentProducerCapacityPlanRejectsInvalidOrDuplicateLanes(t *testing.T){
 	p:=producerCapacityTestPlacement(t)
 	c:=producerCapacityTestPolicies()
-	c.Security.ProcessingHeadroomBytes=(1000<<20)+1
+	c.Security.WorkingMultiplier=2
 	if _,err:=PlanProducerCapacity(p,c);err==nil{t.Fatal("ordinary rollover capacity was silently reduced")}
 	c=producerCapacityTestPolicies()
 	p.Lanes=append(p.Lanes,p.Lanes[0])
