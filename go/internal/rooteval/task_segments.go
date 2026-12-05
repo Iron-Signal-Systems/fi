@@ -99,7 +99,9 @@ func inspectTaskSegments(q *taskSegmentStream,floor,tail int64)(staging []string
   if !strings.HasPrefix(e.Name(),"tasks-"){continue}
   index,ok:=parseTaskSegmentName(e.Name())
   if !ok{return nil,"",0,errors.New("noncanonical task segment name")}
+  // Only the already authorized prefix may disappear during inspection.
   info,err:=e.Info()
+  if index<first&&errors.Is(err,os.ErrNotExist){continue}
   if err!=nil{return nil,"",0,err}
   if !info.Mode().IsRegular()||info.Size()<0||info.Size()>width{return nil,"",0,errors.New("invalid task segment file")}
   if index<first{continue}
