@@ -24,9 +24,19 @@ func TestIndependentCapacityActivationPreflight(t *testing.T){
  for _,mutate:=range []func(*Config){
   func(x *Config){x.BoundedStorage.ProducerCapacity.Security.RolloverBytes=16<<20},
   func(x *Config){x.Sender.GenerationMaxEncodedBytes=64<<20},
+  // The data fits this ceiling, but the complete pair cannot.
+  func(x *Config){x.Sender.GenerationMaxEncodedBytes=131<<20},
   func(x *Config){x.BoundedStorage.ProducerCapacity.USN.RolloverBytes=32<<20},
  }{
   bad:=c;mutate(&bad)
   if err:=ValidateIndependentCapacityForPlacement(bad,p);err==nil{t.Fatal("unusable native producer capacity admitted")}
  }
+}
+
+func TestDirectPoolBatchEnvelopeIncludesManifestAndFraming(t *testing.T){
+ const data=uint64(128<<20)
+ if err:=validateDirectPoolBatchEnvelope(data,131<<20);err==nil{t.Fatal("data-only envelope admitted")}
+ if err:=validateDirectPoolBatchEnvelope(data,132<<20);err!=nil{t.Fatal("complete bounded pair rejected",err)}
+ if err:=validateDirectPoolBatchEnvelope(^uint64(0),^uint64(0));err==nil{t.Fatal("overflowing pair admitted")}
+ if err:=validateDirectPoolBatchEnvelope(1,128);err==nil{t.Fatal("invalid generation ceiling admitted")}
 }

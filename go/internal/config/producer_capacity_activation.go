@@ -50,6 +50,27 @@ func ValidateIndependentCapacityForPlacement(c Config,p ficustody.BoundedPlaceme
  maximum:=c.Sender.GenerationMaxEncodedBytes
  if p.SenderPool.MaxBytes<=poolMetadata{return errors.New("FI sender pool cannot admit signed generation metadata")}
  if maximum>p.SenderPool.MaxBytes-poolMetadata{maximum=p.SenderPool.MaxBytes-poolMetadata}
- if maximum<=128||data>=maximum-maximum/64-64{return errors.New("FI sender generation ceiling cannot admit an indivisible maximum spool batch")}
+ if err:=validateDirectPoolBatchEnvelope(data,maximum);err!=nil{return err}
+ return nil
+}
+
+// Mirror the sender's indivisible partition envelope, including its
+// maximum accepted one-MiB manifest, 160-byte batch identity and
+// conservative four-byte chunk framing. A data-only comparison can admit
+// a configuration in which a valid pair cannot ever be rolled over.
+func validateDirectPoolBatchEnvelope(data,maximum uint64)error{
+ const manifest=uint64(1<<20)
+ const batchName=uint64(len("batch-")+160+len(".manifest.json"))
+ const dataName=uint64(len("batch-")+160+len(".jsonl"))
+ bound:=func(size,name uint64)(uint64,error){
+  overhead:=name+32+4*(size/(1<<20)+1)
+  if size>^uint64(0)-overhead{return 0,errors.New("FI sender artifact envelope overflows")}
+  return size+overhead,nil
+ }
+ d,err:=bound(data,dataName);if err!=nil{return err}
+ m,err:=bound(manifest,batchName);if err!=nil{return err}
+ if maximum<=128||d>^uint64(0)-m||d+m>maximum-maximum/64-64{
+  return fmt.Errorf("FI sender generation ceiling %d cannot admit an indivisible maximum spool batch (%d data bytes plus manifest and framing)",maximum,data)
+ }
  return nil
 }
