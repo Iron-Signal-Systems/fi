@@ -142,7 +142,7 @@ func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWit
 
 func boundedRetirementFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint,measuredSHA *string)(ReclamationFootprint,error){
  var zero ReclamationFootprint
- if ctx==nil||(!validUSNRetirementName(name)&&!validSecurityWorkingName(name)&&!validSecurityProcessingArtifact(name)&&name!="tasks.jsonl"&&!validBaselineSegmentName(name))||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||(len(sha)!=64&&!(sha==""&&measuredSHA!=nil&&!remove&&validBaselineSegmentName(name))){return zero,ErrReclamationProof}
+ if ctx==nil||!validBoundedRetirementFileName(name)||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||(len(sha)!=64&&!(sha==""&&measuredSHA!=nil&&!remove&&validBaselineSegmentName(name))){return zero,ErrReclamationProof}
  if sha!=""{if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}}
  if err:=ctx.Err();err!=nil{return zero,err}
  path:=filepath.Join(queue,name)
@@ -330,6 +330,19 @@ func DeleteBoundedBaselineTasks(ctx context.Context,w BoundedRootWitness,s Indep
  })
 }
 
+// Only the exact reviewed immutable filenames may reach handle-based deletion.
+// The public entry points independently bind the native leaf and custody proof.
+func validBoundedRetirementFileName(name string)bool{
+ return validUSNRetirementName(name)||validSecurityWorkingName(name)||validSecurityProcessingArtifact(name)||validSecurityRetentionReceiptName(name)||name=="tasks.jsonl"||validBaselineSegmentName(name)
+}
+func validSecurityRetentionReceiptName(name string)bool{
+ const prefix="security-processing.json.retention-"
+ if !strings.HasPrefix(name,prefix)||!strings.HasSuffix(name,".json"){return false}
+ digits:=strings.TrimSuffix(strings.TrimPrefix(name,prefix),".json")
+ if len(digits)!=20{return false}
+ seq,err:=strconv.ParseUint(digits,10,64)
+ return err==nil&&seq!=0&&fmt.Sprintf("%020d",seq)==digits
+}
 func validSecurityProcessingArtifact(name string)bool{
  switch name{case "security-processing.json.pending","security-processing.json.group","security-processing.json.stage":return true}
  return false

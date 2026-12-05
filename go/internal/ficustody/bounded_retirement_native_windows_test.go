@@ -53,3 +53,13 @@ func TestBaselineSegmentRetirementExtent(t *testing.T){
   if got:=validBaselineSegmentExtent(tc.name,tc.size,tc.head,tc.tail);got!=tc.want{t.Fatalf("%+v: got %v",tc,got)}
  }
 }
+
+func TestSecurityRetentionReceiptNativeDeletionName(t *testing.T){
+ for _,name:=range []string{"security-processing.json.retention-00000000000000000001.json","security-processing.json.retention-18446744073709551615.json"}{
+  if !validSecurityRetentionReceiptName(name)||!validBoundedRetirementFileName(name){t.Fatal("verified receipt rejected",name)}
+  if validSecurityProcessingArtifact(name){t.Fatal("receipt exposed through generic processing deletion",name)}
+ }
+ for _,name:=range []string{"security-processing.json","security-processing.json.retention-00000000000000000000.json","security-processing.json.retention-18446744073709551616.json","security-processing.json.retention-1.json","security-processing.json.retention-00000000000000000001.json:ads","../security-processing.json.retention-00000000000000000001.json","security-processing.json.retention-00000000000000000001.json.tmp"}{
+  if validSecurityRetentionReceiptName(name)||validBoundedRetirementFileName(name){t.Fatal("unreviewed retirement name",name)}
+ }
+}
