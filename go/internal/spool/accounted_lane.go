@@ -166,3 +166,17 @@ func laneAdmitted(l *AccountedLane)bool{
  if len(accountedLanes)==0{return true}
  return accountedLanes[accountedLaneKey(l.policy.Directory)]==l
 }
+
+// ReplayOutstandingPeak measures only missing or incomplete deterministic
+// batches. Already finalized exact bytes need no additional reservation.
+func(l *AccountedLane) ReplayOutstandingPeak(g ReplayGroup)(uint64,error){
+ if l==nil||!laneAdmitted(l)||g.Limits!=l.ReplayLimits(){return 0,ErrBatchCapacityAuthority}
+ return replayOutstandingPeak(l.policy.Directory,g)
+}
+
+// PublishReplayReserved is used by a producer that has already reserved
+// the complete group against this same admitted lane's authority.
+func(l *AccountedLane) PublishReplayReserved(ctx context.Context,g ReplayGroup,a BatchCapacityAuthority)([]ReleasedBatch,error){
+ if l==nil||ctx==nil||!laneAdmitted(l)||g.Limits!=l.ReplayLimits()||a.Reserve==nil||a.Poison==nil{return nil,ErrBatchCapacityAuthority}
+ return publishReplayGroupAccounted(ctx,l.policy.Directory,g,&a)
+}

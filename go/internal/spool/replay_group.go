@@ -315,3 +315,19 @@ func publishReplayBatch(physical,work string,b replayBatch,manifestBytes []byte,
  if digest!=hex.EncodeToString(sum[:]){return member,errors.New("FI replay manifest digest differs")}
  return ReleasedBatchReference(published,digest,m.DataSHA256,m.RecordCount)
 }
+
+func replayOutstandingPeak(dir string,g ReplayGroup)(uint64,error){
+ batches,err:=planReplayGroup(g);if err!=nil{return 0,err}
+ physical,err:=PhysicalSpoolDir(dir);if err!=nil{return 0,err}
+ work,err:=CollectorWorkDir(dir);if err!=nil{return 0,err}
+ work=filepath.Join(work,"replay")
+ var total uint64
+ for _,b:=range batches{
+  raw,err:=json.Marshal(b.manifest);if err!=nil{return 0,err}
+  _,done,err:=verifyCompletedReplayBatch(physical,work,b,raw);if err!=nil{return 0,err}
+  if done{continue}
+  n,err:=batchPeakBytes(uint64(len(b.data)));if err!=nil||n>^uint64(0)-total{return 0,ErrBatchCapacityAuthority}
+  total+=n
+ }
+ return total,nil
+}

@@ -16,6 +16,7 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
@@ -151,7 +152,8 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  limits,err:=p.replayLimits()
  if err!=nil{return false,err}
  v,err:=p.loadGroupStage()
- if errors.Is(err,os.ErrNotExist){
+ fresh:=errors.Is(err,os.ErrNotExist)
+ if fresh{
   v=capturedGroupStage{Version:capturedGroupVersion,Before:p.current.Cursor,After:p.current.Cursor,
    ScopeID:scope,Collector:collector,Limits:limits}
   var deadline time.Time
@@ -191,7 +193,6 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
    if _,err:=spool.ReplayGroupMembership(g);err!=nil{return false,err}
   }
   if err:=ctx.Err();err!=nil{return false,err}
-  if err:=p.writeProcessing(p.groupStagePath(),v,capturedStageLimit);err!=nil{return false,err}
  }else if err!=nil{return false,err}
  if v.Before!=p.current.Cursor||v.ScopeID!=scope||v.Collector!=collector||v.Limits!=limits{
   return false,errors.New("Security group frozen source or publication policy differs")
@@ -199,7 +200,7 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  if err:=p.verifyGroupSource(v);err!=nil{return false,err}
  g,selected,err:=v.replay()
  if err!=nil{return false,err}
- members,err:=p.publishReplay(ctx,g)
+ members,err:=p.publishFrozenGroup(ctx,v,g,fresh)
  if err!=nil{return false,err}
  if err:=ctx.Err();err!=nil{return false,err}
  t:=captureProcessingTransaction{Version:captureProcessingVersion,Before:p.current,
@@ -243,4 +244,28 @@ func fitSecurityProcessingGroup(v capturedGroupStage,ends []securitycapture.Curs
   v.Segments=v.Segments[:n]
   v.After=ends[n-1]
  }
+}
+
+// Reserve the entire missing working payload before freezing a new group.
+// The lease is settled before the processing checkpoint and release become
+// visible to the sender, so no reclaim can race uncommitted accounting.
+func(p *CaptureProcessor) publishFrozenGroup(ctx context.Context,v capturedGroupStage,g spool.ReplayGroup,fresh bool)(members []spool.ReleasedBatch,retErr error){
+ if p.capacity==nil||p.lane==nil{
+  if fresh{if err:=p.writeProcessing(p.groupStagePath(),v,capturedStageLimit);err!=nil{return nil,err}}
+  return p.publishReplay(ctx,g)
+ }
+ peak,err:=p.lane.ReplayOutstandingPeak(g)
+ if err!=nil{return nil,p.capacity.Fail(err)}
+ if fresh{
+  raw,err:=json.Marshal(v);if err!=nil{return nil,err}
+  if len(raw)==0||len(raw)>capturedStageLimit||uint64(len(raw))>^uint64(0)-peak{return nil,errors.New("Security group peak exceeds bound")}
+  peak+=uint64(len(raw))
+ }
+ lease,err:=p.capacity.BeginGroup(peak);if err!=nil{return nil,err}
+ defer func(){retErr=errors.Join(retErr,lease.Close())}()
+ a:=lease.Authority()
+ if fresh{
+  if err:=p.writeProcessingWith(p.groupStagePath(),v,capturedStageLimit,&a);err!=nil{return nil,err}
+ }
+ return p.lane.PublishReplayReserved(ctx,g,spool.BatchCapacityAuthority{Reserve:a.Reserve,Poison:a.Poison})
 }

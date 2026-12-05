@@ -295,8 +295,11 @@ func (p *CaptureProcessor) ProcessNext(ctx context.Context, controller *adaptive
 // allocation. Only positive retained growth is settled; shrink and
 // retired metadata stay charged until a verified credit policy exists.
 func(p *CaptureProcessor) writeProcessing(path string,v any,limit int)error{
+ return p.writeProcessingWith(path,v,limit,p.capacity)
+}
+func(p *CaptureProcessor) writeProcessingWith(path string,v any,limit int,payload *capturecapacity.Authority)error{
  if p.capacity==nil{return writeCaptureProcessingBounded(path,v,limit)}
- a:=p.capacity
+ a:=payload
  if p.continuity!=nil&&ficustody.IsSecurityContinuityFile(filepath.Dir(p.path),path){a=p.continuity}
  raw,err:=json.Marshal(v)
  if err!=nil{return err}
