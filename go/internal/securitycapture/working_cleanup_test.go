@@ -16,6 +16,13 @@ func TestWorkingCleanupUsesExistingCustodyAndKeepsBookmark(t *testing.T){
  return strings.Repeat("a",64),true,nil
  })
  if err!=nil||!ok{t.Fatal(ok,err)}
+ receipt:=[]byte("exact verified receipt")
+ originalSHA:=r.SHA256
+ r,err=r.BindRetentionReceiptFile(receipt);if err!=nil{t.Fatal(err)}
+ if r.SHA256==originalSHA||r.ReceiptFileSHA256!=digest(receipt)||r.ReceiptFileBytes!=uint64(len(receipt)){t.Fatal("receipt identity not sealed")}
+ changed:=r;changed.ReceiptFileBytes++
+ if _,err:=changed.Encoded();err==nil{t.Fatal("changed receipt footprint accepted")}
+ if _,err:=r.BindRetentionReceiptFile([]byte("another"));err==nil{t.Fatal("receipt proof replaced")}
  if err:=s.AdoptWorkingCleanup(r,end);err==nil{t.Fatal("credited existing files")}
  for _,f:=range r.Files(){if err:=os.Remove(filepath.Join(dir,f.Name));err!=nil{t.Fatal(err)}}
  if err:=s.AdoptWorkingCleanup(r,end);err!=nil{t.Fatal(err)}

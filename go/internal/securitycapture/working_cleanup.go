@@ -17,6 +17,8 @@ import(
 type WorkingCleanup struct{
  Floor retentionFloor
  RemovedBytes uint64
+ ReceiptFileSHA256 string `json:",omitempty"`
+ ReceiptFileBytes uint64 `json:",omitempty"`
  SHA256 string
 }
 type WorkingFile struct{Name,SHA256 string;Bytes uint64}
@@ -34,6 +36,7 @@ func(r WorkingCleanup)hash()(string,error){
 }
 func(r WorkingCleanup)validate(initial Cursor)error{
  if err:=validateRetentionFloor(r.Floor,initial);err!=nil{return err}
+ if r.ReceiptFileSHA256==""&&r.ReceiptFileBytes!=0||r.ReceiptFileSHA256!=""&&(!retentionSHAValid(r.ReceiptFileSHA256)||r.ReceiptFileBytes==0||r.ReceiptFileBytes>8<<20){return ErrCorrupt}
  var n uint64
  for _,f:=range r.Floor.Files{if f.Bytes>^uint64(0)-n{return ErrCorrupt};n+=f.Bytes}
  if r.RemovedBytes<n||(r.Floor.Before==initial&&r.RemovedBytes!=n){return ErrCorrupt}
@@ -166,4 +169,19 @@ func(s *Store)AdoptWorkingCleanup(r WorkingCleanup,processed Cursor)error{
  s.cleanupBytes=r.RemovedBytes
  s.cleanupSHA=r.SHA256
  return nil
+}
+
+// BindRetentionReceiptFile seals the exact canonical processing receipt
+// into the authority's already verified raw retirement decision. This
+// makes the receipt independently reclaimable after every raw file in the
+// committed interval is absent. The protected floor survives deletion.
+func(r WorkingCleanup)BindRetentionReceiptFile(raw []byte)(WorkingCleanup,error){
+ if err:=r.validate(r.Floor.Initial);err!=nil{return WorkingCleanup{},err}
+ if r.ReceiptFileSHA256!=""||len(raw)==0||len(raw)>8<<20{return WorkingCleanup{},ErrCorrupt}
+ r.ReceiptFileSHA256=digest(raw)
+ r.ReceiptFileBytes=uint64(len(raw))
+ var err error
+ r.SHA256,err=r.hash()
+ if err!=nil{return WorkingCleanup{},err}
+ return r,r.validate(r.Floor.Initial)
 }

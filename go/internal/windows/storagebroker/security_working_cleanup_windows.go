@@ -8,6 +8,7 @@ package storagebroker
 import(
  "bytes"
  "context"
+ "encoding/json"
  "errors"
  "fmt"
  "io"
@@ -111,7 +112,10 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
  err=ficustody.WithPinnedBoundedRetirementState(t.scope.working,t.scope.writers,func(dir string)error{
   prior,old,err:=t.read(dir)
   if err!=nil{return err}
-  if prior!=nil{if err:=t.remove(ctx,*prior);err!=nil{return err}}
+  if prior!=nil{
+   if err:=t.remove(ctx,*prior);err!=nil{return err}
+   if err:=t.reclaimRetiredReceipt(ctx,*prior);err!=nil{return err}
+  }
   if recoveryOnly{return nil}
   initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
   if err!=nil{return err}
@@ -137,8 +141,14 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
   }
   next,ok,err:=securitycapture.PrepareWorkingCleanup(ctx,t.source,t.anchor,prior,before,receipt.After,verify)
   if err!=nil||!ok{return err}
+  // The exact receipt is already verified by the raw custody proof.
+  // Commit its file identity before any deletion, then retire it only
+  // after all raw files are proved absent. A restart uses this same floor.
+  receiptRaw,err:=json.Marshal(receipt);if err!=nil{return err}
+  next,err=next.BindRetentionReceiptFile(receiptRaw);if err!=nil{return err}
   if err:=t.publish(dir,old,next);err!=nil{return err}
   if err:=t.remove(ctx,next);err!=nil{return err}
+  if err:=t.reclaimRetiredReceipt(ctx,next);err!=nil{return err}
   old,err=next.Encoded()
   if err!=nil{return err}
   prior=&next
@@ -234,4 +244,26 @@ func(t *securityWorkingCleanup)tryProcessingCleanup(ctx context.Context)error{
  initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
  if err==nil{err=t.reclaimCompletedProcessing(ctx,initial)}
  return errors.Join(err,guard.Close())
+}
+
+func(t *securityWorkingCleanup)reclaimRetiredReceipt(ctx context.Context,r securitycapture.WorkingCleanup)error{
+ if r.ReceiptFileSHA256==""{return nil}
+ // Do not retire the source receipt until the floor's raw cleanup is
+ // complete. The guard excludes new processor checkpoint mutations.
+ left,err:=r.Remaining(t.source)
+ if err!=nil||len(left)!=0{return errors.Join(err,ficustody.ErrReclamationProof)}
+ seq:=r.After().Sequence
+ name:=fmt.Sprintf("security-processing.json.retention-%020d.json",seq)
+ w,s:=t.scope.working,t.scope.writers
+ _,err=t.a.ReclaimVerifiedObject(ctx,t.continuityRoot,name,ficustody.VerifiedReclamation{
+  Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+   if root!=t.continuityRoot||id!=name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+   return ficustody.MeasureBoundedSecurityRetentionReceipt(ctx,w,s,seq,r.ReceiptFileSHA256,r.ReceiptFileBytes)
+  },
+  Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
+   if root!=t.continuityRoot||id!=name{return ficustody.ErrAccountingAccess}
+   return ficustody.DeleteBoundedSecurityRetentionReceipt(ctx,w,s,seq,r.ReceiptFileSHA256,r.ReceiptFileBytes,before)
+  },
+ })
+ return err
 }

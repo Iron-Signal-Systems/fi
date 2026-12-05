@@ -493,3 +493,26 @@ func DiscardBoundedBaselineFloorStage(ctx context.Context,w BoundedRootWitness,s
  if _,err:=os.Lstat(path);!errors.Is(err,os.ErrNotExist){return 0,errors.Join(err,ErrReclamationProof)}
  return size,nil
 }
+
+// Retention receipts are reclaimed only from the exact native Security
+// state directory, using the sequence and footprint sealed by its floor.
+func MeasureBoundedSecurityRetentionReceipt(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,sequence uint64,sha string,size uint64)(ReclamationFootprint,error){
+ var out ReclamationFootprint
+ if sequence==0||size==0||size>8<<20{return out,ErrReclamationProof}
+ name:=fmt.Sprintf("security-processing.json.retention-%020d.json",sequence)
+ err:=withPinnedSecurityState(w,s,func(dir string,a IndependentObjectWitness)error{
+  var err error
+  out,err=boundedUSNFile(ctx,dir,a,name,sha,size,false,ReclamationFootprint{})
+  return err
+ })
+ return out,err
+}
+func DeleteBoundedSecurityRetentionReceipt(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,sequence uint64,sha string,size uint64,expected ReclamationFootprint)error{
+ if sequence==0||size==0||size>8<<20||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
+ name:=fmt.Sprintf("security-processing.json.retention-%020d.json",sequence)
+ return withPinnedSecurityState(w,s,func(dir string,a IndependentObjectWitness)error{
+  got,err:=boundedUSNFile(ctx,dir,a,name,sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
+  return err
+ })
+}
