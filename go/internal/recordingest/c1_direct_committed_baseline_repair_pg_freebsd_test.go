@@ -13,6 +13,8 @@ import (
     "bytes"
     "context"
     "encoding/base64"
+    "crypto/sha256"
+    "encoding/hex"
     "encoding/json"
     "errors"
     "fmt"
@@ -24,10 +26,18 @@ import (
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/jackc/pgx/v5"
 )
 
 func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
+    // Finish the USN fixture through real B and ordinary Accepted before
+    // running the existing baseline fixture, preserving the single
+    // unfinished generation invariant of the recovery API.
+    if !t.Run("V1USN",func(t *testing.T){proveC1InterruptedTypedRepair(t,true)}){return}
+    t.Run("ServerBaseline",func(t *testing.T){proveC1InterruptedTypedRepair(t,false)})
+}
+func proveC1InterruptedTypedRepair(t *testing.T,usn bool){
     if os.Getenv("GITHUB_ACTIONS")!="true"||
        os.Getenv("FI_C1_SCHEMA_CI_ALLOW_DISPOSABLE")!="1"||
        os.Getenv("FI_C1_SCHEMA_CI_ADMIN_DSN")==""{
@@ -83,13 +93,50 @@ func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
 
     root:=t.TempDir()
     source:="c1-server-baseline-repair.iss.local"
+    if usn{source="c1-v1-usn-repair.iss.local"}
     for _,dir:=range []string{"custody","recorded","ready",filepath.Join("recorded","sources",source)}{
         if err=os.MkdirAll(filepath.Join(root,dir),0700);err!=nil{t.Fatal(err)}
     }
     scope:="volume-"+strings.Repeat("a",32)
     now:=time.Now().UTC().Format(time.RFC3339Nano)
     originalRecords:=make([]spool.Record,0,3)
-    for i:=0;i<3;i++{
+    if usn{
+        fixture:=testUSNScopedCapturePayload()
+        observed:=testUSNSelectiveSourceOutcome()
+        original:=records.USNReadBatch{
+            ObservedAt:fixture.CapturedAt,CollectionMethod:fixture.CollectionMethod,
+            ScopeID:fixture.CaptureScopeID,VolumeIdentity:fixture.VolumeIdentity,
+            JournalID:fixture.JournalID,StartUSN:fixture.StartUSN,NextUSN:fixture.NextUSN,
+            Records:[]records.USNChangeObservation{fixture.Included[0].Source},
+        }
+        raw,e:=json.Marshal(original);if e!=nil{t.Fatal(e)}
+        sum:=sha256.Sum256(raw)
+        observed.SourceBatchSHA256=hex.EncodeToString(sum[:])
+        header:=usnVolumeHeaderPayload{
+            Version:usnOriginalVolumeVersion,ObservedAt:original.ObservedAt,
+            CollectionMethod:original.CollectionMethod,CaptureScopeID:original.ScopeID,
+            JournalID:original.JournalID,VolumeIdentity:original.VolumeIdentity,
+            StartUSN:original.StartUSN,NextUSN:original.NextUSN,
+            SourceBatchSHA256:observed.SourceBatchSHA256,SourceRecordCount:1,
+        }
+        change:=usnVolumeChangePayload{
+            Version:header.Version,CaptureScopeID:header.CaptureScopeID,
+            JournalID:header.JournalID,StartUSN:header.StartUSN,NextUSN:header.NextUSN,
+            SourceBatchSHA256:header.SourceBatchSHA256,SourceRecordCount:1,
+            RecordOrdinal:0,Change:original.Records[0],
+        }
+        add:=func(kind,scope string,p any){
+            payload,e:=json.Marshal(p);if e!=nil{t.Fatal(e)}
+            originalRecords=append(originalRecords,spool.Record{
+                Version:spool.RecordVersion,RecordKind:kind,ScopeID:scope,WrittenAt:now,Payload:payload,
+            })
+        }
+        // Deliberately put the selective child before its original event.
+        // Recovery must retain signed order but project missing parents first.
+        add("USNVolumeHeader",header.CaptureScopeID,header)
+        add("USNSelectiveObservation",observed.GovernedScopeID,observed)
+        add("USNVolumeChange",header.CaptureScopeID,change)
+    }else{for i:=0;i<3;i++{
         path:=fmt.Sprintf("C:\\Missing\\baseline-%d.bin",i)
         // The signed Windows error path is UTF16LE; ASCII fixture paths
         // use the identical base64url framing without requiring Windows.
@@ -110,6 +157,7 @@ func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
             Version:spool.RecordVersion,RecordKind:"ServerBaselineCollectionError",
             ScopeID:scope,WrittenAt:now,Payload:payload,
         })
+    }
     }
     signed:=m1WriteSignedGenerationRecords(t,root,source,originalRecords)
     custody:=c1NativeBCustodyConfig{
@@ -189,7 +237,15 @@ func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
     if _,err=AuditC1DirectCommittedRecovery(ctx,config,cached);err==nil{
         t.Fatal("strict read-only recovery audit accepted incomplete typed SQL")
     }
-    repaired,err:=RepairC1DirectCommittedServerBaseline(ctx,config,cached)
+    repair:=RepairC1DirectCommittedServerBaseline
+    if usn{repair=RepairC1DirectCommittedUSN}
+    // A normal live owner must exclude even this explicitly approved repair.
+    lockOwner:=&C1SoRService{DSN:workerDSN}
+    if err=lockOwner.acquirePendingSessionLock(ctx);err!=nil{t.Fatal(err)}
+    _,blocked:=repair(ctx,config,cached)
+    if e:=lockOwner.pendingSession.Close(ctx);e!=nil{t.Fatal(e)}
+    if blocked==nil{t.Fatal("typed repair overlapped normal READY ownership")}
+    repaired,err:=repair(ctx,config,cached)
     if err!=nil{t.Fatalf("signed generation baseline repair failed: %v",err)}
     if repaired.PreviouslyMissing!=2||repaired.TypedInserted!=2||repaired.AcceptedEvents!=0{
         t.Fatalf("incorrect typed repair %+v",repaired)
@@ -198,16 +254,18 @@ func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
     if err!=nil||proved.CommittedRecords!=3||proved.AcceptedEvents!=0{
         t.Fatalf("strict signed coverage still incomplete: %+v %v",proved,err)
     }
-    second,err:=RepairC1DirectCommittedServerBaseline(ctx,config,cached)
+    second,err:=repair(ctx,config,cached)
     if err!=nil||second.PreviouslyMissing!=0||second.TypedInserted!=0{
         t.Fatalf("idempotent audited rerun modified typed SQL: %+v %v",second,err)
     }
     var sourceCount,typedCount,acceptedCount int64
+    typedSQL:="SELECT source_record_id FROM fi.server_baseline_collection_error"
+    if usn{typedSQL="SELECT source_record_id FROM fi.usn_volume_header UNION ALL SELECT source_record_id FROM fi.usn_volume_change UNION ALL SELECT source_record_id FROM fi.usn_selective_observation"}
     err=admin.QueryRow(ctx,`SELECT
       (SELECT count(*) FROM fi.source_record sr JOIN fi.source_batch sb USING(source_batch_id)
        JOIN fi.recorded_generation g USING(recorded_generation_id)
        WHERE g.source_id=$1 AND g.generation_id=$2),
-      (SELECT count(*) FROM fi.server_baseline_collection_error x
+      (SELECT count(*) FROM (`+typedSQL+`) x
        JOIN fi.source_record sr USING(source_record_id)
        JOIN fi.source_batch sb USING(source_batch_id)
        JOIN fi.recorded_generation g USING(recorded_generation_id)
@@ -218,5 +276,18 @@ func TestC1DirectInterruptedServerBaselineTypedRepairPostgres18(t *testing.T){
     if sourceCount!=3||typedCount!=3||acceptedCount!=0{
         t.Fatalf("repair changed source or Accepted instead of ONLY typed roots source=%d typed=%d accepted=%d",sourceCount,typedCount,acceptedCount)
     }
-    t.Log("PASS: original sender-signed receiver custody, three durable source rows, two missing server-baseline typed rows, typed-only repair, strict coverage proof, idempotent rerun, zero Accepted")
+    t.Log("PASS: original sender-signed receiver custody, three durable source rows, two missing typed rows, typed-only repair, strict coverage proof, idempotent rerun, zero Accepted")
+    if usn{
+        plan,_,e:=c1DirectCommittedRecoveryPlan(ctx,config,cached)
+        if e!=nil{t.Fatal(e)}
+        proof:=c1TestNativeBReadyProtocol(t,ctx,admin,plan,custody,signed.Trust)
+        drain:=c1handoff.Frame{
+            Kind:c1handoff.Drain,Sequence:2,SourceID:source,
+            GenerationID:signed.GenerationID,ReceiptSHA256:original.ReceiptSHA256,
+        }
+        if e=c1DirectWriteAccepted(ctx,publisherDSN,drain,3,1,proof,plan);e!=nil{t.Fatal(e)}
+        status,e:=c1ReadCanonicalAcceptanceAfterB(ctx,workerDSN,source,signed.GenerationID,original.ReceiptSHA256)
+        if e!=nil||status!=c1handoff.FinalAccepted{t.Fatalf("USN recovery final Accepted readback: %v %v",status,e)}
+        t.Log("PASS: v1 repaired USN generation independently verified by real B process and ordinary journal-only publisher")
+    }
 }

@@ -56,6 +56,26 @@ func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
         return fmt.Errorf("C1 direct: canonical insert-only worker permissions missing/unsafe role=%s tables=%d denied=%d sequences_denied=%d journal_insert=%t schema_create=%t",
             role,tables,denied,seqDenied,journalWrite,schemaCreate)
     }
+    // Refuse admission on the old scoped-capture foreign key BEFORE
+    // any canonical source ledger or typed rows can be committed.
+    var binding bool
+    err=tx.QueryRow(ctx,`
+SELECT EXISTS (
+ SELECT 1 FROM pg_constraint c
+ JOIN pg_attribute child ON child.attrelid=c.conrelid AND child.attname='original_capture_source_record_id'
+ JOIN pg_attribute parent ON parent.attrelid=c.confrelid AND parent.attname='source_record_id'
+ WHERE c.contype='f' AND c.convalidated
+ AND c.conrelid='fi.usn_selective_observation'::regclass
+ AND c.confrelid='fi.usn_volume_header'::regclass
+ AND c.conkey=ARRAY[child.attnum] AND c.confkey=ARRAY[parent.attnum]
+) AND NOT EXISTS(
+ SELECT 1 FROM pg_constraint c WHERE c.contype='f'
+ AND c.conrelid='fi.usn_selective_observation'::regclass
+ AND c.confrelid='fi.usn_scoped_capture'::regclass
+)
+`).Scan(&binding)
+    if err!=nil{return err}
+    if !binding{return errors.New("FI v1 C1 direct: selective volume binding migration 0015 required before admission")}
     return tx.Commit(ctx)
 }
 

@@ -30,7 +30,6 @@ const c1BaselineRepairWriteChunk = 128
 const c1BaselineRepairMaxMissing = 131072
 const c1BaselineRepairMaxMissingRawBytes int64 = 256 << 20
 const c1BaselineRepairMaxRecordBytes = 256 << 20
-const c1BaselineRepairAdvisoryLock int64 = 0x4649433142415345
 
 type C1DirectBaselineRepairReport struct {
     SourceID string
@@ -106,6 +105,11 @@ func repairC1DirectCommittedTyped(ctx context.Context,c C1SoRLocalConfig,
         c.Custody.VerifiedCacheRoot!="" {
         return result,errors.New("FI C1 typed repair: exact receiver-authenticated signed source required")
     }
+    // Same session lock as normal READY admission, not a separate
+    // repair-only lock. Hold ownership through audit and all inserts.
+    owner:=&C1SoRService{DSN:c.WorkerDSN}
+    if err:=owner.acquirePendingSessionLock(ctx);err!=nil{return result,err}
+    defer owner.pendingSession.Close(context.Background())
     plan,audit,err:=c1DirectCommittedRecoverySourcePlan(ctx,c,g,false)
     if err!=nil{return result,fmt.Errorf("FI C1 typed repair: signed ledger preflight: %w",err)}
     result.SourceID,result.GenerationID=audit.SourceID,audit.GenerationID
@@ -115,10 +119,6 @@ func repairC1DirectCommittedTyped(ctx context.Context,c C1SoRLocalConfig,
     conn,_,err:=openC1SoRLocalSQL(ctx,c.WorkerDSN,"")
     if err!=nil{return result,err}
     defer conn.Close(context.Background())
-    var lease bool
-    if err=conn.QueryRow(ctx,"SELECT pg_try_advisory_lock($1::bigint)",
-        c1BaselineRepairAdvisoryLock).Scan(&lease);err!=nil{return result,err}
-    if !lease{return result,errors.New("FI C1 typed repair: another operator repair holds the SQL lease")}
 
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return result,err}
@@ -232,11 +232,12 @@ func repairC1DirectCommittedTyped(ctx context.Context,c C1SoRLocalConfig,
         })
     }
 
-    // Project ONLY missing server baseline typed children. No source_record,
+    // Project ONLY the explicitly authorized missing typed children. No source_record,
     // source_batch, recorded_generation, journal or custody row is written.
     // Each bounded transaction is fully rolled back on projection error.
     // An uncertain COMMIT is fatal and is never retried automatically.
     for start:=0;start<len(missing);start+=c1BaselineRepairWriteChunk{
+        if err=owner.pendingLockHealthy(ctx);err!=nil{return result,err}
         end:=start+c1BaselineRepairWriteChunk
         if end>len(missing){end=len(missing)}
         writeTx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
