@@ -486,9 +486,24 @@ func ReadBoundedBaselineProgress(w BoundedRootWitness,s IndependentWriterSIDs,id
 // lease and have proved all producers stopped before inventory/recovery.
 // It can never remove the committed floor or a task/evidence object.
 func DiscardBoundedBaselineFloorStage(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,state,name string)(uint64,error){
- if ctx==nil||len(name)!=len("baseline-floor-")+64+len(".json.stage")||!strings.HasPrefix(name,"baseline-floor-")||!strings.HasSuffix(name,".json.stage"){return 0,ErrReclamationProof}
+ if !validBaselineFloorStageName(name){return 0,ErrReclamationProof}
+ return discardBoundedFloorStage(ctx,w,s,state,name,1<<20)
+}
+func validBaselineFloorStageName(name string)bool{
+ if len(name)!=len("baseline-floor-")+64+len(".json.stage")||!strings.HasPrefix(name,"baseline-floor-")||!strings.HasSuffix(name,".json.stage"){return false}
  digest:=name[len("baseline-floor-"):len("baseline-floor-")+64]
- if _,err:=hex.DecodeString(digest);err!=nil||digest!=strings.ToLower(digest){return 0,ErrReclamationProof}
+ _,err:=hex.DecodeString(digest)
+ return err==nil&&digest==strings.ToLower(digest)
+}
+
+// Only exclusive startup after inventory may discard this exact authority
+// stage. No temporary file can authorize retirement of source evidence.
+const BoundedSecurityFloorStageName=".security-floor-stage"
+func DiscardBoundedSecurityFloorStage(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,state string)(uint64,error){
+ return discardBoundedFloorStage(ctx,w,s,state,BoundedSecurityFloorStageName,4<<20)
+}
+func discardBoundedFloorStage(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,state,name string,maxBytes uint64)(uint64,error){
+ if ctx==nil{return 0,ErrReclamationProof}
  anchor,err:=InspectBoundedRetirementState(w,s);if err!=nil{return 0,err}
  if !strings.EqualFold(state,filepath.Join(w.Spec.Path,BoundedRetirementDirectoryName)){return 0,ErrReclamationProof}
  if err:=ctx.Err();err!=nil{return 0,err}
@@ -501,7 +516,7 @@ func DiscardBoundedBaselineFloorStage(ctx context.Context,w BoundedRootWitness,s
  var info windows.ByHandleFileInformation
  if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return 0,err}
  size:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
- if size>1<<20||info.NumberOfLinks!=1||info.VolumeSerialNumber!=anchor.VolumeSerial||info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0{return 0,ErrReclamationProof}
+ if size>maxBytes||info.NumberOfLinks!=1||info.VolumeSerialNumber!=anchor.VolumeSerial||info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0{return 0,ErrReclamationProof}
  buf:=make([]uint16,32768)
  n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),1)
  if err!=nil||n==0||n>=uint32(len(buf))||!strings.EqualFold(windows.UTF16ToString(buf[:n]),strings.TrimRight(anchor.FinalPath,"\\")+"\\"+name){return 0,errors.Join(err,ErrReclamationProof)}

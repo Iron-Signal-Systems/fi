@@ -63,3 +63,12 @@ func TestSecurityRetentionReceiptNativeDeletionName(t *testing.T){
   if validSecurityRetentionReceiptName(name)||validBoundedRetirementFileName(name){t.Fatal("unreviewed retirement name",name)}
  }
 }
+
+func TestRetirementFloorStageNamespacesStaySeparate(t *testing.T){
+ const valid="baseline-floor-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json.stage"
+ if !validBaselineFloorStageName(valid){t.Fatal("canonical baseline stage rejected")}
+ for _,name:=range []string{BoundedSecurityFloorStageName,"security-floor.json","../"+valid,valid+":ads",valid+".tmp"}{
+  if validBaselineFloorStageName(name){t.Fatal("foreign stage admitted",name)}
+ }
+ if validBoundedRetirementFileName(BoundedSecurityFloorStageName){t.Fatal("uncommitted floor allowed as evidence retirement")}
+}

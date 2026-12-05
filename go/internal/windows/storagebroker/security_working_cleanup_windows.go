@@ -26,7 +26,7 @@ import(
 )
 
 const securityCleanupName="security-floor.json"
-const securityCleanupStage=".security-floor-stage"
+const securityCleanupStage=ficustody.BoundedSecurityFloorStageName
 
 type securityWorkingCleanup struct{
  a *ficustody.StorageAccounting
@@ -110,6 +110,14 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
  if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return nil}
  if err!=nil{return err}
  err=ficustody.WithPinnedBoundedRetirementState(t.scope.working,t.scope.writers,func(dir string)error{
+  // Validate the committed floor before discarding uncommitted staging.
+  // Startup inventory has already charged the exact temporary bytes.
+  if recoveryOnly{
+   if _,err:=securitycapture.ReadWorkingCleanup(t.source,t.anchor,filepath.Join(dir,securityCleanupName));err!=nil{return err}
+   n,err:=ficustody.DiscardBoundedSecurityFloorStage(ctx,t.scope.working,t.scope.writers,dir)
+   if err!=nil{return err}
+   if n!=0{if err:=t.a.CreditVerifiedReclamation(t.scope.metadataRootID(),n);err!=nil{return err}}
+  }
   prior,old,err:=t.read(dir)
   if err!=nil{return err}
   if prior!=nil{
