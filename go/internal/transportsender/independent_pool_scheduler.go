@@ -121,6 +121,13 @@ func poolGenerationSize(g TransportGeneration)(uint64,error){
 // generation envelope limit. A surviving claim is always recovered first.
 // Pool exhaustion defers ownership transfer without deleting source data.
 func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,lane IndependentPoolLane,p *PoolReservation)error{
+ return rolloverIndependentPoolLaneRetry(ctx,c,lane,p,nil)
+}
+
+// A capacity-blocked rollover keeps its original eligible membership and
+// retries at the delivery retry interval. It does not wait for another
+// generation boundary or admit batches published after that boundary.
+func rolloverIndependentPoolLaneRetry(ctx context.Context,c IndependentPoolSchedule,lane IndependentPoolLane,p *PoolReservation,backpressure func(error))error{
  if a:=c.Working[lane.ID];a!=nil&&a.TransactionBudget!=0{
   if a.DirectPool{
    if c.SealDirect==nil||c.Accounting==nil||a.TransactionBudget<8<<20{return errors.New("FI direct pool lane lacks bounded custody authority")}
@@ -135,6 +142,7 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
  }
  eligible,err:=snapshotIndependentRollover(lane.Spool)
  if err!=nil{return err}
+ return retryIndependentPoolCapacity(ctx,c.RetryBackoff,backpressure,func()error{
  for ctx.Err()==nil{
   // A controlled stop closes admission, not an already admitted bounded
   // custody transaction. Drain one claim, including settlement and durable
@@ -175,6 +183,31 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
   // timer boundary. Already retired claim members cannot be selected again.
  }
  return ctx.Err()
+ })
+}
+
+// Only an explicit capacity denial is a safe retry. An error that also
+// contains an uncertain mutation or accounting failure must remain fatal.
+func onlyIndependentPoolCapacity(err error)bool{
+ if err==ErrIndependentPoolCapacity{return true}
+ if multi,ok:=err.(interface{Unwrap()[]error});ok{
+  children:=multi.Unwrap()
+  if len(children)==0{return false}
+  for _,child:=range children{if !onlyIndependentPoolCapacity(child){return false}}
+  return true
+ }
+ if one,ok:=err.(interface{Unwrap()error});ok{return onlyIndependentPoolCapacity(one.Unwrap())}
+ return false
+}
+
+func retryIndependentPoolCapacity(ctx context.Context,delay time.Duration,backpressure func(error),attempt func()error)error{
+ for{
+  if err:=ctx.Err();err!=nil{return err}
+  err:=attempt()
+  if backpressure==nil||delay<=0||!onlyIndependentPoolCapacity(err){return err}
+  backpressure(err)
+  if !waitPoolSchedule(ctx,delay){return ctx.Err()}
+ }
 }
 
 func waitPoolSchedule(ctx context.Context,d time.Duration)bool{
@@ -291,9 +324,9 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
    for ctx.Err()==nil{
     delay:=time.Until(next)
     if delay>0&&!waitPoolSchedule(ctx,delay){return}
-    err:=rolloverIndependentPoolLane(ctx,c,lane,p)
+    err:=rolloverIndependentPoolLaneRetry(ctx,c,lane,p,func(err error){report(lane.ID,"rollover backpressure",err)})
     if ctx.Err()!=nil{
-     if err!=nil&&!errors.Is(err,ErrIndependentPoolCapacity)&&err!=ctx.Err(){
+     if err!=nil&&!onlyIndependentPoolCapacity(err)&&err!=ctx.Err(){
       reportMu.Lock();shutdownErr=errors.Join(shutdownErr,fmt.Errorf("FI lane %s rollover drain: %w",lane.ID,err));reportMu.Unlock()
       report(lane.ID,"rollover drain",err)
      }
@@ -301,7 +334,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
     }
     if err!=nil{
      report(lane.ID,"rollover",err)
-     if !errors.Is(err,ErrIndependentPoolCapacity){return}
+     return
     }
     // Skip elapsed timer ticks; no concurrent claim owner per lane.
     next=next.Add(c.RolloverInterval)
