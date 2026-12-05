@@ -51,6 +51,7 @@ type authoritySnapshot struct {
 	volumes       []string
 	serverSources map[string]serverbaseline.Source
     serverStateRoots map[string]string // immutable, installed bounded placement
+    configuredAuditWitness func()(string,error)
 }
 
 // FI v1 raw-journal authority is the verified local NTFS source inventory,
@@ -181,7 +182,18 @@ func ServeReadyWithStateRoots(ctx context.Context, governedRoots []string, hostS
  return serveReady(ctx,governedRoots,hostSources,"",stateRoots,ready,true,true)
 }
 
+// ServeReadyWithConfiguredAudit provides one fixed, read-only native witness
+// operation on the already authenticated bounded USN broker.
+func ServeReadyWithConfiguredAudit(ctx context.Context,governedRoots []string,hostSources []volumecoverage.Source,stateRoots map[string]string,ready func(),witness func()(string,error))error{
+ if stateRoots==nil||witness==nil{return errors.New("FI bounded configured audit broker requires fixed witness authority")}
+ return serveReadyInternal(ctx,governedRoots,hostSources,"",stateRoots,ready,witness,true,true)
+}
+
 func serveReady(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string, stateRoots map[string]string, ready func(), independent ...bool) error {
+ return serveReadyInternal(ctx,governedRoots,hostSources,stateRoot,stateRoots,ready,nil,independent...)
+}
+
+func serveReadyInternal(ctx context.Context, governedRoots []string, hostSources []volumecoverage.Source, stateRoot string, stateRoots map[string]string, ready func(), auditWitness func()(string,error), independent ...bool) error {
  if len(independent)>2{return errors.New("FI broker ambiguous mode")}
  separate:=len(independent)>=1&&independent[0]
  four:=len(independent)==2&&independent[1]
@@ -197,6 +209,10 @@ func serveReady(ctx context.Context, governedRoots []string, hostSources []volum
 	}
     if stateRoots!=nil {
         if err:=authority.bindServerStateRoots(stateRoots);err!=nil{return err}
+    }
+    if auditWitness!=nil{
+        if stateRoots==nil||!four{return errors.New("FI configured audit witness requires bounded independent source")}
+        authority.configuredAuditWitness=auditWitness
     }
 
 	collectorSID, _, _, err := windows.LookupSID("", `NT SERVICE\`+CollectorServiceName)
@@ -470,6 +486,12 @@ func handleConnectionWithRoles(handle windows.Handle,collectorSID *windows.SID,a
 	}
 
 	switch value.Operation {
+    case operationConfiguredAuditWitness:
+        if authority.configuredAuditWitness==nil{return writeFailure(stream,errors.New("FI configured audit witness not admitted"))}
+        witness,err:=authority.configuredAuditWitness()
+        if err!=nil{return writeFailure(stream,err)}
+        if !validConfiguredAuditWitness(witness){return writeFailure(stream,errors.New("FI configured audit witness invalid"))}
+        return writeResponse(stream,response{Data:[]byte(witness)})
 	case operationAuditPolicy:
 		// The Collector service SID is already authenticated above. The request
 		// contains no parameters; only four fixed policy flags can be returned.
@@ -570,6 +592,10 @@ func brokerOperationSIDs(op uint16,server,governed,source *windows.SID,separate 
  if len(security)>1{return nil}
  var sec *windows.SID
  if len(security)==1{sec=security[0]}
+ if op==operationConfiguredAuditWitness{
+  if !separate||sec==nil||!sec.IsValid()||source==nil||!source.IsValid(){return nil}
+  return []*windows.SID{source}
+ }
  if sec!=nil{
   if !separate||!sec.IsValid(){return nil}
   // No privilege is acquired merely because another producer uses the

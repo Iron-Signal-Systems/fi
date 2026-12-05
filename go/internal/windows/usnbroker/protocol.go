@@ -25,6 +25,7 @@ const (
 	operationSACL        uint16 = 4
 	operationAuditPolicy uint16 = 5
 	operationServerBaselineSACL uint16 = 6
+    operationConfiguredAuditWitness uint16 = 7
 
 	requestHeaderSize  = 24
 	responseHeaderSize = 76
@@ -103,7 +104,7 @@ func readRequest(reader io.Reader) (request, error) {
 	rootLength := binary.LittleEndian.Uint32(header[8:12])
 	payload := binary.LittleEndian.Uint64(header[12:20])
 	auxiliary := binary.LittleEndian.Uint32(header[20:24])
-	if rootLength > maxRootBytes || (rootLength == 0 && operation != operationAuditPolicy) {
+	if rootLength > maxRootBytes || (rootLength == 0 && operation != operationAuditPolicy && operation != operationConfiguredAuditWitness) {
 		return request{}, errors.New("invalid FI USN governed-root length")
 	}
 
@@ -121,7 +122,7 @@ func readRequest(reader io.Reader) (request, error) {
 		if auxiliary != 0 {
 			return request{}, errors.New("FI USN read request reserved field is not zero")
 		}
-	case operationAuditPolicy:
+	case operationAuditPolicy, operationConfiguredAuditWitness:
 		if rootLength != 0 || payload != 0 || auxiliary != 0 {
 			return request{}, errors.New("FI audit-policy request must contain no root or parameters")
 		}
@@ -187,7 +188,7 @@ func writeRequest(writer io.Writer, value request) error {
 		}
 		rootBytes=[]byte(value.GovernedRoot+"\x00"+value.BaselineScopeID+"\x00"+value.BaselineRunID)
 	}
-	if len(rootBytes) > maxRootBytes || (len(rootBytes) == 0 && value.Operation != operationAuditPolicy) || !utf8.Valid(rootBytes) {
+	if len(rootBytes) > maxRootBytes || (len(rootBytes) == 0 && value.Operation != operationAuditPolicy && value.Operation != operationConfiguredAuditWitness) || !utf8.Valid(rootBytes) {
 		return errors.New("invalid FI USN governed root")
 	}
 
@@ -206,7 +207,7 @@ func writeRequest(writer io.Writer, value request) error {
 			return errors.New("FI USN read request contains unexpected containment fields")
 		}
 		payload = uint64(value.StartUSN)
-	case operationAuditPolicy:
+	case operationAuditPolicy, operationConfiguredAuditWitness:
 		if value.GovernedRoot != "" || value.StartUSN != 0 || value.FileReferenceNumber != 0 || value.SequenceNumber != 0 {
 			return errors.New("FI audit-policy request must contain no root or parameters")
 		}
@@ -355,4 +356,10 @@ func writeAll(writer io.Writer, value []byte) error {
 		value = value[written:]
 	}
 	return nil
+}
+
+func validConfiguredAuditWitness(s string)bool{
+ if len(s)!=64{return false}
+ for _,c:=range s{if !((c>='0'&&c<='9')||(c>='a'&&c<='f')){return false}}
+ return true
 }

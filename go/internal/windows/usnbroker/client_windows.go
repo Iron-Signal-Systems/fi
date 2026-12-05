@@ -280,3 +280,13 @@ func validateJournal(value Journal) error {
 	}
 	return nil
 }
+
+// QueryConfiguredAuditWitness requests only the helper's fixed native ACL
+// witness. No caller-selected path, SID, file identity, or content read.
+func QueryConfiguredAuditWitness(ctx context.Context)(string,error){
+ result,err:=roundTrip(ctx,request{Operation:operationConfiguredAuditWitness})
+ if err!=nil{return "",err}
+ witness:=string(result.Data)
+ if !validConfiguredAuditWitness(witness){return "",errors.New("FI configured audit broker returned invalid witness")}
+ return witness,nil
+}

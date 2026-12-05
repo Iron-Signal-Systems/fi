@@ -9,10 +9,14 @@ package main
 import (
 	"context"
     "fmt"
+    "strings"
 	"os"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
     "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
 	"github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/storagebroker"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
@@ -70,9 +74,29 @@ func (service *fiUSNReaderService) Execute(
     // Reuse the same placement resolver used by the bounded producers.
     // Only the installed config and discovered source inventory supply routes.
     var stateRoots map[string]string
+    var auditWitness func()(string,error)
     if value.BoundedStorage.Configured(){
         startup,err:=storagebroker.StartupConfigFromSources(value,plan.Sources)
         if err!=nil{return readerFailure("bounded server state placement",err)}
+        if value.Storage.DataRoot!=""{
+            path,err:=privilegedaudit.DirectoryForDataRoot(value.Storage.DataRoot)
+            if err!=nil{return readerFailure("configured audit placement",err)}
+            actual,err:=privilegedaudit.Directory()
+            if err!=nil||!strings.EqualFold(path,actual){return readerFailure("configured audit placement",fmt.Errorf("helper path differs from configured data root: %v",err))}
+            var volume records.VolumeIdentity
+            for _,source:=range plan.Sources{
+                if len(path)>=3&&strings.EqualFold(source.RepresentativeRoot,path[:3]){volume=source.VolumeIdentity;break}
+            }
+            if err:=records.ValidateVolumeIdentity(volume);err!=nil{return readerFailure("configured audit source",err)}
+            writer,err:=ficustody.CurrentWriterTokenSID()
+            if err!=nil{return readerFailure("configured audit writer",err)}
+            auditWitness=func()(string,error){
+                w,err:=ficustody.ReadConfiguredNativeRoot(path,records.USNRootConfiguredStorage,writer,volume)
+                if err!=nil{return "",err}
+                return usn.BoundedWitnessHash(w)
+            }
+            if _,err:=auditWitness();err!=nil{return readerFailure("configured audit native witness",err)}
+        }
         stateRoots=make(map[string]string,len(startup.SourceGUIDs))
         for drive:=range startup.SourceGUIDs{
             lane,err:=startup.Placement.Lane(drive,ficustody.ServerProducer)
@@ -85,6 +109,10 @@ func (service *fiUSNReaderService) Execute(
     admitted:=make(chan struct{})
 	go func() {
         if stateRoots!=nil{
+            if auditWitness!=nil{
+                done <- usnbroker.ServeReadyWithConfiguredAudit(ctx,governedRoots,plan.Sources,stateRoots,func(){close(admitted)},auditWitness)
+                return
+            }
             done <- usnbroker.ServeReadyWithStateRoots(ctx,governedRoots,plan.Sources,stateRoots,func(){close(admitted)})
             return
         }
