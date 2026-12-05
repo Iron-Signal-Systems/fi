@@ -31,8 +31,8 @@ func TestC1GovernedPendingPlanContainsOnlyAdditiveIsolatedDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 14 {
-        t.Fatalf("expected thirteen checksum-pinned migrations and lifecycle DDL, got %d", len(plan))
+	if len(plan) != 15 {
+        t.Fatalf("expected fourteen checksum-pinned migrations and lifecycle DDL, got %d", len(plan))
 	}
 	if plan[0].Name != "0001_relational.sql" ||
 		plan[4].Name != "0005_usn_capture_binding.sql" ||
@@ -44,7 +44,8 @@ func TestC1GovernedPendingPlanContainsOnlyAdditiveIsolatedDDL(t *testing.T) {
         plan[10].Name != "0011_usn_source_attestation_v1.sql" ||
         plan[11].Name != "0012_server_baseline_delegated_coverage.sql" ||
         plan[12].Name != "0013_usn_multi_root_exclusion.sql" ||
-        plan[13].Name != "c1_governed_pending_control" {
+        plan[13].Name != "0014_usn_expanded_exclusion_policy.sql" ||
+        plan[14].Name != "c1_governed_pending_control" {
 		t.Fatal("C1 pending: unapproved source migration order")
 	}
 	for _, step := range plan {
@@ -141,4 +142,16 @@ func TestC1GovernedPending0012ExactViewContractForDevReset(t *testing.T) {
     sort.Strings(names)
     const pinned="server_baseline_receipt_evidence_counts,usn_volume_interval_coverage,usn_volume_source_coverage,usn_volume_unmatched_changes,usn_volume_v2_attested_coverage"
     if strings.Join(names,",")!=pinned{t.Fatalf("RESET_DB expected view inventory differs: %q",strings.Join(names,","))}
+}
+
+func TestC1GovernedPendingExpandedPolicyIsolation(t *testing.T){
+ plan,err:=C1GovernedPendingPlan()
+ if err!=nil{t.Fatal(err)}
+ sql:=c1PendingExecutableSQL(plan[13].SQL)
+ if !strings.Contains(sql,"ALTER TABLE fi_c1_pending.usn_custody_exclusion")||
+  !strings.Contains(sql,"VerifiedNTFSCustodyAncestryV3")||
+  strings.Count(sql,"DROP CONSTRAINT")!=2||strings.Count(sql,"ADD CONSTRAINT")!=2||
+  strings.Contains(sql,"ADD COLUMN")||strings.Contains(sql,"CREATE TABLE")||strings.Contains(sql,"CREATE VIEW"){
+  t.Fatal("C1 pending expanded policy changed more than the existing constraints")
+ }
 }
