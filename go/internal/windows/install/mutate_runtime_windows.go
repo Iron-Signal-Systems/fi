@@ -22,7 +22,10 @@ type runtimeReconcileSnapshot struct {
 
 func reconcileFIRuntimeServices(
 	plan InstallPlan,
+    reporting ...*installerProgress,
 ) (func() error, error) {
+    progress:=optionalInstallerProgress(reporting)
+    finish:=func(error){}
 	manager, err :=
 		mgr.Connect()
 	if err != nil {
@@ -65,6 +68,7 @@ func reconcileFIRuntimeServices(
 	fail := func(
 		base error,
 	) (func() error, error) {
+        finish(base)
 		restoreErr :=
 			restoreFIRuntimeReconcileSnapshots(
 				snapshots,
@@ -103,6 +107,7 @@ func reconcileFIRuntimeServices(
 			continue
 		}
 
+        finish=progress.begin("Reconcile runtime "+name)
 		contract, found :=
 			contractByName[name]
 		if !found {
@@ -237,6 +242,7 @@ func reconcileFIRuntimeServices(
 			}
 
 			service.Close()
+            finish(nil)
 			continue
 		}
 
@@ -394,6 +400,7 @@ func reconcileFIRuntimeServices(
 		}
 
 		service.Close()
+        finish(nil)
 	}
 
 	rollback :=
