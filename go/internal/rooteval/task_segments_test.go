@@ -93,3 +93,19 @@ func TestTaskSegmentSyncReleasesFullWriter(t *testing.T){
  raw,err:=io.ReadAll(io.NewSectionReader(q,0,16))
  if err!=nil||string(raw)!="12345678abcdefgh"{t.Fatal(string(raw),err)}
 }
+
+type missingTaskEntry struct{os.DirEntry}
+func(e missingTaskEntry)Info()(os.FileInfo,error){return nil,os.ErrNotExist}
+func TestTaskInspectionToleratesOnlyAuthorizedRetirementRace(t *testing.T){
+ q,err:=newTaskSegmentStream(t.TempDir(),8)
+ if err!=nil{t.Fatal(err)}
+ if _,err:=q.WriteAt([]byte("12345678abcdefgh"),0);err!=nil{t.Fatal(err)}
+ if err:=q.Close();err!=nil{t.Fatal(err)}
+ entries,err:=os.ReadDir(q.dir);if err!=nil||len(entries)!=2{t.Fatal(entries,err)}
+ entries[0]=missingTaskEntry{entries[0]}
+ if _,_,_,err:=inspectTaskSegmentEntries(q,8,16,entries);err!=nil{t.Fatal("retired prefix blocked verification",err)}
+ if _,_,_,err:=inspectTaskSegmentEntries(q,0,16,entries);!os.IsNotExist(err){t.Fatal("missing committed evidence accepted",err)}
+ entries,err=os.ReadDir(q.dir);if err!=nil{t.Fatal(err)}
+ entries[1]=missingTaskEntry{entries[1]}
+ if _,_,_,err:=inspectTaskSegmentEntries(q,8,16,entries);!os.IsNotExist(err){t.Fatal("missing retained segment accepted",err)}
+}

@@ -85,9 +85,14 @@ func openTaskSegmentStream(dir string,width,floor,tail int64)(*taskSegmentStream
 // Inspect without opening a writer or deleting uncommitted staging.
 func inspectTaskSegments(q *taskSegmentStream,floor,tail int64)(staging []string,truncate string,truncateSize int64,err error){
  if q==nil||floor<0||tail<floor||(floor%q.width!=0&&floor!=tail){return nil,"",0,errors.New("invalid retained task interval")}
- width:=q.width
  entries,err:=os.ReadDir(q.dir)
  if err!=nil{return nil,"",0,err}
+ return inspectTaskSegmentEntries(q,floor,tail,entries)
+}
+
+// Separate enumeration from validation for deterministic race testing.
+func inspectTaskSegmentEntries(q *taskSegmentStream,floor,tail int64,entries []os.DirEntry)(staging []string,truncate string,truncateSize int64,err error){
+ width:=q.width
  first:=floor/width
  if floor%width!=0{first++}
  end:=tail/width
