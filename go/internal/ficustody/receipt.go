@@ -26,7 +26,7 @@ type PreparedRead struct{
 
 func PrepareRead(batch records.USNReadBatch,verified Snapshot,
   nativeWitnessSHA256 string)(PreparedRead,error){
-  if len(verified.AdditionalRoots)!=0{return PreparedRead{},errors.New("FI multi-root exclusion requires a reviewed cross-branch attestation contract")}
+  if len(verified.AdditionalRoots)!=0||len(verified.ConfiguredRoots)!=0{return PreparedRead{},errors.New("FI multi-root exclusion requires a reviewed cross-branch attestation contract")}
   classification,err:=Classify(batch,verified)
   if err!=nil{return PreparedRead{},err}
   scope,err:=usncapture.VolumeCaptureScopeID(batch.VolumeIdentity)
@@ -83,6 +83,7 @@ func hashJSON(value any)(string,error){
 // gated until the backend projection schema and native bootstrap agree.
 func bindVerifiedRootInventory(r *records.USNCustodyExclusionReceipt,s Snapshot)error{
  if r==nil||r.ExcludedRecordCount<=0||r.VolumeIdentity!=s.Volume{return errors.New("FI root attestation requires actual exclusions on exact source volume")}
+ if len(s.ConfiguredRoots)!=0{return errors.New("FI expanded native inventory cannot be attested by a legacy receipt")}
  if _,err:=snapshotRootSet(s);err!=nil{return err}
  root:=s.Root
  r.Version=records.USNCustodyExclusionVersion

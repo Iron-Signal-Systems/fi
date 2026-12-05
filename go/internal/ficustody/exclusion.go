@@ -42,6 +42,9 @@ type Snapshot struct{
     // AdditionalRoots is canonical native root inventory, not a path alias.
     // Omit it for legacy snapshots to preserve their exact persisted hashes.
     AdditionalRoots []records.NTFSObjectIdentity `json:",omitempty"`
+    // ConfiguredRoots is a separate native source inventory. Retained
+    // archives are recorded but never authorize active USN omission.
+    ConfiguredRoots []records.USNAdditionalExclusionRoot `json:",omitempty"`
     Directories []DirectoryEdge
     Tainted []records.NTFSObjectIdentity
 }
@@ -56,6 +59,19 @@ type Classification struct{
 }
 
 func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,error){
+    if len(snapshot.ConfiguredRoots)!=0{return Classification{},errors.New("FI expanded inventory requires expanded classification and attestation")}
+    return classifyNative(batch,snapshot,false)
+}
+
+// ClassifyExpanded is a staged classifier. Its caller must first admit
+// the immutable installed seed and eventually persist a v3 receipt.
+// A retained archive is evidence, not an active custody writer.
+func ClassifyExpanded(batch records.USNReadBatch,snapshot Snapshot)(Classification,error){
+    if len(snapshot.ConfiguredRoots)==0{return Classification{},errors.New("FI expanded classifier missing configured inventory")}
+    return classifyNative(batch,snapshot,true)
+}
+
+func classifyNative(batch records.USNReadBatch, snapshot Snapshot, expanded bool)(Classification,error){
     var rejected Classification
     if err:=records.ValidateUSNReadBatch(batch);err!=nil{return rejected,err}
     if err:=records.ValidateVolumeIdentity(snapshot.Volume);err!=nil{return rejected,err}
@@ -64,11 +80,20 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
     }
     roots,err:=snapshotRootSet(snapshot)
     if err!=nil{return rejected,err}
+    archives:=map[records.NTFSObjectIdentity]bool{}
+    if expanded{
+        var pool *records.NTFSObjectIdentity
+        if len(snapshot.AdditionalRoots)==1{pool=&snapshot.AdditionalRoots[0]}
+        if err:=records.ValidateUSNAdditionalExclusionRoots(snapshot.Root,pool,snapshot.ConfiguredRoots);err!=nil{return rejected,err}
+        for _,root:=range snapshot.ConfiguredRoots{
+            if root.Role==records.USNRootRetained{archives[root.Identity]=true}else{roots[root.Identity]=true}
+        }
+    }
     edges:=make(map[records.NTFSObjectIdentity]records.NTFSObjectIdentity,len(snapshot.Directories))
     for _,edge:=range snapshot.Directories{
         if err:=records.ValidateNTFSObjectIdentity(edge.Directory);err!=nil{return rejected,err}
         if err:=records.ValidateNTFSObjectIdentity(edge.Parent);err!=nil{return rejected,err}
-        if roots[edge.Directory] || edge.Directory==edge.Parent {
+        if roots[edge.Directory] || archives[edge.Directory] || edge.Directory==edge.Parent {
             return rejected,errors.New("FI custody root rebinding/cyclic seed edge")
         }
         if prev,ok:=edges[edge.Directory];ok && prev!=edge.Parent{
@@ -85,7 +110,7 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
     inCustody:=func(parent records.NTFSObjectIdentity)bool{
         seen:=make(map[records.NTFSObjectIdentity]bool,8)
         for depth:=0;depth<256;depth++{
-            if tainted[parent]{return false}
+            if tainted[parent]||archives[parent]{return false}
             if roots[parent]{return true}
             if seen[parent]{return false}
             seen[parent]=true
@@ -122,7 +147,7 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
         if linkEvent || reparsed || (securityChange && parentInside) {
             tainted[change.FileIdentity]=true
         }
-        trusted:=parentInside && !tainted[change.FileIdentity] &&
+        trusted:=parentInside && !archives[change.FileIdentity] && !tainted[change.FileIdentity] &&
             !linkEvent && !reparsed && !securityChange
         if trusted{
             out.Excluded=append(out.Excluded,change)
@@ -132,7 +157,7 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
         // Update in event order AFTER deciding the recorded event; a
         // RenameNewName to outside custody invalidates all descendants by
         // severing their ancestor edge.
-        if directory{
+        if directory&&!archives[change.FileIdentity]{
             switch {
             case reason&reasonDelete!=0:
                 delete(edges,change.FileIdentity)
@@ -155,6 +180,7 @@ func Classify(batch records.USNReadBatch, snapshot Snapshot)(Classification,erro
     }
     out.Next=Snapshot{Volume:snapshot.Volume,Root:snapshot.Root,
         AdditionalRoots:append([]records.NTFSObjectIdentity(nil),snapshot.AdditionalRoots...),
+        ConfiguredRoots:append([]records.USNAdditionalExclusionRoot(nil),snapshot.ConfiguredRoots...),
         Directories:make([]DirectoryEdge,0,len(edges)),
         Tainted:make([]records.NTFSObjectIdentity,0,len(tainted))}
     // Stable ordering for sealed snapshots on disk and deterministic replay.

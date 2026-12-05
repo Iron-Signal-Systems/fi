@@ -183,3 +183,41 @@ func TestMultiRootClassifierCannotEmitLegacyAttestation(t *testing.T){
  if _,err:=PrepareRead(b,s,"");err==nil{t.Fatal("multi-root classified as legacy receipt")}
  if _,err:=NewDeferredCapture("volume-test","1","100","",s);err==nil{t.Fatal("multi-root deferred capture admitted before wire contract")}
 }
+
+func TestExpandedClassificationRetainsArchiveAndOutsideEvidence(t *testing.T){
+ s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),AdditionalRoots:[]records.NTFSObjectIdentity{fixtureIdentity("6")},
+  ConfiguredRoots:[]records.USNAdditionalExclusionRoot{
+   {Role:records.USNRootInstall,Identity:fixtureIdentity("7")},
+   {Role:records.USNRootData,Identity:fixtureIdentity("8")},
+   {Role:records.USNRootRetained,Identity:fixtureIdentity("9")},
+  },
+  Directories:[]DirectoryEdge{{fixtureIdentity("10"),fixtureIdentity("7")},{fixtureIdentity("11"),fixtureIdentity("8")},{fixtureIdentity("12"),fixtureIdentity("9")}},
+ }
+ b:=fixtureBatch(
+  fixtureChange("20","10","101","2","32"),
+  fixtureChange("21","11","102","2","32"),
+  fixtureChange("22","12","103","2","32"),
+  fixtureChange("23","1","104","2","32"),
+  fixtureChange("24","10","105","2048","32"),
+  fixtureChange("25","10","106","65536","32"),
+  fixtureChange("9","8","107","8192","16"),
+  fixtureChange("26","9","108","2","32"),
+  fixtureChange("27","5","109","2","32"),
+  fixtureChange("28","6","110","2","32"),
+ )
+ out,err:=ClassifyExpanded(b,s)
+ if err!=nil||len(out.Excluded)!=4||len(out.Retain)!=6{t.Fatalf("expanded classification: %+v %v",out,err)}
+ for i,want:=range []string{"103","104","105","106","107","108"}{if out.Retain[i].USN!=want{t.Fatalf("lost event %s",want)}}
+ if !reflect.DeepEqual(out.Next.ConfiguredRoots,s.ConfiguredRoots){t.Fatal("configured root inventory drift")}
+ if _,err:=Classify(b,s);err==nil{t.Fatal("legacy classifier accepted expanded inventory")}
+ if _,err:=PrepareRead(b,s,"");err==nil{t.Fatal("legacy receipt accepted expanded inventory")}
+ if _,err:=NewDeferredCapture("volume-test","1","100","",s);err==nil{t.Fatal("legacy deferred capture accepted expanded inventory")}
+ next,err:=ClassifyExpanded(fixtureBatch(fixtureChange("29","9","111","2","32")),out.Next)
+ if err!=nil||len(next.Retain)!=1{t.Fatal("archive mutation authorized later exclusion")}
+}
+func TestExpandedClassificationRejectsNativeRootAliasAndMutation(t *testing.T){
+ s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),ConfiguredRoots:[]records.USNAdditionalExclusionRoot{{Role:records.USNRootInstall,Identity:fixtureIdentity("7")}}}
+ if _,err:=ClassifyExpanded(fixtureBatch(fixtureChange("7","1","101","2048","16")),s);err==nil{t.Fatal("active root security mutation hidden")}
+ bad:=s;bad.ConfiguredRoots=[]records.USNAdditionalExclusionRoot{{Role:records.USNRootInstall,Identity:s.Root}}
+ if _,err:=ClassifyExpanded(fixtureBatch(fixtureChange("20","5","101","2","32")),bad);err==nil{t.Fatal("native root alias accepted")}
+}

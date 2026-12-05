@@ -44,7 +44,7 @@ func NewDeferredCapture(
     scope,journal,nextUSN,nativeWitnessSHA256 string,
     state Snapshot,
 )(*DeferredCapture,error){
-    if len(state.AdditionalRoots)!=0{return nil,errors.New("FI multi-root exclusion requires the bounded original source recovery path")}
+    if len(state.AdditionalRoots)!=0||len(state.ConfiguredRoots)!=0{return nil,errors.New("FI multi-root exclusion requires the bounded original source recovery path")}
     return newDeferredCapture(scope,journal,nextUSN,nativeWitnessSHA256,state)
 }
 
