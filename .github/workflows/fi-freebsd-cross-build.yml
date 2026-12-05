@@ -2,7 +2,7 @@ name: FI FreeBSD C220 Runtime Build
 
 on:
   push:
-    branches: [dev-backend, backend-usn, main]
+    branches: [dev-backend, backend-usn, backend-usn-fix-volume-selective-binding, main]
     paths:
       - 'go/cmd/fi-receiver/**'
       - 'go/cmd/fi-crl-manager/**'
@@ -113,6 +113,18 @@ jobs:
             tools/deployment/freebsd/operations/CLEAR_REC \
             tools/deployment/freebsd/operations/START_FI-BACKEND
           do sh -n "$s"; done
+      - name: FI v1 selective volume binding migration safety
+        working-directory: .
+        run: |
+          set -eu
+          script=tools/deployment/freebsd/operations/fi_c1_c220_apply_usn_selective_volume_binding_0015.sh
+          sh -n "$script"
+          sh "$script" --selftest
+          if sh "$script" --preflight > /tmp/fi-v1-volume-binding-host-refusal.txt 2>&1; then
+            echo 'FAIL: foreign host allowed C220 FK migration preflight' >&2
+            exit 1
+          fi
+          grep -Fq 'physical root@c220 required' /tmp/fi-v1-volume-binding-host-refusal.txt
       - name: Dev-only RESET_DB offline fail-closed checks
         working-directory: .
         run: |

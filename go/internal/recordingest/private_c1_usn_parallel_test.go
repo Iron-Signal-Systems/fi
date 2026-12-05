@@ -161,7 +161,11 @@ func TestC1USNDependencyClasses(t *testing.T){
         rows:=[]privateP6Record{testC1P6USNRow(1,kind)}
         if privateC1USNNeedsFile(rows){t.Fatalf("%s acquired unrelated File fence",kind)}
     }
-    if !privateC1USNWaitsFor(deps("USNSelectiveObservation"),deps("USNScopedCapture"))||
+    if privateC1USNWaitsFor(deps("USNSelectiveObservation"),deps("USNScopedCapture"))||
+       !privateC1USNWaitsFor(deps("USNSelectiveObservation"),deps("USNVolumeHeader"))||
+       !privateC1USNWaitsFor(deps("USNSelectiveObservation"),deps("USNVolumeChange"))||
+       privateC1USNWaitsFor(deps("USNVolumeChange"),deps("USNVolumeHeader"))||
+       privateC1USNWaitsFor(deps("USNSelectiveObservation"),deps("USNCustodyExclusion"))||
        !privateC1USNWaitsFor(deps("USNObjectObservation"),deps("USNReadBoundary"))||
        privateC1USNWaitsFor(deps("USNReadBoundary"),deps("USNVolumeChange"))||
        privateC1USNWaitsFor(deps("USNScopedCapture"),deps("USNScopedCapture")){
@@ -203,4 +207,22 @@ func TestC1VolumeFlushDoesNotFragmentIndependentFileBuffer(t *testing.T){
         probe.families[2]!=privateP6USN||probe.waits!=1{
         t.Fatalf("stateful File dependency lost: families=%v waits=%d",probe.families,probe.waits)
     }
+}
+
+func TestC1V1SelectiveFlushSubmitsBufferedVolumeParentsFirst(t *testing.T){
+    ctx:=context.Background()
+    sink:=&c1USNVolumeLaneProbe{}
+    b,err:=newPrivateP6Buffers(1,sink)
+    if err!=nil{t.Fatal(err)}
+    for i,kind:=range []string{"USNVolumeHeader","USNVolumeChange","USNSelectiveObservation"}{
+        if err=b.Add(ctx,testC1P6USNRow(int64(i+1),kind));err!=nil{t.Fatal(err)}
+    }
+    if err=b.flushFamily(ctx,privateP6USN,"capacity");err!=nil{t.Fatal(err)}
+    if len(sink.groups)!=2||sink.groups[0][0].prepared.Record.RecordKind!="USNVolumeChange"||
+        sink.groups[1][0].prepared.Record.RecordKind!="USNVolumeHeader"||
+        sink.groups[1][1].prepared.Record.RecordKind!="USNSelectiveObservation"{
+        t.Fatalf("v1 selective handoff preceded original buffered volume events: %+v",sink.groups)
+    }
+    if err=b.Finish(ctx);err!=nil{t.Fatal(err)}
+    if sink.sourceCount!=3||b.total!=3||sink.waitCalls!=1{t.Fatal("signed source accounting changed")}
 }

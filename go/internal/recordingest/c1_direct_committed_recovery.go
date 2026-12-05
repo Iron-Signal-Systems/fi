@@ -152,6 +152,7 @@ func c1DirectCommittedRecoverySourcePlan(ctx context.Context,c C1SoRLocalConfig,
         if err=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
             return empty,audit,fmt.Errorf("C1 recovery: signed USN dependency coverage: %w",err)
         }
+        if err=verifyC1V1AcceptedOrigins(ctx,tx,id);err!=nil{return empty,audit,err}
     }
     ds:=make([]BacklogCheckpointDescriptor,1,len(groups)+1)
     ds[0]=BacklogCheckpointDescriptor{
@@ -198,6 +199,10 @@ func AuditC1DirectCommittedRecovery(ctx context.Context,c C1SoRLocalConfig,
 // command to one source/generation. This function never consumes READY.
 func ReverifyC1DirectCommittedRecovery(ctx context.Context,c C1SoRLocalConfig,
     g *PreparedGeneration)(C1DirectCommittedRecoveryAudit,error){
+    var audit C1DirectCommittedRecoveryAudit
+    owner:=&C1SoRService{DSN:c.WorkerDSN}
+    if err:=owner.acquirePendingSessionLock(ctx);err!=nil{return audit,err}
+    defer owner.pendingSession.Close(context.Background())
     plan,audit,err:=c1DirectCommittedRecoveryPlan(ctx,c,g)
     if err!=nil{return audit,err}
     // These are NOT synthetic Accepted records. Each READY notification
@@ -224,6 +229,7 @@ func ReverifyC1DirectCommittedRecovery(ctx context.Context,c C1SoRLocalConfig,
         ReceiptSHA256:plan.Start.ReceiptSHA256,
     }
     if err=drain.Validate();err!=nil{return audit,err}
+    if err=owner.pendingLockHealthy(ctx);err!=nil{return audit,err}
     if err=c1DirectWriteAccepted(ctx,c.PublisherDSN,drain,
         audit.SignedRecords,audit.SignedBatches,proof,plan);err!=nil{
         return audit,fmt.Errorf("C1 recovery: journal-only locked publication: %w",err)

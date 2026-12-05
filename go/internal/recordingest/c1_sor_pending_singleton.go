@@ -85,6 +85,7 @@ type c1ReadyOwner struct{
     writes sync.RWMutex
     maxGenerations int
     peakActive int
+    deferredPlans map[c1ReadyGenerationKey]*c1V1Plan
 }
 
 func(o *c1ReadyOwner)retire(key c1ReadyGenerationKey,accepted bool){

@@ -138,7 +138,13 @@ type privateP6Lane struct{
     peakBytes int64
     lastReceivedAt time.Time
 }
+const c1V1SelectiveMaxRows=65536
+const c1V1SelectiveMaxBytes int64=256<<20
+
 type privateP6Buffers struct{
+    deferV1Selective bool
+    v1Selective []privateP6Record
+    v1SelectiveBytes int64
     sink privateP6SQLHandoff
     window int
     lastBatch int
@@ -221,6 +227,17 @@ func (b *privateP6Buffers) Add(ctx context.Context,row privateP6Record)error{
     if privateP6Full(src){
         if err=b.flushSource(ctx);err!=nil{return err}
     }
+    if b.deferV1Selective&&row.prepared.Record.RecordKind=="USNSelectiveObservation"{
+        if len(b.v1Selective)>=c1V1SelectiveMaxRows||int64(row.prepared.RecordBytes)>c1V1SelectiveMaxBytes-b.v1SelectiveBytes{
+            b.failed=errors.New("FI v1 P6: selective dependency buffer exceeds admission bound")
+            return b.failed
+        }
+        b.v1Selective=append(b.v1Selective,row)
+        b.v1SelectiveBytes+=int64(row.prepared.RecordBytes)
+        b.total++
+        b.lastBatch,b.lastOrdinal=row.signedBatchIndex,row.ordinal
+        return nil
+    }
     lane:=&b.lanes[family]
     if family==privateP6USN && row.prepared.Record.RecordKind=="USNVolumeChange" {
         // Validated signed volume changes do not depend on USN capture state
@@ -300,6 +317,20 @@ func(b *privateP6Buffers) flushFamilyLane(ctx context.Context,f privateP6Family,
     lane *privateP6Lane,reason string)error{
     if lane==nil||f>=privateP6FamilyCount{return errors.New("FI P6: unknown flush lane")}
     if len(lane.pending)==0{return nil}
+    // A v1 selective outcome needs retained volume events. Flush already
+    // buffered original changes before submitting the selective handoff;
+    // the asynchronous USN dispatcher fences their actual SQL commits.
+    // No File, Security, Coverage, or Other lane is touched.
+    if lane!=&b.usnVolume && f==privateP6USN &&
+        privateC1USNJobDependencies(lane.pending)&privateC1USNSelectiveChild!=0 &&
+        len(b.usnVolume.pending)>0{
+        if err:=b.flushUSNVolume(ctx,"dependency");err!=nil{return err}
+        if async,ok:=b.sink.(interface{AsyncUSNDependencies()bool});!ok||!async.AsyncUSNDependencies(){
+            if wait,ok:=b.sink.(interface{WaitFamily(context.Context,privateP6Family)error});ok{
+                if err:=wait.WaitFamily(ctx,privateP6USN);err!=nil{b.failed=err;return err}
+            }
+        }
+    }
     // A relational parent is a prerequisite of every typed child. This is
     // NOT a family flush: insert the single shared SOURCE identity ledger.
     if err:=b.flushSource(ctx);err!=nil{return err}
@@ -362,6 +393,21 @@ func(b *privateP6Buffers) Finish(ctx context.Context)error{
         if err:=b.flushFamily(ctx,f,"end-of-input");err!=nil{return err}
     }
     if err:=b.flushUSNVolume(ctx,"end-of-input");err!=nil{return err}
+    // Only observations whose exact dependencies include this generation
+    // use this tail. Original source ordinals remain unchanged.
+    lane:=&b.lanes[privateP6USN]
+    for _,row:=range b.v1Selective{
+        if privateP6ShouldFlush(lane,int64(row.prepared.RecordBytes)){
+            if err:=b.flushFamily(ctx,privateP6USN,"dependency");err!=nil{return err}
+        }
+        privateP6Enqueue(lane,row)
+        if privateP6Full(lane){
+            if err:=b.flushFamily(ctx,privateP6USN,"dependency");err!=nil{return err}
+        }
+    }
+    if err:=b.flushFamily(ctx,privateP6USN,"end-of-input");err!=nil{return err}
+    b.v1Selective=nil
+    b.v1SelectiveBytes=0
     // P6's original SQL coordinator was synchronous. C1 waits for all five
     // shared worker commits across all five families before signed input completes.
     if wait,ok:=b.sink.(interface{WaitAll(context.Context)error});ok{

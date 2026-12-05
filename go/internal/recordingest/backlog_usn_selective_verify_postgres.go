@@ -31,20 +31,32 @@ FROM fi.usn_selective_observation o
 JOIN fi.source_record sr ON sr.source_record_id=o.source_record_id
 JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
 JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
-JOIN fi.usn_scoped_capture cap ON cap.source_record_id=o.original_capture_source_record_id
-JOIN fi.source_record original_sr ON original_sr.source_record_id=cap.source_record_id
-JOIN fi.source_batch original_sb ON original_sb.source_batch_id=original_sr.source_batch_id
-JOIN fi.recorded_generation original_rg ON original_rg.recorded_generation_id=original_sb.recorded_generation_id
+LEFT JOIN fi.usn_volume_header cap ON cap.source_record_id=o.original_capture_source_record_id
+LEFT JOIN fi.source_record original_sr ON original_sr.source_record_id=cap.source_record_id
+LEFT JOIN fi.source_batch original_sb ON original_sb.source_batch_id=original_sr.source_batch_id
+LEFT JOIN fi.recorded_generation original_rg ON original_rg.recorded_generation_id=original_sb.recorded_generation_id
 LEFT JOIN fi.file_observation ntfs ON ntfs.source_record_id=o.source_record_id
+LEFT JOIN fi.governed_root root ON root.governed_root_id=ntfs.governed_root_id
+JOIN fi.ntfs_object obj ON obj.ntfs_object_id=o.file_ntfs_object_id
+JOIN fi.ntfs_object rootobj ON rootobj.ntfs_object_id=o.root_ntfs_object_id
 WHERE sb.recorded_generation_id=$1 AND (
     sr.record_kind<>'USNSelectiveObservation'
  OR sr.scope_id<>o.governed_scope_id
- OR original_rg.source_id<>rg.source_id
- OR original_sr.scope_id<>o.governed_scope_id
+ OR cap.source_record_id IS NULL
+ OR original_rg.source_id IS DISTINCT FROM rg.source_id
+ OR cap.source_id IS DISTINCT FROM rg.source_id
+ OR original_sr.record_kind IS DISTINCT FROM 'USNVolumeHeader'
+ OR original_sr.scope_id IS DISTINCT FROM o.capture_scope_id
  OR cap.capture_scope_id<>o.capture_scope_id
- OR cap.governed_scope_id<>o.governed_scope_id
  OR cap.ntfs_volume_id<>o.ntfs_volume_id
- OR cap.root_ntfs_object_id<>o.root_ntfs_object_id
+ OR obj.ntfs_volume_id<>o.ntfs_volume_id
+ OR rootobj.ntfs_volume_id<>o.ntfs_volume_id
+ OR (o.observation_status='Observed' AND (
+     ntfs.ntfs_object_id IS DISTINCT FROM o.file_ntfs_object_id
+     OR root.ntfs_object_id IS DISTINCT FROM o.root_ntfs_object_id
+     OR root.ntfs_volume_id IS DISTINCT FROM o.ntfs_volume_id
+     OR root.source_id IS DISTINCT FROM rg.source_id
+     OR root.scope_id IS DISTINCT FROM o.governed_scope_id))
  OR cap.journal_id<>o.journal_id
  OR cap.start_usn<>o.start_usn
  OR cap.next_usn<>o.next_usn
@@ -97,9 +109,26 @@ FROM claimed
 JOIN fi.usn_selective_observation o ON o.source_record_id=claimed.source_record_id
 WHERE claimed.occurrences > (
  SELECT count(*)
- FROM fi.usn_scoped_change original
- WHERE original.source_record_id=o.original_capture_source_record_id
-   AND original.file_ntfs_object_id=o.file_ntfs_object_id
+ FROM fi.usn_volume_header h
+ JOIN fi.ntfs_object obj ON obj.ntfs_object_id=o.file_ntfs_object_id
+ JOIN fi.usn_volume_change original
+   ON original.source_id=h.source_id
+  AND original.capture_scope_id=h.capture_scope_id
+  AND original.journal_id=h.journal_id
+  AND original.start_usn=h.start_usn
+  AND original.next_usn=h.next_usn
+  AND original.source_batch_sha256=h.source_batch_sha256
+  AND original.source_record_count=h.source_record_count
+  AND original.file_identity_method=obj.identity_method_version
+  AND original.file_reference_number=obj.file_reference_number
+  AND original.file_sequence_number=obj.sequence_number
+ JOIN fi.source_record sr ON sr.source_record_id=original.source_record_id
+ JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+ JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
+ WHERE h.source_record_id=o.original_capture_source_record_id
+   AND obj.ntfs_volume_id=h.ntfs_volume_id
+   AND rg.source_id=h.source_id
+   AND sr.record_kind='USNVolumeChange' AND sr.scope_id=h.capture_scope_id
    AND original.usn=claimed.usn
 )
 LIMIT 1
@@ -141,6 +170,7 @@ JOIN fi.recorded_generation ng ON ng.recorded_generation_id=nsb.recorded_generat
 JOIN fi.usn_selective_observation older
   ON older.original_capture_source_record_id=newer.original_capture_source_record_id
  AND older.governed_scope_id=newer.governed_scope_id
+ AND older.root_ntfs_object_id=newer.root_ntfs_object_id
  AND older.file_ntfs_object_id=newer.file_ntfs_object_id
  AND older.source_record_id<>newer.source_record_id
 JOIN fi.source_record osr ON osr.source_record_id=older.source_record_id

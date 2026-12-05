@@ -1,0 +1,43 @@
+//go:build fi_c1_sor_dev
+
+package recordingest
+
+import (
+ "context"
+ "testing"
+)
+
+func TestC1V1DependencyDecisions(t *testing.T){
+ d:=c1V1Demand{counts:map[string]int64{"104":2}}
+ event:=c1V1Event{d.identity,"104"}
+ empty:=c1V1Proof{}
+ if ok,_,err:=c1V1Decide(d,empty,empty);ok||err!=nil{t.Fatalf("missing header not deferred: %t %v",ok,err)}
+ a:=c1V1Proof{headers:1,expected:3,events:1,minCount:3,maxCount:3,triggers:map[c1V1Event]int64{event:1}}
+ if ok,_,err:=c1V1Decide(d,a,empty);ok||err!=nil{t.Fatalf("missing external event not deferred: %t %v",ok,err)}
+ l:=c1V1Proof{events:1,minCount:3,maxCount:3,triggers:map[c1V1Event]int64{event:1}}
+ if ok,local,err:=c1V1Decide(d,a,l);!ok||!local||err!=nil{t.Fatalf("split original custody not admitted: %t %t %v",ok,local,err)}
+ a.events=2;a.triggers[event]=2
+ if ok,local,err:=c1V1Decide(d,a,empty);!ok||local||err!=nil{t.Fatalf("accepted dependency not admitted: %t %t %v",ok,local,err)}
+ a.events=3;a.triggers[event]=1
+ if _,_,err:=c1V1Decide(d,a,empty);err==nil{t.Fatal("forged complete interval trigger deferred instead of rejected")}
+ l.headers=1
+ if _,_,err:=c1V1Decide(d,a,l);err==nil{t.Fatal("duplicate source header admitted")}
+}
+
+func TestC1V1LaterLocalVolumeParentsBeforeSelective(t *testing.T){
+ ctx:=context.Background()
+ sink:=&c1USNVolumeLaneProbe{}
+ b,err:=newPrivateP6Buffers(1,sink)
+ if err!=nil{t.Fatal(err)}
+ b.deferV1Selective=true
+ for i,k:=range []string{"USNSelectiveObservation","USNVolumeHeader","USNVolumeChange"}{
+   if err=b.Add(ctx,testC1P6USNRow(int64(i+1),k));err!=nil{t.Fatal(err)}
+ }
+ if err=b.Finish(ctx);err!=nil{t.Fatal(err)}
+ if len(sink.groups)!=3||sink.groups[0][0].prepared.Record.RecordKind!="USNVolumeHeader"||
+    sink.groups[1][0].prepared.Record.RecordKind!="USNVolumeChange"||
+    sink.groups[2][0].prepared.Record.RecordKind!="USNSelectiveObservation"||
+    sink.groups[2][0].ordinal!=1||sink.sourceCount!=3||b.total!=3{
+   t.Fatal("same-generation dependency reordered source identity or typed parents")
+ }
+}

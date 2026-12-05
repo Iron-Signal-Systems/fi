@@ -17,9 +17,9 @@ import (
     "github.com/jackc/pgx/v5"
 )
 
-// A separate signed File-ID observation must bind exactly one prior scoped
-// original USN source interval from this sender/source identity. Reusing a
-// hash or root from a different source, scope, volume, journal or range fails.
+// A separate signed File-ID observation binds the retained volume header.
+// Current governed-root identity is a separate signed fact; the volume
+// header does not claim historical membership in that governed root.
 func projectUSNSelectiveObservation(
     ctx context.Context,tx pgx.Tx,sourceID string,sourceRecordID int64,
     scopeID string,value usnSelectiveObservationPayload,
@@ -38,19 +38,19 @@ func projectUSNSelectiveObservation(
     if err!=nil{return err}
 
     rows,err:=tx.Query(ctx,`
-SELECT sc.source_record_id
-FROM fi.usn_scoped_capture AS sc
-JOIN fi.source_record AS sr ON sr.source_record_id=sc.source_record_id
-JOIN fi.source_batch AS sb ON sb.source_batch_id=sr.source_batch_id
-JOIN fi.recorded_generation AS rg ON rg.recorded_generation_id=sb.recorded_generation_id
-WHERE rg.source_id=$1 AND sr.scope_id=$2 AND sc.governed_scope_id=$2
-  AND sc.capture_scope_id=$3 AND sc.ntfs_volume_id=$4
-  AND sc.root_ntfs_object_id=$5 AND sc.journal_id=$6::numeric
-  AND sc.start_usn=$7::numeric AND sc.next_usn=$8::numeric
-  AND sc.source_batch_sha256=$9
-ORDER BY sc.source_record_id
+SELECT h.source_record_id
+FROM fi.usn_volume_header h
+JOIN fi.source_record sr ON sr.source_record_id=h.source_record_id
+JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
+WHERE rg.source_id=$1 AND h.source_id=$1
+  AND sr.record_kind='USNVolumeHeader' AND sr.scope_id=$2
+  AND h.capture_scope_id=$2 AND h.ntfs_volume_id=$3
+  AND h.journal_id=$4::numeric AND h.start_usn=$5::numeric
+  AND h.next_usn=$6::numeric AND h.source_batch_sha256=$7
+ORDER BY h.source_record_id
 LIMIT 2
-`,sourceID,scopeID,value.CaptureScopeID,volumeID,rootID,
+`,sourceID,value.CaptureScopeID,volumeID,
         value.JournalID,value.StartUSN,value.NextUSN,digest)
     if err!=nil{return fmt.Errorf("lookup original source-bound USN observation: %w",err)}
     var captureRecordID int64
@@ -62,8 +62,11 @@ LIMIT 2
     err=rows.Err()
     rows.Close()
     if err!=nil{return err}
+    if count==0{
+        return errors.New("FI v1 selective observation awaits exact retained volume header")
+    }
     if count!=1||captureRecordID<=0{
-        return errors.New("FI independently observed NTFS object has no unique matching original USN scope/custody")
+        return errors.New("FI v1 selective observation has ambiguous retained volume custody")
     }
 
     // The original signed trigger set is admitted with the child rows in
@@ -100,10 +103,26 @@ requested_counts AS (
 ),
 original_counts AS (
  SELECT original.usn,count(*) AS available
- FROM fi.usn_scoped_change original
+ FROM fi.usn_volume_header h
+ JOIN fi.ntfs_object obj ON obj.ntfs_object_id=$3
+ JOIN fi.usn_volume_change original
+   ON original.source_id=h.source_id
+  AND original.capture_scope_id=h.capture_scope_id
+  AND original.journal_id=h.journal_id
+  AND original.start_usn=h.start_usn
+  AND original.next_usn=h.next_usn
+  AND original.source_batch_sha256=h.source_batch_sha256
+  AND original.source_record_count=h.source_record_count
+  AND original.file_identity_method=obj.identity_method_version
+  AND original.file_reference_number=obj.file_reference_number
+  AND original.file_sequence_number=obj.sequence_number
+ JOIN fi.source_record sr ON sr.source_record_id=original.source_record_id
+ JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+ JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
  JOIN requested_counts r ON r.usn=original.usn
- WHERE original.source_record_id=$2
-   AND original.file_ntfs_object_id=$3
+ WHERE h.source_record_id=$2 AND obj.ntfs_volume_id=h.ntfs_volume_id
+   AND rg.source_id=h.source_id
+   AND sr.record_kind='USNVolumeChange' AND sr.scope_id=h.capture_scope_id
  GROUP BY original.usn
 ),
 all_proven AS (
