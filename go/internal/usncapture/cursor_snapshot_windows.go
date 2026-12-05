@@ -18,6 +18,11 @@ import (
 // single owner. Readers must not deny delete sharing or retain the handle
 // between observations. A short rename window is not a source gap.
 func readCursorSnapshot(path string) ([]byte,error) {
+ if sourceCursorPath(path) {
+  unlock,err:=lockSourceCursorBoundary(path,false)
+  if err!=nil{return nil,err}
+  defer unlock()
+ }
  p,err:=windows.UTF16PtrFromString(path)
  if err!=nil{return nil,err}
  const attempts=20

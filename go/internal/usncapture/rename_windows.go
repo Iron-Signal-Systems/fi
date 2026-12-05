@@ -9,7 +9,6 @@ package usncapture
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"time"
 	"syscall"
 	"unsafe"
@@ -32,8 +31,12 @@ func commitRename(from, to string) error {
 	// Only mutable source cursors are replaced while independent readers
 	// may still have the previous file open. MoveFileExW can report
 	// ACCESS_DENIED for this case even with FILE_SHARE_DELETE.
-	name := filepath.Base(to)
-	cursor := name == captureName || name == processedName
+	cursor := sourceCursorPath(to)
+	if cursor {
+		unlock, err := lockSourceCursorBoundary(to, true)
+		if err != nil { return fmt.Errorf("commit USN capture file %q: %w", to, err) }
+		defer unlock()
+	}
 	attempt := func() error {
 		result, _, callErr := moveFileEx.Call(uintptr(unsafe.Pointer(source)), uintptr(unsafe.Pointer(dest)), moveReplaceExisting|moveWriteThrough)
 		if result == 0 { return callErr }

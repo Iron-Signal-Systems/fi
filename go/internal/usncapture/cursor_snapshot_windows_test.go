@@ -12,6 +12,7 @@ import (
  "testing"
  "strconv"
  "strings"
+ "sync"
  "time"
 
  "golang.org/x/sys/windows"
@@ -71,4 +72,70 @@ func TestCursorCommitRetryPreservesPermanentDenial(t *testing.T){
  attempts=0
  err=retryCursorCommit(func()error{attempts++;return windows.ERROR_INVALID_PARAMETER},25*time.Millisecond,time.Millisecond)
  if !errors.Is(err,windows.ERROR_INVALID_PARAMETER)||attempts!=1{t.Fatalf("unrelated error retried: %d %v",attempts,err)}
+}
+
+func TestOwnedCursorBoundarySeparatesReadersAndReplacement(t *testing.T) {
+ dir:=t.TempDir()
+ owner,err:=AcquireCaptureOwner(dir)
+ if err!=nil{t.Fatal(err)}
+ defer owner.Close()
+ path:=filepath.Join(dir,captureName)
+ old:=exampleAnchor()
+ if err:=atomicWrite(path,mustJSON(old));err!=nil{t.Fatal(err)}
+ unlock,err:=lockSourceCursorBoundary(path,false)
+ if err!=nil{t.Fatal(err)}
+ next:=old
+ n,err:=strconv.ParseUint(old.NextUSN,10,64)
+ if err!=nil{unlock();t.Fatal(err)}
+ next.NextUSN=strconv.FormatUint(n+8,10)
+ done:=make(chan error,1)
+ go func(){done<-atomicWrite(path,mustJSON(next))}()
+ select {
+ case err:=<-done:unlock();t.Fatalf("replacement crossed shared boundary: %v",err)
+ case <-time.After(50*time.Millisecond):
+ }
+ unlock()
+ if err:=<-done;err!=nil{t.Fatal(err)}
+ got,err:=readCursor(path)
+ if err!=nil||got!=next{t.Fatalf("wrong replacement: %+v %v",got,err)}
+}
+
+func TestOwnedCursorBoundarySustainedConcurrentReaders(t *testing.T){
+ dir:=t.TempDir()
+ owner,err:=AcquireCaptureOwner(dir)
+ if err!=nil{t.Fatal(err)}
+ defer owner.Close()
+ path:=filepath.Join(dir,captureName)
+ anchor:=exampleAnchor()
+ if err:=atomicWrite(path,mustJSON(anchor));err!=nil{t.Fatal(err)}
+ first,err:=strconv.ParseUint(anchor.NextUSN,10,64)
+ if err!=nil{t.Fatal(err)}
+ const count=100
+ done:=make(chan struct{})
+ var wg sync.WaitGroup
+ for i:=0;i<4;i++{
+  wg.Add(1)
+  go func(){
+   defer wg.Done()
+   last:=first
+   for {
+    select{case <-done:return;default:}
+    got,err:=readCursor(path)
+    if err!=nil{t.Error(err);return}
+    n,err:=strconv.ParseUint(got.NextUSN,10,64)
+    if err!=nil||n<last||n>first+count*8||!sameIdentity(anchor,got){t.Errorf("invalid cursor %v %v",got,err);return}
+    last=n
+    time.Sleep(time.Millisecond)
+   }
+  }()
+ }
+ var writeErr error
+ for i:=1;i<=count;i++{
+  next:=anchor;next.NextUSN=strconv.FormatUint(first+uint64(i)*8,10)
+  if writeErr=atomicWrite(path,mustJSON(next));writeErr!=nil{break}
+ }
+ close(done);wg.Wait()
+ if writeErr!=nil{t.Fatal(writeErr)}
+ got,err:=readCursor(path)
+ if err!=nil||got.NextUSN!=strconv.FormatUint(first+count*8,10){t.Fatalf("final cursor: %+v %v",got,err)}
 }
