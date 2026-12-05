@@ -17,6 +17,7 @@ func applyServer2016Approval2RemainingLocal(
 	report Report,
 	plan InstallPlan,
 	transactionID string,
+    reporting ...*installerProgress,
 ) ([]approval2ControllerStep, []AppliedMutation, error) {
 	if !validApproval2TransactionID(
 		transactionID,
@@ -27,6 +28,8 @@ func applyServer2016Approval2RemainingLocal(
 		)
 	}
 
+    progress:=optionalInstallerProgress(reporting)
+    finish:=func(error){}
 	steps := make(
 		[]approval2ControllerStep,
 		0,
@@ -65,7 +68,10 @@ func applyServer2016Approval2RemainingLocal(
 		authority string,
 		err error,
 	) ([]approval2ControllerStep, []AppliedMutation, error) {
+        finish(err)
+        completeRollback:=progress.begin("Rollback local-system steps")
 		rollbackErr := rollbackOwned()
+        completeRollback(rollbackErr)
 		base := fmt.Errorf(
 			"%s transaction failed: %w",
 			authority,
@@ -90,6 +96,7 @@ func applyServer2016Approval2RemainingLocal(
 		plan,
 		"RELEASE TRUST",
 	) {
+        finish=progress.begin("Install release trust")
 		current := Discover()
 		rollback, commit, err := installReleaseTrust(
 			current,
@@ -116,12 +123,14 @@ func applyServer2016Approval2RemainingLocal(
 				Target:    installedReleaseTrustRoot,
 			},
 		)
+        finish(nil)
 	}
 
 	if planHasMutationAuthority(
 		plan,
 		"PACKAGE",
 	) {
+        finish=progress.begin("Verify and install runtime package")
 		current := Discover()
 		rollback, commit, err := replaceApproval2RuntimeBinaries(
 			current,
@@ -148,12 +157,14 @@ func applyServer2016Approval2RemainingLocal(
 				Target:    `C:\Program Files\FI`,
 			},
 		)
+        finish(nil)
 	}
 
 	if planHasMutationAuthority(
 		plan,
 		"RIGHTS",
 	) {
+        finish=progress.begin("Reconcile service logon rights")
 		rollback, err := reconcileServer2016Rights(
 			plan.Identities,
 		)
@@ -177,12 +188,14 @@ func applyServer2016Approval2RemainingLocal(
 				Target:    "FI service identities",
 			},
 		)
+        finish(nil)
 	}
 
 	if planHasMutationAuthority(
 		plan,
 		"GROUPS",
 	) {
+        finish=progress.begin("Reconcile local groups")
 		rollback, err := reconcileServer2016Groups(
 			plan.Identities,
 		)
@@ -206,6 +219,7 @@ func applyServer2016Approval2RemainingLocal(
 				Target:    "FI service identities",
 			},
 		)
+        finish(nil)
 	}
 
 	var activateCreatedServices func() error
@@ -214,11 +228,13 @@ func applyServer2016Approval2RemainingLocal(
 		plan,
 		"SCM",
 	) {
+        finish=progress.begin("Configure Windows services")
 		current := Discover()
 		rollback, activate, err := reconcileServer2016Services(
 			current,
 			plan.Identities,
 			plan,
+            progress,
 		)
 		if err != nil {
 			return fail(
@@ -241,12 +257,14 @@ func applyServer2016Approval2RemainingLocal(
 				Target:    "FI services",
 			},
 		)
+        finish(nil)
 	}
 
 	if planHasMutationAuthority(
 		plan,
 		"ACL",
 	) {
+        finish=progress.begin("Apply and verify filesystem and key ACLs")
 		filesystemRollback, err :=
 			prepareCRLRefresherSecurityFilesystem()
 		if err != nil {
@@ -297,6 +315,7 @@ func applyServer2016Approval2RemainingLocal(
 				Target:    "FI-owned roots",
 			},
 		)
+        finish(nil)
 	}
 
 	// Windows audit policy and governed-root SACLs are durable, explicitly
@@ -306,54 +325,66 @@ func applyServer2016Approval2RemainingLocal(
 	// Approval 2 step fails later, retrying the same installer command will
 	// discover and reconcile only the remaining host security requirements.
 	if planHasMutationAuthority(plan, "WINDOWS AUDIT") {
+        finish=progress.begin("Apply Windows audit policy")
 		if _, err := applyApproval2WindowsAudit(); err != nil {
 			return fail("WINDOWS AUDIT", err)
 		}
 		applied = append(applied, AppliedMutation{
 			Authority: "WINDOWS AUDIT", Target: "PERSISTENT host policy: advanced audit precedence and FI audit subcategories",
 		})
+        finish(nil)
 	}
 
 	if planHasMutationAuthority(plan, "WINDOWS SACL") {
+        finish=progress.begin("Apply governed-root SACLs")
 		if err := applyApproval2WindowsSACL(plan); err != nil {
 			return fail("WINDOWS SACL", err)
 		}
 		applied = append(applied, AppliedMutation{
 			Authority: "WINDOWS SACL", Target: "PERSISTENT approved governed-root audit rules (not rolled back on installer failure)",
 		})
+        finish(nil)
 	}
 
 	// Fresh installs must never activate FICollector without effective
 	// Windows event-generation policy, readable Security channel, and
 	// complete governed-root SACL prerequisites.
 	if report.WindowsAudit.Known {
+        finish=progress.begin("Verify Windows security before activation")
 		if err := verifyWindowsSecurityPreStart(plan); err != nil {
 			return fail("WINDOWS SECURITY PRESTART", err)
 		}
+        finish(nil)
 	}
 
     if planTargetMutates(plan,"ACL",crlAPIInstallTarget) {
+        finish=progress.begin("Configure CRL HTTPS security")
         rollback,err:=applyCRLAPIInstall(plan)
         if err!=nil{return fail("CRL API",err)}
         steps=append(steps,approval2ControllerStep{name:"CRL API",rollback:rollback})
         applied=append(applied,AppliedMutation{Authority:"ACL",Target:crlAPIInstallTarget})
+        finish(nil)
     }
 
 	if activateCreatedServices != nil {
+        finish=progress.begin("Activate created services")
 		if err := activateCreatedServices(); err != nil {
 			return fail(
 				"SCM activation",
 				err,
 			)
 		}
+        finish(nil)
 	}
 
 	if planHasMutationAuthority(
 		plan,
 		"RUNTIME",
 	) {
+        finish=progress.begin("Reconcile service runtime")
 		rollback, err := reconcileFIRuntimeServices(
 			plan,
+            progress,
 		)
 		if err != nil {
 			return fail(
@@ -375,11 +406,13 @@ func applyServer2016Approval2RemainingLocal(
 				Target:    "FI services",
 			},
 		)
+        finish(nil)
 	}
 
 	if approval2BrokerReadinessRequired(
 		plan,
 	) {
+        finish=progress.begin("Verify broker readiness")
 		if err := waitForFIBrokerPipes(
 			10 * time.Second,
 		); err != nil {
@@ -388,11 +421,13 @@ func applyServer2016Approval2RemainingLocal(
 				err,
 			)
 		}
+        finish(nil)
 	}
 
 	if approval2ServiceStabilityRequired(
 		plan,
 	) {
+        finish=progress.begin("Verify service stability and required runtime readiness")
 		if err := waitForFIServiceStability(
 			approval2ServiceStabilityWindow,
 		); err != nil {
@@ -420,6 +455,7 @@ func applyServer2016Approval2RemainingLocal(
 				)
 			}
 		}
+        finish(nil)
 	}
 
 	for _, action := range plan.Actions {

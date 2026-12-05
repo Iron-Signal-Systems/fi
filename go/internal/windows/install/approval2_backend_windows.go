@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-type server2016Approval2Backend struct{}
+type server2016Approval2Backend struct{progress *installerProgress}
 
 var _ approval2ControllerBackend = (*server2016Approval2Backend)(nil)
 var _ approval2ExtendedControllerBackend = (*server2016Approval2Backend)(nil)
@@ -160,6 +160,7 @@ func (backend *server2016Approval2Backend) ApplyRemainingLocal(
 		report,
 		plan,
 		transactionID,
+        backend.progress,
 	)
 }
 

@@ -67,7 +67,10 @@ func reconcileServer2016Services(
 	report Report,
 	identities DesiredFIIdentities,
 	plan InstallPlan,
+    reporting ...*installerProgress,
 ) (func() error, func() error, error) {
+    progress:=optionalInstallerProgress(reporting)
+    finish:=func(error){}
     contracts,err:=approval2ConfiguredServiceContracts(identities,report.Config.BoundedStorage.Configured(),report.Config.CRLAPI.Configured())
     if err!=nil{return nil,nil,err}
 	contractByName := make(
@@ -167,6 +170,7 @@ func reconcileServer2016Services(
 	fail := func(
 		base error,
 	) (func() error, func() error, error) {
+        finish(base)
 		return failApproval2SCMTransaction(
 			base,
 			rollbackOwned,
@@ -174,6 +178,7 @@ func reconcileServer2016Services(
 	}
 
 	for _, contract := range targets {
+        finish=progress.begin("Configure and verify "+contract.Name)
 		observed, found := findService(
 			report.Services,
 			contract.Name,
@@ -401,12 +406,14 @@ func reconcileServer2016Services(
 				),
 			)
 		}
+        finish(nil)
 	}
 
 	activate := func() error {
 		return startApproval2CreatedServices(
 			owned,
 			identities,
+            progress,
 		)
 	}
 
@@ -416,7 +423,9 @@ func reconcileServer2016Services(
 func startApproval2CreatedServices(
 	owned []approval2ServiceOwnership,
 	identities DesiredFIIdentities,
+    reporting ...*installerProgress,
 ) error {
+    progress:=optionalInstallerProgress(reporting)
 	created := make(
 		map[string]approval2ServiceContract,
 	)
@@ -449,13 +458,15 @@ func startApproval2CreatedServices(
 
 	start := func(
 		name string,
-	) error {
+	) (resultErr error) {
 		contract, found :=
 			created[name]
 
 		if !found {
 			return nil
 		}
+        finish:=progress.begin("Start and verify "+name)
+        defer func(){finish(resultErr)}()
 
 		service, err :=
 			manager.OpenService(

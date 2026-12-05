@@ -288,6 +288,14 @@ func executeApproval2ControllerWithBackend(
 		)
 	}
 
+    progress:=newInstallerProgress(writer,10*time.Second)
+    defer progress.close()
+    writer=progress
+    if native,ok:=backend.(*server2016Approval2Backend);ok{
+        native.progress=progress
+        defer func(){native.progress=nil}()
+    }
+
 	result := Approval2ControllerResult{
 		Approval:       approval,
 		Applied:        make([]AppliedMutation, 0),
@@ -320,6 +328,7 @@ func executeApproval2ControllerWithBackend(
 		"PRE-MUTATION REDISCOVERY: authoritative local state must still match the sealed Approval 2 digest",
 	)
 
+    finishDiscovery:=progress.begin("Pre-mutation rediscovery and approval digest")
 	current := backend.Rediscover()
 
 	currentPlan := backend.BuildPlan(
@@ -373,6 +382,7 @@ func executeApproval2ControllerWithBackend(
 		)
 	}
 
+    finishDiscovery(nil)
 	runtimeRollbackRequired :=
 		planHasMutationAuthority(
 			currentPlan,
@@ -451,12 +461,15 @@ func executeApproval2ControllerWithBackend(
 			cause = fmt.Errorf("%w; approved Windows audit/SACL prerequisites may remain active after rollback; rediscovery and renewed Approval 2 will reconcile them on retry", cause)
 		}
 
+        progress.abortActive()
+        finishRollback:=progress.begin("Rollback transaction-owned local state")
 		result.RollbackErrors =
 			rollbackApproval2ControllerSteps(
 				steps,
 				restoreRuntime,
 			)
 
+        if len(result.RollbackErrors)>0{finishRollback(errors.New("rollback errors"))}else{finishRollback(nil)}
 		if len(result.RollbackErrors) == 0 {
 			return result, cause
 		}
@@ -480,10 +493,12 @@ func executeApproval2ControllerWithBackend(
 			"APPLY LOCAL ID: install exact approved FI gMSAs into the native local Netlogon store",
 		)
 
+        finish:=progress.begin("Local managed service accounts")
 		rollback, err := backend.ApplyLocalIdentities(
 			current,
 			currentPlan,
 		)
+        finish(err)
 		if err != nil {
 			return rollbackAll(
 				fmt.Errorf(
@@ -521,6 +536,7 @@ func executeApproval2ControllerWithBackend(
 			"APPLY CONFIG: create exact approved FI operational configuration and FI-owned directory roots",
 		)
 
+        finish:=progress.begin("Operational configuration and FI-owned storage roots")
 		rollback, err := extended.ApplyOperationalConfig(
 			current,
 			currentPlan,
@@ -528,6 +544,7 @@ func executeApproval2ControllerWithBackend(
 			approval1.PKI.Handoff,
 			result.TransactionID,
 		)
+        finish(err)
 		if err != nil {
 			return rollbackAll(
 				fmt.Errorf(
@@ -573,12 +590,14 @@ func executeApproval2ControllerWithBackend(
 			)
 		}
 
+        finish:=progress.begin("Transport PKI trust and CRL")
 		rollback, err := backend.ApplyTransportTrust(
 			current,
 			currentPlan,
 			approval1.PKI.Handoff,
 			result.TransactionID,
 		)
+        finish(err)
 		if err != nil {
 			return rollbackAll(
 				fmt.Errorf(
@@ -621,12 +640,14 @@ func executeApproval2ControllerWithBackend(
 		runtimeMutationAttempted =
 			runtimeRollbackRequired
 
+        finish:=progress.begin("Apply local system transaction")
 		additionalSteps, applied, err :=
 			extended.ApplyRemainingLocal(
 				current,
 				currentPlan,
 				result.TransactionID,
 			)
+        finish(err)
 		if err != nil {
 			return rollbackAll(
 				fmt.Errorf(
@@ -651,6 +672,7 @@ func executeApproval2ControllerWithBackend(
 		"POST-APPROVAL-2 REDISCOVERY: prove the complete local installation converged",
 	)
 
+    finishPost:=progress.begin("Post-mutation rediscovery and convergence verification")
 	post := backend.Rediscover()
 
 	if inputs.ReceiverPending {
@@ -741,11 +763,15 @@ func executeApproval2ControllerWithBackend(
 		)
 	}
 
+    finishPost(nil)
 	for _, step := range steps {
 		if step.commit == nil {
 			continue
 		}
-		if err := step.commit(); err != nil {
+        finish:=progress.begin("Finalize "+step.name)
+        err:=step.commit()
+        finish(err)
+		if err != nil {
 			return result, fmt.Errorf(
 				"Approval 2 converged, but transaction cleanup failed at %s: %w",
 				step.name,
