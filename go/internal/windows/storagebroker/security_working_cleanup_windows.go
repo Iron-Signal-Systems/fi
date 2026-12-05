@@ -117,6 +117,11 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
    if err:=t.reclaimRetiredReceipt(ctx,*prior);err!=nil{return err}
   }
   if recoveryOnly{return nil}
+  // The exclusive cleanup guard also excludes all continuity writers.
+  // Reconcile accumulated replacement shrink before admitting more metadata.
+  if t.continuityRoot!=t.rootID(){
+   if err:=t.a.ReconcileQuiescentMetadata(t.continuityRoot,func()(uint64,error){return ficustody.MeasureSecurityContinuityBytes(ctx,t.scope.working,t.scope.writers,storageInventoryNodeLimit)});err!=nil{return err}
+  }
   initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
   if err!=nil{return err}
   if err:=t.reclaimCompletedProcessing(ctx,initial);err!=nil{return err}

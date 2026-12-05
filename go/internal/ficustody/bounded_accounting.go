@@ -35,6 +35,7 @@ type accountedRoot struct{
  // Serialize only authority-owned reclamation transactions for this root.
  // Ordinary evidence writes and reservation bookkeeping do not take it.
  reclaimMu sync.Mutex
+ reconciling bool
  used,reserved,limit,headroom,processing uint64
  budget *producerBudget
 }
@@ -138,6 +139,7 @@ func (a *StorageAccounting) reserveClass(rootID,volumeID string,bytes uint64,tra
  v.mu.Lock()
  defer v.mu.Unlock()
  if v.poisoned{return nil,ErrStorageAccountingPoisoned}
+ if r.reconciling{return nil,ErrWorkingCapacity}
  if err:=r.budget.admit(bytes,transaction,processing);err!=nil{return nil,err}
  free,err:=a.free(volumeID)
  if err!=nil{return nil,fmt.Errorf("read FI physical free space: %w",err)}
@@ -239,4 +241,32 @@ func (a *StorageAccounting) PoisonVolume(rootID string)error{
  defer v.mu.Unlock()
  v.poisoned=true
  return ErrStorageAccountingPoisoned
+}
+
+// ReconcileQuiescentMetadata is authority-internal, never an IPC credit.
+// The caller must exclude every writer to this exact metadata namespace
+// for the entire measurement. Reconciliation does not clear poison, admit
+// a payload budget, or mask unaccounted growth. Other roots remain active.
+func(a *StorageAccounting) ReconcileQuiescentMetadata(rootID string,measure func()(uint64,error))error{
+ if a==nil||measure==nil{return ErrReclamationProof}
+ v:=a.roots[rootID];if v==nil{return ErrAccountingAccess}
+ r:=v.roots[rootID]
+ r.reclaimMu.Lock();defer r.reclaimMu.Unlock()
+ v.mu.Lock()
+ if v.poisoned{v.mu.Unlock();return ErrStorageAccountingPoisoned}
+ if r.budget!=nil||r.headroom!=0||r.processing!=0{v.mu.Unlock();return ErrAccountingAccess}
+ if r.reserved!=0||r.reconciling{v.mu.Unlock();return ErrWorkingCapacity}
+ before:=r.used
+ r.reconciling=true
+ v.mu.Unlock()
+ defer func(){v.mu.Lock();r.reconciling=false;v.mu.Unlock()}()
+ measured,err:=measure()
+ if err!=nil{return err}
+ v.mu.Lock();defer v.mu.Unlock()
+ if v.poisoned||r.reserved!=0||r.used!=before||measured>before{
+  v.poisoned=true
+  return ErrStorageAccountingPoisoned
+ }
+ r.used=measured
+ return nil
 }

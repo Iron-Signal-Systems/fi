@@ -336,15 +336,21 @@ func validSecurityProcessingArtifact(name string)bool{
 }
 
 func withPinnedSecurityState(w BoundedRootWitness,s IndependentWriterSIDs,fn func(string,IndependentObjectWitness)error)error{
+ return withPinnedSecurityMetadataLeaf(w,s,ACLProducerState,fn)
+}
+func withPinnedSecurityMetadataLeaf(w BoundedRootWitness,s IndependentWriterSIDs,role IndependentACLRole,fn func(string,IndependentObjectWitness)error)error{
+ if role!=ACLProducerState&&role!=ACLProducerRelease{return ErrAccountingAccess}
  root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
  if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity)||w.Spec.Role!=BoundedWorkingRoot{return errors.Join(err,ErrReclamationProof)}
  l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
  if err!=nil{return err}
  p,err:=l.Producer(SecurityProducer)
  if err!=nil{return err}
- actual,err:=InspectBoundedLeaf(l,s,SecurityProducer,ACLProducerState)
+ actual,err:=InspectBoundedLeaf(l,s,SecurityProducer,role)
  if err!=nil{return err}
- rel,err:=filepath.Rel(w.Spec.Path,p.State)
+ dir:=p.State
+ if role==ACLProducerRelease{dir=p.Release}
+ rel,err:=filepath.Rel(w.Spec.Path,dir)
  if err!=nil||!filepath.IsLocal(rel){return ErrReclamationProof}
  paths:=[]string{w.Spec.Path}
  for _,part:=range strings.Split(rel,"\\"){paths=append(paths,filepath.Join(paths[len(paths)-1],part))}
@@ -358,7 +364,7 @@ func withPinnedSecurityState(w BoundedRootWitness,s IndependentWriterSIDs,fn fun
   if i>0{expected=strings.TrimRight(expected,"\\")+"\\"+filepath.Base(path)}
   if !nativePathMatch(got,w.Identity,expected)||i==0&&got.FileIndex!=w.Identity.FileIndex||i==len(paths)-1&&got.FileIndex!=actual.FileIndex{return ErrReclamationProof}
  }
- return fn(p.State,actual)
+ return fn(dir,actual)
 }
 
 func MeasureBoundedSecurityProcessingArtifact(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,name,sha string,size uint64)(ReclamationFootprint,error){
@@ -515,4 +521,40 @@ func DeleteBoundedSecurityRetentionReceipt(ctx context.Context,w BoundedRootWitn
   if err==nil&&got!=expected{return ErrReclamationProof}
   return err
  })
+}
+
+// MeasureSecurityContinuityBytes uses the identical classifier as startup
+// inventory. The caller holds the exclusive native cleanup guard; capture
+// may continue because its raw files are not part of this metadata ledger.
+// Do not walk private payload trees or follow unknown directories.
+func MeasureSecurityContinuityBytes(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,maxNodes uint64)(uint64,error){
+ if ctx==nil||maxNodes==0{return 0,ErrReclamationProof}
+ var total,nodes uint64
+ for _,role:=range []IndependentACLRole{ACLProducerState,ACLProducerRelease}{
+  err:=withPinnedSecurityMetadataLeaf(w,s,role,func(dir string,anchor IndependentObjectWitness)error{
+   entries,err:=os.ReadDir(dir);if err!=nil{return err}
+   for _,e:=range entries{
+    if err:=ctx.Err();err!=nil{return err}
+    if nodes>=maxNodes{return ErrReclamationProof};nodes++
+    path:=filepath.Join(dir,e.Name())
+    eligible:=IsSecurityContinuityFile(dir,path)
+    if role==ACLProducerRelease{eligible=IsSecurityReleaseFile(dir,path)}
+    if !eligible{continue}
+    if !e.Type().IsRegular(){return ErrReclamationProof}
+    h,actual,err:=openIndependentObject(path,false,false)
+    if err!=nil{return err}
+    var info windows.ByHandleFileInformation
+    err=windows.GetFileInformationByHandle(h,&info)
+    closeErr:=windows.CloseHandle(h)
+    if err:=errors.Join(err,closeErr);err!=nil{return err}
+    if !nativePathMatch(actual,anchor,strings.TrimRight(anchor.FinalPath,"\\")+"\\"+e.Name())||info.NumberOfLinks!=1||info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0{return ErrReclamationProof}
+    size:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
+    if size>^uint64(0)-total{return ErrReclamationProof}
+    total+=size
+   }
+   return nil
+  })
+  if err!=nil{return 0,err}
+ }
+ return total,nil
 }

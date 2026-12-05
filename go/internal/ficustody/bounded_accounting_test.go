@@ -58,3 +58,25 @@ func TestStorageAccountingConcurrentAdmissionAndPoison(t *testing.T){
  if err:=r.Finish(11);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("unreserved growth was accepted")}
  if _,err:=a.Reserve("work","native",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("poison did not stop further allocations")}
 }
+
+func TestQuiescentMetadataReadbackOnlyReturnsMeasuredDrift(t *testing.T){
+ a,err:=NewStorageAccounting([]AccountedRoot{
+  {ID:"continuity",VolumeID:"C",LimitBytes:1000,MinFreeBytes:100,UsedBytes:900},
+  {ID:"payload",VolumeID:"C",ProducerID:SecurityProducer,LimitBytes:1000,MinFreeBytes:100,UsedBytes:400},
+ },func(string)(uint64,error){return 10000,nil})
+ if err!=nil{t.Fatal(err)}
+ outstanding,err:=a.Reserve("continuity","C",20);if err!=nil{t.Fatal(err)}
+ if err:=a.ReconcileQuiescentMetadata("continuity",func()(uint64,error){t.Fatal("measured active writer");return 0,nil});!errors.Is(err,ErrWorkingCapacity){t.Fatal(err)}
+ if err:=outstanding.Finish(0);err!=nil{t.Fatal(err)}
+ if err:=a.ReconcileQuiescentMetadata("payload",func()(uint64,error){t.Fatal("payload ledger reconciled");return 0,nil});!errors.Is(err,ErrAccountingAccess){t.Fatal(err)}
+ if err:=a.ReconcileQuiescentMetadata("continuity",func()(uint64,error){
+  if _,err:=a.Reserve("continuity","C",1);!errors.Is(err,ErrWorkingCapacity){t.Fatal("metadata writer admitted during readback",err)}
+  peer,err:=a.Reserve("payload","C",50);if err!=nil{t.Fatal("peer stalled",err)}
+  if err:=peer.Finish(50);err!=nil{t.Fatal(err)}
+  return 100,nil
+ });err!=nil{t.Fatal(err)}
+ u,_:=a.Usage("continuity");p,_:=a.Usage("payload")
+ if u.UsedBytes!=100||p.UsedBytes!=450{t.Fatal(u,p)}
+ if err:=a.ReconcileQuiescentMetadata("continuity",func()(uint64,error){return 101,nil});!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("unaccounted growth accepted",err)}
+ if _,err:=a.Reserve("payload","C",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("poison cleared",err)}
+}
