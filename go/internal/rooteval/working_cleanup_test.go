@@ -38,3 +38,28 @@ func TestSegmentedJournalRequiresProtectedRetirementProof(t *testing.T){
  if err:=os.WriteFile(marker,raw,0600);err!=nil{t.Fatal(err)}
  if _,err:=Open(dir,p.Root,p.RunID,p.StartedUTC);err==nil{t.Fatal("foreign retirement proof accepted")}
 }
+
+func TestFinalPartialSegmentRetirementSurvivesRestart(t *testing.T){
+ dir:=filepath.Join(t.TempDir(),"collector","state","server-baselines","scope","runs","run")
+ j,err:=Open(dir,"root","run","started");if err!=nil{t.Fatal(err)}
+ p:=j.Status()
+ if _,ok,err:=NextTaskRetirement(p,0);err!=nil||ok{t.Fatal("unprocessed short segment eligible",err)}
+ if err:=j.Commit(p.Tail,Counters{Entries:1},nil);err!=nil{t.Fatal(err)}
+ p=j.Status()
+ if err:=j.Close();err!=nil{t.Fatal(err)}
+ floor,ok,err:=NextTaskRetirement(p,0)
+ if err!=nil||!ok||floor!=p.Tail{t.Fatal("completed short segment not eligible",floor,ok,err)}
+ name,size,err:=TaskRetirementSegment(floor)
+ if err!=nil||name!=taskSegmentName(0)||size!=uint64(p.Tail){t.Fatal("incorrect final extent",name,size,err)}
+ proof,err:=NewTaskRetirement(p,floor,strings.Repeat("b",64));if err!=nil{t.Fatal(err)}
+ marker,err:=TaskRetirementPath(dir);if err!=nil{t.Fatal(err)}
+ if err:=os.MkdirAll(filepath.Dir(marker),0700);err!=nil{t.Fatal(err)}
+ raw,err:=json.Marshal(proof);if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(marker,raw,0600);err!=nil{t.Fatal(err)}
+ if err:=os.Remove(filepath.Join(dir,name));err!=nil{t.Fatal(err)}
+ j,err=Open(dir,p.Root,p.RunID,p.StartedUTC);if err!=nil{t.Fatal(err)}
+ if _,_,ok,err:=j.Next();err!=nil||ok{t.Fatal("retired work replayed",err)}
+ if err:=j.Close();err!=nil{t.Fatal(err)}
+ if _,_,err:=InspectCompleted(dir,p.Root,p.RunID,p.StartedUTC,func(Batch)error{return nil});err!=nil{t.Fatal(err)}
+ if _,ok,err:=NextTaskRetirement(p,floor);err!=nil||ok{t.Fatal("retirement advanced twice",err)}
+}

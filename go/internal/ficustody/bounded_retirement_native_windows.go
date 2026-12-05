@@ -461,3 +461,35 @@ func ReadBoundedBaselineProgress(w BoundedRootWitness,s IndependentWriterSIDs,id
  })
  return raw,err
 }
+
+// DiscardBoundedBaselineFloorStage is restricted to one exact, uncommitted
+// authority metadata filename. Caller must hold the exclusive cleanup
+// lease and have proved all producers stopped before inventory/recovery.
+// It can never remove the committed floor or a task/evidence object.
+func DiscardBoundedBaselineFloorStage(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,state,name string)(uint64,error){
+ if ctx==nil||len(name)!=len("baseline-floor-")+64+len(".json.stage")||!strings.HasPrefix(name,"baseline-floor-")||!strings.HasSuffix(name,".json.stage"){return 0,ErrReclamationProof}
+ digest:=name[len("baseline-floor-"):len("baseline-floor-")+64]
+ if _,err:=hex.DecodeString(digest);err!=nil||digest!=strings.ToLower(digest){return 0,ErrReclamationProof}
+ anchor,err:=InspectBoundedRetirementState(w,s);if err!=nil{return 0,err}
+ if !strings.EqualFold(state,filepath.Join(w.Spec.Path,BoundedRetirementDirectoryName)){return 0,ErrReclamationProof}
+ if err:=ctx.Err();err!=nil{return 0,err}
+ path:=filepath.Join(state,name)
+ wide,err:=windows.UTF16PtrFromString(path);if err!=nil{return 0,err}
+ h,err:=windows.CreateFile(wide,windows.GENERIC_READ|windows.DELETE,windows.FILE_SHARE_READ,nil,windows.OPEN_EXISTING,windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
+ if errors.Is(err,windows.ERROR_FILE_NOT_FOUND){return 0,nil}
+ if err!=nil{return 0,err}
+ defer func(){if h!=windows.InvalidHandle{_ =windows.CloseHandle(h)}}()
+ var info windows.ByHandleFileInformation
+ if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return 0,err}
+ size:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
+ if size>1<<20||info.NumberOfLinks!=1||info.VolumeSerialNumber!=anchor.VolumeSerial||info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0{return 0,ErrReclamationProof}
+ buf:=make([]uint16,32768)
+ n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),1)
+ if err!=nil||n==0||n>=uint32(len(buf))||!strings.EqualFold(windows.UTF16ToString(buf[:n]),strings.TrimRight(anchor.FinalPath,"\\")+"\\"+name){return 0,errors.Join(err,ErrReclamationProof)}
+ disposition:=byte(1)
+ if err:=windows.SetFileInformationByHandle(h,4,&disposition,1);err!=nil{return 0,err}
+ if err:=windows.CloseHandle(h);err!=nil{return 0,err}
+ h=windows.InvalidHandle
+ if _,err:=os.Lstat(path);!errors.Is(err,os.ErrNotExist){return 0,errors.Join(err,ErrReclamationProof)}
+ return size,nil
+}

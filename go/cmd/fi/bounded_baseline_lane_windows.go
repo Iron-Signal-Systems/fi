@@ -10,6 +10,7 @@ import(
  "encoding/json"
  "fmt"
  "errors"
+ "io"
  "os"
  "path/filepath"
  "strings"
@@ -33,8 +34,7 @@ type boundedBaselineLane struct{
  producer ficustody.ProducerID
  capacity capturecapacity.Authority
  publication config.PublicationSettings
- working ficustody.BoundedRootWitness
- writers ficustody.IndependentWriterSIDs
+ acquireReadGuard func(context.Context)(io.Closer,error)
 }
 func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntimeLane,tuning ...config.PublicationSettings)(context.Context,error){
  if len(tuning)>1{return ctx,ficustody.ErrAccountingAccess}
@@ -45,7 +45,7 @@ func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntime
  if paths.ID!=ficustody.ServerProducer&&paths.ID!=ficustody.GovernedProducer{return ctx,ficustody.ErrAccountingAccess}
  if !filepath.IsAbs(paths.State)||!filepath.IsAbs(paths.Spool)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.State)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.Spool){return ctx,ficustody.ErrAccountingAccess}
  return context.WithValue(ctx,boundedBaselineLaneKey{},boundedBaselineLane{
-  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},publication:publication,working:l.Witness.Root,writers:l.Writers,
+  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},publication:publication,acquireReadGuard:func(ctx context.Context)(io.Closer,error){return ficustody.AcquireBoundedCleanupReadGuard(ctx,l.Witness.Root,l.Writers)},
  }),nil
 }
 func baselineStateContains(root,path string)bool{
@@ -70,8 +70,10 @@ func openBaselineRunJournal(ctx context.Context,dir,root,runID,started string)(*
  if l,ok:=baselineLaneFromContext(ctx);ok{
   if !baselineStateContains(l.state,dir){return nil,ficustody.ErrAccountingAccess}
   // Keep authority floor publication/deletion out of recovery reads.
-  guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,l.working,l.writers)
+  if l.acquireReadGuard==nil{return nil,ficustody.ErrAccountingAccess}
+  guard,err:=l.acquireReadGuard(ctx)
   if err!=nil{return nil,err}
+  if guard==nil{return nil,ficustody.ErrAccountingAccess}
   j,err:=rooteval.OpenAccounted(dir,root,runID,started,l.capacity)
   if closeErr:=guard.Close();closeErr!=nil{if j!=nil{_ =j.Close()};return nil,errors.Join(err,closeErr)}
   return j,err

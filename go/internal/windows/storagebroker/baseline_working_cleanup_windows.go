@@ -103,9 +103,9 @@ func(b *baselineWorkingCleanup)remove(ctx context.Context,p rooteval.Progress,r 
 // Serialize floor advance with startup recovery on the same volume.
 // Never skip an unremoved prior segment. Each turn retires at most eight
 // 16 MiB segments per run, so no single traversal owns the broker forever.
-func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string)(retErr error){
+func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string,recoveryOnly bool)(retErr error){
  guard,err:=ficustody.TryBoundedCleanupGuard(b.scope.working,b.scope.writers,true)
- if errors.Is(err,ficustody.ErrCleanupBusy){return nil}
+ if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return nil}
  if err!=nil{return err}
  defer func(){retErr=errors.Join(retErr,guard.Close())}()
  p,err:=b.progress(run)
@@ -114,17 +114,22 @@ func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string)(retE
  path,err:=rooteval.TaskRetirementPath(dir);if err!=nil{return err}
  return ficustody.WithPinnedBoundedRetirementState(b.scope.working,b.scope.writers,func(state string)error{
   if !strings.EqualFold(filepath.Dir(path),state){return ficustody.ErrReclamationProof}
-  // A stage is never proof. An interrupted metadata transaction requires
-  // exclusive startup reconciliation before advancing the floor again.
-  if _,err:=os.Lstat(path+".stage");!errors.Is(err,os.ErrNotExist){return errors.Join(err,ficustody.ErrReclamationProof)}
+  // A stage never authorizes retirement. Only exclusive startup can
+  // discard this authority-owned temporary file and credit its measured
+  // startup-inventory charge. First validate the last committed record.
   var floor int64
   var old []byte
   prior,err:=rooteval.ReadTaskRetirement(dir,p)
-  if err==nil{
-   if err:=b.remove(ctx,p,prior);err!=nil{return err}
+  hasPrior:=err==nil
+  if hasPrior{
    floor=prior.Floor
    old,err=json.Marshal(prior);if err!=nil{return err}
   }else if !errors.Is(err,os.ErrNotExist){return err}
+  if recoveryOnly{
+   if err:=b.discardFloorStage(ctx,state,filepath.Base(path)+".stage");err!=nil{return err}
+  }else if _,err:=os.Lstat(path+".stage");!errors.Is(err,os.ErrNotExist){return errors.Join(err,ficustody.ErrReclamationProof)}
+  if hasPrior{if err:=b.remove(ctx,p,prior);err!=nil{return err}}
+  if recoveryOnly{return nil}
   for i:=0;i<8;i++{
    if err:=ctx.Err();err!=nil{return err}
    next,ok,err:=rooteval.NextTaskRetirement(p,floor);if err!=nil||!ok{return err}
@@ -143,7 +148,7 @@ func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string)(retE
   return nil
  })
 }
-func(b *baselineWorkingCleanup)step(ctx context.Context)error{
+func(b *baselineWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
  entries,err:=os.ReadDir(filepath.Join(b.state,"runs"))
  if errors.Is(err,os.ErrNotExist){return nil}
  if err!=nil{return err}
@@ -152,7 +157,7 @@ func(b *baselineWorkingCleanup)step(ctx context.Context)error{
   if err:=ctx.Err();err!=nil{return err}
   if !e.IsDir()||!filepath.IsLocal(e.Name()){continue}
   dir:=filepath.Join(b.state,"runs",e.Name())
-  if err:=b.cleanRun(ctx,e.Name(),dir);err!=nil&&!errors.Is(err,os.ErrNotExist){errs=append(errs,err)}
+  if err:=b.cleanRun(ctx,e.Name(),dir,recoveryOnly);err!=nil&&!errors.Is(err,os.ErrNotExist){errs=append(errs,err)}
  }
  return errors.Join(errs...)
 }
@@ -160,6 +165,16 @@ func(b *baselineWorkingCleanup)run(ctx context.Context){
  ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
  for{
   select{case <-ctx.Done():return;case <-ticker.C:}
-  if err:=b.step(ctx);err!=nil&&ctx.Err()==nil{fmt.Fprintf(os.Stderr,"FI baseline working cleanup %s: %v\n",b.scopeID,err)}
+  if err:=b.step(ctx,false);err!=nil&&ctx.Err()==nil{fmt.Fprintf(os.Stderr,"FI baseline working cleanup %s: %v\n",b.scopeID,err)}
  }
+}
+
+// Startup inventory includes any surviving stage, even a zero-byte file.
+// Verify native identity and unlink the handle, then credit only measured
+// bytes. No live worker is allowed to invoke this recovery operation.
+func(b *baselineWorkingCleanup)discardFloorStage(ctx context.Context,state,name string)error{
+ n,err:=ficustody.DiscardBoundedBaselineFloorStage(ctx,b.scope.working,b.scope.writers,state,name)
+ if err!=nil{return err}
+ if n!=0{return b.a.CreditVerifiedReclamation(b.scope.metadataRootID(),n)}
+ return nil
 }

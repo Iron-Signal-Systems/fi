@@ -207,6 +207,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if err:=securityCleanup.step(ctx,true);err!=nil{return err}
  baselineCleanup,err:=newBaselineWorkingCleanup(a,c,roots)
  if err!=nil{return err}
+ for _,b:=range baselineCleanup{if err:=b.step(ctx,true);err!=nil{return err}}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
  child,cancel:=context.WithCancel(ctx)
  var joined sync.WaitGroup
