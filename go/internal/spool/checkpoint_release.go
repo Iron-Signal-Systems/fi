@@ -224,3 +224,12 @@ func CheckpointReleaseForSpool(dir string,members []ReleasedBatch)error{
  }
  return ConfiguredCheckpointRelease(members)
 }
+
+// CheckpointReleaseIdentity derives the exact canonical release file from
+// verified checkpoint membership without opening or creating any file.
+func CheckpointReleaseIdentity(members []ReleasedBatch)(name,sha string,size uint64,err error){
+ raw,name,err:=releaseEncoding(members)
+ if err!=nil{return "","",0,err}
+ h:=sha256.Sum256(raw)
+ return name,hex.EncodeToString(h[:]),uint64(len(raw)),nil
+}

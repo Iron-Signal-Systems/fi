@@ -333,7 +333,7 @@ func DeleteBoundedBaselineTasks(ctx context.Context,w BoundedRootWitness,s Indep
 // Only the exact reviewed immutable filenames may reach handle-based deletion.
 // The public entry points independently bind the native leaf and custody proof.
 func validBoundedRetirementFileName(name string)bool{
- return validUSNRetirementName(name)||validSecurityWorkingName(name)||validSecurityProcessingArtifact(name)||validSecurityRetentionReceiptName(name)||name=="tasks.jsonl"||validBaselineSegmentName(name)
+ return validUSNRetirementName(name)||validSecurityWorkingName(name)||validSecurityProcessingArtifact(name)||validSecurityRetentionReceiptName(name)||validSecurityReleaseReceiptName(name)||name=="tasks.jsonl"||validBaselineSegmentName(name)
 }
 func validSecurityRetentionReceiptName(name string)bool{
  const prefix="security-processing.json.retention-"
@@ -570,4 +570,31 @@ func MeasureSecurityContinuityBytes(ctx context.Context,w BoundedRootWitness,s I
   if err!=nil{return 0,err}
  }
  return total,nil
+}
+
+func validSecurityReleaseReceiptName(name string)bool{
+ if !strings.HasPrefix(name,"release-")||!strings.HasSuffix(name,".json"){return false}
+ sha:=strings.TrimSuffix(strings.TrimPrefix(name,"release-"),".json")
+ _,err:=hex.DecodeString(sha)
+ return len(sha)==64&&sha==strings.ToLower(sha)&&err==nil
+}
+func MeasureBoundedSecurityReleaseReceipt(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,sha string,size uint64)(ReclamationFootprint,error){
+ var out ReclamationFootprint
+ name:="release-"+sha+".json"
+ if !validSecurityReleaseReceiptName(name)||size==0||size>4<<20{return out,ErrReclamationProof}
+ err:=withPinnedSecurityMetadataLeaf(w,s,ACLProducerRelease,func(dir string,a IndependentObjectWitness)error{
+  var err error
+  out,err=boundedUSNFile(ctx,dir,a,name,sha,size,false,ReclamationFootprint{})
+  return err
+ })
+ return out,err
+}
+func DeleteBoundedSecurityReleaseReceipt(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,sha string,size uint64,expected ReclamationFootprint)error{
+ name:="release-"+sha+".json"
+ if !validSecurityReleaseReceiptName(name)||size==0||size>4<<20||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
+ return withPinnedSecurityMetadataLeaf(w,s,ACLProducerRelease,func(dir string,a IndependentObjectWitness)error{
+  got,err:=boundedUSNFile(ctx,dir,a,name,sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
+  return err
+ })
 }

@@ -19,6 +19,8 @@ type WorkingCleanup struct{
  RemovedBytes uint64
  ReceiptFileSHA256 string `json:",omitempty"`
  ReceiptFileBytes uint64 `json:",omitempty"`
+ ReleaseFileSHA256 string `json:",omitempty"`
+ ReleaseFileBytes uint64 `json:",omitempty"`
  SHA256 string
 }
 type WorkingFile struct{Name,SHA256 string;Bytes uint64}
@@ -37,6 +39,7 @@ func(r WorkingCleanup)hash()(string,error){
 func(r WorkingCleanup)validate(initial Cursor)error{
  if err:=validateRetentionFloor(r.Floor,initial);err!=nil{return err}
  if r.ReceiptFileSHA256==""&&r.ReceiptFileBytes!=0||r.ReceiptFileSHA256!=""&&(!retentionSHAValid(r.ReceiptFileSHA256)||r.ReceiptFileBytes==0||r.ReceiptFileBytes>8<<20){return ErrCorrupt}
+ if r.ReleaseFileSHA256==""&&r.ReleaseFileBytes!=0||r.ReleaseFileSHA256!=""&&(!retentionSHAValid(r.ReleaseFileSHA256)||r.ReleaseFileBytes==0||r.ReleaseFileBytes>4<<20||r.ReceiptFileSHA256==""){return ErrCorrupt}
  var n uint64
  for _,f:=range r.Floor.Files{if f.Bytes>^uint64(0)-n{return ErrCorrupt};n+=f.Bytes}
  if r.RemovedBytes<n||(r.Floor.Before==initial&&r.RemovedBytes!=n){return ErrCorrupt}
@@ -180,6 +183,18 @@ func(r WorkingCleanup)BindRetentionReceiptFile(raw []byte)(WorkingCleanup,error)
  if r.ReceiptFileSHA256!=""||len(raw)==0||len(raw)>8<<20{return WorkingCleanup{},ErrCorrupt}
  r.ReceiptFileSHA256=digest(raw)
  r.ReceiptFileBytes=uint64(len(raw))
+ var err error
+ r.SHA256,err=r.hash()
+ if err!=nil{return WorkingCleanup{},err}
+ return r,r.validate(r.Floor.Initial)
+}
+
+// BindReleaseFile records the exact canonical release whose entire membership
+// was verified in compressed or ACK custody. It survives interrupted cleanup.
+func(r WorkingCleanup)BindReleaseFile(sha string,size uint64)(WorkingCleanup,error){
+ if err:=r.validate(r.Floor.Initial);err!=nil{return WorkingCleanup{},err}
+ if r.ReceiptFileSHA256==""||r.ReleaseFileSHA256!=""||!retentionSHAValid(sha)||size==0||size>4<<20{return WorkingCleanup{},ErrCorrupt}
+ r.ReleaseFileSHA256,r.ReleaseFileBytes=sha,size
  var err error
  r.SHA256,err=r.hash()
  if err!=nil{return WorkingCleanup{},err}

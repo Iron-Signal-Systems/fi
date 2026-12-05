@@ -151,6 +151,8 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
   // after all raw files are proved absent. A restart uses this same floor.
   receiptRaw,err:=json.Marshal(receipt);if err!=nil{return err}
   next,err=next.BindRetentionReceiptFile(receiptRaw);if err!=nil{return err}
+  _,releaseSHA,releaseBytes,err:=spool.CheckpointReleaseIdentity(receipt.Members);if err!=nil{return err}
+  next,err=next.BindReleaseFile(releaseSHA,releaseBytes);if err!=nil{return err}
   if err:=t.publish(dir,old,next);err!=nil{return err}
   if err:=t.remove(ctx,next);err!=nil{return err}
   if err:=t.reclaimRetiredReceipt(ctx,next);err!=nil{return err}
@@ -257,6 +259,9 @@ func(t *securityWorkingCleanup)reclaimRetiredReceipt(ctx context.Context,r secur
  // complete. The guard excludes new processor checkpoint mutations.
  left,err:=r.Remaining(t.source)
  if err!=nil||len(left)!=0{return errors.Join(err,ficustody.ErrReclamationProof)}
+ if r.ReleaseFileSHA256!=""{
+  if err:=t.reclaimRetiredRelease(ctx,r);err!=nil{return err}
+ }
  seq:=r.After().Sequence
  name:=fmt.Sprintf("security-processing.json.retention-%020d.json",seq)
  w,s:=t.scope.working,t.scope.writers
@@ -271,4 +276,25 @@ func(t *securityWorkingCleanup)reclaimRetiredReceipt(ctx context.Context,r secur
   },
  })
  return err
+}
+
+func(t *securityWorkingCleanup)reclaimRetiredRelease(ctx context.Context,r securitycapture.WorkingCleanup)error{
+ // The caller holds the exclusive cleanup guard (producer recovery is
+ // excluded). The publication boundary also excludes sender release reads.
+ guard,err:=spool.AcquirePublishBoundaryContext(ctx,t.scope.route.Spool)
+ if err!=nil{return err}
+ sha,size:=r.ReleaseFileSHA256,r.ReleaseFileBytes
+ name:="release-"+sha+".json"
+ w,s:=t.scope.working,t.scope.writers
+ _,err=t.a.ReclaimVerifiedObject(ctx,t.continuityRoot,name,ficustody.VerifiedReclamation{
+  Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+   if root!=t.continuityRoot||id!=name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+   return ficustody.MeasureBoundedSecurityReleaseReceipt(ctx,w,s,sha,size)
+  },
+  Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
+   if root!=t.continuityRoot||id!=name{return ficustody.ErrAccountingAccess}
+   return ficustody.DeleteBoundedSecurityReleaseReceipt(ctx,w,s,sha,size,before)
+  },
+ })
+ return errors.Join(err,guard.Close())
 }

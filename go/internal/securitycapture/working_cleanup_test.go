@@ -20,6 +20,10 @@ func TestWorkingCleanupUsesExistingCustodyAndKeepsBookmark(t *testing.T){
  originalSHA:=r.SHA256
  r,err=r.BindRetentionReceiptFile(receipt);if err!=nil{t.Fatal(err)}
  if r.SHA256==originalSHA||r.ReceiptFileSHA256!=digest(receipt)||r.ReceiptFileBytes!=uint64(len(receipt)){t.Fatal("receipt identity not sealed")}
+ r,err=r.BindReleaseFile(digest([]byte("release")),7);if err!=nil{t.Fatal(err)}
+ if _,err:=r.BindReleaseFile(digest([]byte("other")),5);err==nil{t.Fatal("release proof replaced")}
+ changedRelease:=r;changedRelease.ReleaseFileBytes++
+ if _,err:=changedRelease.Encoded();err==nil{t.Fatal("changed release footprint accepted")}
  changed:=r;changed.ReceiptFileBytes++
  if _,err:=changed.Encoded();err==nil{t.Fatal("changed receipt footprint accepted")}
  if _,err:=r.BindRetentionReceiptFile([]byte("another"));err==nil{t.Fatal("receipt proof replaced")}
