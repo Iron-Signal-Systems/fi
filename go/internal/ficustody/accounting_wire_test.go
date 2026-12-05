@@ -6,6 +6,7 @@ import (
  "bytes"
  "encoding/binary"
  "errors"
+ "io"
  "net"
  "testing"
  "time"
@@ -180,4 +181,38 @@ func TestAccountingWireProcessingSaturationAndRecovery(t *testing.T){
   if err:=pair.c.Close();err!=nil{t.Fatal(err)}
   if err:=<-pair.done;err!=nil{t.Fatal(err)}
  }
+}
+
+// Instrument the native idle-header capability without a wall-clock sleep.
+// The server must never select it before authentication or while a
+// reservation is outstanding, and must return to idle after settlement.
+type idleHeaderTestConn struct{
+ net.Conn
+ idleCalls int
+}
+func(c *idleHeaderTestConn) ReadIdleAccountingHeader(b []byte)error{
+ c.idleCalls++
+ _,err:=io.ReadFull(c.Conn,b)
+ return err
+}
+func TestAccountingWireSettledSessionWaitsIdle(t *testing.T){
+ a,b:=sessionFixture(t)
+ server,peer:=net.Pipe()
+ defer server.Close()
+ defer peer.Close()
+ for _,c:=range []net.Conn{server,peer}{if err:=c.SetDeadline(time.Now().Add(5*time.Second));err!=nil{t.Fatal(err)}}
+ native:=&idleHeaderTestConn{Conn:server}
+ done:=make(chan error,1)
+ go func(){done<-ServeAccountingConnection(native,b,func()(string,error){return "collector",nil})}()
+ c,err:=NewAccountingClient(peer);if err!=nil{t.Fatal(err)}
+ // Reserve is the first request (bounded); finish is also bounded.
+ id,err:=c.Reserve("working",100);if err!=nil{t.Fatal(err)}
+ if err:=c.Finish(id,40);err!=nil{t.Fatal(err)}
+ // Next usage and clean close each start at an idle boundary.
+ if _,err:=c.Usage("working");err!=nil{t.Fatal(err)}
+ if err:=c.Close();err!=nil{t.Fatal(err)}
+ if err:=<-done;err!=nil{t.Fatal(err)}
+ if native.idleCalls!=2{t.Fatalf("idle header calls: got %d want 2",native.idleCalls)}
+ u,err:=a.Usage("working")
+ if err!=nil||u.Poisoned||u.UsedBytes!=40||u.ReservedBytes!=0{t.Fatalf("settled session: %+v %v",u,err)}
 }

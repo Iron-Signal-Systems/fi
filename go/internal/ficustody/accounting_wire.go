@@ -46,8 +46,19 @@ func writeAccountingFrame(w io.Writer,v any)error{
  return nil
 }
 func readAccountingFrame(r io.Reader,v any)error{
+ return readAccountingFrameWithIdle(r,v,false)
+}
+
+// Only an authenticated session with no outstanding reservation may wait
+// indefinitely for the first byte of its next request. The native reader
+// still bounds the remaining header and body, and cancellation/disconnect
+// still aborts the session. Ordinary readers and all client replies retain
+// their original behavior.
+func readAccountingFrameWithIdle(r io.Reader,v any,idle bool)error{
  var header [4]byte
- if _,err:=io.ReadFull(r,header[:]);err!=nil{return err}
+ if native,ok:=r.(interface{ReadIdleAccountingHeader([]byte)error});idle&&ok{
+  if err:=native.ReadIdleAccountingHeader(header[:]);err!=nil{return err}
+ }else if _,err:=io.ReadFull(r,header[:]);err!=nil{return err}
  n:=binary.LittleEndian.Uint32(header[:])
  if n==0||n>maxAccountingFrame{return ErrAccountingWire}
  raw:=make([]byte,int(n))
@@ -124,7 +135,7 @@ func ServeAccountingConnectionWithReclamation(rw io.ReadWriter,b *AccountingSess
  defer func(){if session!=nil{retErr=errors.Join(retErr,session.Abort())}}()
  for{
   var q accountingRequest
-  if err:=readAccountingFrame(rw,&q);err!=nil{return err}
+  if err:=readAccountingFrameWithIdle(rw,&q,session!=nil&&session.canWaitIdle());err!=nil{return err}
   if !validAccountingRequest(q){return ErrAccountingWire}
   // Named-pipe impersonation identifies the token used for the last
   // read. Do not let a changed client token reuse a prior session.

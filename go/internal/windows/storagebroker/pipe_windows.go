@@ -128,13 +128,26 @@ type stream struct{
  ctx context.Context
  h windows.Handle
 }
-func(s *stream) Read(b []byte)(int,error){
- n,err:=overlapped(s.ctx,s.h,ioBudget,func(ov *windows.Overlapped)(uint32,error){
+func(s *stream) Read(b []byte)(int,error){return s.readBudget(b,ioBudget)}
+func(s *stream) readBudget(b []byte,budget time.Duration)(int,error){
+ n,err:=overlapped(s.ctx,s.h,budget,func(ov *windows.Overlapped)(uint32,error){
   var n uint32;err:=windows.ReadFile(s.h,b,&n,ov);return n,err
  })
  runtime.KeepAlive(b)
  if errors.Is(err,windows.ERROR_BROKEN_PIPE){return int(n),io.EOF}
  return int(n),err
+}
+// ReadIdleAccountingHeader is called only by the authenticated server
+// between settled requests. One byte may wait for the service lifetime;
+// once it arrives the normal finite I/O budget applies to the remainder.
+// No timer-driven disconnect of an otherwise healthy idle service.
+func(s *stream) ReadIdleAccountingHeader(b []byte)error{
+ if len(b)!=4{return ficustody.ErrAccountingWire}
+ n,err:=s.readBudget(b[:1],0)
+ if err!=nil{return err}
+ if n!=1{return io.ErrUnexpectedEOF}
+ _,err=io.ReadFull(s,b[1:])
+ return err
 }
 func(s *stream) Write(b []byte)(int,error){
  n,err:=overlapped(s.ctx,s.h,ioBudget,func(ov *windows.Overlapped)(uint32,error){

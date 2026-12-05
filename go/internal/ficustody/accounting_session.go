@@ -150,6 +150,15 @@ func(s *AccountingSession) Poison(root string)error{
  return s.accounting.PoisonVolume(root)
 }
 
+// canWaitIdle distinguishes a settled persistent connection from a
+// session holding an in-flight allocation. Only the former can wait
+// without a request deadline; unexpected disconnect remains fail-closed.
+func(s *AccountingSession) canWaitIdle()bool{
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ return !s.closed&&len(s.pending)==0
+}
+
 // Close is permitted only after an explicit clean connection shutdown.
 // Outstanding reservations imply possible surviving bytes; leave them
 // charged and poison their volumes. Never refund based on disconnection.
