@@ -340,9 +340,9 @@ func reconcileServer2016ACLs(report Report, identities DesiredFIIdentities, plan
         // the source journal cursor. Never generate a redundant security
         // change on that protected root in the later ACL phase.
         if identities.Independent&&strings.EqualFold(path,privilegedAuditDirectoryTarget()){
-            desired,parseErr:=windows.SecurityDescriptorFromString(item.sddl)
-            if parseErr!=nil{return nil,joinACLMutationRollbackFailure(parseErr,rollbackMutations)}
-            if previous==desired.String(){continue}
+            equal, compareErr := sameProtectedAuditDACL(previous, item.sddl)
+            if compareErr != nil { return nil, joinACLMutationRollbackFailure(compareErr, rollbackMutations) }
+            if equal { continue }
             if report.Config.BoundedStorage.Configured(){return nil,joinACLMutationRollbackFailure(errors.New("FI sealed helper audit ACL drifted after native seed creation"),rollbackMutations)}
         }
 		// Take rollback ownership before the native security-descriptor write.
