@@ -148,3 +148,31 @@ func TestReservedObservationTransactionAdmitsBeforeIntentAndRelease(t *testing.T
  entries,err:=os.ReadDir(lane.policy.ReleaseDirectory)
  if err!=nil||len(entries)!=1{t.Fatal("committed release missing",err)}
 }
+
+
+func TestReservedObservationTransactionNoWorkUsesOneReservation(t *testing.T){
+ reserved,settled:=0,0
+ lane:=explicitLaneFixture(t,BatchCapacityAuthority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   reserved++
+   if n!=64{t.Fatalf("no-work reservation: %d",n)}
+   return func(actual uint64)error{
+    settled++
+    if actual!=32{t.Fatalf("no-work growth: %d",actual)}
+    return nil
+   },nil
+  },
+  Poison:func()error{t.Fatal("unexpected no-work poison");return nil},
+ })
+ id:=CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)}
+ write:=func(a capturecapacity.Authority)error{
+  finish,err:=a.Begin(32);if err!=nil{return err};return finish(16)
+ }
+ err:=lane.publishReservedTransaction(context.Background(),id,nil,64,write,
+  func(b []FinalizedBatch,a capturecapacity.Authority,release func([]ReleasedBatch)error)error{
+   if len(b)!=0{t.Fatal("no-work transaction published data")}
+   if err:=write(a);err!=nil{return err}
+   return release(nil)
+  })
+ if err!=nil||reserved!=1||settled!=1{t.Fatalf("no-work transaction: %v %d/%d",err,reserved,settled)}
+}

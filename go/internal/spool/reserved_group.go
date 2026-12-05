@@ -291,11 +291,15 @@ func(lane *AccountedLane)publishReservedTransaction(ctx context.Context,collecto
  // Finish an admitted publication even during controlled service stop.
  op:=context.WithoutCancel(ctx)
  metadata:=capturecapacity.Authority{Reserve:local.Reserve,Poison:local.Poison}
+ // Finish the intent's local allocation before opening the data
+ // allocation. Both are covered by the same outer reservation; nested
+ // local reservations would violate its single-open-allocation contract.
+ if err:=begin(metadata);err!=nil{return err}
  var batches []FinalizedBatch
  if len(plan)>0{
-  batches,_,err=lane.publishReservedGroupPlan(op,collector,records,func()error{return begin(metadata)},plan,dataPeak,local)
- }else{err=begin(metadata)}
- if err!=nil{return err}
+  batches,_,err=lane.publishReservedGroupPlan(op,collector,records,func()error{return nil},plan,dataPeak,local)
+  if err!=nil{return err}
+ }
  release:=func(m []ReleasedBatch)error{
   if len(m)==0{return nil}
   if len(m)>MaxCheckpointReleaseMembers{return ErrReservedGroupTooLarge}
