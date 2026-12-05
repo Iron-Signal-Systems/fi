@@ -46,6 +46,7 @@ func PrepareCapturedSecuritySegment(ctx context.Context,controller *adaptivework
 			value,selected:=SelectEvent(parsed,scopeCopy)
 			if selected{
 				if err:=records.ValidateWindowsSecurityEventObservation(value);err!=nil{return preparedSecurityEvent{},err}
+				selected=!configuredSelfRead(ctx,value)
 			}
 			return preparedSecurityEvent{value,selected},nil
 		})

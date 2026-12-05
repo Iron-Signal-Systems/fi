@@ -109,6 +109,7 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
   func(ctx context.Context)error{
    scopes,err:=securityevent.ExpandGovernedScopes(configuredSecurityScopes(base.GovernedRoots))
    if err!=nil{return err}
+   ctx=securityevent.WithConfiguredSelfReads(ctx,base)
    return runIndependentSecurityProcessing(ctx,processor,controller,sampler.Sample,scopes,collector,base.Collector.WindowsSecurityEvery,func(ctx context.Context,next func()(bool,error))(bool,error){
     g,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,lane.Witness.Root,startup.Writers)
     if err!=nil{return false,err}
