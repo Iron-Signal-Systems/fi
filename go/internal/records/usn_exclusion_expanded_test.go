@@ -8,7 +8,7 @@ import (
  "testing"
 )
 
-func TestExpandedUSNCustodyReceiptContractStaged(t *testing.T){
+func TestExpandedUSNCustodyReceiptContract(t *testing.T){
  r:=exclusionFixture()
  root:=func(n string)NTFSObjectIdentity{return NTFSObjectIdentity{MethodVersion:"windows-file-id-info-ntfs/0.1",FileReferenceNumber:n,SequenceNumber:"1"}}
  working,pool:=root("5"),root("6")
@@ -28,7 +28,8 @@ func TestExpandedUSNCustodyReceiptContractStaged(t *testing.T){
  var got USNCustodyExclusionReceipt
  if err:=json.Unmarshal(raw,&got);err!=nil{t.Fatal(err)}
  if err:=ValidateExpandedUSNCustodyExclusionReceipt(got);err!=nil{t.Fatal(err)}
- if err:=ValidateUSNCustodyExclusionReceipt(got);err==nil{t.Fatal("expanded receipt escaped activation gate")}
+ if err:=ValidateUSNCustodyExclusionReceipt(got);err!=nil{t.Fatal(err)}
+ if err:=ValidateUSNCustodyExclusionReceipt(noPool);err!=nil{t.Fatal(err)}
  legacy:=r;legacy.Version=USNCustodyExclusionMultiRootVersion;legacy.Policy=USNCustodyExclusionMultiRoot
  if err:=ValidateUSNCustodyExclusionReceipt(legacy);err!=nil{t.Fatal(err)}
  legacyRaw,err:=json.Marshal(legacy);if err!=nil{t.Fatal(err)}

@@ -154,3 +154,21 @@ func TestActualWindowsMultiRootExclusionWireFixture(t *testing.T){
  h:=usnVolumeHeaderPayload{Version:USNVolumeWithExclusionsVersion,CaptureScopeID:r.CaptureScopeID,JournalID:r.JournalID,VolumeIdentity:r.VolumeIdentity,StartUSN:r.StartUSN,NextUSN:r.NextUSN,SourceBatchSHA256:r.RetainedBatchSHA256,SourceRecordCount:r.RetainedRecordCount}
  if err:=validateUSNVolumeExclusionBinding(h,r);err!=nil{t.Fatal(err)}
 }
+
+func TestExpandedExclusionHeaderBindingAndProjectionGate(t *testing.T){
+ for _,pool:=range []bool{false,true}{
+  h,r:=localExclusionPair()
+  r.Version=records.USNCustodyExclusionExpandedVersion
+  r.Policy=records.USNCustodyExclusionExpanded
+  if pool{r.SenderPoolRootIdentity=&records.NTFSObjectIdentity{MethodVersion:r.CustodyRootIdentity.MethodVersion,FileReferenceNumber:"6",SequenceNumber:"1"}}
+  if err:=validateUSNVolumeExclusionBinding(h,r);err!=nil{t.Fatal(err)}
+  err:=projectUSNCustodyExclusion(context.Background(),nil,"source",1,h.CaptureScopeID,r)
+  if err==nil||!strings.Contains(err.Error(),"requires owning SQL transaction"){t.Fatalf("expanded SQL transaction gate: %v",err)}
+  wrong:=h;wrong.SourceRecordCount=r.OriginalRecordCount
+  if err:=validateUSNVolumeExclusionBinding(wrong,r);err==nil{t.Fatal("expanded policy concealed retained count mismatch")}
+  wrong=h;wrong.NextUSN="201"
+  if err:=validateUSNVolumeExclusionBinding(wrong,r);err==nil{t.Fatal("expanded policy lost original interval")}
+  r.NativeWitnessSHA256=""
+  if err:=validateUSNVolumeExclusionBinding(h,r);err==nil{t.Fatal("expanded policy admitted without witness")}
+ }
+}

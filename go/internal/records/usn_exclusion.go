@@ -50,6 +50,7 @@ type USNCustodyExclusionReceipt struct{
 }
 
 func ValidateUSNCustodyExclusionReceipt(r USNCustodyExclusionReceipt)error{
+  if r.Version==USNCustodyExclusionExpandedVersion{return ValidateExpandedUSNCustodyExclusionReceipt(r)}
 
   if r.Version!=USNCustodyExclusionVersion&&r.Version!=USNCustodyExclusionMultiRootVersion{
     return errors.New("FI USN exclusion receipt version invalid")
