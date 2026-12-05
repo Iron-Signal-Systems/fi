@@ -851,7 +851,7 @@ func atomicWrite(path string, data []byte) (retErr error) {
 }
 
 func readCursor(path string) (Cursor, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readCursorSnapshot(path)
 	if err != nil {
 		return Cursor{}, err
 	}
