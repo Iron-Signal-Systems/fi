@@ -6,6 +6,7 @@ import (
  "context"
  "errors"
  "sync"
+ "strings"
  "testing"
 )
 
@@ -29,7 +30,7 @@ func TestProducerBudgetConcurrentCrossVolumeReservations(t *testing.T){
  if err:=r.Finish(100);err!=nil{t.Fatal(err)}
  present:=true
  n,err:=a.ReclaimVerifiedObject(context.Background(),"G","object",VerifiedReclamation{
-  Inspect:func(context.Context,string,string)(ReclamationFootprint,error){if present{return ReclamationFootprint{Identity:"fixture",Bytes:100},nil};return ReclamationFootprint{},nil},
+  Inspect:func(context.Context,string,string)(ReclamationFootprint,error){if present{return ReclamationFootprint{Identity:strings.Repeat("a",64),Bytes:100},nil};return ReclamationFootprint{},nil},
   Reclaim:func(context.Context,string,string,ReclamationFootprint)error{present=false;return nil},
  })
  if err!=nil||n!=100{t.Fatalf("verified reclaim %d %v",n,err)}
