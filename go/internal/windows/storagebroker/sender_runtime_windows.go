@@ -21,6 +21,7 @@ type SenderRuntimeLane struct{
  Witness ficustody.BoundedRuntimeLaneWitness
  Schedule transportsender.IndependentPoolLane
  Capacity *RootCapacity
+ ReceiptCapacity *RootCapacity
 }
 type SenderRuntime struct{
  directPool bool
@@ -80,7 +81,17 @@ func OpenSenderRuntime(ctx context.Context,c StartupConfig,poolGUID string)(*Sen
    }
   }
   if cap.headroom==0||!c.independentCapacity()&&cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
-  out.Lanes=append(out.Lanes,SenderRuntimeLane{Witness:w,Schedule:routes[i],Capacity:cap})
+  receiptCap:=cap
+  if c.independentCapacity(){
+   receiptCap=caps[w.Root.Identity.FinalPath]
+   if receiptCap==nil{
+    receiptCap,err=session.bindAdmittedRoot(w.Root)
+    if err!=nil{return fail(err)}
+    caps[w.Root.Identity.FinalPath]=receiptCap
+   }
+   if receiptCap.headroom!=0||receiptCap.processing!=0||receiptCap.root==cap.root{return fail(ficustody.ErrAccountingAccess)}
+  }
+  out.Lanes=append(out.Lanes,SenderRuntimeLane{Witness:w,Schedule:routes[i],Capacity:cap,ReceiptCapacity:receiptCap})
  }
  return out,nil
 }
@@ -125,20 +136,23 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
   cap:=lane.Capacity
   if cap==nil||lane.Schedule.ID==""||out[lane.Schedule.ID]!=nil{return nil,ficustody.ErrAccountingAccess}
   budget:=cap.headroom/counts[cap.root]
+  receipt:=cap
   if s.directPool{
-   // Direct pool sealing reserves payload bytes only in the pool. The
-   // lane's protected space need only admit its bounded claim receipts.
-   if counts[cap.root]!=1||budget<8<<20{return nil,ficustody.ErrAccountingAccess}
+   // The fixed eight MiB is an operation-format ceiling, NOT a
+   // protected allocation. Actual writes reserve exact metadata bytes.
+   receipt=lane.ReceiptCapacity
+   if counts[cap.root]!=1||receipt==nil||receipt.root==cap.root||receipt.limit<8<<20{return nil,ficustody.ErrAccountingAccess}
+   budget=8<<20
   }else if _,err:=transportsender.WorkingGenerationCeiling(budget,^uint64(0));err!=nil{return nil,err}
   out[lane.Schedule.ID]=&transportsender.IndependentWorkingAccounting{
    TransactionBudget:budget,
    DirectPool:s.directPool,
    Reserve:func(n uint64)(func(uint64)error,error){
-    finish,err:=cap.Reserve(n)
+    finish,err:=receipt.Reserve(n)
     if err!=nil{return nil,senderCapacityError(err)}
     return finish,err
    },
-   Poison:cap.Poison,
+   Poison:receipt.Poison,
    ReclaimWorking:func(ctx context.Context,id string)error{
     if ctx==nil{return ficustody.ErrAccountingAccess}
     if err:=ctx.Err();err!=nil{return err}

@@ -46,7 +46,9 @@ func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWit
  for _,spec:=range c.Placement.Working{
   w:=byPath[strings.ToLower(spec.Path)]
   if w.Spec!=spec{return nil,ficustody.ErrAccountingAccess}
-  if strings.EqualFold(spec.Path,c.Placement.Anchor){sender.Roots=append(sender.Roots,strings.ToLower(w.Identity.FinalPath))}
+  // Direct sender receipts are charged to the exact volume metadata
+  // domain, not to the producer payload budget. No producer gets this grant.
+  sender.Roots=append(sender.Roots,strings.ToLower(w.Identity.FinalPath))
  }
  pool:=byPath[strings.ToLower(c.Placement.SenderPool.Path)]
  if pool.Spec!=c.Placement.SenderPool{return nil,ficustody.ErrAccountingAccess}

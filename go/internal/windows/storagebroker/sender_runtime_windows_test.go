@@ -43,3 +43,21 @@ func TestSenderCapacityAdapterPreservesRetryClassification(t *testing.T){
  }
  if senderCapacityError(nil)!=nil{t.Fatal("nil became an error")}
 }
+
+func TestDirectSenderUsesReceiptDomainInsteadOfProducerPayload(t *testing.T){
+ payload:=&capacityFixture{}
+ metadata:=&capacityFixture{}
+ runtime:=&SenderRuntime{directPool:true,Lanes:[]SenderRuntimeLane{{
+  Schedule:transportsender.IndependentPoolLane{ID:"C-collector"},
+  Capacity:&RootCapacity{client:payload,root:"payload",limit:1500<<20},
+  ReceiptCapacity:&RootCapacity{client:metadata,root:"metadata",limit:1500<<20},
+ }}}
+ accounting,err:=runtime.WorkingAccounting()
+ if err!=nil{t.Fatal(err)}
+ a:=accounting["C-collector"]
+ if !a.DirectPool||a.TransactionBudget!=8<<20{t.Fatal("direct sender retained payload headroom dependency")}
+ // The actual reservation routing is independently covered by the
+ // authenticated accounting grant and client capacity adapter tests.
+ runtime.Lanes[0].ReceiptCapacity=runtime.Lanes[0].Capacity
+ if _,err:=runtime.WorkingAccounting();err==nil{t.Fatal("receipt reservation can use producer payload root")}
+}

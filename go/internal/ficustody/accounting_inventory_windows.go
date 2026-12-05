@@ -29,6 +29,10 @@ type nativeOccupancy struct{
  bytes,nodes uint64
  digest hash.Hash
  maxNodes uint64
+ // Optional partition of a measured file into the volume metadata
+ // domain. The full native witness and total remain unchanged.
+ metadataFile func(string)bool
+ metadataBytes uint64
 }
 
 func nativePathMatch(w,anchor IndependentObjectWitness,expected string)bool{
@@ -52,6 +56,7 @@ func(m *nativeOccupancy) measureNativeTree(ctx context.Context,path,expected str
  if dir{size=0}
  if size>^uint64(0)-m.bytes{return ErrReclamationProof}
  m.bytes+=size
+ if !dir&&m.metadataFile!=nil&&m.metadataFile(path){m.metadataBytes+=size}
  m.nodes++
  // A namespace/metadata witness, NOT a content-integrity digest.
  // Exact content/custody proof remains the retirement policy's job.
