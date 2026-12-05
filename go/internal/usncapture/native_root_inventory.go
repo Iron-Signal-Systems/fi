@@ -49,7 +49,7 @@ func verifyNativeRootTransition(want nativeRootInventory,raw json.RawMessage,r r
  if err!=nil{return err}
  if got!=want{return errors.New("FI native source changed original protected root inventory")}
  if want==(nativeRootInventory{}){
-  if r.Version==records.USNCustodyExclusionMultiRootVersion||r.Policy==records.USNCustodyExclusionMultiRoot{return errors.New("FI multi-root receipt lacks original dual-root anchor")}
+  if r.Version==records.USNCustodyExclusionMultiRootVersion||r.Policy==records.USNCustodyExclusionMultiRoot||r.Version==records.USNCustodyExclusionExpandedVersion||r.Policy==records.USNCustodyExclusionExpanded{return errors.New("FI multi-root receipt lacks original native root anchor")}
   return nil
  }
  if r.VolumeIdentity!=want.Volume{return errors.New("FI multi-root receipt changed original native volume")}

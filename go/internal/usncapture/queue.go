@@ -275,7 +275,7 @@ func (s *Store) Append(batch records.USNReadBatch) error {
 // No FI-only deferred interval is permitted to invoke this operation.
 func (s *Store) AppendAttested(batch records.USNReadBatch,
     receipt records.USNCustodyExclusionReceipt,state json.RawMessage)error{
-    if receipt.Policy==records.USNCustodyExclusionMultiRoot||receipt.Version==records.USNCustodyExclusionMultiRootVersion{return errors.New("FI multi-root exclusion requires native predecessor commitment")}
+    if receipt.Policy==records.USNCustodyExclusionMultiRoot||receipt.Version==records.USNCustodyExclusionMultiRootVersion||receipt.Policy==records.USNCustodyExclusionExpanded||receipt.Version==records.USNCustodyExclusionExpandedVersion{return errors.New("FI multi-root exclusion requires native predecessor commitment")}
     return s.append(batch,&receipt,state,"")
 }
 // AppendNativeAttested binds the previous native classifier snapshot to this
@@ -1003,7 +1003,7 @@ func validateCapturedExclusionEnvelope(batch records.USNReadBatch,
     if !json.Valid(state)||len(state)==0{
         return errors.New("FI signed USN exclusion has no recoverable classifier state")
     }
-    if receipt.Policy==records.USNCustodyExclusionMultiRoot{
+    if receipt.Policy==records.USNCustodyExclusionMultiRoot||receipt.Policy==records.USNCustodyExclusionExpanded{
         inventory,err:=readNativeRootInventory(state)
         if err!=nil||inventory==(nativeRootInventory{}){return errors.Join(err,ErrCorrupt)}
         if err:=verifyNativeRootTransition(inventory,state,receipt,receipt.NativeWitnessSHA256);err!=nil{return err}

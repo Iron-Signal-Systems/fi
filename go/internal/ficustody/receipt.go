@@ -99,3 +99,18 @@ func bindVerifiedRootInventory(r *records.USNCustodyExclusionReceipt,s Snapshot)
  }
  return nil
 }
+
+// Expanded emission is reachable only from the original bounded deferred
+// source path; the legacy PrepareRead API cannot grant extra authority.
+func bindExpandedRootInventory(r *records.USNCustodyExclusionReceipt,s Snapshot)error{
+ if len(s.ConfiguredRoots)==0{return errors.New("FI expanded receipt missing configured native roots")}
+ legacy:=s
+ legacy.ConfiguredRoots=nil
+ var pool *records.NTFSObjectIdentity
+ if len(s.AdditionalRoots)==1{pool=&s.AdditionalRoots[0]}
+ if err:=records.ValidateUSNAdditionalExclusionRoots(s.Root,pool,s.ConfiguredRoots);err!=nil{return err}
+ if err:=bindVerifiedRootInventory(r,legacy);err!=nil{return err}
+ r.Version=records.USNCustodyExclusionExpandedVersion
+ r.Policy=records.USNCustodyExclusionExpanded
+ return nil
+}

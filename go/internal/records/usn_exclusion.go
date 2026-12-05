@@ -50,6 +50,7 @@ type USNCustodyExclusionReceipt struct{
 }
 
 func ValidateUSNCustodyExclusionReceipt(r USNCustodyExclusionReceipt)error{
+  if r.Version==USNCustodyExclusionExpandedVersion{return ValidateExpandedUSNCustodyExclusionReceipt(r)}
 
   if r.Version!=USNCustodyExclusionVersion&&r.Version!=USNCustodyExclusionMultiRootVersion{
     return errors.New("FI USN exclusion receipt version invalid")
@@ -122,8 +123,8 @@ func canonicalSHA256(value string)bool{
   return err==nil&&len(decoded)==32
 }
 
-// VerifiedCustodyExclusionPolicy recognizes both receipt contracts.
+// VerifiedCustodyExclusionPolicy recognizes all verified receipt contracts.
 // Callers must still validate the full version, root inventory and hashes.
 func VerifiedCustodyExclusionPolicy(policy string)bool{
- return policy==USNCustodyExclusionVerified||policy==USNCustodyExclusionMultiRoot
+ return policy==USNCustodyExclusionVerified||policy==USNCustodyExclusionMultiRoot||policy==USNCustodyExclusionExpanded
 }

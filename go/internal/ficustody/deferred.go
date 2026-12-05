@@ -114,7 +114,8 @@ func (d *DeferredCapture)Step(
     start,_:=strconv.ParseUint(batch.StartUSN,10,64)
     next,err:=strconv.ParseUint(batch.NextUSN,10,64)
     if err!=nil||next<=start{return nil,errors.New("FI deferred USN read did not advance")}
-    result,err:=Classify(batch,d.state)
+    var result Classification
+    if len(d.state.ConfiguredRoots)!=0{result,err=ClassifyExpanded(batch,d.state)}else{result,err=Classify(batch,d.state)}
     if err!=nil{return nil,err}
     if len(batch.Records)>int(^uint(0)>>1)-d.originalCount ||
         len(result.Excluded)>int(^uint(0)>>1)-d.excludedCount{
@@ -158,7 +159,9 @@ func (d *DeferredCapture)Step(
         Policy:records.USNCustodyExclusionNone,
     }
     if d.excludedCount!=0{
-        if err:=bindVerifiedRootInventory(&proof,d.state);err!=nil{return nil,err}
+        if len(d.state.ConfiguredRoots)!=0{
+            if err:=bindExpandedRootInventory(&proof,d.state);err!=nil{return nil,err}
+        }else if err:=bindVerifiedRootInventory(&proof,d.state);err!=nil{return nil,err}
         proof.NativeWitnessSHA256=d.witnessSHA256
         proof.BeforeStateSHA256=beforeHash
         proof.AfterStateSHA256=afterHash
@@ -176,7 +179,10 @@ func (d *DeferredCapture)AckPersisted(receipt records.USNCustodyExclusionReceipt
     if d==nil||d.pending==nil{
         return errors.New("FI deferred source has no prepared segment awaiting fsync")
     }
-    if d.pending.Receipt!=receipt{
+    // Compare values, not pointer addresses; the receipt has native ID pointers.
+    actual,err:=hashJSON(receipt)
+    expected,expectedErr:=hashJSON(d.pending.Receipt)
+    if err!=nil||expectedErr!=nil||actual!=expected{
         return fmt.Errorf("FI deferred source ACK did not match exact prepared source exclusion receipt")
     }
     d.durableUSN=d.volatileUSN

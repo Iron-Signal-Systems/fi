@@ -63,8 +63,7 @@ func ValidateUSNAdditionalExclusionRoots(working NTFSObjectIdentity,pool *NTFSOb
 // receipt. NativeWitnessSHA256 commits the original sealed Windows seed,
 // including the exact configured native root inventory. The backend
 // validates the signed commitment, not independently observed ancestry.
-// Ordinary admission remains disabled until capture/recovery and SQL
-// constraints support this policy.
+// The existing witness fields are preserved in the v3 SQL projection.
 func ValidateExpandedUSNCustodyExclusionReceipt(r USNCustodyExclusionReceipt)error{
  if r.Version!=USNCustodyExclusionExpandedVersion||r.Policy!=USNCustodyExclusionExpanded||
   r.CustodyRootIdentity==nil{return errors.New("FI expanded receipt requires explicit policy and working root")}
