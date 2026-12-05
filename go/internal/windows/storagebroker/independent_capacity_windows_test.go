@@ -29,7 +29,7 @@ func independentCapacityFixture(t *testing.T)(StartupConfig,[]ficustody.BoundedR
   {Spec:working[1],VolumeGUID:gGUID,Identity:ficustody.IndependentObjectWitness{FileIndex:2,FinalPath:gGUID+"FI-Work"}},
   {Spec:pool,VolumeGUID:gGUID,Identity:ficustody.IndependentObjectWitness{FileIndex:3,FinalPath:gGUID+"FI-Pool"}},
  }
- policy:=ficustody.ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3,TransactionHeadroomBytes:500<<20}
+ policy:=ficustody.ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3}
  policies:=ficustody.ProducerCapacityPolicies{Collector:policy,Governed:policy,USN:policy,Security:policy}
  policies.Security.ProcessingHeadroomBytes=128<<20
  return StartupConfig{Placement:p,ProducerCapacity:policies,SourceGUIDs:map[string]string{"C":cGUID,"G":gGUID},SourceID:"fixture",MaxInventoryNodes:1000},roots
@@ -65,14 +65,18 @@ func TestIndependentPlacementGrantsAndSettlementIsolation(t *testing.T){
  if _,err:=collector.Reserve(peer,1);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("collector accessed peer quota",err)}
  if _,err:=security.Usage(own);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("security accessed peer quota",err)}
  if _,err:=collector.Reserve(strings.ToLower(roots[0].Identity.FinalPath),1);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("producer accessed metadata quota",err)}
- id,err:=collector.Reserve(own,1000<<20);if err!=nil{t.Fatal(err)}
- if err:=collector.Finish(id,1000<<20);err!=nil{t.Fatal(err)}
+ id,err:=collector.Reserve(own,1500<<20);if err!=nil{t.Fatal(err)}
+ if err:=collector.Finish(id,1500<<20);err!=nil{t.Fatal(err)}
  if _,err:=collector.Reserve(own,1);!errors.Is(err,ficustody.ErrWorkingCapacity){t.Fatal("collector ordinary quota not enforced",err)}
  id,err=security.ReserveProcessing(peer,64<<20);if err!=nil{t.Fatal("peer processing blocked",err)}
  if err:=security.Finish(id,64<<20);err!=nil{t.Fatal(err)}
- id,err=sender.Reserve(own,250<<20);if err!=nil{t.Fatal("sender cannot use exact producer protected quota",err)}
- if err:=sender.Finish(id,0);err!=nil{t.Fatal(err)}
- if err:=a.CreditVerifiedReclamation(own,1000<<20);err!=nil{t.Fatal(err)}
+ if _,err=sender.Reserve(own,1);!errors.Is(err,ficustody.ErrWorkingCapacity){t.Fatal("sender bypassed producer payload budget",err)}
+ for _,w:=range roots[:2]{
+  id,err=sender.Reserve(strings.ToLower(w.Identity.FinalPath),8<<20)
+  if err!=nil{t.Fatal("full producer blocked sender metadata",err)}
+  if err:=sender.Finish(id,0);err!=nil{t.Fatal(err)}
+ }
+ if err:=a.CreditVerifiedReclamation(own,1500<<20);err!=nil{t.Fatal(err)}
  u,err:=a.Usage(peer);if err!=nil||u.UsedBytes!=64<<20{t.Fatalf("wrong peer charge: %+v %v",u,err)}
  if err:=collector.Close();err!=nil{t.Fatal(err)}
  if err:=security.Close();err!=nil{t.Fatal(err)}
@@ -83,7 +87,7 @@ func TestIndependentLaneBindingRejectsWrongLimitAndHeadroom(t *testing.T){
  c,roots:=independentCapacityFixture(t)
  lane,err:=c.Placement.Lane("C",ficustody.ServerProducer);if err!=nil{t.Fatal(err)}
  witness:=ficustody.BoundedRuntimeLaneWitness{Lane:lane,Root:roots[0]}
- fake:=&capacityFixture{usage:ficustody.StorageUsage{LimitBytes:1500<<20,MinFreeBytes:8<<30,TransactionHeadroomBytes:250<<20}}
+ fake:=&capacityFixture{usage:ficustody.StorageUsage{LimitBytes:1500<<20,MinFreeBytes:8<<30}}
  s:=&CapacitySession{client:fake}
  cap,err:=s.bindAdmittedLane(c,witness)
  if err!=nil||cap.root!=strings.ToLower(roots[0].Identity.FinalPath)+"\\collector"{t.Fatalf("wrong binding %+v %v",cap,err)}

@@ -15,7 +15,6 @@ import (
 type ProducerCapacityPolicy struct {
 	RolloverBytes uint64
 	WorkingMultiplier uint64
-	TransactionHeadroomBytes uint64
 	ProcessingHeadroomBytes uint64
 }
 
@@ -25,11 +24,10 @@ func (p ProducerCapacityPolicy) Limit() (uint64, error) {
 		return 0, errors.New("FI producer working allocation invalid or overflows")
 	}
 	limit := p.RolloverBytes*p.WorkingMultiplier
-	if p.TransactionHeadroomBytes == 0 || p.TransactionHeadroomBytes >= limit ||
-		p.ProcessingHeadroomBytes >= limit-p.TransactionHeadroomBytes {
+	if p.ProcessingHeadroomBytes >= limit {
 		return 0, errors.New("FI producer protected headroom exceeds working allocation")
 	}
-	if limit-p.TransactionHeadroomBytes-p.ProcessingHeadroomBytes < p.RolloverBytes {
+	if limit-p.ProcessingHeadroomBytes < p.RolloverBytes {
 		return 0, errors.New("FI producer ordinary capacity cannot hold one rollover")
 	}
 	return limit,nil
@@ -60,7 +58,7 @@ func (p ProducerCapacityPolicies) Validate() error {
 
 // ProducerLaneCapacity identifies a native lane and its host-wide producer
 // budget. LimitBytes is the same shared ceiling on every lane, not additive.
-// The current sender still requires lane-local transaction allowances.
+// The sender reserves actual receipt bytes in the volume metadata domain.
 type ProducerLaneCapacity struct {
 	Lane BoundedProducerLane
 	LimitBytes,TransactionHeadroomBytes,ProcessingHeadroomBytes uint64
@@ -100,8 +98,8 @@ func divideCapacity(total uint64,n,i int)uint64 {
 }
 
 // PlanProducerCapacity binds each native lane to its producer's one shared
-// working budget. Only existing transaction/processing allowances remain
-// apportioned until their transaction admission replacement is complete.
+// working budget. Sender receipts no longer reserve producer headroom.
+// The remaining Security processing allowance is a separate contract.
 func PlanProducerCapacity(p BoundedPlacement, policies ProducerCapacityPolicies)([]ProducerLaneCapacity,error) {
 	if err:=policies.Validate();err!=nil{return nil,err}
 	seen:=map[string]bool{}
@@ -122,11 +120,9 @@ func PlanProducerCapacity(p BoundedPlacement, policies ProducerCapacityPolicies)
 		for i,lane:=range lanes{
 			n:=len(lanes)
 			entry:=ProducerLaneCapacity{Lane:lane,LimitBytes:limit,
-				TransactionHeadroomBytes:divideCapacity(policy.TransactionHeadroomBytes,n,i),
 				ProcessingHeadroomBytes:divideCapacity(policy.ProcessingHeadroomBytes,n,i)}
-			if entry.TransactionHeadroomBytes==0||entry.TransactionHeadroomBytes>=entry.LimitBytes||
-				entry.ProcessingHeadroomBytes>=entry.LimitBytes-entry.TransactionHeadroomBytes||
-				entry.LimitBytes-entry.TransactionHeadroomBytes-entry.ProcessingHeadroomBytes<policy.RolloverBytes{
+			if entry.ProcessingHeadroomBytes>=entry.LimitBytes||
+				entry.LimitBytes-entry.ProcessingHeadroomBytes<policy.RolloverBytes{
 				return nil,fmt.Errorf("FI producer %s has insufficient capacity for %s lane",id,lane.Drive)
 			}
 			out=append(out,entry)

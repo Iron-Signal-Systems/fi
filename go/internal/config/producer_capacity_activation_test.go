@@ -8,7 +8,7 @@ import (
 )
 
 func TestIndependentCapacityActivationPreflight(t *testing.T){
- v:=ficustody.ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3,TransactionHeadroomBytes:500<<20}
+ v:=ficustody.ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3}
  c:=Config{
   Spool:SpoolSettings{TargetBatchBytes:128<<20,MaxRecordBytes:64<<20,MaxBatchRecords:250000},
   Sender:SenderSettings{GenerationMaxEncodedBytes:1<<30},
@@ -24,9 +24,8 @@ func TestIndependentCapacityActivationPreflight(t *testing.T){
  if err:=ValidateIndependentCapacityForPlacement(c,p);err!=nil{t.Fatal(err)}
  for _,mutate:=range []func(*Config){
   func(x *Config){x.BoundedStorage.ProducerCapacity.Security.ProcessingHeadroomBytes=0},
-  func(x *Config){x.BoundedStorage.ProducerCapacity.Collector.TransactionHeadroomBytes=8<<20},
   func(x *Config){x.Sender.GenerationMaxEncodedBytes=64<<20},
-  func(x *Config){x.BoundedStorage.ProducerCapacity.USN.RolloverBytes=64<<20;x.BoundedStorage.ProducerCapacity.USN.TransactionHeadroomBytes=64<<20},
+  func(x *Config){x.BoundedStorage.ProducerCapacity.USN.RolloverBytes=32<<20},
  }{
   bad:=c;mutate(&bad)
   if err:=ValidateIndependentCapacityForPlacement(bad,p);err==nil{t.Fatal("unusable native producer capacity admitted")}

@@ -51,7 +51,9 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
  for _,w:=range witnesses{
   cap,err:=session.bindAdmittedLane(c,w)
   if err!=nil{return fail(fmt.Errorf("bind storage accounting root %s: %w",w.Root.Spec.Path,err))}
-  if cap.headroom==0||!c.independentCapacity()&&cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
+  if c.independentCapacity(){
+   if cap.headroom!=0{return fail(ficustody.ErrAccountingAccess)}
+  }else if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
   paths:=w.Lane.Producer
   reserve:=cap.Reserve
   if id==ficustody.SecurityProducer{

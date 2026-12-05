@@ -36,7 +36,7 @@ func renderApprovedBoundedStorage(w *strings.Builder,b config.BoundedStorageSett
   for _,v:=range []struct{name string;p ficustody.ProducerCapacityPolicy}{
    {"collector",b.ProducerCapacity.Collector},{"governed",b.ProducerCapacity.Governed},{"usn",b.ProducerCapacity.USN},{"security",b.ProducerCapacity.Security},
   }{
-   fmt.Fprintf(w,"storage.producer.%s.rollover_size = %d\nstorage.producer.%s.rollover_multiplier = %d\nstorage.producer.%s.transaction_headroom = %d\nstorage.producer.%s.processing_headroom = %d\n",v.name,v.p.RolloverBytes,v.name,v.p.WorkingMultiplier,v.name,v.p.TransactionHeadroomBytes,v.name,v.p.ProcessingHeadroomBytes)
+   fmt.Fprintf(w,"storage.producer.%s.rollover_size = %d\nstorage.producer.%s.rollover_multiplier = %d\nstorage.producer.%s.processing_headroom = %d\n",v.name,v.p.RolloverBytes,v.name,v.p.WorkingMultiplier,v.name,v.p.ProcessingHeadroomBytes)
   }
  }
  for _,v:=range b.Volumes{

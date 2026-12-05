@@ -17,7 +17,7 @@ func producerCapacityTestPlacement(t *testing.T) BoundedPlacement {
 	return p
 }
 func producerCapacityTestPolicies()ProducerCapacityPolicies{
-	v:=ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3,TransactionHeadroomBytes:1000<<20}
+	v:=ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3}
 	return ProducerCapacityPolicies{Collector:v,Governed:v,USN:v,Security:v}
 }
 func TestIndependentProducerCapacitySharesBudgetAcrossVolumes(t *testing.T){
@@ -33,26 +33,26 @@ func TestIndependentProducerCapacitySharesBudgetAcrossVolumes(t *testing.T){
   headroom[entry.Lane.Producer.ID]+=entry.TransactionHeadroomBytes
   inventory=append(inventory,AccountedRoot{ID:id,VolumeID:entry.Lane.Drive,ProducerID:entry.Lane.Producer.ID,LimitBytes:entry.LimitBytes,MinFreeBytes:8<<30,TransactionHeadroomBytes:entry.TransactionHeadroomBytes})
  }
- for id,n:=range headroom{if n!=1000<<20{t.Fatalf("headroom %s: %d",id,n)}}
+ for id,n:=range headroom{if n!=0{t.Fatalf("headroom %s: %d",id,n)}}
  a,err:=NewStorageAccounting(inventory,func(string)(uint64,error){return 100<<30,nil});if err!=nil{t.Fatal(err)}
- r,err:=a.Reserve("G-collector","G",400<<20);if err!=nil{t.Fatal("idle C capacity not available to G",err)}
+ r,err:=a.Reserve("G-collector","G",1400<<20);if err!=nil{t.Fatal("idle C capacity not available to G",err)}
  c,err:=a.Reserve("C-collector","C",100<<20);if err!=nil{t.Fatal(err)}
  if _,err=a.Reserve("G-collector","G",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("shared cap ignored: %v",err)}
- if err=r.Finish(400<<20);err!=nil{t.Fatal(err)}
+ if err=r.Finish(1400<<20);err!=nil{t.Fatal(err)}
  if err=c.Finish(100<<20);err!=nil{t.Fatal(err)}
  for _,id:=range []string{"C-usn","C-security"}{
   r,err=a.Reserve(id,"C",64<<20);if err!=nil{t.Fatal(err)}
   if err=r.Finish(64<<20);err!=nil{t.Fatal(err)}
  }
- if err=a.CreditVerifiedReclamation("G-collector",400<<20);err!=nil{t.Fatal(err)}
- r,err=a.Reserve("C-collector","C",400<<20);if err!=nil{t.Fatal("cross-volume credit not returned",err)}
+ if err=a.CreditVerifiedReclamation("G-collector",1400<<20);err!=nil{t.Fatal(err)}
+ r,err=a.Reserve("C-collector","C",1400<<20);if err!=nil{t.Fatal("cross-volume credit not returned",err)}
  if err=r.Finish(0);err!=nil{t.Fatal(err)}
  u,err:=a.Usage("C-security");if err!=nil||u.UsedBytes!=64<<20{t.Fatalf("peer charge changed: %+v %v",u,err)}
 }
 func TestIndependentProducerCapacityPlanRejectsInvalidOrDuplicateLanes(t *testing.T){
 	p:=producerCapacityTestPlacement(t)
 	c:=producerCapacityTestPolicies()
-	c.Security.ProcessingHeadroomBytes=1
+	c.Security.ProcessingHeadroomBytes=(1000<<20)+1
 	if _,err:=PlanProducerCapacity(p,c);err==nil{t.Fatal("ordinary rollover capacity was silently reduced")}
 	c=producerCapacityTestPolicies()
 	p.Lanes=append(p.Lanes,p.Lanes[0])

@@ -80,7 +80,9 @@ func OpenSenderRuntime(ctx context.Context,c StartupConfig,poolGUID string)(*Sen
     caps[w.Root.Identity.FinalPath]=cap
    }
   }
-  if cap.headroom==0||!c.independentCapacity()&&cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
+  if c.independentCapacity(){
+   if cap.headroom!=0{return fail(ficustody.ErrAccountingAccess)}
+  }else if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
   receiptCap:=cap
   if c.independentCapacity(){
    receiptCap=caps[w.Root.Identity.FinalPath]

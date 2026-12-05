@@ -20,10 +20,9 @@ func(c StartupConfig) laneCapacity(lane ficustody.BoundedProducerLane)(ficustody
  return ficustody.ProducerLaneCapacity{},ficustody.ErrAccountingAccess
 }
 
-// A producer gets only its admitted lane IDs. Sender receives transaction
-// authority over each independent lane and ordinary authority over the
-// single pool and anchor metadata. Non-anchor authority metadata is not
-// exposed to any client. OS ACLs still independently govern evidence.
+// A producer gets only its admitted lane IDs. Sender receives its lane
+// capability for verified reclamation and metadata authority on each native
+// volume plus the single pool. OS ACLs independently govern evidence.
 func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWitness,principals map[string]string)([]ficustody.AccountingGrant,error){
  if !c.independentCapacity()||len(principals)!=len(storageWriterRoles)||len(roots)!=len(c.Placement.Working)+1{return nil,ficustody.ErrAccountingAccess}
  plan,err:=ficustody.PlanProducerCapacity(c.Placement,c.ProducerCapacity)
@@ -65,7 +64,6 @@ func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWit
   g.Roots=append(g.Roots,id)
   if entry.ProcessingHeadroomBytes!=0{g.ProcessingRoots=append(g.ProcessingRoots,id)}
   sender.Roots=append(sender.Roots,id)
-  sender.TransactionRoots=append(sender.TransactionRoots,id)
  }
  var out []ficustody.AccountingGrant
  for _,role:=range storageWriterRoles{

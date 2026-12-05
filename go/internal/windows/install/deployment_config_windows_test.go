@@ -385,7 +385,6 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
  }
  inputs.BoundedStorage.ProducerCapacity.Collector.RolloverBytes=500<<20
  inputs.BoundedStorage.ProducerCapacity.Collector.WorkingMultiplier=3
- inputs.BoundedStorage.ProducerCapacity.Collector.TransactionHeadroomBytes=500<<20
  inputs.BoundedStorage.ProducerCapacity.Governed=inputs.BoundedStorage.ProducerCapacity.Collector
  inputs.BoundedStorage.ProducerCapacity.USN=inputs.BoundedStorage.ProducerCapacity.Collector
  inputs.BoundedStorage.ProducerCapacity.Security=inputs.BoundedStorage.ProducerCapacity.Collector

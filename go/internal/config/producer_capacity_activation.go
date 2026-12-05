@@ -27,18 +27,20 @@ func ValidateIndependentCapacityForPlacement(c Config,p ficustody.BoundedPlaceme
  const batchOverhead=2*(1<<20)+2
  if streaming>(^uint64(0)-batchOverhead)/2{return errors.New("FI producer spool peak overflows")}
  peak:=2*streaming+batchOverhead
- // Direct pool receipts: 4 MiB intent, 2 x 1 MiB handoff and
- // 1 MiB ACK, with room for the existing transaction framing.
- const receiptHeadroom=8<<20
+ // Direct pool receipts are admitted against the containing volume's
+ // metadata domain. No part of the producer budget is reserved for them.
+ const receiptOperationBound=8<<20
+ for _,root:=range p.Working{
+  if root.MaxBytes<receiptOperationBound{return fmt.Errorf("FI %s volume metadata cannot admit one bounded sender transaction",root.Drive)}
+ }
  // Security's processor reserves three 8 MiB processing objects and
  // 4 MiB framing before it can admit a source group.
  const securityMetadata=28<<20
  for _,entry:=range plan{
   name:=fmt.Sprintf("%s on %s:",entry.Lane.Producer.ID,entry.Lane.Drive)
-  if entry.TransactionHeadroomBytes<receiptHeadroom{return fmt.Errorf("FI %s protected sender receipt capacity below %d",name,receiptHeadroom)}
   policy,err:=c.BoundedStorage.ProducerCapacity.For(entry.Lane.Producer.ID)
   if err!=nil{return err}
-  ordinary:=entry.LimitBytes-policy.TransactionHeadroomBytes-policy.ProcessingHeadroomBytes
+  ordinary:=entry.LimitBytes-policy.ProcessingHeadroomBytes
   if ordinary<=peak{return fmt.Errorf("FI %s ordinary allocation cannot admit a maximum streaming batch and checkpoint",name)}
   if entry.Lane.Producer.ID==ficustody.SecurityProducer&&entry.ProcessingHeadroomBytes<=securityMetadata{return fmt.Errorf("FI %s Security protected processing allocation must exceed %d",name,securityMetadata)}
  }

@@ -28,7 +28,7 @@ func assignProducerCapacitySetting(p *ficustody.ProducerCapacityPolicies,key,raw
 	var n uint64
 	var err error
 	switch parts[3]{
-	case "rollover_size","transaction_headroom":
+	case "rollover_size":
 		n,err=parsePositiveUint64(key,raw)
 	case "rollover_multiplier":
 		n,err=strconv.ParseUint(raw,10,64)
@@ -41,7 +41,6 @@ func assignProducerCapacitySetting(p *ficustody.ProducerCapacityPolicies,key,raw
 	switch parts[3]{
 	case "rollover_size":owner.RolloverBytes=n
 	case "rollover_multiplier":owner.WorkingMultiplier=n
-	case "transaction_headroom":owner.TransactionHeadroomBytes=n
 	case "processing_headroom":owner.ProcessingHeadroomBytes=n
 	}
 	return true,nil
