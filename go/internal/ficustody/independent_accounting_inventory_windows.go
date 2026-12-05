@@ -54,7 +54,7 @@ func MeasureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,
   if err!=nil{return nil,fmt.Errorf("FI independent inventory %s: %w",w.Spec.Path,err)}
   out=append(out,items...)
  }
- if len(out)!=len(plan)+len(roots){return nil,ErrAccountingAccess}
+ if len(out)!=len(plan)+len(roots)+1{return nil,ErrAccountingAccess}
  return out,nil
 }
 
@@ -83,6 +83,7 @@ func measureIndependentWorkingRoot(ctx context.Context,w BoundedRootWitness,lane
   }
   m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes-nodes}
   if isProducer{m.metadataFile=func(path string)bool{return isDirectSenderReceipt(lane.Lane.Producer.FrozenRaw,path)}}
+  if isProducer&&lane.Lane.Producer.ID==SecurityProducer{m.continuityFile=func(path string)bool{return IsSecurityContinuityFile(lane.Lane.Producer.State,path)}}
   if err:=m.measureNativeTree(ctx,filepath.Join(w.Spec.Path,e.Name()),strings.TrimRight(root.FinalPath,"\\")+"\\"+e.Name(),root,true,1);err!=nil{return nil,err}
   nodes+=m.nodes
   if isProducer{
@@ -90,7 +91,12 @@ func measureIndependentWorkingRoot(ctx context.Context,w BoundedRootWitness,lane
    if err!=nil{return nil,err}
    if m.metadataBytes>m.bytes||m.metadataBytes>^uint64(0)-metadata.UsedBytes{return nil,ErrReclamationProof}
    metadata.UsedBytes+=m.metadataBytes
-   out=append(out,AccountedRoot{ID:id,VolumeID:volume,ProducerID:lane.Lane.Producer.ID,LimitBytes:lane.LimitBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.bytes-m.metadataBytes,TransactionHeadroomBytes:lane.TransactionHeadroomBytes,ProcessingHeadroomBytes:lane.ProcessingHeadroomBytes})
+   if m.continuityBytes>m.bytes-m.metadataBytes{return nil,ErrReclamationProof}
+   if lane.Lane.Producer.ID==SecurityProducer{
+    continuityID,err:=SecurityContinuityRootID(root.FinalPath);if err!=nil{return nil,err}
+    out=append(out,AccountedRoot{ID:continuityID,VolumeID:volume,LimitBytes:w.Spec.MaxBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.continuityBytes})
+   }else if m.continuityBytes!=0{return nil,ErrReclamationProof}
+   out=append(out,AccountedRoot{ID:id,VolumeID:volume,ProducerID:lane.Lane.Producer.ID,LimitBytes:lane.LimitBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.bytes-m.metadataBytes-m.continuityBytes,TransactionHeadroomBytes:lane.TransactionHeadroomBytes,ProcessingHeadroomBytes:lane.ProcessingHeadroomBytes})
   }else{
    if m.bytes>^uint64(0)-metadata.UsedBytes{return nil,ErrReclamationProof}
    metadata.UsedBytes+=m.bytes

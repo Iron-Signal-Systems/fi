@@ -130,3 +130,9 @@ func PlanProducerCapacity(p BoundedPlacement, policies ProducerCapacityPolicies)
 	}
 	return out,nil
 }
+
+func SecurityContinuityRootID(nativeRoot string)(string,error){
+ id,err:=ProducerAccountingRootID(nativeRoot,SecurityProducer)
+ if err!=nil||len(id)+len("\\continuity")>256{return "",ErrAccountingAccess}
+ return id+"\\continuity",nil
+}

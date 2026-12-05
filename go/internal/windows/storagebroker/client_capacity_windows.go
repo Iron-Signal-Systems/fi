@@ -147,3 +147,13 @@ func(r *RootCapacity) ProcessingBudget()uint64{
  if r==nil{return 0}
  return r.processing
 }
+
+func(s *CapacitySession) bindSecurityContinuity(w ficustody.BoundedRuntimeLaneWitness)(*RootCapacity,error){
+ if s==nil||s.client==nil||w.Lane.Producer.ID!=ficustody.SecurityProducer{return nil,ficustody.ErrAccountingAccess}
+ r,err:=bindCapacityRoot(s.client,w.Root);if err!=nil{return nil,err}
+ r.root,err=ficustody.SecurityContinuityRootID(r.root);if err!=nil{return nil,err}
+ r,err=s.verifyCapacity(r,w.Root.Spec.MaxBytes,w.Root.Spec.MinFreeBytes)
+ if err!=nil{return nil,err}
+ if r.headroom!=0||r.processing!=0{return nil,ficustody.ErrAccountingAccess}
+ return r,nil
+}

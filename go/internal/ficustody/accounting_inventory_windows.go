@@ -33,6 +33,8 @@ type nativeOccupancy struct{
  // domain. The full native witness and total remain unchanged.
  metadataFile func(string)bool
  metadataBytes uint64
+ continuityFile func(string)bool
+ continuityBytes uint64
 }
 
 func nativePathMatch(w,anchor IndependentObjectWitness,expected string)bool{
@@ -57,6 +59,7 @@ func(m *nativeOccupancy) measureNativeTree(ctx context.Context,path,expected str
  if size>^uint64(0)-m.bytes{return ErrReclamationProof}
  m.bytes+=size
  if !dir&&m.metadataFile!=nil&&m.metadataFile(path){m.metadataBytes+=size}
+ if !dir&&m.continuityFile!=nil&&m.continuityFile(path){m.continuityBytes+=size}
  m.nodes++
  // A namespace/metadata witness, NOT a content-integrity digest.
  // Exact content/custody proof remains the retirement policy's job.

@@ -52,6 +52,11 @@ func TestIndependentPlacementGrantsAndSettlementIsolation(t *testing.T){
    if w.Spec.Path!=lane.WorkingRoot{continue}
    id,err:=ficustody.ProducerAccountingRootID(w.Identity.FinalPath,lane.Producer.ID);if err!=nil{t.Fatal(err)}
    ids[lane.Drive+"-"+string(lane.Producer.ID)]=id
+   if lane.Producer.ID==ficustody.SecurityProducer{
+    stateID,err:=ficustody.SecurityContinuityRootID(w.Identity.FinalPath);if err!=nil{t.Fatal(err)}
+    ids["security-continuity"]=stateID
+    inventory=append(inventory,ficustody.AccountedRoot{ID:stateID,VolumeID:strings.ToLower(w.VolumeGUID),LimitBytes:w.Spec.MaxBytes,MinFreeBytes:w.Spec.MinFreeBytes})
+   }
    inventory=append(inventory,ficustody.AccountedRoot{ID:id,VolumeID:strings.ToLower(w.VolumeGUID),ProducerID:entry.Lane.Producer.ID,LimitBytes:entry.LimitBytes,MinFreeBytes:w.Spec.MinFreeBytes,TransactionHeadroomBytes:entry.TransactionHeadroomBytes,ProcessingHeadroomBytes:entry.ProcessingHeadroomBytes})
   }
  }
@@ -70,6 +75,11 @@ func TestIndependentPlacementGrantsAndSettlementIsolation(t *testing.T){
  if _,err:=collector.Reserve(own,1);!errors.Is(err,ficustody.ErrWorkingCapacity){t.Fatal("collector ordinary quota not enforced",err)}
  id,err=security.ReserveProcessing(peer,64<<20);if err!=nil{t.Fatal("peer processing blocked",err)}
  if err:=security.Finish(id,64<<20);err!=nil{t.Fatal(err)}
+ stateID:=ids["security-continuity"]
+ if _,err:=collector.Reserve(stateID,1);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("collector can reserve Security state",err)}
+ if _,err:=sender.Reserve(stateID,1);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("sender can reserve Security state",err)}
+ id,err=security.Reserve(stateID,8<<20);if err!=nil{t.Fatal(err)}
+ if err:=security.Finish(id,8<<20);err!=nil{t.Fatal(err)}
  if _,err=sender.Reserve(own,1);!errors.Is(err,ficustody.ErrWorkingCapacity){t.Fatal("sender bypassed producer payload budget",err)}
  for _,w:=range roots[:2]{
   id,err=sender.Reserve(strings.ToLower(w.Identity.FinalPath),8<<20)

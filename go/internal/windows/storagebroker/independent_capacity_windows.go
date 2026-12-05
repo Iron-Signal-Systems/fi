@@ -62,6 +62,11 @@ func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWit
   if g==nil||seenNative[id]{return nil,ficustody.ErrAccountingAccess}
   seenNative[id]=true
   g.Roots=append(g.Roots,id)
+  if lane.Producer.ID==ficustody.SecurityProducer{
+   stateID,err:=ficustody.SecurityContinuityRootID(w.Identity.FinalPath);if err!=nil||seenNative[stateID]{return nil,ficustody.ErrAccountingAccess}
+   seenNative[stateID]=true
+   g.Roots=append(g.Roots,stateID)
+  }
   if entry.ProcessingHeadroomBytes!=0{g.ProcessingRoots=append(g.ProcessingRoots,id)}
   sender.Roots=append(sender.Roots,id)
  }

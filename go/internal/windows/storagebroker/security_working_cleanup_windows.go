@@ -31,6 +31,7 @@ type securityWorkingCleanup struct{
  a *ficustody.StorageAccounting
  scope poolReclaimScope
  source,state string
+ continuityRoot string
  anchor securitycapture.Anchor
 }
 func newSecurityWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness)(*securityWorkingCleanup,error){
@@ -42,7 +43,9 @@ func newSecurityWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,ro
   if err!=nil{return nil,err}
   anchor:=securitycapture.NewAnchor(c.SourceID,"",true)
   if _,err:=securitycapture.ReadWorkingAnchor(l.Producer.Capture,anchor);err!=nil{return nil,err}
-  return &securityWorkingCleanup{a:a,scope:s,source:l.Producer.Capture,state:filepath.Join(l.Producer.State,"security-processing.json"),anchor:anchor},nil
+  continuityRoot:=s.workingRootID()
+  if c.independentCapacity(){continuityRoot,err=ficustody.SecurityContinuityRootID(s.working.Identity.FinalPath);if err!=nil{return nil,err}}
+  return &securityWorkingCleanup{a:a,scope:s,source:l.Producer.Capture,state:filepath.Join(l.Producer.State,"security-processing.json"),continuityRoot:continuityRoot,anchor:anchor},nil
  }
  return nil,ficustody.ErrAccountingAccess
 }
@@ -199,13 +202,15 @@ func(t *securityWorkingCleanup)reclaimCompletedProcessing(ctx context.Context,in
  w,s:=t.scope.working,t.scope.writers
  for _,file:=range files{
   f:=file
-  _,err:=t.a.ReclaimVerifiedObject(ctx,t.rootID(),f.Name,ficustody.VerifiedReclamation{
+  account:=t.rootID()
+  if ficustody.IsSecurityContinuityName(f.Name){account=t.continuityRoot}
+  _,err:=t.a.ReclaimVerifiedObject(ctx,account,f.Name,ficustody.VerifiedReclamation{
    Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
-    if root!=t.rootID()||id!=f.Name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+    if root!=account||id!=f.Name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
     return ficustody.MeasureBoundedSecurityProcessingArtifact(ctx,w,s,f.Name,f.SHA256,f.Bytes)
    },
    Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
-    if root!=t.rootID()||id!=f.Name{return ficustody.ErrAccountingAccess}
+    if root!=account||id!=f.Name{return ficustody.ErrAccountingAccess}
     return ficustody.DeleteBoundedSecurityProcessingArtifact(ctx,w,s,f.Name,f.SHA256,f.Bytes,before)
    },
   })

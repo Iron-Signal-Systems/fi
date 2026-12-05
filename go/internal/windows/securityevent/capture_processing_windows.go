@@ -17,6 +17,7 @@ import (
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
 	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 	"github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
@@ -51,6 +52,7 @@ type CaptureProcessor struct {
 	verified bool
 	lane *spool.AccountedLane
 	capacity *capturecapacity.Authority
+ continuity *capturecapacity.Authority
  processingBudget uint64
 }
 
@@ -64,14 +66,14 @@ func OpenCaptureProcessor(store *securitycapture.Store, path string, bootstrap b
 
 func openCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,
 	release func([]spool.ReleasedBatch)error,verified bool)(*CaptureProcessor,error){
- return openBoundCaptureProcessor(store,path,bootstrap,release,verified,nil,nil)
+ return openBoundCaptureProcessor(store,path,bootstrap,release,verified,nil,nil,nil)
 }
 
-func openBoundCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,release func([]spool.ReleasedBatch)error,verified bool,lane *spool.AccountedLane,capacity *capturecapacity.Authority)(*CaptureProcessor,error){
+func openBoundCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,release func([]spool.ReleasedBatch)error,verified bool,lane *spool.AccountedLane,capacity,continuity *capturecapacity.Authority)(*CaptureProcessor,error){
 	if store == nil || !filepath.IsAbs(path) || release == nil {
 		return nil, errors.New("Security processing requires owned checkpoint and release authority")
 	}
-	p := &CaptureProcessor{store: store, path: path, release: release, verified:verified,lane:lane,capacity:capacity}
+	p := &CaptureProcessor{store: store, path: path, release: release, verified:verified,lane:lane,capacity:capacity,continuity:continuity}
 	err := readCaptureProcessing(path, &p.current)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, pendingErr := os.Lstat(p.pending()); !errors.Is(pendingErr, os.ErrNotExist) {
@@ -137,7 +139,9 @@ func writeCaptureProcessingBounded(path string,v any,limit int)error{
 	raw, err := json.Marshal(v)
 	if err != nil { return err }
 	if len(raw) > limit { return errors.New("Security processing object too large") }
-	f, err := os.CreateTemp(filepath.Dir(path), ".fi-security-processing-")
+	prefix:=".fi-security-processing-"
+	if ficustody.IsSecurityContinuityName(filepath.Base(path)){prefix=ficustody.SecurityContinuityTempPrefix}
+	f, err := os.CreateTemp(filepath.Dir(path), prefix)
 	if err != nil { return err }
 	defer os.Remove(f.Name())
 	n, err := f.Write(raw)
@@ -292,6 +296,8 @@ func (p *CaptureProcessor) ProcessNext(ctx context.Context, controller *adaptive
 // retired metadata stay charged until a verified credit policy exists.
 func(p *CaptureProcessor) writeProcessing(path string,v any,limit int)error{
  if p.capacity==nil{return writeCaptureProcessingBounded(path,v,limit)}
+ a:=p.capacity
+ if p.continuity!=nil&&ficustody.IsSecurityContinuityFile(filepath.Dir(p.path),path){a=p.continuity}
  raw,err:=json.Marshal(v)
  if err!=nil{return err}
  if len(raw)==0||len(raw)>limit{return errors.New("Security processing object too large")}
@@ -301,16 +307,16 @@ func(p *CaptureProcessor) writeProcessing(path string,v any,limit int)error{
   prior=uint64(info.Size())
  }else if !errors.Is(err,os.ErrNotExist){return err}
  n:=uint64(len(raw))
- finish,err:=p.capacity.Begin(n)
+ finish,err:=a.Begin(n)
  if err!=nil{return err}
  // On any ambiguous write, preserve the reservation and stop admission.
  // Never credit a replacement based on an inferred byte count.
- if err:=writeCaptureProcessingBounded(path,v,limit);err!=nil{return p.capacity.Fail(err)}
+ if err:=writeCaptureProcessingBounded(path,v,limit);err!=nil{return a.Fail(err)}
  info,err:=os.Lstat(path)
- if err!=nil||!info.Mode().IsRegular()||info.Size()!=int64(n){return p.capacity.Fail(errors.Join(err,errors.New("Security processing replacement readback length differs")))}
+ if err!=nil||!info.Mode().IsRegular()||info.Size()!=int64(n){return a.Fail(errors.Join(err,errors.New("Security processing replacement readback length differs")))}
  var growth uint64
  if n>prior{growth=n-prior}
- if err:=finish(growth);err!=nil{return p.capacity.Fail(err)}
+ if err:=finish(growth);err!=nil{return a.Fail(err)}
  return nil
 }
 func(p *CaptureProcessor) replayLimits()(spool.ReplayLimits,error){
