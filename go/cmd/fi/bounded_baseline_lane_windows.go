@@ -33,6 +33,8 @@ type boundedBaselineLane struct{
  producer ficustody.ProducerID
  capacity capturecapacity.Authority
  publication config.PublicationSettings
+ working ficustody.BoundedRootWitness
+ writers ficustody.IndependentWriterSIDs
 }
 func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntimeLane,tuning ...config.PublicationSettings)(context.Context,error){
  if len(tuning)>1{return ctx,ficustody.ErrAccountingAccess}
@@ -43,7 +45,7 @@ func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntime
  if paths.ID!=ficustody.ServerProducer&&paths.ID!=ficustody.GovernedProducer{return ctx,ficustody.ErrAccountingAccess}
  if !filepath.IsAbs(paths.State)||!filepath.IsAbs(paths.Spool)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.State)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.Spool){return ctx,ficustody.ErrAccountingAccess}
  return context.WithValue(ctx,boundedBaselineLaneKey{},boundedBaselineLane{
-  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},publication:publication,
+  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},publication:publication,working:l.Witness.Root,writers:l.Writers,
  }),nil
 }
 func baselineStateContains(root,path string)bool{
@@ -67,7 +69,12 @@ func baselineJournalSpool(ctx context.Context,j *rooteval.Journal)(string,error)
 func openBaselineRunJournal(ctx context.Context,dir,root,runID,started string)(*rooteval.Journal,error){
  if l,ok:=baselineLaneFromContext(ctx);ok{
   if !baselineStateContains(l.state,dir){return nil,ficustody.ErrAccountingAccess}
-  return rooteval.OpenAccounted(dir,root,runID,started,l.capacity)
+  // Keep authority floor publication/deletion out of recovery reads.
+  guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,l.working,l.writers)
+  if err!=nil{return nil,err}
+  j,err:=rooteval.OpenAccounted(dir,root,runID,started,l.capacity)
+  if closeErr:=guard.Close();closeErr!=nil{if j!=nil{_ =j.Close()};return nil,errors.Join(err,closeErr)}
+  return j,err
  }
  return rooteval.Open(dir,root,runID,started)
 }

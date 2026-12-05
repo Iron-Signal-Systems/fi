@@ -186,7 +186,7 @@ func TestAccountedServerAttemptAndReceiptAdmission(t *testing.T){
  if charged<=before{t.Fatal("completion was not charged")}
  if _,_,err:=VerifySealedReceipt(state,attempt);err!=nil{t.Fatal(err)}
  // A sealed run must never truncate a contradictory journal during inspection.
- file:=filepath.Join(run,"tasks.jsonl")
+ file:=filepath.Join(run,"tasks-00000000000000000000.jsonl")
  f,err:=os.OpenFile(file,os.O_WRONLY|os.O_APPEND,0600);if err!=nil{t.Fatal(err)}
  if _,err:=f.WriteString("unexpected suffix");err!=nil{t.Fatal(err)}
  if err:=f.Close();err!=nil{t.Fatal(err)}

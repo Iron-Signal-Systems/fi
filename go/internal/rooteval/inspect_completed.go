@@ -26,7 +26,7 @@ func InspectCompleted(dir,root,runID,started string,visit func(Batch)error)(Prog
   before,err:=os.Lstat(path)
   if err!=nil{return nil,err}
   if !before.Mode().IsRegular(){return nil,errors.New("completed evaluation object is not regular")}
-  f,err:=os.Open(path)
+  f,err:=openTaskSnapshot(path)
   if err!=nil{return nil,err}
   info,err:=f.Stat()
   if err!=nil||!os.SameFile(before,info){_ =f.Close();return nil,errors.New("completed evaluation object changed")}
@@ -54,7 +54,14 @@ func InspectCompleted(dir,root,runID,started string,visit func(Batch)error)(Prog
  q,err:=newTaskSegmentStream(dir,taskSegmentBytes)
  if err!=nil{return zero,"",err}
  staging,truncate,_,err:=inspectTaskSegments(q,floor,p.Tail)
- if err!=nil{return zero,"",err}
+ if err!=nil{
+  // A concurrent authority may have retired the prefix after we read
+  // its previous floor. Re-read only a monotonic committed successor.
+  next,e:=taskRetirementFloorForProgress(dir,p)
+  if e!=nil||next<=floor{return zero,"",errors.Join(err,e)}
+  staging,truncate,_,err=inspectTaskSegments(q,next,p.Tail)
+  if err!=nil{return zero,"",err}
+ }
  if len(staging)!=0||truncate!=""{return zero,"",errors.New("completed evaluation contains uncommitted task staging")}
  manifests,err:=readRegular("manifests.jsonl")
  if err!=nil{return zero,"",err}

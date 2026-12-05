@@ -137,9 +137,13 @@ func withPinnedUSNQueue(w BoundedRootWitness,s IndependentWriterSIDs,scope strin
 // handle. Pin the file against write/delete while reading; reject links,
 // reparse points, alternate paths and native volume drift.
 func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint)(ReclamationFootprint,error){
+ return boundedRetirementFile(ctx,queue,anchor,name,sha,size,remove,expected,nil)
+}
+
+func boundedRetirementFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint,measuredSHA *string)(ReclamationFootprint,error){
  var zero ReclamationFootprint
- if ctx==nil||(!validUSNRetirementName(name)&&!validSecurityWorkingName(name)&&!validSecurityProcessingArtifact(name)&&name!="tasks.jsonl"&&!validBaselineSegmentName(name))||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||len(sha)!=64{return zero,ErrReclamationProof}
- if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}
+ if ctx==nil||(!validUSNRetirementName(name)&&!validSecurityWorkingName(name)&&!validSecurityProcessingArtifact(name)&&name!="tasks.jsonl"&&!validBaselineSegmentName(name))||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||(len(sha)!=64&&!(sha==""&&measuredSHA!=nil&&!remove&&validBaselineSegmentName(name))){return zero,ErrReclamationProof}
+ if sha!=""{if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}}
  if err:=ctx.Err();err!=nil{return zero,err}
  path:=filepath.Join(queue,name)
  wide,err:=windows.UTF16PtrFromString(path)
@@ -163,12 +167,14 @@ func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWit
  if !strings.EqualFold(final,strings.TrimRight(anchor.FinalPath,"\\")+"\\"+name){return zero,ErrReclamationProof}
  hash:=sha256.New()
  count,err:=io.Copy(hash,io.LimitReader(f,int64(size)+1))
- if err!=nil||uint64(count)!=size||hex.EncodeToString(hash.Sum(nil))!=sha{return zero,errors.Join(err,ErrReclamationProof)}
+ actualSHA:=hex.EncodeToString(hash.Sum(nil))
+ if err!=nil||uint64(count)!=size||(sha!=""&&actualSHA!=sha){return zero,errors.Join(err,ErrReclamationProof)}
+ sha=actualSHA
  var after windows.ByHandleFileInformation
  if err:=windows.GetFileInformationByHandle(h,&after);err!=nil||after.FileIndexHigh!=info.FileIndexHigh||after.FileIndexLow!=info.FileIndexLow||after.FileSizeHigh!=info.FileSizeHigh||after.FileSizeLow!=info.FileSizeLow||after.VolumeSerialNumber!=info.VolumeSerialNumber||after.NumberOfLinks!=info.NumberOfLinks||after.FileAttributes!=info.FileAttributes||after.LastWriteTime!=info.LastWriteTime{return zero,errors.Join(err,ErrReclamationProof)}
  id:=sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d:%d:%s",strings.ToLower(final),info.FileIndexHigh,info.FileIndexLow,size,sha)))
  result:=ReclamationFootprint{Identity:hex.EncodeToString(id[:]),Bytes:size}
- if !remove{return result,nil}
+ if !remove{if measuredSHA!=nil{*measuredSHA=sha};return result,nil}
  if result!=expected{return zero,ErrReclamationProof}
  if err:=ctx.Err();err!=nil{return zero,err}
  // FileDispositionInfo=4; FILE_DISPOSITION_INFO is one BOOLEAN.
@@ -414,4 +420,44 @@ func DeleteBoundedBaselineTaskSegment(ctx context.Context,w BoundedRootWitness,s
   if err==nil&&got!=expected{return ErrReclamationProof}
   return err
  })
+}
+
+// HashBoundedBaselineTaskSegment derives the digest from the native pinned
+// file itself; no producer-supplied hash or path can authorize deletion.
+func HashBoundedBaselineTaskSegment(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,id ProducerID,scope,run,name string,size uint64,head,tail int64)(string,ReclamationFootprint,error){
+ var result ReclamationFootprint
+ var sha string
+ if !validBaselineSegmentExtent(name,size,head,tail){return "",result,ErrReclamationProof}
+ err:=withPinnedBaselineRun(w,s,id,scope,run,func(dir string,a IndependentObjectWitness)error{
+  var err error
+  result,err=boundedRetirementFile(ctx,dir,a,name,"",size,false,ReclamationFootprint{},&sha)
+  return err
+ })
+ return sha,result,err
+}
+
+// Read the immutable checkpoint snapshot with share-delete so a concurrent
+// producer can atomically replace progress.json without a sharing failure.
+func ReadBoundedBaselineProgress(w BoundedRootWitness,s IndependentWriterSIDs,id ProducerID,scope,run string)([]byte,error){
+ var raw []byte
+ err:=withPinnedBaselineRun(w,s,id,scope,run,func(dir string,a IndependentObjectWitness)error{
+  path:=filepath.Join(dir,"progress.json")
+  wide,err:=windows.UTF16PtrFromString(path);if err!=nil{return err}
+  h,err:=windows.CreateFile(wide,windows.GENERIC_READ,windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,nil,windows.OPEN_EXISTING,windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
+  if err!=nil{return err}
+  f:=os.NewFile(uintptr(h),path);if f==nil{_ =windows.CloseHandle(h);return ErrReclamationProof}
+  defer f.Close()
+  var before,after windows.ByHandleFileInformation
+  if err:=windows.GetFileInformationByHandle(h,&before);err!=nil{return err}
+  size:=uint64(before.FileSizeHigh)<<32|uint64(before.FileSizeLow)
+  if size==0||size>16<<20||before.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0||before.NumberOfLinks!=1||before.VolumeSerialNumber!=a.VolumeSerial{return ErrReclamationProof}
+  buf:=make([]uint16,32768)
+  n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),1)
+  if err!=nil||n==0||n>=uint32(len(buf))||!strings.EqualFold(windows.UTF16ToString(buf[:n]),strings.TrimRight(a.FinalPath,"\\")+"\\progress.json"){return errors.Join(err,ErrReclamationProof)}
+  raw,err=io.ReadAll(io.LimitReader(f,int64(size)+1))
+  if err!=nil||uint64(len(raw))!=size{return errors.Join(err,ErrReclamationProof)}
+  if err:=windows.GetFileInformationByHandle(h,&after);err!=nil||before.FileIndexHigh!=after.FileIndexHigh||before.FileIndexLow!=after.FileIndexLow||before.LastWriteTime!=after.LastWriteTime||before.FileSizeHigh!=after.FileSizeHigh||before.FileSizeLow!=after.FileSizeLow{return errors.Join(err,ErrReclamationProof)}
+  return nil
+ })
+ return raw,err
 }

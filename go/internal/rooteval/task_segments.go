@@ -66,7 +66,7 @@ func taskRetirementFloor(head,width int64)(int64,error){
 func openTaskSegmentStream(dir string,width,floor,tail int64)(*taskSegmentStream,error){
  q,err:=newTaskSegmentStream(dir,width)
  if err!=nil{return nil,err}
- if floor<0||tail<floor||floor%width!=0{return nil,errors.New("invalid retained task interval")}
+ if floor<0||tail<floor||(floor%width!=0&&floor!=tail){return nil,errors.New("invalid retained task interval")}
  staging,truncate,truncateSize,err:=inspectTaskSegments(q,floor,tail)
  if err!=nil{return nil,err}
  // Validate the entire retained interval before any recovery mutation.
@@ -84,11 +84,12 @@ func openTaskSegmentStream(dir string,width,floor,tail int64)(*taskSegmentStream
 
 // Inspect without opening a writer or deleting uncommitted staging.
 func inspectTaskSegments(q *taskSegmentStream,floor,tail int64)(staging []string,truncate string,truncateSize int64,err error){
- if q==nil||floor<0||tail<floor||floor%q.width!=0{return nil,"",0,errors.New("invalid retained task interval")}
+ if q==nil||floor<0||tail<floor||(floor%q.width!=0&&floor!=tail){return nil,"",0,errors.New("invalid retained task interval")}
  width:=q.width
  entries,err:=os.ReadDir(q.dir)
  if err!=nil{return nil,"",0,err}
  first:=floor/width
+ if floor%width!=0{first++}
  end:=tail/width
  if tail%width!=0{end++}
  expected:=first

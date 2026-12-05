@@ -40,7 +40,7 @@ func NewTaskRetirement(p Progress,floor int64,sha string)(TaskRetirement,error){
 func(r TaskRetirement)Validate(p Progress)error{
  if p.Version!=Version||p.Head<0||p.Tail<p.Head||r.Version!=taskRetirementVersion||
   r.Root==""||r.Root!=p.Root||r.RunID==""||r.RunID!=p.RunID||r.StartedUTC==""||r.StartedUTC!=p.StartedUTC||
-  r.Floor<=0||r.Floor%taskSegmentBytes!=0||r.Floor>p.Head||!validCleanupHash(r.SegmentSHA256){
+  r.Floor<=0||(r.Floor%taskSegmentBytes!=0&&(p.Head!=p.Tail||r.Floor!=p.Tail))||r.Floor>p.Head||!validCleanupHash(r.SegmentSHA256){
   return errors.New("baseline retirement record is outside the durable traversal prefix")
  }
  return nil
@@ -53,7 +53,7 @@ func ReadTaskRetirement(dir string,p Progress)(TaskRetirement,error){
  info,err:=os.Lstat(path)
  if err!=nil{return r,err}
  if !info.Mode().IsRegular()||info.Size()<=0||info.Size()>1<<20{return r,errors.New("invalid baseline retirement record")}
- f,err:=os.Open(path)
+ f,err:=openTaskSnapshot(path)
  if err!=nil{return r,err}
  defer f.Close()
  actual,err:=f.Stat()
@@ -75,4 +75,25 @@ func taskRetirementFloorForProgress(dir string,p Progress)(int64,error){
  if errors.Is(err,os.ErrNotExist){return 0,nil}
  if err!=nil{return 0,err}
  return r.Floor,nil
+}
+
+// TaskRetirementSegment identifies the exact final segment of a cumulative
+// retirement record. A short segment is eligible only at a sealed head=tail.
+func TaskRetirementSegment(floor int64)(name string,size uint64,err error){
+ if floor<=0{return "",0,errors.New("invalid baseline retirement floor")}
+ index:=(floor-1)/taskSegmentBytes
+ return taskSegmentName(index),uint64(floor-index*taskSegmentBytes),nil
+}
+
+// NextTaskRetirement advances exactly one segment. The final partial
+// segment is eligible only when the entire traversal is committed.
+func NextTaskRetirement(p Progress,floor int64)(int64,bool,error){
+ if p.Version!=Version||floor<0||floor>p.Head||p.Head>p.Tail||
+  (floor%taskSegmentBytes!=0&&(floor!=p.Head||p.Head!=p.Tail)){
+  return 0,false,errors.New("invalid baseline retirement progress")
+ }
+ if floor==p.Tail{return floor,false,nil}
+ if p.Head-floor>=taskSegmentBytes{return floor+taskSegmentBytes,true,nil}
+ if p.Head==p.Tail&&p.Head>floor{return p.Head,true,nil}
+ return floor,false,nil
 }

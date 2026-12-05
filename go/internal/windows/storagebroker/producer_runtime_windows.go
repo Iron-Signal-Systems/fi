@@ -20,6 +20,7 @@ import (
 // RootCapacity is shared with raw capture on the same working root.
 type ProducerRuntimeLane struct{
  Witness ficustody.BoundedRuntimeLaneWitness
+ Writers ficustody.IndependentWriterSIDs
  Capacity *RootCapacity
  Spool *spool.AccountedLane
 }
@@ -59,7 +60,7 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
   }
   lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:reserve,Poison:cap.Poison},c.StreamingTargetBatchBytes)
   if err!=nil{return fail(fmt.Errorf("construct accounted lane spool %s: %w",paths.Spool,err))}
-  out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Capacity:cap,Spool:lane}
+  out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Writers:c.Writers,Capacity:cap,Spool:lane}
   out.ordered=append(out.ordered,w.Lane.Drive)
  }
  return out,nil
