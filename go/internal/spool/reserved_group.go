@@ -239,14 +239,14 @@ func(lane *AccountedLane)publishReservedGroupPlan(ctx context.Context,collector 
 // reservation supplies both existing spool publication and the caller's
 // checkpoint writer. Callbacks run serially and must not retain capabilities.
 // No second broker reservation occurs after begin.
-func PublishReservedGroupTransactionForSpool(ctx context.Context,dir string,collector CollectorIdentity,records []ReplayRecord,checkpointPeak uint64,begin func(capturecapacity.Authority)error,commit func([]FinalizedBatch,capturecapacity.Authority,func([]ReleasedBatch)error)error)error{
+func PublishReservedGroupTransactionForSpool(ctx context.Context,dir string,collector CollectorIdentity,records []ReplayRecord,checkpointBound func(int)(uint64,error),begin func(capturecapacity.Authority)error,commit func([]FinalizedBatch,capturecapacity.Authority,func([]ReleasedBatch)error)error)error{
  lane,active:=configuredAccountedLane(dir)
  if !active||lane==nil||!laneAdmitted(lane){return ErrBatchCapacityAuthority}
- return lane.publishReservedTransaction(ctx,collector,records,checkpointPeak,begin,commit)
+ return lane.publishReservedTransaction(ctx,collector,records,checkpointBound,begin,commit)
 }
 
-func(lane *AccountedLane)publishReservedTransaction(ctx context.Context,collector CollectorIdentity,records []ReplayRecord,checkpointPeak uint64,begin func(capturecapacity.Authority)error,commit func([]FinalizedBatch,capturecapacity.Authority,func([]ReleasedBatch)error)error)(retErr error){
- if ctx==nil||lane==nil||!laneAdmitted(lane)||checkpointPeak==0||begin==nil||commit==nil{return ErrBatchCapacityAuthority}
+func(lane *AccountedLane)publishReservedTransaction(ctx context.Context,collector CollectorIdentity,records []ReplayRecord,checkpointBound func(int)(uint64,error),begin func(capturecapacity.Authority)error,commit func([]FinalizedBatch,capturecapacity.Authority,func([]ReleasedBatch)error)error)(retErr error){
+ if ctx==nil||lane==nil||!laneAdmitted(lane)||checkpointBound==nil||begin==nil||commit==nil{return ErrBatchCapacityAuthority}
  if err:=ctx.Err();err!=nil{return err}
  var plan []reservedGroupBatch
  var dataPeak uint64
@@ -256,8 +256,11 @@ func(lane *AccountedLane)publishReservedTransaction(ctx context.Context,collecto
   if err!=nil{return err}
   if len(plan)>MaxCheckpointReleaseMembers{return ErrReservedGroupTooLarge}
  }
- releasePeak:=uint64(0)
- if len(plan)>0{releasePeak=maxCheckpointReleaseBytes}
+ checkpointPeak,err:=checkpointBound(len(plan))
+ if err!=nil{return err}
+ if checkpointPeak==0{return ErrBatchCapacityAuthority}
+ releasePeak,err:=releaseReservationBound(len(plan))
+ if err!=nil{return err}
  if checkpointPeak>^uint64(0)-releasePeak||dataPeak>^uint64(0)-checkpointPeak-releasePeak{return ErrReservedGroupTooLarge}
  peak:=dataPeak+checkpointPeak+releasePeak
  finish,err:=lane.capacity.Reserve(peak)

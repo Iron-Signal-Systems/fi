@@ -396,15 +396,9 @@ func(l *IndependentObservationCheckpoint) PublishAccountedGroup(ctx context.Cont
    records=append(records,spool.ReplayRecord{Kind:"USNSelectiveObservation",ScopeID:outcome.ScopeID,Payload:raw})
   }
  }
- intent,err:=json.Marshal(groupIntent{Version:groupIntentVersion,Intervals:groupIDs(group)})
- if err!=nil{return err}
- if len(intent)>maxGroupCheckpointBytes{return ErrCapacity}
- next:=l.cursor
- next.NextUSN=group[len(group)-1].Batch.NextUSN
- // Intent is exact, receipt has an existing hard encoding bound, and
- // cursor replacement reserves the entire successor file. The spool
- // separately includes its existing maximum release object in admission.
- checkpointPeak:=uint64(len(intent)+maxGroupCheckpointBytes+len(mustJSON(next)))
+ checkpointBound:=func(batchCount int)(uint64,error){
+  return observationCheckpointReservationBound(l.cursor,group,batchCount)
+ }
  original:=l.capacity
  withMetadata:=func(a capturecapacity.Authority,run func()error)error{
   l.capacity=&a
@@ -412,7 +406,7 @@ func(l *IndependentObservationCheckpoint) PublishAccountedGroup(ctx context.Cont
   return run()
  }
  began:=false
- err=spool.PublishReservedGroupTransactionForSpool(ctx,dir,collector,records,checkpointPeak,func(a capturecapacity.Authority)error{
+ err:=spool.PublishReservedGroupTransactionForSpool(ctx,dir,collector,records,checkpointBound,func(a capturecapacity.Authority)error{
   return withMetadata(a,func()error{
    if err:=l.Begin(group);err!=nil{return err}
    began=true
@@ -425,4 +419,24 @@ func(l *IndependentObservationCheckpoint) PublishAccountedGroup(ctx context.Cont
  })
  if err!=nil&&began&&!errors.Is(err,ErrReleasePending){return errors.Join(ErrAmbiguousObservation,err)}
  return err
+}
+
+
+// Size the actual intent and successor cursor plus a conservative receipt
+// using the planned number of batches. Never reserve the maximum receipt
+// file for every group, especially the frequent no-work intervals.
+func observationCheckpointReservationBound(cursor Cursor,group []Segment,batchCount int)(uint64,error){
+ if len(group)==0||len(group)>MaxPublicationGroupSegments{return 0,ErrCapacity}
+ intent:=groupIntent{Version:groupIntentVersion,Intervals:groupIDs(group)}
+ raw,err:=json.Marshal(intent)
+ if err!=nil{return 0,err}
+ if len(raw)>maxGroupCheckpointBytes{return 0,ErrCapacity}
+ members,err:=spool.ReleaseMembershipBytesBound(batchCount)
+ if err!=nil{return 0,err}
+ receipt,err:=json.Marshal(independentObservationReceipt{Version:independentObservationReceiptVersion,Intent:intent,EvidenceSHA:strings.Repeat("a",64),SHA256:strings.Repeat("a",64)})
+ if err!=nil{return 0,err}
+ receiptBound:=uint64(len(receipt))+members
+ if receiptBound>maxGroupCheckpointBytes{return 0,ErrCapacity}
+ cursor.NextUSN=group[len(group)-1].Batch.NextUSN
+ return uint64(len(raw)+len(mustJSON(cursor)))+receiptBound,nil
 }

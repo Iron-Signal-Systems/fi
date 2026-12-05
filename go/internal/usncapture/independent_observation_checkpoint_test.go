@@ -176,3 +176,18 @@ func TestAccountedIndependentObservationCheckpointDenialAndRecovery(t *testing.T
  for _,entry:=range entries{info,err:=entry.Info();if err!=nil{t.Fatal(err)};measured+=uint64(info.Size())}
  if charged<measured{t.Fatalf("under-accounted state: %d < %d",charged,measured)}
 }
+
+
+func TestObservationCheckpointReservationTracksMembership(t *testing.T){
+ intervals:=groupedSourceFixture(t)
+ var group []Segment
+ for _,x:=range intervals{group=append(group,x.Segment)}
+ first:=group[0].Batch
+ cursor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ zero,err:=observationCheckpointReservationBound(cursor,group,0)
+ if err!=nil||zero==0||zero>=64<<10{t.Fatalf("no-work metadata reservation: %d %v",zero,err)}
+ one,err:=observationCheckpointReservationBound(cursor,group,1)
+ if err!=nil||one<=zero||one-zero>512{t.Fatalf("one member reservation: %d %v",one,err)}
+ many,err:=observationCheckpointReservationBound(cursor,group,spool.MaxCheckpointReleaseMembers)
+ if err!=nil||many<=one||many>=uint64(maxGroupCheckpointBytes){t.Fatalf("maximum membership reservation: %d %v",many,err)}
+}

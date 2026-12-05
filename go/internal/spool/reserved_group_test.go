@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+ "fmt"
 	"os"
 	"strings"
 	"testing"
@@ -140,11 +141,12 @@ func TestReservedObservationTransactionAdmitsBeforeIntentAndRelease(t *testing.T
   if err!=nil{return err}
   return release([]ReleasedBatch{m})
  }
- if err:=lane.publishReservedTransaction(context.Background(),id,records,64,begin,commit);!errors.Is(err,denied){t.Fatal(err)}
+ if err:=lane.publishReservedTransaction(context.Background(),id,records,func(int)(uint64,error){return 64,nil},begin,commit);!errors.Is(err,denied){t.Fatal(err)}
  if begins!=0||commits!=0||settled!=0{t.Fatal("denied transaction mutated state")}
  allow=true
- if err:=lane.publishReservedTransaction(context.Background(),id,records,64,begin,commit);err!=nil{t.Fatal(err)}
+ if err:=lane.publishReservedTransaction(context.Background(),id,records,func(int)(uint64,error){return 64,nil},begin,commit);err!=nil{t.Fatal(err)}
  if reserved!=2||settled!=1||begins!=1||commits!=1||used==0||used>peak{t.Fatalf("reservation lifecycle: %d %d %d %d %d/%d",reserved,settled,begins,commits,used,peak)}
+ if peak>=3<<20{t.Fatalf("small transaction reserved maximum metadata: %d",peak)}
  entries,err:=os.ReadDir(lane.policy.ReleaseDirectory)
  if err!=nil||len(entries)!=1{t.Fatal("committed release missing",err)}
 }
@@ -168,11 +170,27 @@ func TestReservedObservationTransactionNoWorkUsesOneReservation(t *testing.T){
  write:=func(a capturecapacity.Authority)error{
   finish,err:=a.Begin(32);if err!=nil{return err};return finish(16)
  }
- err:=lane.publishReservedTransaction(context.Background(),id,nil,64,write,
+ err:=lane.publishReservedTransaction(context.Background(),id,nil,func(n int)(uint64,error){if n!=0{t.Fatal("no-work plan has batches")};return 64,nil},write,
   func(b []FinalizedBatch,a capturecapacity.Authority,release func([]ReleasedBatch)error)error{
    if len(b)!=0{t.Fatal("no-work transaction published data")}
    if err:=write(a);err!=nil{return err}
    return release(nil)
   })
  if err!=nil||reserved!=1||settled!=1{t.Fatalf("no-work transaction: %v %d/%d",err,reserved,settled)}
+}
+
+
+func TestReleaseMembershipReservationBoundsMaximumValidEncoding(t *testing.T){
+ for _,count:=range []int{1,16,MaxCheckpointReleaseMembers}{
+  members:=make([]ReleasedBatch,count)
+  for i:=range members{
+   suffix:=fmt.Sprintf("%04d",i)
+   members[i]=ReleasedBatch{BatchID:strings.Repeat("a",160-len(suffix))+suffix,ManifestSHA256:strings.Repeat("a",64),DataSHA256:strings.Repeat("b",64),RecordCount:int(^uint(0)>>1)}
+  }
+  raw,_,err:=releaseEncoding(members);if err!=nil{t.Fatal(err)}
+  bound,err:=releaseReservationBound(count)
+  if err!=nil||bound<uint64(len(raw))||bound>uint64(len(raw))+16{t.Fatalf("count %d: bound=%d actual=%d err=%v",count,bound,len(raw),err)}
+ }
+ if b,err:=releaseReservationBound(0);err!=nil||b!=0{t.Fatal("no-work release reserved storage",b,err)}
+ if _,err:=ReleaseMembershipBytesBound(MaxCheckpointReleaseMembers+1);err==nil{t.Fatal("unbounded member count accepted")}
 }
