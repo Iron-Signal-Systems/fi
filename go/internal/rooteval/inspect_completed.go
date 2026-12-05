@@ -54,13 +54,12 @@ func InspectCompleted(dir,root,runID,started string,visit func(Batch)error)(Prog
  q,err:=newTaskSegmentStream(dir,taskSegmentBytes)
  if err!=nil{return zero,"",err}
  staging,truncate,_,err:=inspectTaskSegments(q,floor,p.Tail)
- if err!=nil{
-  // A concurrent authority may have retired the prefix after we read
-  // its previous floor. Re-read only a monotonic committed successor.
+ for err!=nil{
+  // Retry only with a strictly advancing validated durable floor.
   next,e:=taskRetirementFloorForProgress(dir,p)
   if e!=nil||next<=floor{return zero,"",errors.Join(err,e)}
-  staging,truncate,_,err=inspectTaskSegments(q,next,p.Tail)
-  if err!=nil{return zero,"",err}
+  floor=next
+  staging,truncate,_,err=inspectTaskSegments(q,floor,p.Tail)
  }
  if len(staging)!=0||truncate!=""{return zero,"",errors.New("completed evaluation contains uncommitted task staging")}
  manifests,err:=readRegular("manifests.jsonl")
