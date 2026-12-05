@@ -85,9 +85,9 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
  collector:=spool.CollectorIdentity{ExecutablePath:identity.Path,ExecutableSHA256:identity.SHA256}
  if err:=runtime.BindSpoolRouting();err!=nil{return err}
  if _,err:=lane.Spool.RecoverPrepared();err!=nil{return err}
- // The approved installer owns the original anchor. The store's local
- // maximum is an additional ceiling, not an independent allocation
- // ledger. Every subsequent compressed raw append uses the broker.
+ // The approved installer owns the original anchor. The raw store
+ // inventories retained bytes but does not enforce a duplicate local
+ // quota. All installed raw writes require authenticated broker admission.
  guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,lane.Witness.Root,startup.Writers)
  if err!=nil{return err}
  defer func(){if guard!=nil{retErr=errors.Join(retErr,guard.Close())}}()
