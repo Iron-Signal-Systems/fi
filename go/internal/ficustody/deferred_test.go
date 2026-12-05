@@ -137,3 +137,35 @@ func TestBoundedDeferredCaptureRecoversActualDualRootChain(t *testing.T){
  bad:=seed;bad.WitnessSHA256=strings.Repeat("f",64)
  if _,err:=RecoverBoundedDeferredCapture(reopened,bad);err==nil{t.Fatal("wrong original seed accepted")}
 }
+
+func TestExpandedDeferredCaptureRecoversExactDurableChain(t *testing.T){
+ volume:=fixtureVolume()
+ scope,err:=usncapture.VolumeCaptureScopeID(volume);if err!=nil{t.Fatal(err)}
+ working,audit:=fixtureIdentity("5"),fixtureIdentity("7")
+ state:=Snapshot{Volume:volume,Root:working,ConfiguredRoots:[]records.USNAdditionalExclusionRoot{{Role:records.USNRootConfiguredStorage,Identity:audit}}}
+ raw,err:=json.Marshal(state);if err!=nil{t.Fatal(err)}
+ cursor:=usncapture.Cursor{Version:usncapture.SchemaVersion,ScopeID:scope,JournalID:"7",VolumeIdentity:volume,NextUSN:"100"}
+ digest,err:=usncapture.ConfiguredRootInventoryDigest(working,nil,state.ConfiguredRoots);if err!=nil{t.Fatal(err)}
+ liveWitness:=strings.Repeat("d",64)
+ seed,err:=usncapture.SealBoundedSourceSeed(usncapture.BoundedSourceSeed{Source:cursor,MonitoredRoots:[]usncapture.BoundedMonitoredRoot{{Path:"volume-root",ScopeID:scope,Identity:fixtureIdentity("1")}},WorkingRoot:working,WorkingRootSHA256:strings.Repeat("a",64),InstalledBoundarySHA256:strings.Repeat("c",64),ConfiguredRootInventorySHA256:digest,PrivilegedAuditWitnessSHA256:liveWitness,PrivilegedAuditWriterSID:"S-1-5-21-1-2-3-1001",InitialState:raw})
+ if err!=nil{t.Fatal(err)}
+ dir:=filepath.Join(t.TempDir(),scope)
+ if err:=usncapture.InitializeBoundedSource(dir,seed,usncapture.DefaultMaxPendingBytes);err!=nil{t.Fatal(err)}
+ a:=capturecapacity.Authority{Reserve:func(n uint64)(func(uint64)error,error){return func(uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ store,err:=usncapture.OpenBoundedAccounted(dir,seed,usncapture.DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
+ if _,err:=RecoverDeferredCapture(store);err==nil{t.Fatal("legacy recovery adopted configured roots")}
+ if _,err:=RecoverBoundedDeferredCapture(store,seed);err==nil{t.Fatal("recovery without live audit proof")}
+ if _,err:=RecoverBoundedDeferredCapture(store,seed,strings.Repeat("f",64));err==nil{t.Fatal("recovery with wrong live audit proof")}
+ d,err:=RecoverBoundedDeferredCapture(store,seed,liveWitness);if err!=nil{t.Fatal(err)}
+ out,err:=d.Step(deferredRead(d,"200",fixtureChange("20","7","101","2","32"),fixtureChange("21","5","102","2","32")))
+ if err!=nil||out!=nil||store.CaptureCursor()!=cursor{t.Fatalf("FI-only activity wrote a cursor: %+v %v",out,err)}
+ out,err=d.Step(deferredRead(d,"300",fixtureChange("40","1","201","256","32")))
+ if err!=nil||out==nil{t.Fatalf("retained interval: %+v %v",out,err)}
+ if out.Receipt.Policy!=records.USNCustodyExclusionExpanded||out.Receipt.OriginalRecordCount!=3||out.Receipt.RetainedRecordCount!=1||out.Receipt.ExcludedRecordCount!=2||out.Receipt.NativeWitnessSHA256!=seed.WitnessSHA256{t.Fatal("expanded receipt lost interval evidence")}
+ if err:=d.PersistPrepared(out,store);err!=nil{t.Fatal(err)}
+ reopened,err:=usncapture.OpenBoundedAccounted(dir,seed,usncapture.DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
+ recovered,err:=RecoverBoundedDeferredCapture(reopened,seed,liveWitness)
+ if err!=nil||recovered.DurableUSN()!="300"||recovered.VolatileUSN()!="300"{t.Fatalf("expanded durable recovery: %v",err)}
+ out,err=recovered.Step(deferredRead(recovered,"400",fixtureChange("20","7","301","2048","32")))
+ if err!=nil||out==nil||out.Receipt.ExcludedRecordCount!=0{t.Fatalf("audit security change not retained: %+v %v",out,err)}
+}

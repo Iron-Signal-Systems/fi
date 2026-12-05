@@ -13,6 +13,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
 )
 
 const storageInventoryNodeLimit=10000000
@@ -61,6 +62,12 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
  if err:=config.ResolvePublicationSettings(&c);err!=nil{return zero,err}
  retainedDigest,err:=config.RetainedInventoryDigest(c.Storage.RetainedInventory)
  if err!=nil{return zero,err}
- return StartupConfig{RetainedInventory:c.Storage.RetainedInventory,RetainedInventorySHA256:retainedDigest,ProducerCapacity:c.BoundedStorage.ProducerCapacity,StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
+ auditPath:=""
+ if c.Storage.DataRoot!=""{
+  auditPath,err=privilegedaudit.DirectoryForDataRoot(c.Storage.DataRoot)
+  if err!=nil{return zero,err}
+  if len(auditPath)<3||guids[strings.ToUpper(auditPath[:1])]==""{return zero,errors.New("FI configured audit path is outside admitted source inventory")}
+ }
+ return StartupConfig{PrivilegedAuditPath:auditPath,RetainedInventory:c.Storage.RetainedInventory,RetainedInventorySHA256:retainedDigest,ProducerCapacity:c.BoundedStorage.ProducerCapacity,StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
 }
 

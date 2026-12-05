@@ -34,6 +34,7 @@ import (
 type boundedUSNRuntimeBundle struct{
  route boundedUSNSourceRoute
  seed usncapture.BoundedSourceSeed
+ auditWitness string
  lane storagebroker.ProducerRuntimeLane
  store *usncapture.Store
  history *usncapture.DirectoryHistoryIndex
@@ -110,10 +111,12 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   seed,err:=usncapture.ReadBoundedSourceSeed(route.QueueDir)
   if err!=nil{return err}
   if err:=verifyBoundedNativeSeedLive(ctx,route,seed,startup,plan,native);err!=nil{return err}
+  auditWitness,err:=verifyBoundedAuditLive(ctx,seed,startup)
+  if err!=nil{return err}
   captureOwner,err:=usncapture.AcquireCaptureOwner(route.QueueDir)
   if err!=nil{return err}
   owners=append(owners,captureOwner)
-  bundles=append(bundles,boundedUSNRuntimeBundle{route:route,lane:lane,seed:seed})
+  bundles=append(bundles,boundedUSNRuntimeBundle{route:route,lane:lane,seed:seed,auditWitness:auditWitness})
  }
  if err:=process.InstallProducerCPUJob(settings.MaxCPUPercent);err!=nil{return err}
  sampler,err:=process.NewProducerCPUSampler(settings.MaxCPUPercent)
@@ -140,7 +143,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   live,err:=usn.QueryJournal(ctx,g.CaptureScopeID,g.RepresentativeRoot)
   if err!=nil{return err}
   if err:=verifyV2NativeResumeJournal(g,b.store.CaptureCursor(),live);err!=nil{return err}
-  b.deferred,err=ficustody.RecoverBoundedDeferredCapture(b.store,b.seed)
+  b.deferred,err=ficustody.RecoverBoundedDeferredCapture(b.store,b.seed,b.auditWitness)
   if err!=nil{return err}
   b.history,err=usncapture.OpenBoundedDirectoryHistoryAtRetirement(b.route.QueueDir,b.seed,a,false,retired)
   if err!=nil{return err}
@@ -157,6 +160,8 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  if err!=nil{return err}
  for _,b:=range bundles{
   if err:=verifyBoundedNativeSeedLive(ctx,b.route,b.seed,startup,plan,native);err!=nil{return err}
+  liveAudit,err:=verifyBoundedAuditLive(ctx,b.seed,startup)
+  if err!=nil||liveAudit!=b.auditWitness{return errors.Join(err,usncapture.ErrConflict)}
   g:=b.route.Group
   live,err:=usn.QueryJournal(ctx,g.CaptureScopeID,g.RepresentativeRoot)
   if err!=nil{return err}

@@ -20,6 +20,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/storagebroker"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/usnbroker"
 )
 
 // The caller must hold the fresh installation transaction, with all
@@ -53,6 +54,9 @@ func boundedVolumeBoundaryHash(route boundedUSNSourceRoute,plan []ficustody.Boun
 
 func prepareBoundedUSNSeeds(ctx context.Context,c storagebroker.StartupConfig,groups []serviceUSNVolumeCapture,r boundedSeedReaders)([]boundedPreparedUSNSeed,error){
  if ctx==nil||r.Query==nil||r.Roots==nil||r.VerifyPlacement==nil||r.Scan==nil{return nil,ficustody.ErrAccountingAccess}
+ // The old standalone bootstrap cannot seal the approved helper ACL.
+ // Only the fresh installer transaction may create this expanded seed.
+ if c.PrivilegedAuditPath!=""{return nil,errors.New("FI configured audit requires fresh installer native seed transaction")}
  retainedDigest,err:=usn.VerifyRetainedSeedInventory(c.RetainedInventory,c.SourceGUIDs)
  if err!=nil||retainedDigest!=c.RetainedInventorySHA256{return nil,errors.Join(err,usncapture.ErrConflict)}
  routes,err:=planBoundedUSNSources(c,groups)
@@ -171,4 +175,29 @@ func verifyBoundedNativeSeedLive(ctx context.Context,route boundedUSNSourceRoute
  roots,err:=inspectBoundedMonitoredRoots(ctx,g)
  if err!=nil||!reflect.DeepEqual(roots,seed.MonitoredRoots){return errors.Join(err,usncapture.ErrConflict)}
  return nil
+}
+
+// Query the existing authenticated helper only on its configured source
+// volume. A digest returned by a live readback, not a copied seed field,
+// must match the installed witness before recovering the original queue.
+func verifyBoundedAuditLive(ctx context.Context,seed usncapture.BoundedSourceSeed,c storagebroker.StartupConfig)(string,error){
+ return verifyBoundedAuditWithReader(ctx,seed,c,usnbroker.QueryConfiguredAuditWitness)
+}
+func verifyBoundedAuditWithReader(ctx context.Context,seed usncapture.BoundedSourceSeed,c storagebroker.StartupConfig,read func(context.Context)(string,error))(string,error){
+ if ctx==nil||read==nil{return "",ficustody.ErrAccountingAccess}
+ local:=false
+ if c.PrivilegedAuditPath!=""{
+  if len(c.PrivilegedAuditPath)<3{return "",ficustody.ErrAccountingAccess}
+  guid:=c.SourceGUIDs[strings.ToUpper(c.PrivilegedAuditPath[:1])]
+  if guid==""{return "",ficustody.ErrAccountingAccess}
+  local=strings.EqualFold(guid,seed.Source.VolumeIdentity.VolumeGUID)
+ }
+ if !local{
+  if seed.ConfiguredRootInventorySHA256!=""||seed.PrivilegedAuditWitnessSHA256!=""{return "",usncapture.ErrConflict}
+  return "",nil
+ }
+ if seed.ConfiguredRootInventorySHA256==""||seed.PrivilegedAuditWitnessSHA256==""||seed.PrivilegedAuditWriterSID==""{return "",usncapture.ErrConflict}
+ actual,err:=read(ctx)
+ if err!=nil||actual!=seed.PrivilegedAuditWitnessSHA256{return "",errors.Join(err,usncapture.ErrConflict)}
+ return actual,nil
 }

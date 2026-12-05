@@ -110,6 +110,7 @@ type StartupConfig struct{
  GovernedRoots []string
  RetainedInventory string
  RetainedInventorySHA256 string
+ PrivilegedAuditPath string
  MaxInventoryNodes uint64
  TransactionHeadroom map[string]uint64 // configured drive -> protected bytes
 }

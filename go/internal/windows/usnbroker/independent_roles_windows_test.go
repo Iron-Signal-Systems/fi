@@ -81,3 +81,13 @@ func TestFourProducerBrokerNativePipeDescriptor(t *testing.T){
  if _,err:=pipeSecurityAttributesForRoles(server,helper,governed,source,source);err==nil{t.Fatal("duplicate client admitted")}
  if _,err:=pipeSecurityAttributesForRoles(server,helper,governed,source,helper);err==nil{t.Fatal("shared helper role admitted")}
 }
+
+func TestConfiguredAuditWitnessOnlyBoundedUSNEngine(t *testing.T){
+ makeSID:=func(s string)*windows.SID{v,e:=windows.StringToSid(s);if e!=nil{t.Fatal(e)};return v}
+ server,governed,source,security:=makeSID("S-1-5-21-1-2-3-1001"),makeSID("S-1-5-21-1-2-3-1002"),makeSID("S-1-5-21-1-2-3-1003"),makeSID("S-1-5-21-1-2-3-1004")
+ for _,separate:=range []bool{false,true}{
+  if got:=brokerOperationSIDs(operationConfiguredAuditWitness,server,governed,source,separate);len(got)!=0{t.Fatal("legacy role received configured audit authority")}
+ }
+ got:=brokerOperationSIDs(operationConfiguredAuditWitness,server,governed,source,true,security)
+ if len(got)!=1||got[0]!=source{t.Fatal("configured audit witness authority not exclusive")}
+}

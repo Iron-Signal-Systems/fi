@@ -29,7 +29,7 @@ func RecoverDeferredCapture(store *usncapture.Store)(*DeferredCapture,error){
 // RecoverBoundedDeferredCapture requires the exact original bounded
 // seed. Caller must first prove current native ACLs and FILE_IDs, and
 // original journal continuity. No present-day classifier reseed.
-func RecoverBoundedDeferredCapture(store *usncapture.Store,original usncapture.BoundedSourceSeed)(*DeferredCapture,error){
+func RecoverBoundedDeferredCapture(store *usncapture.Store,original usncapture.BoundedSourceSeed,verifiedAuditWitness ...string)(*DeferredCapture,error){
  if store==nil{return nil,errors.New("FI bounded custody recovery store missing")}
  state,witness,err:=store.RecoverBoundedSource(original)
  if err!=nil{return nil,err}
@@ -38,7 +38,14 @@ func RecoverBoundedDeferredCapture(store *usncapture.Store,original usncapture.B
  if witness!=original.WitnessSHA256||seed.Volume!=original.Source.VolumeIdentity||seed.Root!=original.WorkingRoot{return nil,usncapture.ErrConflict}
  digest,err:=usncapture.ConfiguredRootInventoryDigest(seed.Root,original.PoolRoot,seed.ConfiguredRoots)
  if err!=nil||digest!=original.ConfiguredRootInventorySHA256{return nil,errors.Join(err,usncapture.ErrConflict)}
- if digest!=""{return nil,errors.New("FI expanded original seed recovery requires reviewed native admission and receipt publication")}
+ if len(verifiedAuditWitness)>1{return nil,usncapture.ErrConflict}
+ live:=""
+ if len(verifiedAuditWitness)==1{live=verifiedAuditWitness[0]}
+ if digest!=""{
+  // The caller must have independently re-read the installed helper
+  // ACL/identity through its authenticated broker, not copied the seed.
+  if !validSHA256(live)||live!=original.PrivilegedAuditWitnessSHA256{return nil,errors.New("FI expanded native source recovery requires exact current audit witness")}
+ }else if live!=""{return nil,usncapture.ErrConflict}
 
  if original.PoolRoot==nil{
   if len(seed.AdditionalRoots)!=0{return nil,usncapture.ErrConflict}
