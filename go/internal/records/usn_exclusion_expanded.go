@@ -59,18 +59,16 @@ func ValidateUSNAdditionalExclusionRoots(working NTFSObjectIdentity,pool *NTFSOb
  return nil
 }
 
-// ValidateExpandedUSNCustodyExclusionReceipt is a staged wire contract.
-// The ordinary validator deliberately continues rejecting expanded
-// receipts until native source recovery and SQL projection are enabled.
-// Reuse all current interval, count, scope and witness validation.
+// ValidateExpandedUSNCustodyExclusionReceipt validates the staged compact
+// receipt. NativeWitnessSHA256 commits the original sealed Windows seed,
+// including the exact configured native root inventory. The backend
+// validates the signed commitment, not independently observed ancestry.
+// Ordinary admission remains disabled until capture/recovery and SQL
+// constraints support this policy.
 func ValidateExpandedUSNCustodyExclusionReceipt(r USNCustodyExclusionReceipt)error{
  if r.Version!=USNCustodyExclusionExpandedVersion||r.Policy!=USNCustodyExclusionExpanded||
-  r.CustodyRootIdentity==nil||r.AdditionalRootInventory==nil{return errors.New("FI expanded receipt requires explicit root inventory and policy")}
- if err:=ValidateUSNAdditionalExclusionRoots(*r.CustodyRootIdentity,r.SenderPoolRootIdentity,r.AdditionalRootInventory.Roots);err!=nil{return err}
- if !canonicalSHA256(r.ConfiguredRootInventorySHA256){return errors.New("FI expanded receipt missing original configured root inventory commitment")}
+  r.CustodyRootIdentity==nil{return errors.New("FI expanded receipt requires explicit policy and working root")}
  legacy:=r
- legacy.AdditionalRootInventory=nil
- legacy.ConfiguredRootInventorySHA256=""
  legacy.Version=USNCustodyExclusionVersion
  legacy.Policy=USNCustodyExclusionVerified
  if legacy.SenderPoolRootIdentity!=nil{
@@ -78,11 +76,4 @@ func ValidateExpandedUSNCustodyExclusionReceipt(r USNCustodyExclusionReceipt)err
   legacy.Policy=USNCustodyExclusionMultiRoot
  }
  return ValidateUSNCustodyExclusionReceipt(legacy)
-}
-
-// A pointer preserves comparability of the existing receipt struct for
-// in-process exact prepared-read ACK checks. The ordered inventory is
-// immutable after receipt construction.
-type USNAdditionalExclusionInventory struct {
- Roots []USNAdditionalExclusionRoot `json:"roots"`
 }
