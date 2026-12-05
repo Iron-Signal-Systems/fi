@@ -138,7 +138,7 @@ func withPinnedUSNQueue(w BoundedRootWitness,s IndependentWriterSIDs,scope strin
 // reparse points, alternate paths and native volume drift.
 func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint)(ReclamationFootprint,error){
  var zero ReclamationFootprint
- if ctx==nil||(!validUSNRetirementName(name)&&!validSecurityWorkingName(name)&&!validSecurityProcessingArtifact(name)&&name!="tasks.jsonl")||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||len(sha)!=64{return zero,ErrReclamationProof}
+ if ctx==nil||(!validUSNRetirementName(name)&&!validSecurityWorkingName(name)&&!validSecurityProcessingArtifact(name)&&name!="tasks.jsonl"&&!validBaselineSegmentName(name))||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||len(sha)!=64{return zero,ErrReclamationProof}
  if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}
  if err:=ctx.Err();err!=nil{return zero,err}
  path:=filepath.Join(queue,name)
@@ -272,7 +272,7 @@ func DeleteBoundedSecurityWorkingFile(ctx context.Context,w BoundedRootWitness,s
 }
 
 
-// The only baseline object eligible for this policy is tasks.jsonl in
+// Baseline reclamation is restricted to exact task files in
 // an exact admitted producer/scope/run. All ancestors are pinned.
 func withPinnedBaselineRun(w BoundedRootWitness,s IndependentWriterSIDs,id ProducerID,scope,run string,fn func(string,IndependentObjectWitness)error)error{
  if (id!=ServerProducer&&id!=GovernedProducer)||!validReclamationObjectID(scope)||!validReclamationObjectID(run)||fn==nil{return ErrAccountingAccess}
@@ -368,6 +368,48 @@ func MeasureBoundedSecurityProcessingArtifact(ctx context.Context,w BoundedRootW
 func DeleteBoundedSecurityProcessingArtifact(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,name,sha string,size uint64,expected ReclamationFootprint)error{
  if !validSecurityProcessingArtifact(name)||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
  return withPinnedSecurityState(w,s,func(dir string,a IndependentObjectWitness)error{
+  got,err:=boundedUSNFile(ctx,dir,a,name,sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
+  return err
+ })
+}
+
+// Native baseline segment retirement accepts only the canonical fixed-width
+// filenames and an exact length within the committed contiguous prefix.
+// The caller must first validate the authority-owned retirement proof,
+// including the run identity, durable head and exact segment digest.
+const baselineTaskSegmentBytes uint64 = 16 << 20
+
+func validBaselineSegmentName(name string) bool {
+ if len(name)!=len("tasks-00000000000000000000.jsonl")||!strings.HasPrefix(name,"tasks-")||!strings.HasSuffix(name,".jsonl"){return false}
+ v,err:=strconv.ParseUint(name[6:26],10,64)
+ return err==nil&&v<=uint64(1<<63-1)/baselineTaskSegmentBytes&&fmt.Sprintf("tasks-%020d.jsonl",v)==name
+}
+
+func validBaselineSegmentExtent(name string,size uint64,head,tail int64) bool {
+ if !validBaselineSegmentName(name)||size==0||size>baselineTaskSegmentBytes||head<0||tail<head{return false}
+ index,_:=strconv.ParseUint(name[6:26],10,64)
+ start:=index*baselineTaskSegmentBytes
+ if start>uint64(head)||size>uint64(head)-start{return false}
+ // Only the final segment of a completely committed traversal may be short.
+ if size<baselineTaskSegmentBytes&&(head!=tail||start+size!=uint64(tail)){return false}
+ return true
+}
+
+func MeasureBoundedBaselineTaskSegment(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,id ProducerID,scope,run,name,sha string,size uint64,head,tail int64)(ReclamationFootprint,error){
+ var result ReclamationFootprint
+ if !validBaselineSegmentExtent(name,size,head,tail){return result,ErrReclamationProof}
+ err:=withPinnedBaselineRun(w,s,id,scope,run,func(dir string,a IndependentObjectWitness)error{
+  var err error
+  result,err=boundedUSNFile(ctx,dir,a,name,sha,size,false,ReclamationFootprint{})
+  return err
+ })
+ return result,err
+}
+
+func DeleteBoundedBaselineTaskSegment(ctx context.Context,w BoundedRootWitness,s IndependentWriterSIDs,id ProducerID,scope,run,name,sha string,size uint64,head,tail int64,expected ReclamationFootprint)error{
+ if !validBaselineSegmentExtent(name,size,head,tail)||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
+ return withPinnedBaselineRun(w,s,id,scope,run,func(dir string,a IndependentObjectWitness)error{
   got,err:=boundedUSNFile(ctx,dir,a,name,sha,size,true,expected)
   if err==nil&&got!=expected{return ErrReclamationProof}
   return err

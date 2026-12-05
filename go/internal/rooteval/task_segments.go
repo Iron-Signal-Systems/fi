@@ -179,7 +179,13 @@ func(q *taskSegmentStream)ReadAt(p []byte,off int64)(int,error){
 func(q *taskSegmentStream)Sync()error{
  q.mu.Lock();defer q.mu.Unlock()
  if q.closed{return errors.New("task stream closed")}
- if q.writer!=nil{return q.writer.Sync()}
+ // A full segment is immutable after append. Release its writable
+ // handle before the checkpoint is published so the native authority
+ // can pin it against writes even if there is no subsequent append.
+ if q.writer!=nil{
+  if q.tail%q.width==0{return q.closeWriter()}
+  return q.writer.Sync()
+ }
  return nil
 }
 func(q *taskSegmentStream)Close()error{

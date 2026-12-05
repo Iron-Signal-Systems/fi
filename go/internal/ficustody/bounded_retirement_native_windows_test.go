@@ -31,3 +31,25 @@ func TestBoundedRetirementACLAndExactRawNames(t *testing.T){
  for _,name:=range []string{"batch-00000000000000000001.json","directory-history-batch-00000000000000000001.json"}{if !validUSNRetirementName(name){t.Fatal(name)}}
  for _,name:=range []string{"retention-floor.json","capture.json","../batch-00000000000000000001.json","batch-00000000000000000001.json:ads","batch-1.json","directory-history-directory-history-batch-00000000000000000001.json"}{if validUSNRetirementName(name){t.Fatal("unreviewed deletion name",name)}}
 }
+
+func TestBaselineSegmentRetirementExtent(t *testing.T){
+ const width=int64(16<<20)
+ for _,tc:=range []struct{name string;size uint64;head,tail int64;want bool}{
+  {"tasks-00000000000000000000.jsonl",uint64(width),width,2*width,true},
+  {"tasks-00000000000000000001.jsonl",uint64(width),width,2*width,false},
+  {"tasks-00000000000000000001.jsonl",uint64(width),2*width-1,2*width,false},
+  {"tasks-00000000000000000001.jsonl",5,width+5,width+5,true},
+  {"tasks-00000000000000000001.jsonl",5,width+5,2*width,false},
+  {"tasks-00000000000000000001.jsonl",4,width+5,width+5,false},
+  {"tasks-00000000000000000000.jsonl",0,width,width,false},
+  {"tasks-00000000000000000000.jsonl",uint64(width)+1,2*width,2*width,false},
+  {"tasks-00000000000000000000.jsonl",uint64(width),width,0,false},
+  {"tasks-00000000000000000000.jsonl",uint64(width),-1,width,false},
+  {"tasks-99999999999999999999.jsonl",uint64(width),width,width,false},
+  {"tasks-00000000000000000000.jsonl:ads",uint64(width),width,width,false},
+  {"../tasks-00000000000000000000.jsonl",uint64(width),width,width,false},
+  {"tasks.jsonl",uint64(width),width,width,false},
+ }{
+  if got:=validBaselineSegmentExtent(tc.name,tc.size,tc.head,tc.tail);got!=tc.want{t.Fatalf("%+v: got %v",tc,got)}
+ }
+}

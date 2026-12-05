@@ -76,3 +76,20 @@ func TestTaskSegmentStreamRejectsMissingCommittedDataBeforeMutation(t *testing.T
  if _,err:=openTaskSegmentStream(dir,8,0,20);err==nil{t.Fatal("missing committed segment accepted")}
  if info,err:=os.Stat(filepath.Join(dir,taskSegmentName(3)));err!=nil||info.Size()!=8{t.Fatal("invalid recovery mutated staging",err)}
 }
+
+func TestTaskSegmentSyncReleasesFullWriter(t *testing.T){
+ q,err:=newTaskSegmentStream(t.TempDir(),8)
+ if err!=nil{t.Fatal(err)}
+ defer q.Close()
+ if _,err:=q.WriteAt([]byte("12345678"),0);err!=nil{t.Fatal(err)}
+ if err:=q.Sync();err!=nil{t.Fatal(err)}
+ if q.writer!=nil||q.writerIndex!=-1{t.Fatal("full committed segment retains writable handle")}
+ if _,err:=q.WriteAt([]byte("abc"),8);err!=nil{t.Fatal(err)}
+ if err:=q.Sync();err!=nil{t.Fatal(err)}
+ if q.writer==nil||q.writerIndex!=1{t.Fatal("partial append handle unexpectedly closed")}
+ if _,err:=q.WriteAt([]byte("defgh"),11);err!=nil{t.Fatal(err)}
+ if err:=q.Sync();err!=nil{t.Fatal(err)}
+ if q.writer!=nil{t.Fatal("second full segment retains writable handle")}
+ raw,err:=io.ReadAll(io.NewSectionReader(q,0,16))
+ if err!=nil||string(raw)!="12345678abcdefgh"{t.Fatal(string(raw),err)}
+}
