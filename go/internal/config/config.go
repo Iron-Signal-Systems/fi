@@ -112,6 +112,8 @@ type StorageSettings struct {
     Layout string
     IndependentWriters IndependentWriterSettings
     CustodyRoot string
+    InstallRoot string
+    DataRoot string
     USNCaptureDir string
 	SpoolDir string
 	StageDir string
@@ -567,6 +569,9 @@ func assignSetting(value *Config, key string, rawValue string) error {
         value.Storage.IndependentWriters.Sender=rawValue
     case "storage.security_writer_sid":
         value.Storage.IndependentWriters.Security=rawValue
+    case "storage.install_root", "storage.data_root":
+        if err:=validateWindowsPath(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
+        if key=="storage.install_root"{value.Storage.InstallRoot=rawValue}else{value.Storage.DataRoot=rawValue}
     case "storage.custody_root":
         if err:=validateWindowsPath(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
         value.Storage.CustodyRoot=rawValue
@@ -802,6 +807,14 @@ func validateVersion11(value *Config, seen map[string]struct{}, deployment ...bo
         value.Collector.USNObservationEvery!=0 ||
         value.Collector.USNObservationMaxObjectsPerSegment!=0 {
         return errors.New("volume USN capture settings require collector.usn_mode=volume-source-v1")
+    }
+    // Program/data roots are installer-derived, not operator-provided exclusions.
+    if value.Storage.InstallRoot!=""||value.Storage.DataRoot!=""{
+        if len(deployment)==1&&deployment[0]{return errors.New("deployment proposal must not supply installed FI program/data roots")}
+        if value.Storage.Layout!=IndependentStorageLayout||value.Storage.InstallRoot==""||value.Storage.DataRoot==""||strings.EqualFold(value.Storage.InstallRoot,value.Storage.DataRoot){return errors.New("installed FI self-exclusion requires distinct program/data roots and independent custody")}
+        for _,root:=range []string{value.Storage.InstallRoot,value.Storage.DataRoot}{
+            if !strings.HasSuffix(strings.ToLower(root),`\fi`){return errors.New("installed FI program/data root must be an exact FI directory")}
+        }
     }
     if value.Storage.Layout!="" {
         if value.Collector.USNMode!="volume-source-v1"||value.Storage.Layout!=IndependentStorageLayout{

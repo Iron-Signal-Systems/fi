@@ -156,13 +156,7 @@ func runServerBaselineEvaluation(ctx context.Context,current config.Config,root 
  // The helper writes outside collector custody. Exclude its changing audit
  // stream from the server baseline with explicit Partial coverage. Original
  // USN source capture remains unfiltered and records these native writes.
- excluded:=[]string{current.Storage.CustodyRoot,current.Storage.StateDir,current.Storage.USNCaptureDir,spoolDir,auditDir}
- if _,ok:=baselineLaneFromContext(ctx);ok{
-  working,pool,err:=current.BoundedStorage.RootSpecs()
-  if err!=nil{return err}
-  for _,w:=range working{excluded=append(excluded,w.Path)}
-  excluded=append(excluded,pool.Path)
- }
+ excluded:=append(current.WindowsSelfExclusionRoots(),spoolDir,auditDir)
  progress,scanErr:=runServerPartitionedEvaluationQueue(ctx,authoritative,source.CaptureScopeID,
   journal,baselineCPUOnlyGate,current.Collector.USNCaptureMinFreeBytes,excluded,partition,workers)
  if scanErr!=nil{

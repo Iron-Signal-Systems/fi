@@ -331,11 +331,5 @@ func runServerOnlyEvaluationQueue(ctx context.Context,root,scope string,
 // Intentional exclusion of FI state/spool from server-wide tree enumeration
 // is published as an explicit collection gap, never silent completeness.
 func baselineInternalNamespace(path string,excludedPaths []string)bool{
- current:=strings.TrimSuffix(strings.ToLower(filepath.Clean(path)),string(filepath.Separator))
- for _,excluded:=range excludedPaths{
-  if excluded==""||!filepath.IsAbs(excluded){continue}
-  base:=strings.TrimSuffix(strings.ToLower(filepath.Clean(excluded)),string(filepath.Separator))
-  if current==base||strings.HasPrefix(current,base+string(filepath.Separator)){return true}
- }
- return false
+ return config.WindowsFIInternalNamespace(path,excludedPaths)
 }

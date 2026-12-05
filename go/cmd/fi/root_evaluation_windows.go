@@ -285,8 +285,8 @@ func runGovernedBaselineEvaluation(ctx context.Context,value config.Config,confi
   "checkpoint_head":j.Status().Head,"checkpoint_tail":j.Status().Tail,
   "explicit_reevaluation":explicit,
  });err!=nil{return err}
- progress,scanErr:=runRootEvaluationQueue(ctx,root,scope,j,baselineCPUOnlyGate,
-    value.Collector.USNCaptureMinFreeBytes,workers)
+ progress,scanErr:=runIndependentGovernedEvaluationQueueWithExclusions(ctx,root,scope,j,baselineCPUOnlyGate,
+    value.Collector.USNCaptureMinFreeBytes,value.WindowsSelfExclusionRoots(),workers)
  if scanErr!=nil{
   // An interruption is not a completed evaluation and does not get a
   // completion receipt. The next service start resumes its exact run.

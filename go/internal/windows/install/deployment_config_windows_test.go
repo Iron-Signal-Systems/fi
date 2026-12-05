@@ -424,11 +424,14 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
  value,err:=config.ParseDeploymentProposal(strings.NewReader(string(loaded.Normalized)))
  if err!=nil{t.Fatal(err)}
  value.Storage.IndependentWriters=config.IndependentWriterSettings{Server:"S-1-5-21-111-222-333-1001",Governed:"S-1-5-21-111-222-333-1002",USN:"S-1-5-21-111-222-333-1003",Sender:"S-1-5-21-111-222-333-1004",Security:"S-1-5-21-111-222-333-1005"}
+ value.Storage.InstallRoot=`C:\Program Files\FI`
+ value.Storage.DataRoot=`C:\ProgramData\FI`
  installed,err:=renderApproval2OperationalConfig(value)
  if err!=nil{t.Fatal("bounded installed config rendering",err)}
  parsed,err:=config.Parse(strings.NewReader(string(installed)))
  if err!=nil{t.Fatal(err)}
  if !sameApprovedBoundedStorage(parsed.BoundedStorage,cloneApprovedBoundedStorage(inputs.BoundedStorage))||parsed.Storage.IndependentWriters!=value.Storage.IndependentWriters||approvedOperationalTuning(parsed)!=inputs.OperationalTuning||parsed.ProducerResources.Publication!=inputs.ProducerResources.Publication{t.Fatal("installed configuration lost approved settings")}
+ if parsed.Storage.InstallRoot!=value.Storage.InstallRoot||parsed.Storage.DataRoot!=value.Storage.DataRoot{t.Fatal("installed FI namespace roots lost")}
  value.Storage.IndependentWriters.Security=""
  if _,err:=renderApproval2OperationalConfig(value);err==nil{t.Fatal("bounded runtime accepted missing Security identity")}
 }

@@ -45,6 +45,8 @@ func protectedFIPath(path string)bool{
  return false
 }
 func writeoverOwnedTrees(dataRoot,programRoot string,old config.Config,governed []string)([]string,error){
+ if old.Storage.InstallRoot!=""&&!strings.EqualFold(filepath.Clean(old.Storage.InstallRoot),filepath.Clean(programRoot)){return nil,errors.New("retired FI install root differs from fixed program directory")}
+ if old.Storage.DataRoot!=""&&!strings.EqualFold(filepath.Clean(old.Storage.DataRoot),filepath.Clean(dataRoot)){return nil,errors.New("retired FI data root differs from fixed data directory")}
  choices:=[]string{dataRoot,programRoot,old.Storage.CustodyRoot,old.Storage.USNCaptureDir,old.Storage.SpoolDir,old.Storage.StageDir,old.Storage.StateDir}
  for _,v:=range old.BoundedStorage.Volumes{choices=append(choices,v.Root)}
  choices=append(choices,old.BoundedStorage.PoolPath)
@@ -185,6 +187,8 @@ func readRetiredFIOwnership(path string)(config.Config,error){
   }
   if !filepath.IsAbs(value){return config.Config{},fmt.Errorf("retired FI storage %s must be absolute: %q",key,value)}
   switch key{
+  case "storage.install_root": result.Storage.InstallRoot=value
+  case "storage.data_root": result.Storage.DataRoot=value
   case "storage.custody_root": result.Storage.CustodyRoot=value
   case "storage.spool_dir": result.Storage.SpoolDir=value
   case "storage.stage_dir": result.Storage.StageDir=value

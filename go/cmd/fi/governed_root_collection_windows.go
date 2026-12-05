@@ -10,17 +10,24 @@ import (
     "errors"
     "fmt"
 
+    "github.com/Iron-Signal-Systems/fi/go/internal/config"
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
 )
 
 // Governed collection is an independent policy and data path. It never uses
-// server-volume authorization, server baseline evidence, or server scope
-// exclusion policy. Common scheduling and custody primitives remain shared;
+// server-volume authorization or server baseline evidence. FI internal
+// namespace exclusion is common; scheduling and custody remain independent.
 // the worker owns each entire object observation before evidence publication.
 func runIndependentGovernedEvaluationQueue(ctx context.Context,root,scope string,
     j *rooteval.Journal,gate func(context.Context)error,minFreeBytes uint64,
+    configuredWorkers ...int)(rooteval.Progress,error){
+    return runIndependentGovernedEvaluationQueueWithExclusions(ctx,root,scope,j,gate,minFreeBytes,nil,configuredWorkers...)
+}
+
+func runIndependentGovernedEvaluationQueueWithExclusions(ctx context.Context,root,scope string,
+    j *rooteval.Journal,gate func(context.Context)error,minFreeBytes uint64,excludedPaths []string,
     configuredWorkers ...int)(rooteval.Progress,error){
     workers,err:=validatedBaselineWorkers(ctx,root,scope,j,gate,configuredWorkers)
     if err!=nil{return rooteval.Progress{},err}
@@ -33,11 +40,20 @@ func runIndependentGovernedEvaluationQueue(ctx context.Context,root,scope string
         func()(baselineTaskObserver,error){
             return ntfs.OpenBaselineObserver(observationContext,scope,root,ntfs.DefaultBaselineSACLReader)
         },
-        func(string)bool{return false},
+        func(path string)bool{return config.WindowsFIInternalNamespace(path,excludedPaths)},
         func(task baselineQueuedTask,result baselineTaskObservation)(rooteval.Counters,error){
             counts:=rooteval.Counters{Entries:1}
             if err:=gate(ctx);err!=nil{return counts,err}
-            if task.Excluded||!result.Observed{return counts,errors.New("governed collection missing complete worker outcome")}
+            if task.Excluded{
+                exact,err:=pathUTF16LEBase64URL(task.Path)
+                if err!=nil{return counts,err}
+                counts.CollectionErrors++
+                err=writer.Append("NTFSCollectionError",scope,spooledCollectionError{
+                    PathDisplay:task.Path,PathUTF16LEBase64URL:exact,Error:"FIInternalNamespaceExplicitlyExcludedFromGovernedBaselineToPreventFeedback",
+                })
+                return counts,err
+            }
+            if !result.Observed{return counts,errors.New("governed collection missing complete worker outcome")}
             if result.Err!=nil{
                 exact,err:=pathUTF16LEBase64URL(task.Path)
                 if err!=nil{return counts,err}

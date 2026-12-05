@@ -426,6 +426,12 @@ func createApproval2OperationalConfig(
             USN:independent.Source.SID,Sender:independent.Sender.SID,Security:independent.Security.SID,
         }
     }
+    if value.Storage.Layout==config.IndependentStorageLayout{
+        // These are the same fixed roots used by package installation and
+        // operational config placement, not a caller-controlled ignore list.
+        value.Storage.InstallRoot=`C:\Program Files\FI`
+        value.Storage.DataRoot=filepath.Dir(filepath.Dir(expectedPath))
+    }
 	encoded, err := renderApproval2OperationalConfig(
 		value,
 	)
@@ -951,6 +957,9 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
     if value.Storage.Layout==config.IndependentStorageLayout{
         fmt.Fprintf(&builder,"storage.layout = %s\n",value.Storage.Layout)
         if !deployment{
+            if value.Storage.InstallRoot!=""||value.Storage.DataRoot!=""{
+                fmt.Fprintf(&builder,"storage.install_root = %s\nstorage.data_root = %s\n",value.Storage.InstallRoot,value.Storage.DataRoot)
+            }
             w:=value.Storage.IndependentWriters
             fmt.Fprintf(&builder,"storage.server_writer_sid = %s\nstorage.governed_writer_sid = %s\nstorage.usn_writer_sid = %s\nstorage.sender_writer_sid = %s\n",w.Server,w.Governed,w.USN,w.Sender)
         }
