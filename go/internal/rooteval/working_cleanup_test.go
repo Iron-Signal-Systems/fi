@@ -4,28 +4,37 @@ package rooteval
 
 import("encoding/json";"os";"path/filepath";"strings";"testing")
 
-func TestCompletedTaskCleanupRequiresProtectedProof(t *testing.T){
+func TestSegmentedJournalRequiresProtectedRetirementProof(t *testing.T){
  working:=t.TempDir()
  dir:=filepath.Join(working,"collector","state","server-baselines","volume-test","runs","run-test")
  if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
- p:=Progress{Version:Version,Root:"test",RunID:"run-test",StartedUTC:"start",Head:5,Tail:5}
+ q,err:=newTaskSegmentStream(dir,taskSegmentBytes);if err!=nil{t.Fatal(err)}
+ // One complete segment and a partial suffix, with an exact record
+ // boundary at the retirement floor and the end of the remaining task.
+ task:=[]byte("\"x\"\n")
+ rawTasks:=[]byte(strings.Repeat(string(task),int(taskSegmentBytes)/len(task)))
+ if _,err:=q.WriteAt(rawTasks,0);err!=nil{t.Fatal(err)}
+ if _,err:=q.WriteAt(task,taskSegmentBytes);err!=nil{t.Fatal(err)}
+ if err:=q.Close();err!=nil{t.Fatal(err)}
+ p:=Progress{Version:Version,Root:"test",RunID:"run-test",StartedUTC:"start",Head:taskSegmentBytes,Tail:taskSegmentBytes+int64(len(task))}
  raw,err:=json.Marshal(p);if err!=nil{t.Fatal(err)}
  if err:=os.WriteFile(filepath.Join(dir,"progress.json"),raw,0600);err!=nil{t.Fatal(err)}
  if err:=os.WriteFile(filepath.Join(dir,"manifests.jsonl"),nil,0600);err!=nil{t.Fatal(err)}
- if err:=os.WriteFile(filepath.Join(dir,"tasks.jsonl"),[]byte("test\n"),0600);err!=nil{t.Fatal(err)}
- visit:=func(Batch)error{return nil}
- got,catalog,err:=InspectCompleted(dir,p.Root,p.RunID,p.StartedUTC,visit)
- if err!=nil||got!=p{t.Fatal("initial verification",err)}
- if err:=os.Remove(filepath.Join(dir,"tasks.jsonl"));err!=nil{t.Fatal(err)}
- if _,_,err:=InspectCompleted(dir,p.Root,p.RunID,p.StartedUTC,visit);err==nil{t.Fatal("missing task file without proof accepted")}
- proof,err:=NewCompletedTaskCleanup(p,catalog,strings.Repeat("a",64),strings.Repeat("b",64));if err!=nil{t.Fatal(err)}
- marker,err:=CompletedTaskCleanupPath(dir);if err!=nil{t.Fatal(err)}
+ if err:=os.Remove(filepath.Join(dir,taskSegmentName(0)));err!=nil{t.Fatal(err)}
+ if _,err:=Open(dir,p.Root,p.RunID,p.StartedUTC);err==nil{t.Fatal("missing committed segment without proof accepted")}
+ proof,err:=NewTaskRetirement(p,taskSegmentBytes,strings.Repeat("a",64));if err!=nil{t.Fatal(err)}
+ marker,err:=TaskRetirementPath(dir);if err!=nil{t.Fatal(err)}
  if err:=os.MkdirAll(filepath.Dir(marker),0700);err!=nil{t.Fatal(err)}
  raw,err=json.Marshal(proof);if err!=nil{t.Fatal(err)}
  if err:=os.WriteFile(marker,raw,0600);err!=nil{t.Fatal(err)}
- if _,_,err:=InspectCompleted(dir,p.Root,p.RunID,p.StartedUTC,visit);err!=nil{t.Fatal("cleanup proof not accepted",err)}
- proof.Progress.Entries++
+ j,err:=Open(dir,p.Root,p.RunID,p.StartedUTC);if err!=nil{t.Fatal(err)}
+ path,next,ok,err:=j.Next()
+ if err!=nil||!ok||path!="x"||next!=p.Tail{t.Fatal("remaining task changed",path,next,ok,err)}
+ if err:=j.Commit(next,Counters{Entries:1},nil);err!=nil{t.Fatal(err)}
+ if err:=j.Close();err!=nil{t.Fatal(err)}
+ if _,_,err:=InspectCompleted(dir,p.Root,p.RunID,p.StartedUTC,func(Batch)error{return nil});err!=nil{t.Fatal("completed segmented verification",err)}
+ proof.RunID="other"
  raw,_=json.Marshal(proof)
  if err:=os.WriteFile(marker,raw,0600);err!=nil{t.Fatal(err)}
- if _,_,err:=InspectCompleted(dir,p.Root,p.RunID,p.StartedUTC,visit);err==nil{t.Fatal("changed checkpoint accepted")}
+ if _,err:=Open(dir,p.Root,p.RunID,p.StartedUTC);err==nil{t.Fatal("foreign retirement proof accepted")}
 }

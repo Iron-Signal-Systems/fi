@@ -67,34 +67,8 @@ func openTaskSegmentStream(dir string,width,floor,tail int64)(*taskSegmentStream
  q,err:=newTaskSegmentStream(dir,width)
  if err!=nil{return nil,err}
  if floor<0||tail<floor||floor%width!=0{return nil,errors.New("invalid retained task interval")}
- entries,err:=os.ReadDir(dir)
+ staging,truncate,truncateSize,err:=inspectTaskSegments(q,floor,tail)
  if err!=nil{return nil,err}
- first:=floor/width
- end:=tail/width
- if tail%width!=0{end++}
- expected:=first
- var staging []string
- var truncate string
- var truncateSize int64
- // os.ReadDir returns lexical order; canonical fixed-width names
- // preserve numeric order and permit a bounded linear continuity check.
- for _,e:=range entries{
-  if !strings.HasPrefix(e.Name(),"tasks-"){continue}
-  index,ok:=parseTaskSegmentName(e.Name())
-  if !ok{return nil,errors.New("noncanonical task segment name")}
-  info,err:=e.Info()
-  if err!=nil{return nil,err}
-  if !info.Mode().IsRegular()||info.Size()<0||info.Size()>width{return nil,errors.New("invalid task segment file")}
-  if index<first{continue}
-  if index>=end{staging=append(staging,q.path(index));continue}
-  if index!=expected{return nil,errors.New("missing committed task segment")}
-  need:=width
-  if index==end-1&&tail%width!=0{need=tail%width}
-  if info.Size()<need{return nil,errors.New("truncated committed task segment")}
-  if info.Size()>need{truncate=q.path(index);truncateSize=need}
-  expected++
- }
- if expected!=end{return nil,errors.New("missing committed task segment")}
  // Validate the entire retained interval before any recovery mutation.
  if truncate!=""{
   f,err:=os.OpenFile(truncate,os.O_RDWR,0600)
@@ -106,6 +80,38 @@ func openTaskSegmentStream(dir string,width,floor,tail int64)(*taskSegmentStream
  for _,path:=range staging{if err:=os.Remove(path);err!=nil{return nil,err}}
  q.floor,q.tail=floor,tail
  return q,nil
+}
+
+// Inspect without opening a writer or deleting uncommitted staging.
+func inspectTaskSegments(q *taskSegmentStream,floor,tail int64)(staging []string,truncate string,truncateSize int64,err error){
+ if q==nil||floor<0||tail<floor||floor%q.width!=0{return nil,"",0,errors.New("invalid retained task interval")}
+ width:=q.width
+ entries,err:=os.ReadDir(q.dir)
+ if err!=nil{return nil,"",0,err}
+ first:=floor/width
+ end:=tail/width
+ if tail%width!=0{end++}
+ expected:=first
+ // os.ReadDir returns lexical order; canonical fixed-width names
+ // preserve numeric order and permit a bounded linear continuity check.
+ for _,e:=range entries{
+  if !strings.HasPrefix(e.Name(),"tasks-"){continue}
+  index,ok:=parseTaskSegmentName(e.Name())
+  if !ok{return nil,"",0,errors.New("noncanonical task segment name")}
+  info,err:=e.Info()
+  if err!=nil{return nil,"",0,err}
+  if !info.Mode().IsRegular()||info.Size()<0||info.Size()>width{return nil,"",0,errors.New("invalid task segment file")}
+  if index<first{continue}
+  if index>=end{staging=append(staging,q.path(index));continue}
+  if index!=expected{return nil,"",0,errors.New("missing committed task segment")}
+  need:=width
+  if index==end-1&&tail%width!=0{need=tail%width}
+  if info.Size()<need{return nil,"",0,errors.New("truncated committed task segment")}
+  if info.Size()>need{truncate=q.path(index);truncateSize=need}
+  expected++
+ }
+ if expected!=end{return nil,"",0,errors.New("missing committed task segment")}
+ return staging,truncate,truncateSize,nil
 }
 
 func(q *taskSegmentStream)closeWriter()error{

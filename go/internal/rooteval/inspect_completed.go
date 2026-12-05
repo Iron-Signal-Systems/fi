@@ -49,15 +49,13 @@ func InspectCompleted(dir,root,runID,started string,visit func(Batch)error)(Prog
   p.DelegatedNamespaces<0||p.DelegatedNamespaces>p.Entries{
   return zero,"",errors.New("completed evaluation identity, offsets or counters invalid")
  }
- tasks,err:=readRegular("tasks.jsonl")
- absent:=errors.Is(err,os.ErrNotExist)
- if !absent{
-  if err!=nil{return zero,"",err}
-  taskInfo,err:=tasks.Stat()
-  closeErr:=tasks.Close()
-  if err:=errors.Join(err,closeErr);err!=nil{return zero,"",err}
-  if taskInfo.Size()!=p.Tail{return zero,"",errors.New("completed evaluation task file length differs from sealed checkpoint")}
- }
+ floor,err:=taskRetirementFloorForProgress(dir,p)
+ if err!=nil{return zero,"",err}
+ q,err:=newTaskSegmentStream(dir,taskSegmentBytes)
+ if err!=nil{return zero,"",err}
+ staging,truncate,_,err:=inspectTaskSegments(q,floor,p.Tail)
+ if err!=nil{return zero,"",err}
+ if len(staging)!=0||truncate!=""{return zero,"",errors.New("completed evaluation contains uncommitted task staging")}
  manifests,err:=readRegular("manifests.jsonl")
  if err!=nil{return zero,"",err}
  defer manifests.Close()
@@ -71,6 +69,5 @@ func InspectCompleted(dir,root,runID,started string,visit func(Batch)error)(Prog
  after,err:=j.CatalogSHA256()
  if err!=nil{return zero,"",err}
  if after!=digest{return zero,"",fmt.Errorf("completed evaluation catalog changed during verification")}
- if absent{if err:=VerifyCompletedTaskCleanup(dir,p,digest);err!=nil{return zero,"",err}}
  return p,digest,nil
 }

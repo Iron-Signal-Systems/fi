@@ -21,7 +21,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
-const Version="fi-root-eval-work/3"
+const Version="fi-root-eval-work/4"
 const maxTaskBytes=256*1024
 
 type Batch struct {
@@ -50,7 +50,7 @@ type Progress struct {
 type Counters struct{ Entries,FileObservations,IncompleteObservations,CollectionErrors,HashErrors,DelegatedNamespaces int64 }
 type Journal struct{
  dir string
- queue *os.File
+ queue *taskSegmentStream
  manifests *os.File
  progress Progress
  pendingTail int64
@@ -76,12 +76,12 @@ func initialize(dir,root,runID,started string,capacity *capturecapacity.Authorit
  commit,err:=reserveJournalCheckpoint(capacity,dir,progress,true,uint64(len(task)))
  if err!=nil{return nil,err}
  if err:=os.MkdirAll(dir,0700);err!=nil{return nil,failJournalBytes(capacity,err)}
- f,err:=os.OpenFile(filepath.Join(dir,"tasks.jsonl"),os.O_CREATE|os.O_EXCL|os.O_RDWR,0600)
+ f,err:=newTaskSegmentStream(dir,taskSegmentBytes)
  if err!=nil{return nil,failJournalBytes(capacity,err)}
  m,err:=os.OpenFile(filepath.Join(dir,"manifests.jsonl"),os.O_CREATE|os.O_EXCL|os.O_RDWR,0600)
  if err!=nil{_ =f.Close();return nil,failJournalBytes(capacity,err)}
  j:=&Journal{dir:dir,queue:f,manifests:m,capacity:capacity}
- if n,err:=f.Write(task);err!=nil||n!=len(task){_ =j.Close();return nil,failJournalBytes(capacity,errors.Join(err,io.ErrShortWrite))}
+ if n,err:=f.WriteAt(task,0);err!=nil||n!=len(task){_ =j.Close();return nil,failJournalBytes(capacity,errors.Join(err,io.ErrShortWrite))}
  if err=f.Sync();err!=nil{_ =j.Close();return nil,failJournalBytes(capacity,err)}
  if err=m.Sync();err!=nil{_ =j.Close();return nil,failJournalBytes(capacity,err)}
  if err:=commit();err!=nil{_ =j.Close();return nil,err}
@@ -103,9 +103,13 @@ func openJournal(dir,root,runID,started string,capacity *capturecapacity.Authori
  if root==""||runID==""||started==""{return nil,errors.New("root-evaluation recovery authority incomplete")}
  raw,err:=os.ReadFile(filepath.Join(dir,"progress.json"))
  if errors.Is(err,os.ErrNotExist){
-  if _,statErr:=os.Lstat(filepath.Join(dir,"tasks.jsonl"));statErr==nil{
-   return nil,errors.New("queue exists but committed checkpoint is missing; cannot guess recovery position")
-  }else if !errors.Is(statErr,os.ErrNotExist){return nil,statErr}
+  entries,scanErr:=os.ReadDir(dir)
+  if scanErr!=nil&&!errors.Is(scanErr,os.ErrNotExist){return nil,scanErr}
+  for _,e:=range entries{
+   if strings.HasPrefix(e.Name(),"tasks-")||e.Name()=="tasks.jsonl"{
+    return nil,errors.New("queue exists but committed checkpoint is missing; cannot guess recovery position")
+   }
+  }
   if _,statErr:=os.Lstat(filepath.Join(dir,"manifests.jsonl"));statErr==nil{
    return nil,errors.New("manifest catalog exists without committed checkpoint")
   }else if !errors.Is(statErr,os.ErrNotExist){return nil,statErr}
@@ -120,25 +124,22 @@ func openJournal(dir,root,runID,started string,capacity *capturecapacity.Authori
   p.CollectionErrors<0||p.HashErrors<0||p.IncompleteObservations<0||p.DelegatedNamespaces<0||p.DelegatedNamespaces>p.Entries{
   return nil,errors.New("root-evaluation checkpoint version, identity or offsets invalid")
  }
- f,err:=os.OpenFile(filepath.Join(dir,"tasks.jsonl"),os.O_RDWR,0600)
+ floor,err:=taskRetirementFloorForProgress(dir,p)
  if err!=nil{return nil,err}
+ // Check manifest integrity before performing any task staging recovery.
  m,err:=os.OpenFile(filepath.Join(dir,"manifests.jsonl"),os.O_RDWR,0600)
- if err!=nil{_ =f.Close();return nil,err}
+ if err!=nil{return nil,err}
+ info,err:=m.Stat()
+ if err!=nil||!info.Mode().IsRegular()||info.Size()<p.ManifestTail{
+  _ =m.Close()
+  return nil,errors.Join(err,errors.New("root evaluation manifest catalog truncated or invalid"))
+ }
+ f,err:=openTaskSegmentStream(dir,taskSegmentBytes,floor,p.Tail)
+ if err!=nil{_ =m.Close();return nil,err}
  j:=&Journal{dir:dir,queue:f,manifests:m,progress:p,capacity:capacity}
- for _,pair:=range []struct{name string;file *os.File;tail int64}{
-  {"tasks",f,p.Tail},{"manifests",m,p.ManifestTail},
- }{
-  info,err:=pair.file.Stat()
-  if err!=nil{_ =j.Close();return nil,err}
-  if info.Size()<pair.tail{
-   _ =j.Close()
-   return nil,fmt.Errorf("root evaluation %s truncated: length=%d committed=%d",
-    pair.name,info.Size(),pair.tail)
-  }
-  if info.Size()>pair.tail{
-   if err:=pair.file.Truncate(pair.tail);err!=nil{_ =j.Close();return nil,err}
-   if err:=pair.file.Sync();err!=nil{_ =j.Close();return nil,err}
-  }
+ if info.Size()>p.ManifestTail{
+  if err:=m.Truncate(p.ManifestTail);err!=nil{_ =j.Close();return nil,err}
+  if err:=m.Sync();err!=nil{_ =j.Close();return nil,err}
  }
  j.pendingTail=p.Tail
  j.pendingManifestTail=p.ManifestTail
@@ -215,7 +216,7 @@ func (j *Journal) ReadWindowFrom(cursor int64,max int)([]WindowTask,error){
 // for publication. Dispatch may proceed before evidence is made durable;
 // recovery still truncates everything beyond the last committed Tail.
 type DispatchView struct {
-    queue *os.File
+    queue *taskSegmentStream
     start int64
     tail atomic.Int64
     completed []ByteRange
@@ -245,7 +246,7 @@ func (v *DispatchView) ReadWindowFrom(cursor int64,max int)([]WindowTask,error){
     return readQueueWindow(v.queue,cursor,tail,max)
 }
 func (v *DispatchView) Tail()int64{return v.tail.Load()}
-func readQueueWindow(queue *os.File,cursor,tail int64,max int)([]WindowTask,error){
+func readQueueWindow(queue *taskSegmentStream,cursor,tail int64,max int)([]WindowTask,error){
     if cursor==tail{return nil,nil}
     reader:=bufio.NewReaderSize(io.NewSectionReader(queue,cursor,tail-cursor),64*1024)
     tasks:=make([]WindowTask,0,max)
