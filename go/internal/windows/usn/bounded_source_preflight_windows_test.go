@@ -8,6 +8,7 @@ package usn
 import(
  "strings"
  "testing"
+ "path/filepath"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
@@ -45,6 +46,13 @@ func TestBoundedFreshSourcePlacementRejectsAliasesAndMissingInventory(t *testing
   if _,err:=verifyBoundedFreshSourcePlacement(v,sources,resolve);err==nil{t.Fatalf("native alias accepted: %s",path)}
  }
  alias=""
+ t.Setenv("ProgramData",`C:\ProgramData`)
+ v.Storage.DataRoot=`C:\ProgramData\FI`
+ got,err=verifyBoundedFreshSourcePlacement(v,sources,resolve)
+ if err!=nil||got.PrivilegedAuditPath!=filepath.Join(v.Storage.DataRoot,"privileged-access"){t.Fatal("configured helper audit path not admitted",err)}
+ v.Storage.DataRoot=`C:\Other\FI`
+ if _,err:=verifyBoundedFreshSourcePlacement(v,sources,resolve);err==nil{t.Fatal("different helper audit path admitted")}
+ v.Storage.DataRoot=""
  if _,err:=verifyBoundedFreshSourcePlacement(v,sources[:1],resolve);err==nil{t.Fatal("missing native source accepted")}
  sources[1].VolumeIdentity.VolumeGUID=c
  if _,err:=verifyBoundedFreshSourcePlacement(v,sources,resolve);err==nil{t.Fatal("duplicate physical source accepted")}

@@ -24,7 +24,13 @@ func Directory()(string,error){
  if !filepath.IsAbs(programData){
   return "",errors.New("FI privileged audit requires absolute ProgramData")
  }
- return filepath.Join(filepath.Clean(programData),"FI",DirectoryName),nil
+ return DirectoryForDataRoot(filepath.Join(filepath.Clean(programData),"FI"))
+}
+// DirectoryForDataRoot derives the fixed helper directory from the installed
+// FI data root. It never accepts a caller-provided additional ignore path.
+func DirectoryForDataRoot(root string)(string,error){
+ if !filepath.IsAbs(root)||filepath.Clean(root)!=root||filepath.Base(root)=="."||filepath.Dir(root)==root{return "",errors.New("FI privileged audit requires a canonical absolute data root")}
+ return filepath.Join(root,DirectoryName),nil
 }
 func File()(string,error){
  dir,err:=Directory()

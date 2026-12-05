@@ -9,12 +9,14 @@ import(
  "context"
  "errors"
  "fmt"
+ "path/filepath"
  "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
 )
 
 type BoundedFreshSourcePlacement struct{
@@ -22,6 +24,8 @@ type BoundedFreshSourcePlacement struct{
  SourceGUIDs map[string]string
  Sources []volumecoverage.Source
  RetainedInventory string
+ // Derived from storage.data_root. Not an arbitrary ignore path.
+ PrivilegedAuditPath string
 }
 
 // VerifyBoundedFreshSourcePlacement is read-only: it proves actual local
@@ -74,7 +78,22 @@ func verifyBoundedFreshSourcePlacement(value config.Config,sources []volumecover
  if value.BoundedStorage.IndependentProducerCapacityConfigured(){
   if err:=config.ValidateIndependentCapacityForPlacement(value,placement);err!=nil{return zero,err}
  }
- return BoundedFreshSourcePlacement{Placement:placement,SourceGUIDs:guids,Sources:append([]volumecoverage.Source(nil),sources...),RetainedInventory:value.Storage.RetainedInventory},nil
+ var audit string
+ if value.Storage.DataRoot!=""{
+  audit,err=privilegedaudit.DirectoryForDataRoot(value.Storage.DataRoot)
+  if err!=nil{return zero,err}
+  // The current helper resolves its fixed ProgramData location. Refuse
+  // any configuration which would seed a different directory.
+  current,err:=privilegedaudit.Directory()
+  if err!=nil||!strings.EqualFold(audit,current){return zero,errors.Join(err,errors.New("FI configured data root and privileged helper audit path differ"))}
+  if len(audit)<3||audit[1:3]!=`:\`{return zero,errors.New("FI privileged audit requires admitted drive placement")}
+  if err:=check(audit,strings.ToUpper(audit[:1]));err!=nil{return zero,err}
+  for _,root:=range append(append([]string(nil),value.GovernedRoots...),pool.Path){
+   if configuredAuditOverlap(audit,root){return zero,errors.New("FI privileged audit overlaps monitored or sender-pool namespace")}
+  }
+  for _,root:=range working{if configuredAuditOverlap(audit,root.Path){return zero,errors.New("FI privileged audit overlaps bounded working root")}}
+ }
+ return BoundedFreshSourcePlacement{Placement:placement,SourceGUIDs:guids,Sources:append([]volumecoverage.Source(nil),sources...),RetainedInventory:value.Storage.RetainedInventory,PrivilegedAuditPath:audit},nil
 }
 
 // Verify every retained identity against the current admitted source
@@ -92,4 +111,9 @@ func VerifyRetainedSeedInventory(raw string,guids map[string]string)(string,erro
   if err:=ficustody.VerifyRetainedDirectoryIdentity(item.Path,item.VolumeSerial,item.FileIndex,guids[drive]);err!=nil{return "",err}
  }
  return config.RetainedInventoryDigest(raw)
+}
+
+func configuredAuditOverlap(a,b string)bool{
+ a,b=strings.ToLower(filepath.Clean(a)),strings.ToLower(filepath.Clean(b))
+ return a==b||strings.HasPrefix(a,strings.TrimRight(b,"\\")+"\\")||strings.HasPrefix(b,strings.TrimRight(a,"\\")+"\\")
 }
