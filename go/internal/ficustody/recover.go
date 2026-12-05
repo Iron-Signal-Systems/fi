@@ -36,6 +36,10 @@ func RecoverBoundedDeferredCapture(store *usncapture.Store,original usncapture.B
  seed,err:=decodeRecoveredSnapshot(state)
  if err!=nil{return nil,err}
  if witness!=original.WitnessSHA256||seed.Volume!=original.Source.VolumeIdentity||seed.Root!=original.WorkingRoot{return nil,usncapture.ErrConflict}
+ digest,err:=usncapture.ConfiguredRootInventoryDigest(seed.Root,original.PoolRoot,seed.ConfiguredRoots)
+ if err!=nil||digest!=original.ConfiguredRootInventorySHA256{return nil,errors.Join(err,usncapture.ErrConflict)}
+ if digest!=""{return nil,errors.New("FI expanded original seed recovery requires reviewed native admission and receipt publication")}
+
  if original.PoolRoot==nil{
   if len(seed.AdditionalRoots)!=0{return nil,usncapture.ErrConflict}
  }else if len(seed.AdditionalRoots)!=1||seed.AdditionalRoots[0]!=*original.PoolRoot{return nil,usncapture.ErrConflict}

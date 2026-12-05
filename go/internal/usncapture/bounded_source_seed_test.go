@@ -121,3 +121,34 @@ func TestBoundedSeedRetainedInventoryCommitment(t *testing.T){
   if err:=ValidateBoundedSourceSeed(changed);err==nil{t.Fatal("changed retained commitment admitted")}
  }
 }
+
+func TestExpandedNativeSeedInventoryCannotDrift(t *testing.T){
+ for _,dual:=range []bool{false,true}{
+  seed:=boundedSeedFixture(t,dual)
+  seed.WitnessSHA256=""
+  root:=seed.WorkingRoot
+  root.FileReferenceNumber="7"
+  configured:=[]records.USNAdditionalExclusionRoot{{Role:records.USNRootInstall,Identity:root}}
+  var snap map[string]json.RawMessage
+  if err:=json.Unmarshal(seed.InitialState,&snap);err!=nil{t.Fatal(err)}
+  raw,err:=json.Marshal(configured);if err!=nil{t.Fatal(err)}
+  snap["ConfiguredRoots"]=raw
+  seed.InitialState,err=json.Marshal(snap);if err!=nil{t.Fatal(err)}
+  seed.ConfiguredRootInventorySHA256,err=ConfiguredRootInventoryDigest(seed.WorkingRoot,seed.PoolRoot,configured);if err!=nil{t.Fatal(err)}
+  seed,err=SealBoundedSourceSeed(seed);if err!=nil{t.Fatal(err)}
+  original,err:=readBoundedRootInventory(seed.InitialState);if err!=nil{t.Fatal(err)}
+  r:=records.USNCustodyExclusionReceipt{Version:records.USNCustodyExclusionVersion,Policy:records.USNCustodyExclusionNone,VolumeIdentity:seed.Source.VolumeIdentity}
+  if err:=verifyNativeRootTransition(original,seed.InitialState,r,seed.WitnessSHA256);err!=nil{t.Fatal(err)}
+  for _,mutate:=range []func(){
+   func(){delete(snap,"ConfiguredRoots")},
+   func(){configured[0].Identity.SequenceNumber="2";snap["ConfiguredRoots"],_=json.Marshal(configured)},
+   func(){configured[0].Role=records.USNRootRetained;snap["ConfiguredRoots"],_=json.Marshal(configured)},
+  }{
+   mutate()
+   changed,err:=json.Marshal(snap);if err!=nil{t.Fatal(err)}
+   if err:=verifyNativeRootTransition(original,changed,r,seed.WitnessSHA256);err==nil{t.Fatal("changed original configured inventory admitted")}
+   bad:=seed;bad.WitnessSHA256="";bad.InitialState=changed
+   if _,err:=SealBoundedSourceSeed(bad);err==nil{t.Fatal("changed configured inventory resealed with original digest")}
+  }
+ }
+}

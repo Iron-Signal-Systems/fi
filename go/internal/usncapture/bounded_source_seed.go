@@ -43,6 +43,8 @@ type BoundedSourceSeed struct{
  // Commitment to installer-readback retained directory identities. Not
  // authority to omit additional events under the legacy receipt contract.
  RetainedInventorySHA256 string `json:"retained_inventory_sha256,omitempty"`
+ // Exact immutable expanded native identities are inside InitialState.
+ ConfiguredRootInventorySHA256 string `json:"configured_root_inventory_sha256,omitempty"`
  MonitoredRoots []BoundedMonitoredRoot `json:"monitored_roots"`
  InitialState json.RawMessage `json:"initial_state"`
  WitnessSHA256 string `json:"witness_sha256"`
@@ -60,6 +62,7 @@ func boundedSeedHash(s BoundedSourceSeed)(string,error){
 func validateBoundedSeedFields(s BoundedSourceSeed)error{
  if s.Version!=BoundedNativeSeedVersion||!validCaptureSHA256(s.WorkingRootSHA256)||!validCaptureSHA256(s.InstalledBoundarySHA256){return ErrCorrupt}
  if s.RetainedInventorySHA256!=""&&!validCaptureSHA256(s.RetainedInventorySHA256){return ErrCorrupt}
+ if s.ConfiguredRootInventorySHA256!=""&&!validCaptureSHA256(s.ConfiguredRootInventorySHA256){return ErrCorrupt}
  if err:=validateCursor(s.Source);err!=nil{return err}
  scope,err:=VolumeCaptureScopeID(s.Source.VolumeIdentity)
  if err!=nil||scope!=s.Source.ScopeID{return errors.Join(err,ErrConflict)}
@@ -77,13 +80,17 @@ func validateBoundedSeedFields(s BoundedSourceSeed)error{
   Volume records.VolumeIdentity
   Root records.NTFSObjectIdentity
   AdditionalRoots []records.NTFSObjectIdentity
+  ConfiguredRoots []records.USNAdditionalExclusionRoot
  }
  if err:=json.Unmarshal(s.InitialState,&snap);err!=nil{return err}
  if snap.Volume!=s.Source.VolumeIdentity||snap.Root!=s.WorkingRoot{return ErrConflict}
  inventory,err:=readNativeRootInventory(s.InitialState)
  if err!=nil{return err}
+ if inventory.ConfiguredRootInventorySHA256!=s.ConfiguredRootInventorySHA256{return ErrConflict}
+ for _,root:=range snap.ConfiguredRoots{if ids[root.Identity]{return ErrConflict}}
  if s.PoolRoot==nil{
-  if s.PoolRootSHA256!=""||len(snap.AdditionalRoots)!=0||inventory!=(nativeRootInventory{}){return ErrConflict}
+  if s.PoolRootSHA256!=""||len(snap.AdditionalRoots)!=0||inventory.Pool!=(records.NTFSObjectIdentity{}){return ErrConflict}
+  if s.ConfiguredRootInventorySHA256==""&&inventory!=(nativeRootInventory{}){return ErrConflict}
  }else{
   if !validCaptureSHA256(s.PoolRootSHA256)||s.PoolRootSHA256==s.WorkingRootSHA256||
    inventory.Volume!=s.Source.VolumeIdentity||inventory.Working!=s.WorkingRoot||inventory.Pool!=*s.PoolRoot{return ErrConflict}

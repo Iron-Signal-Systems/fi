@@ -4,6 +4,8 @@ package usncapture
 
 import (
  "encoding/json"
+ "crypto/sha256"
+ "encoding/hex"
  "errors"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -15,11 +17,13 @@ import (
 type nativeRootInventory struct{
  Volume records.VolumeIdentity
  Working,Pool records.NTFSObjectIdentity
+ ConfiguredRootInventorySHA256 string
 }
 func readNativeRootInventory(raw json.RawMessage)(nativeRootInventory,error){
  var zero nativeRootInventory
- var probe struct{AdditionalRoots json.RawMessage}
+ var probe struct{AdditionalRoots json.RawMessage;ConfiguredRoots json.RawMessage}
  if err:=json.Unmarshal(raw,&probe);err!=nil{return zero,err}
+ if len(probe.ConfiguredRoots)!=0{return readExpandedNativeRootInventory(raw)}
  if len(probe.AdditionalRoots)==0{return zero,nil}
  var snapshot struct{
   Volume records.VolumeIdentity
@@ -53,6 +57,14 @@ func verifyNativeRootTransition(want nativeRootInventory,raw json.RawMessage,r r
   if r.Version!=records.USNCustodyExclusionVersion||r.ExcludedRecordCount!=0{return errors.New("FI multi-root unfiltered interval invalid")}
   return nil
  }
+ if want.ConfiguredRootInventorySHA256!=""{
+  if err:=records.ValidateExpandedUSNCustodyExclusionReceipt(r);err!=nil{return err}
+  if r.CustodyRootIdentity==nil||*r.CustodyRootIdentity!=want.Working||r.NativeWitnessSHA256!=witness{return errors.New("FI expanded receipt differs from original native witness")}
+  if want.Pool==(records.NTFSObjectIdentity{}){
+   if r.SenderPoolRootIdentity!=nil{return errors.New("FI expanded receipt added a sender pool")}
+  }else if r.SenderPoolRootIdentity==nil||*r.SenderPoolRootIdentity!=want.Pool{return errors.New("FI expanded receipt changed sender pool")}
+  return nil
+ }
  if want.Pool==(records.NTFSObjectIdentity{}){
   if r.Version!=records.USNCustodyExclusionVersion||r.Policy!=records.USNCustodyExclusionVerified||
    r.CustodyRootIdentity==nil||*r.CustodyRootIdentity!=want.Working||r.SenderPoolRootIdentity!=nil||r.NativeWitnessSHA256!=witness{return errors.New("FI receipt disagrees with original bounded working root")}
@@ -80,4 +92,35 @@ func readBoundedRootInventory(raw json.RawMessage)(nativeRootInventory,error){
 func(s *Store)readOriginalRootInventory(raw json.RawMessage)(nativeRootInventory,error){
  if s.boundedOriginal==nil{return readNativeRootInventory(raw)}
  return readBoundedRootInventory(raw)
+}
+
+// Hash only the canonical ordered immutable configured-root inventory;
+// the evolving directory graph and taint set do not change this digest.
+func ConfiguredRootInventoryDigest(working records.NTFSObjectIdentity,pool *records.NTFSObjectIdentity,roots []records.USNAdditionalExclusionRoot)(string,error){
+ if len(roots)==0{return "",nil}
+ if err:=records.ValidateUSNAdditionalExclusionRoots(working,pool,roots);err!=nil{return "",err}
+ raw,err:=json.Marshal(roots)
+ if err!=nil{return "",err}
+ hash:=sha256.Sum256(raw)
+ return hex.EncodeToString(hash[:]),nil
+}
+
+func readExpandedNativeRootInventory(raw json.RawMessage)(nativeRootInventory,error){
+ var zero nativeRootInventory
+ var snap struct{
+  Volume records.VolumeIdentity
+  Root records.NTFSObjectIdentity
+  AdditionalRoots []records.NTFSObjectIdentity
+  ConfiguredRoots []records.USNAdditionalExclusionRoot
+ }
+ if err:=json.Unmarshal(raw,&snap);err!=nil{return zero,err}
+ if err:=records.ValidateVolumeIdentity(snap.Volume);err!=nil{return zero,err}
+ if len(snap.ConfiguredRoots)==0||len(snap.AdditionalRoots)>1{return zero,errors.New("FI expanded snapshot root inventory invalid")}
+ var pool *records.NTFSObjectIdentity
+ if len(snap.AdditionalRoots)==1{pool=&snap.AdditionalRoots[0]}
+ digest,err:=ConfiguredRootInventoryDigest(snap.Root,pool,snap.ConfiguredRoots)
+ if err!=nil{return zero,err}
+ out:=nativeRootInventory{Volume:snap.Volume,Working:snap.Root,ConfiguredRootInventorySHA256:digest}
+ if pool!=nil{out.Pool=*pool}
+ return out,nil
 }
