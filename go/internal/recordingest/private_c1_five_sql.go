@@ -455,20 +455,22 @@ func privateC1IndependentVolumeChangeJob(job privateC1SQLJob) bool {
 
 // USN has distinct dependency classes, not a chronological SQL order.
 // Headers, exclusions and raw changes have no earlier typed USN parent.
-// Scoped captures create their own identities and are parents of selective
-// observations. Legacy read-boundary/object records retain their existing
+// Volume headers and retained event jobs supply v1 selective observation
+// dependencies. Legacy read-boundary/object records retain their existing
 // capture-count and preceding-boundary state checks.
 type privateC1USNDependencies uint8
 const (
     privateC1USNLegacy privateC1USNDependencies = 1 << iota
     privateC1USNScopedParent
     privateC1USNSelectiveChild
+    privateC1USNVolumeParent
 )
 func privateC1USNJobDependencies(rows []privateP6Record) privateC1USNDependencies {
     var result privateC1USNDependencies
     for _,row:=range rows{
         switch row.prepared.Record.RecordKind {
-        case "USNVolumeChange","USNVolumeHeader","USNCustodyExclusion":
+        case "USNVolumeChange","USNVolumeHeader": result|=privateC1USNVolumeParent
+        case "USNCustodyExclusion":
         case "USNScopedCapture": result|=privateC1USNScopedParent
         case "USNSelectiveObservation": result|=privateC1USNSelectiveChild
         default: result|=privateC1USNLegacy
@@ -483,13 +485,13 @@ func privateC1USNNeedsFile(rows []privateP6Record)bool{
 }
 func privateC1USNWaitsFor(current,prior privateC1USNDependencies)bool{
     return (current&privateC1USNLegacy!=0 && prior&privateC1USNLegacy!=0) ||
-        (current&privateC1USNSelectiveChild!=0 && prior&privateC1USNScopedParent!=0)
+        (current&privateC1USNSelectiveChild!=0 && prior&privateC1USNVolumeParent!=0)
 }
 
 // Dispatch ready work to the original shared pool. No raw volume job is
 // drained merely because a boundary or scoped capture follows it. A legacy
 // job waits only on earlier legacy work; a selective child waits only on
-// earlier scoped-parent handoffs. Mixed handoffs keep their in-transaction
+// earlier volume-parent handoffs. Mixed handoffs keep their in-transaction
 // signed order. The final WaitAll and independent B still prove all rows.
 func (w *privateC1FiveSQL) runUSNDispatcher(){
     defer w.usnWG.Done()
@@ -520,7 +522,7 @@ func (w *privateC1FiveSQL) runUSNDispatcher(){
         // or conflict with its source interval. Only these stateful jobs
         // wait for earlier READY generations' acceptance. Raw volume
         // headers/changes/exclusions and other families do not wait.
-        if failed==nil&&deps!=0&&w.readyTicket!=nil{
+        if failed==nil&&deps&(privateC1USNLegacy|privateC1USNScopedParent|privateC1USNSelectiveChild)!=0&&w.readyTicket!=nil{
             failed=w.readyTicket.waitPrior(w.ctx)
         }
         // Reap any already completed jobs, retaining the first SQL failure.

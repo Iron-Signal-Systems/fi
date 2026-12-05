@@ -300,6 +300,20 @@ func(b *privateP6Buffers) flushFamilyLane(ctx context.Context,f privateP6Family,
     lane *privateP6Lane,reason string)error{
     if lane==nil||f>=privateP6FamilyCount{return errors.New("FI P6: unknown flush lane")}
     if len(lane.pending)==0{return nil}
+    // A v1 selective outcome needs retained volume events. Flush already
+    // buffered original changes before submitting the selective handoff;
+    // the asynchronous USN dispatcher fences their actual SQL commits.
+    // No File, Security, Coverage, or Other lane is touched.
+    if lane!=&b.usnVolume && f==privateP6USN &&
+        privateC1USNJobDependencies(lane.pending)&privateC1USNSelectiveChild!=0 &&
+        len(b.usnVolume.pending)>0{
+        if err:=b.flushUSNVolume(ctx,"dependency");err!=nil{return err}
+        if async,ok:=b.sink.(interface{AsyncUSNDependencies()bool});!ok||!async.AsyncUSNDependencies(){
+            if wait,ok:=b.sink.(interface{WaitFamily(context.Context,privateP6Family)error});ok{
+                if err:=wait.WaitFamily(ctx,privateP6USN);err!=nil{b.failed=err;return err}
+            }
+        }
+    }
     // A relational parent is a prerequisite of every typed child. This is
     // NOT a family flush: insert the single shared SOURCE identity ledger.
     if err:=b.flushSource(ctx);err!=nil{return err}
