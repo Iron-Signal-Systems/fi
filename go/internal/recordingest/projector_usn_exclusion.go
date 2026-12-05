@@ -33,7 +33,7 @@ func projectUSNCustodyExclusion(
     retained,_:=hex.DecodeString(r.RetainedBatchSHA256)
     omitted,_:=hex.DecodeString(r.ExcludedRecordsSHA256)
     var rootMethod,rootNumber,rootSequence,native,before,after any
-    if r.Policy==records.USNCustodyExclusionVerified||r.Policy==records.USNCustodyExclusionMultiRoot{
+    if r.Policy==records.USNCustodyExclusionVerified||r.Policy==records.USNCustodyExclusionMultiRoot||r.Policy==records.USNCustodyExclusionExpanded{
         rootMethod=r.CustodyRootIdentity.MethodVersion
         rootNumber=r.CustodyRootIdentity.FileReferenceNumber
         parsed,parseErr:=strconv.ParseInt(r.CustodyRootIdentity.SequenceNumber,10,32)
@@ -46,10 +46,13 @@ func projectUSNCustodyExclusion(
     // Legacy INSERT remains compatible with schema 0010 through 0012.
     // The v2 path requires 0013; a missing column or constraint fails
     // the owning transaction instead of losing the second root identity.
-    if r.Policy==records.USNCustodyExclusionMultiRoot{
-        pool:=r.SenderPoolRootIdentity
-        poolSequence,parseErr:=strconv.ParseInt(pool.SequenceNumber,10,32)
-        if parseErr!=nil{return fmt.Errorf("FI sender pool root sequence: %w",parseErr)}
+    if r.Policy==records.USNCustodyExclusionMultiRoot||r.Policy==records.USNCustodyExclusionExpanded{
+        var poolMethod,poolNumber,poolSequence any
+        if pool:=r.SenderPoolRootIdentity;pool!=nil{
+            parsed,parseErr:=strconv.ParseInt(pool.SequenceNumber,10,32)
+            if parseErr!=nil{return fmt.Errorf("FI sender pool root sequence: %w",parseErr)}
+            poolMethod,poolNumber,poolSequence=pool.MethodVersion,pool.FileReferenceNumber,parsed
+        }
         _,err=tx.Exec(ctx,`
 INSERT INTO fi.usn_custody_exclusion (
  source_record_id,source_id,observed_at,capture_scope_id,ntfs_volume_id,
@@ -68,8 +71,8 @@ INSERT INTO fi.usn_custody_exclusion (
         r.StartUSN,r.NextUSN,original,retained,omitted,
         r.OriginalRecordCount,r.RetainedRecordCount,r.ExcludedRecordCount,
         r.Policy,rootMethod,rootNumber,rootSequence,native,before,after,
-        r.Version,pool.MethodVersion,pool.FileReferenceNumber,poolSequence)
-        if err!=nil{return fmt.Errorf("FI signed multi-root custody exclusion SQL projection (requires 0013): %w",err)}
+        r.Version,poolMethod,poolNumber,poolSequence)
+        if err!=nil{return fmt.Errorf("FI signed native custody exclusion SQL projection (requires 0013 for v2, 0014 for v3): %w",err)}
         return nil
     }
     _,err=tx.Exec(ctx,`
