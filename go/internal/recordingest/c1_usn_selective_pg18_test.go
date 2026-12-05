@@ -9,6 +9,7 @@ package recordingest
 import (
     "context"
     "crypto/sha256"
+    "fmt"
     "testing"
     "time"
 
@@ -81,6 +82,34 @@ FROM fi.usn_scoped_capture
 WHERE source_record_id=$1
 `,originalRecordID).Scan(&payload.SourceBatchSHA256);err!=nil{
         t.Fatalf("lookup exact original signed USN source SHA-256: %v",err)
+    }
+    // Build actual volume-header and event projections in this disposable
+    // fixture. No synthetic scoped capture is used by the v1 observer.
+    fixture:=testUSNScopedCapturePayload()
+    rawDigest:=sha256.Sum256([]byte("fi disposable retained volume interval"))
+    payload.SourceBatchSHA256=fmt.Sprintf("%x",rawDigest)
+    var originalBatchID int64
+    if err:=tx.QueryRow(ctx,"SELECT source_batch_id FROM fi.source_record WHERE source_record_id=$1",originalRecordID).Scan(&originalBatchID);err!=nil{t.Fatal(err)}
+    insertRaw:=func(kind string,ordinal int64)int64{
+        var id int64
+        if err:=tx.QueryRow(ctx,`
+INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,
+ written_at,record_bytes,record_sha256,ingest_version)
+VALUES ($1,$2,$3,$4,$5,$6,512,$7,$8) RETURNING source_record_id
+`,originalBatchID,ordinal,SpoolRecordVersion,kind,payload.CaptureScopeID,time.Now().UTC(),rawDigest[:],IngestVersion).Scan(&id);err!=nil{t.Fatal(err)}
+        return id
+    }
+    header:=usnVolumeHeaderPayload{Version:usnOriginalVolumeVersion,ObservedAt:payload.ObservedAt,
+        CollectionMethod:"WindowsNTFSUSNJournalV0",CaptureScopeID:payload.CaptureScopeID,
+        JournalID:payload.JournalID,VolumeIdentity:payload.VolumeIdentity,
+        StartUSN:payload.StartUSN,NextUSN:payload.NextUSN,SourceBatchSHA256:payload.SourceBatchSHA256,SourceRecordCount:2}
+    headerID:=insertRaw("USNVolumeHeader",10001)
+    if err:=projectUSNVolumeHeader(ctx,tx,sourceID,headerID,payload.CaptureScopeID,header);err!=nil{t.Fatal(err)}
+    for i:=0;i<2;i++{
+        change:=usnVolumeChangePayload{Version:header.Version,CaptureScopeID:header.CaptureScopeID,
+            JournalID:header.JournalID,StartUSN:header.StartUSN,NextUSN:header.NextUSN,
+            SourceBatchSHA256:header.SourceBatchSHA256,SourceRecordCount:2,RecordOrdinal:i,Change:fixture.Included[0].Source}
+        if err:=projectUSNVolumeChange(ctx,tx,sourceID,insertRaw("USNVolumeChange",10002+int64(i)),payload.CaptureScopeID,change);err!=nil{t.Fatal(err)}
     }
     digest:=sha256.Sum256([]byte("fi real postgres18 independently observed outcome fixture"))
     var observedRecordID int64
