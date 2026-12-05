@@ -91,7 +91,7 @@ func(t *usnRetirementTransaction)publishFloor(dir string,old []byte,r usncapture
  if err!=nil{return err}
  reservation,err:=t.a.ReserveRetirementMetadata(t.metadataRootID(),strings.ToLower(t.working.VolumeGUID),uint64(len(raw)))
  if err!=nil{return err}
- poison:=func(err error)error{return errors.Join(err,t.a.PoisonVolume(t.rootID()))}
+ poison:=func(err error)error{return errors.Join(err,t.a.PoisonRoot(t.rootID()))}
  stage:=filepath.Join(dir,usnRetirementStageName)
  path:=filepath.Join(dir,usnRetirementStateName)
  f,err:=os.OpenFile(stage,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)

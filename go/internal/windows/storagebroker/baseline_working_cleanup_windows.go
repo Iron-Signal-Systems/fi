@@ -63,7 +63,7 @@ func(b *baselineWorkingCleanup)publishFloor(path string,old []byte,r rooteval.Ta
  raw,err:=json.Marshal(r);if err!=nil{return err}
  res,err:=b.a.ReserveRetirementMetadata(b.scope.metadataRootID(),strings.ToLower(b.scope.working.VolumeGUID),uint64(len(raw)))
  if err!=nil{return err}
- poison:=func(e error)error{return errors.Join(e,b.a.PoisonVolume(b.rootID()))}
+ poison:=func(e error)error{return errors.Join(e,b.a.PoisonRoot(b.rootID()))}
  stage:=path+".stage"
  f,err:=os.OpenFile(stage,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
  if err!=nil{return poison(err)}

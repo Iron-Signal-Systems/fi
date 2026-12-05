@@ -65,7 +65,7 @@ func(t *securityWorkingCleanup)publish(dir string,old []byte,r securitycapture.W
  if err!=nil{return err}
  reservation,err:=t.a.ReserveRetirementMetadata(t.scope.metadataRootID(),strings.ToLower(t.scope.working.VolumeGUID),uint64(len(raw)))
  if err!=nil{return err}
- poison:=func(e error)error{return errors.Join(e,t.a.PoisonVolume(t.rootID()))}
+ poison:=func(e error)error{return errors.Join(e,t.a.PoisonRoot(t.rootID()))}
  stage,path:=filepath.Join(dir,securityCleanupStage),filepath.Join(dir,securityCleanupName)
  f,err:=os.OpenFile(stage,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
  if err!=nil{return poison(err)}

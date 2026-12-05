@@ -78,5 +78,28 @@ func TestQuiescentMetadataReadbackOnlyReturnsMeasuredDrift(t *testing.T){
  u,_:=a.Usage("continuity");p,_:=a.Usage("payload")
  if u.UsedBytes!=100||p.UsedBytes!=450{t.Fatal(u,p)}
  if err:=a.ReconcileQuiescentMetadata("continuity",func()(uint64,error){return 101,nil});!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("unaccounted growth accepted",err)}
- if _,err:=a.Reserve("payload","C",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("poison cleared",err)}
+ if _,err:=a.Reserve("continuity","C",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("poison cleared",err)}
+ peer,err:=a.Reserve("payload","C",1);if err!=nil{t.Fatal("metadata quarantine blocked payload",err)}
+ if err:=peer.Finish(0);err!=nil{t.Fatal(err)}
+}
+
+func TestBoundedRootQuarantinePreservesPeerAdmissionAndCharges(t *testing.T){
+ a,err:=NewStorageAccounting([]AccountedRoot{
+  {ID:"G-usn",VolumeID:"G",ProducerID:USNProducer,LimitBytes:1000,MinFreeBytes:100,UsedBytes:100},
+  {ID:"C-usn",VolumeID:"C",ProducerID:USNProducer,LimitBytes:1000,MinFreeBytes:100,UsedBytes:100},
+  {ID:"G-governed",VolumeID:"G",ProducerID:GovernedProducer,LimitBytes:1000,MinFreeBytes:100},
+  {ID:"G-pool",VolumeID:"G",LimitBytes:1000,MinFreeBytes:100},
+ },func(string)(uint64,error){return 1000,nil})
+ if err!=nil{t.Fatal(err)}
+ if _,err:=a.Reserve("G-usn","G",500);err!=nil{t.Fatal(err)}
+ if err:=a.PoisonRoot("G-usn");!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal(err)}
+ if _,err:=a.Reserve("G-usn","G",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatal("failed root admitted",err)}
+ if _,err:=a.Reserve("C-usn","C",301);!errors.Is(err,ErrWorkingCapacity){t.Fatal("lost shared producer reservation",err)}
+ if _,err:=a.Reserve("G-pool","G",401);!errors.Is(err,ErrVolumeReserve){t.Fatal("lost physical reservation",err)}
+ for _,p:=range []struct{root,volume string}{{"G-governed","G"},{"C-usn","C"},{"G-pool","G"}}{
+  r,err:=a.Reserve(p.root,p.volume,100);if err!=nil{t.Fatal("peer denied",p,err)}
+  if err:=r.Finish(0);err!=nil{t.Fatal(err)}
+ }
+ u,_:=a.Usage("G-usn");p,_:=a.Usage("G-governed")
+ if !u.Poisoned||u.ReservedBytes!=500||p.Poisoned||p.VolumeReservedBytes!=500{t.Fatal(u,p)}
 }

@@ -35,7 +35,7 @@ type accountedRoot struct{
  // Serialize only authority-owned reclamation transactions for this root.
  // Ordinary evidence writes and reservation bookkeeping do not take it.
  reclaimMu sync.Mutex
- reconciling bool
+ reconciling,poisoned bool
  used,reserved,limit,headroom,processing uint64
  budget *producerBudget
 }
@@ -138,7 +138,7 @@ func (a *StorageAccounting) reserveClass(rootID,volumeID string,bytes uint64,tra
  unlock:=r.budget.lock();defer unlock()
  v.mu.Lock()
  defer v.mu.Unlock()
- if v.poisoned{return nil,ErrStorageAccountingPoisoned}
+ if v.poisoned||r.poisoned{return nil,ErrStorageAccountingPoisoned}
  if r.reconciling{return nil,ErrWorkingCapacity}
  if err:=r.budget.admit(bytes,transaction,processing);err!=nil{return nil,err}
  free,err:=a.free(volumeID)
@@ -215,7 +215,8 @@ func (a *StorageAccounting) CreditVerifiedReclamation(rootID string,bytes uint64
  unlock:=r.budget.lock();defer unlock()
  v.mu.Lock()
  defer v.mu.Unlock()
- if bytes>r.used{v.poisoned=true;return ErrStorageAccountingPoisoned}
+ if v.poisoned||r.poisoned{return ErrStorageAccountingPoisoned}
+ if bytes>r.used{r.poisoned=true;return ErrStorageAccountingPoisoned}
  r.used-=bytes
  if r.budget!=nil{r.budget.used-=bytes}
  return nil
@@ -228,18 +229,19 @@ func (a *StorageAccounting) Usage(rootID string)(StorageUsage,error){
  defer v.mu.Unlock()
  r:=v.roots[rootID]
  return StorageUsage{UsedBytes:r.used,ReservedBytes:r.reserved,LimitBytes:r.limit,
-  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,TransactionHeadroomBytes:r.headroom,ProcessingHeadroomBytes:r.processing,Poisoned:v.poisoned},nil
+  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,TransactionHeadroomBytes:r.headroom,ProcessingHeadroomBytes:r.processing,Poisoned:v.poisoned||r.poisoned},nil
 }
 
-// PoisonVolume prevents new allocations on the exact physical volume after
-// an interrupted or unmeasurable transaction. Do not reset the flag in
-// place; replace the accounting authority only after exclusive readback.
-func (a *StorageAccounting) PoisonVolume(rootID string)error{
+// PoisonRoot quarantines the exact admitted namespace after an uncertain
+// bounded transaction. Its outstanding reservations remain charged to both
+// the producer budget and physical volume. Peer roots retain normal free-space
+// and budget checks. Only an actual unreserved-write breach poisons the volume.
+func (a *StorageAccounting) PoisonRoot(rootID string)error{
  v:=a.roots[rootID]
  if v==nil{return errors.New("FI storage accounting root unknown")}
  v.mu.Lock()
  defer v.mu.Unlock()
- v.poisoned=true
+ v.roots[rootID].poisoned=true
  return ErrStorageAccountingPoisoned
 }
 
@@ -253,7 +255,7 @@ func(a *StorageAccounting) ReconcileQuiescentMetadata(rootID string,measure func
  r:=v.roots[rootID]
  r.reclaimMu.Lock();defer r.reclaimMu.Unlock()
  v.mu.Lock()
- if v.poisoned{v.mu.Unlock();return ErrStorageAccountingPoisoned}
+ if v.poisoned||r.poisoned{v.mu.Unlock();return ErrStorageAccountingPoisoned}
  if r.budget!=nil||r.headroom!=0||r.processing!=0{v.mu.Unlock();return ErrAccountingAccess}
  if r.reserved!=0||r.reconciling{v.mu.Unlock();return ErrWorkingCapacity}
  before:=r.used
@@ -263,8 +265,8 @@ func(a *StorageAccounting) ReconcileQuiescentMetadata(rootID string,measure func
  measured,err:=measure()
  if err!=nil{return err}
  v.mu.Lock();defer v.mu.Unlock()
- if v.poisoned||r.reserved!=0||r.used!=before||measured>before{
-  v.poisoned=true
+ if v.poisoned||r.poisoned||r.reserved!=0||r.used!=before||measured>before{
+  r.poisoned=true
   return ErrStorageAccountingPoisoned
  }
  r.used=measured

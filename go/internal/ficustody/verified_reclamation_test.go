@@ -65,7 +65,7 @@ func TestVerifiedReclamationDoesNotHoldAdmissionLock(t *testing.T){
  u,_:=a.Usage("working");p,_:=a.Usage("pool")
  if err!=nil||n!=200||u.UsedBytes!=400||p.UsedBytes!=300{t.Fatalf("reclaim=%d %v working=%+v pool=%+v",n,err,u,p)}
 }
-func TestVerifiedReclamationPartialFailurePoisonsVolume(t *testing.T){
+func TestVerifiedReclamationPartialFailureQuarantinesRoot(t *testing.T){
  a:=reclaimFixture(t)
  policy:=VerifiedReclamation{
   Inspect:func(context.Context,string,string)(ReclamationFootprint,error){return ReclamationFootprint{strings.Repeat("c",64),100},nil},
@@ -74,7 +74,8 @@ func TestVerifiedReclamationPartialFailurePoisonsVolume(t *testing.T){
  n,err:=a.ReclaimVerifiedObject(context.Background(),"working","batch-3",policy)
  if n!=0||!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatalf("partial: %d %v",n,err)}
  u,_:=a.Usage("working");if u.UsedBytes!=500||!u.Poisoned{t.Fatalf("unverified credit: %+v",u)}
- if _,err:=a.Reserve("pool","v",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatalf("volume not blocked: %v",err)}
+ if _,err:=a.Reserve("working","v",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatalf("root not blocked: %v",err)}
+ if _,err:=a.Reserve("pool","v",1);err!=nil{t.Fatalf("peer pool blocked: %v",err)}
  if _,err:=a.Reserve("other","w",1);err!=nil{t.Fatal(err)}
 }
 func TestVerifiedReclamationRejectsUntrustedObjectAndOvercredit(t *testing.T){

@@ -139,7 +139,7 @@ func(s *AccountingSession) Usage(root string)(StorageUsage,error){
  return s.accounting.Usage(root)
 }
 
-// Poison is scoped to an admitted physical volume. It does not refund
+// Poison is scoped to an admitted root. It does not refund
 // outstanding allocations or confer any ability to reset a ledger.
 func(s *AccountingSession) Poison(root string)error{
  s.mu.Lock()
@@ -147,7 +147,7 @@ func(s *AccountingSession) Poison(root string)error{
  if s.closed{return ErrAccountingSessionClosed}
  if s.allowed[root]==""{return ErrAccountingAccess}
  s.touched[root]=true
- return s.accounting.PoisonVolume(root)
+ return s.accounting.PoisonRoot(root)
 }
 
 // canWaitIdle distinguishes a settled persistent connection from a
@@ -161,7 +161,7 @@ func(s *AccountingSession) canWaitIdle()bool{
 
 // Close is permitted only after an explicit clean connection shutdown.
 // Outstanding reservations imply possible surviving bytes; leave them
-// charged and poison their volumes. Never refund based on disconnection.
+// charged and quarantine their roots. Never refund based on disconnection.
 func(s *AccountingSession) Close()error{return s.end(false)}
 
 // Abort is required on an unexpected disconnect, malformed exchange or
@@ -177,7 +177,7 @@ func(s *AccountingSession) end(abort bool)error{
  for _,p:=range s.pending{roots[p.root]=true}
  if abort{for root:=range s.touched{roots[root]=true}}
  var err error
- for root:=range roots{err=errors.Join(err,s.accounting.PoisonVolume(root))}
+ for root:=range roots{err=errors.Join(err,s.accounting.PoisonRoot(root))}
  // The core ledger retains all unsettled reservation charges. This
  // session cannot resume; a new authority requires exclusive readback.
  s.pending=nil
