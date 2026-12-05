@@ -153,13 +153,18 @@ func runC1SoRLocalReadyMarker(ctx context.Context,c C1SoRLocalConfig,readyRoot,m
                 extractionElapsed.Seconds(),result.IngestElapsed.Seconds(),
                 completeElapsed.Seconds(),float64(result.Records)/completeElapsed.Seconds())
         }
-        // Only scheduling marker retirement is authorized. Original
-        // signed custody, recorded receipts and generation remain immutable.
+        // Durable B/canonical acceptance authorizes receiver-owned cleanup.
+        // Publish before retiring READY, so a crash cannot lose the handoff.
+        if err=generationready.PublishAcceptance(readyRoot,generationready.Acceptance{
+            SourceID:c.SourceID,GenerationID:want.generationID,ReceiptSHA256:want.receiptSHA,
+        });err!=nil{
+            return fmt.Errorf("FI C1 local READY: Accepted but reclamation handoff uncertain: %w",err)
+        }
         if err=generationready.RemoveReceiptNamesForSource(readyRoot,
             c.SourceID,[]string{marker});err!=nil{
             return fmt.Errorf("FI C1 local READY: Accepted but marker retirement uncertain: %w",err)
         }
-        fmt.Printf("FI C1 SOR LOCAL READY RETIRED source=%s generation=%s canonical_accepted=true original_custody_preserved=true\n",
+        fmt.Printf("FI C1 SOR LOCAL READY RETIRED source=%s generation=%s canonical_accepted=true reclamation_authorized=true\n",
             c.SourceID,want.generationID)
     if ticket,ok:=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket);ok&&ticket!=nil{
         ticket.records=newlyAcceptedRecords

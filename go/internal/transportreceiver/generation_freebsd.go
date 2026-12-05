@@ -31,6 +31,7 @@ var (
 // independently validated from the signed metadata during custody intake and
 // again when the recorder reopens durable custody.
 type GenerationReceiveConfig struct {
+    lifecycle *generationLifecycle
 	Custody   transportgeneration.CustodyConfig
 	ReadyRoot string
 	Recorder  generationrecorder.DurableConfig
@@ -104,6 +105,12 @@ func ReceiveGenerationAndAcknowledge(
 		)
 	}
 
+    // Serialize retries and cleanup only for this generation identity.
+    if config.lifecycle!=nil {
+        lock:=config.lifecycle.lock(offer.Descriptor.SourceID,offer.Descriptor.GenerationID)
+        lock.Lock()
+        defer lock.Unlock()
+    }
 	result := GenerationReceiveResult{
 		Offer: offer,
 	}
@@ -367,6 +374,7 @@ func generationReceiveConfigFromListener(
 	currentTime time.Time,
 ) GenerationReceiveConfig {
 	return GenerationReceiveConfig{
+        lifecycle: config.generationLifecycle,
 		Custody: transportgeneration.CustodyConfig{
 			Receive: transportgeneration.ReceiveConfig{
 				BatchCRL:          config.BatchCRL,

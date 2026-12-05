@@ -37,6 +37,7 @@ type SourceResolver func(
 
 // Config defines the Phase 2 receiver transport-listener requirements.
 type Config struct {
+    generationLifecycle *generationLifecycle
 	BatchCRL                    *x509.RevocationList
 	BatchIssuer                 *x509.Certificate
 	BindAddress                 string
@@ -143,6 +144,16 @@ func Listen(
 		limit = DefaultMaxConcurrentConnections
 	}
 
+    if config.GenerationEnabled && config.GenerationVerifiedCacheRoot!="" {
+        config.generationLifecycle=&generationLifecycle{}
+        cleanupCtx,cancelCleanup:=context.WithCancel(ctx)
+        done:=make(chan struct{})
+        go func(){
+            defer close(done)
+            runGenerationReclamation(cleanupCtx,config)
+        }()
+        defer func(){cancelCleanup();<-done}()
+    }
 	return serveListener(
 		ctx,
 		listener,
