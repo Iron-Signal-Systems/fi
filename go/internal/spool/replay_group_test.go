@@ -152,3 +152,40 @@ func TestReplayReservationTracksActualSequentialPeak(t *testing.T){
  bound,err:=ReplayGroupReservationBound(g)
  if err!=nil||bound!=retained+uint64(maxCheckpointReleaseBytes){t.Fatal("release bound",bound,err)}
 }
+
+func TestReplayRecoveryReservesOnlyMissingFootprint(t *testing.T){
+ dir:=filepath.Join(t.TempDir(),"spool")
+ if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+ g:=replayFixture()
+ g.Records=g.Records[:1]
+ batches,err:=planReplayGroup(g);if err!=nil||len(batches)!=1{t.Fatal(err)}
+ b:=batches[0]
+ raw,err:=json.Marshal(b.manifest);if err!=nil{t.Fatal(err)}
+ work,err:=CollectorWorkDir(dir);if err!=nil{t.Fatal(err)}
+ work=filepath.Join(work,"replay")
+ if err:=os.MkdirAll(work,0700);err!=nil{t.Fatal(err)}
+ manifest:="batch-"+b.manifest.BatchID+".manifest.json"
+ for path,data:=range map[string][]byte{
+  filepath.Join(work,b.manifest.DataFile):b.data,
+  filepath.Join(work,manifest):raw,
+  filepath.Join(dir,b.manifest.DataFile):b.data,
+  filepath.Join(dir,manifest+".fi-publish-open"):raw[:len(raw)/2],
+ }{if err:=os.WriteFile(path,data,0600);err!=nil{t.Fatal(err)}}
+ peak,err:=replayOutstandingPeak(dir,g)
+ want:=uint64(len(raw)-len(raw)/2+2)
+ if err!=nil||peak!=want{t.Fatalf("peak=%d want=%d err=%v",peak,want,err)}
+ calls:=0
+ a:=&BatchCapacityAuthority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   calls++
+   if n!=want{t.Fatalf("precharged bytes reserved again: %d",n)}
+   return func(actual uint64)error{if actual!=0{t.Fatalf("recovery grew retained bytes: %d",actual)};return nil},nil
+  },
+  Poison:func()error{t.Fatal("valid interrupted replay poisoned");return nil},
+ }
+ if _,err:=publishReplayGroupAccounted(context.Background(),dir,g,a);err!=nil||calls!=1{t.Fatal(calls,err)}
+ if peak,err:=replayOutstandingPeak(dir,g);err!=nil||peak!=0{t.Fatal(peak,err)}
+ // Both final and provisional copies are not a legitimate crash state.
+ if err:=os.WriteFile(filepath.Join(dir,manifest+".fi-publish-open"),raw,0600);err!=nil{t.Fatal(err)}
+ if _,err:=replayOutstandingPeak(dir,g);!errors.Is(err,ErrBatchCapacityAuthority){t.Fatal("conflicting publication copies accepted",err)}
+}

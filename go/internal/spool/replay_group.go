@@ -122,9 +122,13 @@ func replayPairPeak(data,manifest uint64)(peak,retained uint64,err error){
 type replayPeakAccumulator struct{peak,retained uint64}
 func(a *replayPeakAccumulator)add(data,manifest uint64)error{
  peak,retained,err:=replayPairPeak(data,manifest)
- if err!=nil||peak>^uint64(0)-a.retained{return ErrBatchCapacityAuthority}
+ if err!=nil{return err}
+ return a.addOutstanding(peak,retained)
+}
+func(a *replayPeakAccumulator)addOutstanding(peak,growth uint64)error{
+ if growth>peak||peak>^uint64(0)-a.retained{return ErrBatchCapacityAuthority}
  if n:=a.retained+peak;n>a.peak{a.peak=n}
- a.retained+=retained
+ a.retained+=growth
  return nil
 }
 
@@ -294,6 +298,38 @@ func verifyCompletedReplayBatch(physical,work string,b replayBatch,manifestBytes
  return member,err==nil,err
 }
 
+// The private and published pair can coexist, but the published final
+// and provisional names cannot. Startup inventory already charges every
+// surviving object. Validate the size/namespace envelope before discounting
+// those bytes. Contents are still verified by the publication transaction.
+func replayMissingPairPeak(physical,work string,b replayBatch,manifestBytes []byte)(peak,growth,before uint64,err error){
+ full,retained,err:=replayPairPeak(uint64(len(b.data)),uint64(len(manifestBytes)))
+ if err!=nil{return 0,0,0,err}
+ for _,artifact:=range []struct{name string;size uint64}{
+  {b.manifest.DataFile,uint64(len(b.data))},
+  {"batch-"+b.manifest.BatchID+".manifest.json",uint64(len(manifestBytes))},
+ }{
+  present:=func(path string,partial bool)(bool,uint64,error){
+   i,e:=os.Lstat(path)
+   if errors.Is(e,os.ErrNotExist){return false,0,nil}
+   if e!=nil{return false,0,e}
+   if !i.Mode().IsRegular()||i.Size()<0||uint64(i.Size())>artifact.size||!partial&&uint64(i.Size())!=artifact.size{return false,0,ErrBatchCapacityAuthority}
+   return true,uint64(i.Size()),nil
+  }
+  _,private,e:=present(filepath.Join(work,artifact.name),false)
+  if e!=nil{return 0,0,0,e}
+  final,published,e:=present(filepath.Join(physical,artifact.name),false)
+  if e!=nil{return 0,0,0,e}
+  provisional,tmp,e:=present(filepath.Join(physical,artifact.name+".fi-publish-open"),true)
+  if e!=nil{return 0,0,0,e}
+  if final&&provisional{return 0,0,0,ErrBatchCapacityAuthority}
+  before+=private+published+tmp
+ }
+ if before>full-2{return 0,0,0,ErrBatchCapacityAuthority}
+ if retained>before{growth=retained-before}
+ return full-before,growth,before,nil
+}
+
 func publishReplayBatch(physical,work string,b replayBatch,manifestBytes []byte,capacity *BatchCapacityAuthority)(member ReleasedBatch,err error){
  m:=b.manifest
  if prior,ok,e:=verifyCompletedReplayBatch(physical,work,b,manifestBytes);e!=nil{
@@ -302,10 +338,8 @@ func publishReplayBatch(physical,work string,b replayBatch,manifestBytes []byte,
  }else if ok{return prior,nil}
  if capacity!=nil{
   if len(manifestBytes)>maxAccountedManifestBytes{return member,ErrBatchCapacityAuthority}
-  before,e:=replayBatchFootprint(physical,work,m)
+  peak,_,before,e:=replayMissingPairPeak(physical,work,b,manifestBytes)
   if e!=nil{return member,errors.Join(ErrBatchCapacityAuthority,e,capacity.Poison())}
-  peak,_,e:=replayPairPeak(uint64(len(b.data)),uint64(len(manifestBytes)))
-  if e!=nil{return member,e}
   finish,e:=capacity.Reserve(peak)
   if e!=nil{return member,e}
   if finish==nil{return member,errors.Join(ErrBatchCapacityAuthority,capacity.Poison())}
@@ -347,7 +381,9 @@ func replayOutstandingPeak(dir string,g ReplayGroup)(uint64,error){
   raw,err:=json.Marshal(b.manifest);if err!=nil{return 0,err}
   _,done,err:=verifyCompletedReplayBatch(physical,work,b,raw);if err!=nil{return 0,err}
   if done{continue}
-  if err:=a.add(uint64(len(b.data)),uint64(len(raw)));err!=nil{return 0,err}
+  peak,growth,_,err:=replayMissingPairPeak(physical,work,b,raw)
+  if err!=nil{return 0,err}
+  if err:=a.addOutstanding(peak,growth);err!=nil{return 0,err}
  }
  return a.peak,nil
 }
