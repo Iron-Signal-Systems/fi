@@ -44,12 +44,16 @@ type USNCustodyExclusionReceipt struct{
   // The second independently attested root is the separate sender pool.
   // The primary root remains the volume-local working root.
   SenderPoolRootIdentity *NTFSObjectIdentity `json:"sender_pool_root_identity,omitempty"`
+  AdditionalRootInventory *USNAdditionalExclusionInventory `json:"additional_root_inventory,omitempty"`
+  ConfiguredRootInventorySHA256 string `json:"configured_root_inventory_sha256,omitempty"`
   NativeWitnessSHA256 string `json:"native_witness_sha256,omitempty"`
   BeforeStateSHA256 string `json:"before_state_sha256,omitempty"`
   AfterStateSHA256 string `json:"after_state_sha256,omitempty"`
 }
 
 func ValidateUSNCustodyExclusionReceipt(r USNCustodyExclusionReceipt)error{
+  if r.AdditionalRootInventory!=nil||r.ConfiguredRootInventorySHA256!=""{return errors.New("FI expanded exclusion receipt not enabled in ordinary admission")}
+
   if r.Version!=USNCustodyExclusionVersion&&r.Version!=USNCustodyExclusionMultiRootVersion{
     return errors.New("FI USN exclusion receipt version invalid")
   }
