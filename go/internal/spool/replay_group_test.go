@@ -120,3 +120,35 @@ func TestReplayCapacityPoisonsUncertainFailure(t *testing.T){
  }
  if _,err:=publishReplayGroupAccounted(context.Background(),dir,g,a);!errors.Is(err,ErrBatchCapacityAuthority)||!poisoned{t.Fatalf("failure did not poison: %v",err)}
 }
+
+func TestReplayReservationTracksActualSequentialPeak(t *testing.T){
+ g:=replayFixture()
+ g.Limits.MaxBatchRecords=1
+ batches,err:=planReplayGroup(g);if err!=nil||len(batches)!=3{t.Fatal(err)}
+ var want,retained,sum uint64
+ for _,b:=range batches{
+  raw,err:=json.Marshal(b.manifest);if err!=nil{t.Fatal(err)}
+  n:=uint64(len(raw)+len(b.data))
+  if p:=retained+2*n+2;p>want{want=p}
+  retained+=n
+  sum+=2*n+2
+ }
+ if want>=sum{t.Fatal("fixture must have nonconcurrent private copies")}
+ dir:=filepath.Join(t.TempDir(),"spool")
+ if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+ peak,err:=replayOutstandingPeak(dir,g)
+ if err!=nil||peak!=want{t.Fatalf("peak=%d want=%d err=%v",peak,want,err)}
+ var used uint64
+ capacity:=&BatchCapacityAuthority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   if n>peak-used{t.Fatalf("reservation %d exceeds remaining %d",n,peak-used)}
+   return func(actual uint64)error{used+=actual;return nil},nil
+  },
+  Poison:func()error{t.Fatal("exact group bound poisoned");return nil},
+ }
+ if _,err:=publishReplayGroupAccounted(context.Background(),dir,g,capacity);err!=nil{t.Fatal(err)}
+ if used!=retained{t.Fatalf("retained=%d want=%d",used,retained)}
+ if peak,err:=replayOutstandingPeak(dir,g);err!=nil||peak!=0{t.Fatal("completed group still needs storage",peak,err)}
+ bound,err:=ReplayGroupReservationBound(g)
+ if err!=nil||bound!=retained+uint64(maxCheckpointReleaseBytes){t.Fatal("release bound",bound,err)}
+}

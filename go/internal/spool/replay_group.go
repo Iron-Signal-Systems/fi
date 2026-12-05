@@ -107,20 +107,41 @@ func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 	return batches,nil
 }
 
-// ReplayGroupReservationBound conservatively sums the actual planned
-// batch reservation peaks, plus the bounded checkpoint release object.
-// It performs no filesystem I/O. A caller may shrink an unfrozen group
-// before committing any preparation or consuming protected capacity.
+// Replay knows the serialized manifest and data before writing. Only
+// one private and one published copy of this exact pair may coexist.
+// Keep the existing extra mismatch-detection byte per data copy.
+func replayPairPeak(data,manifest uint64)(peak,retained uint64,err error){
+ if data==0||manifest==0||manifest>maxAccountedManifestBytes||data>^uint64(0)-manifest{return 0,0,ErrBatchCapacityAuthority}
+ retained=data+manifest
+ if retained>(^uint64(0)-2)/2{return 0,0,ErrBatchCapacityAuthority}
+ return 2*retained+2,retained,nil
+}
+
+// A replay group publishes one pair at a time. Accumulate the worst-case
+// final growth of previous pairs, not their already removed private copies.
+type replayPeakAccumulator struct{peak,retained uint64}
+func(a *replayPeakAccumulator)add(data,manifest uint64)error{
+ peak,retained,err:=replayPairPeak(data,manifest)
+ if err!=nil||peak>^uint64(0)-a.retained{return ErrBatchCapacityAuthority}
+ if n:=a.retained+peak;n>a.peak{a.peak=n}
+ a.retained+=retained
+ return nil
+}
+
+// ReplayGroupReservationBound covers the sequential publication peak
+// followed by the bounded release, rather than simultaneous duplicate
+// copies of every batch. No filesystem mutation or sizing guess.
 func ReplayGroupReservationBound(g ReplayGroup)(uint64,error){
  batches,err:=planReplayGroup(g)
  if err!=nil{return 0,err}
- total:=uint64(maxCheckpointReleaseBytes)
+ var a replayPeakAccumulator
  for _,b:=range batches{
-  peak,err:=batchPeakBytes(uint64(len(b.data)))
-  if err!=nil||peak>^uint64(0)-total{return 0,ErrBatchCapacityAuthority}
-  total+=peak
+  raw,err:=json.Marshal(b.manifest);if err!=nil{return 0,err}
+  if err:=a.add(uint64(len(b.data)),uint64(len(raw)));err!=nil{return 0,err}
  }
- return total,nil
+ if uint64(maxCheckpointReleaseBytes)>^uint64(0)-a.retained{return 0,ErrBatchCapacityAuthority}
+ if n:=a.retained+uint64(maxCheckpointReleaseBytes);n>a.peak{a.peak=n}
+ return a.peak,nil
 }
 
 // ReplayGroupMembership computes the exact expected release membership from
@@ -283,7 +304,7 @@ func publishReplayBatch(physical,work string,b replayBatch,manifestBytes []byte,
   if len(manifestBytes)>maxAccountedManifestBytes{return member,ErrBatchCapacityAuthority}
   before,e:=replayBatchFootprint(physical,work,m)
   if e!=nil{return member,errors.Join(ErrBatchCapacityAuthority,e,capacity.Poison())}
-  peak,e:=batchPeakBytes(uint64(len(b.data)))
+  peak,_,e:=replayPairPeak(uint64(len(b.data)),uint64(len(manifestBytes)))
   if e!=nil{return member,e}
   finish,e:=capacity.Reserve(peak)
   if e!=nil{return member,e}
@@ -321,13 +342,12 @@ func replayOutstandingPeak(dir string,g ReplayGroup)(uint64,error){
  physical,err:=PhysicalSpoolDir(dir);if err!=nil{return 0,err}
  work,err:=CollectorWorkDir(dir);if err!=nil{return 0,err}
  work=filepath.Join(work,"replay")
- var total uint64
+ var a replayPeakAccumulator
  for _,b:=range batches{
   raw,err:=json.Marshal(b.manifest);if err!=nil{return 0,err}
   _,done,err:=verifyCompletedReplayBatch(physical,work,b,raw);if err!=nil{return 0,err}
   if done{continue}
-  n,err:=batchPeakBytes(uint64(len(b.data)));if err!=nil||n>^uint64(0)-total{return 0,ErrBatchCapacityAuthority}
-  total+=n
+  if err:=a.add(uint64(len(b.data)),uint64(len(raw)));err!=nil{return 0,err}
  }
- return total,nil
+ return a.peak,nil
 }
