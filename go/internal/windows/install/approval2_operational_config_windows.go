@@ -234,6 +234,7 @@ func approval2OperationalConfigValue(
 			StageDir: proposal.StageDir,
 			StateDir: proposal.StateDir,
             CustodyRoot:proposal.CustodyRoot,
+            RetainedInventory:proposal.RetainedInventory,
             Layout:proposal.StorageLayout,
 		},
 		Troubleshoot: config.TroubleshootSettings{},
@@ -956,6 +957,7 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
 	)
     if value.Storage.Layout==config.IndependentStorageLayout{
         fmt.Fprintf(&builder,"storage.layout = %s\n",value.Storage.Layout)
+        if value.Storage.RetainedInventory!=""{fmt.Fprintf(&builder,"storage.retained_roots = %s\n",value.Storage.RetainedInventory)}
         if !deployment{
             if value.Storage.InstallRoot!=""||value.Storage.DataRoot!=""{
                 fmt.Fprintf(&builder,"storage.install_root = %s\nstorage.data_root = %s\n",value.Storage.InstallRoot,value.Storage.DataRoot)

@@ -97,6 +97,7 @@ func readWriteoverConfig(path string,proposal bool)([]byte,config.Config,error){
  var c config.Config
  if proposal{c,err=config.ParseDeploymentProposal(bytes.NewReader(b))}else{c,err=config.Parse(bytes.NewReader(b))}
  if err!=nil{return nil,config.Config{},err}
+ if proposal&&c.Storage.RetainedInventory!=""{return nil,config.Config{},errors.New("deployment source cannot supply FI retained identities")}
  if c.VersionID!=config.Version11{return nil,config.Config{},errors.New("FI replacement requires version 1.1 config")}
  return b,c,nil
 }
@@ -148,6 +149,10 @@ func readRetiredFIOwnership(path string)(config.Config,error){
   // Only known non-path authority fields may appear in the independent
   // retired configuration. They do not expand archived directory scope.
   switch key{
+  case "storage.retained_roots":
+   if _,err:=config.DecodeRetainedInventory(value);err!=nil{return config.Config{},err}
+   result.Storage.RetainedInventory=value
+   continue
   case "storage.layout":
    if value!=config.IndependentStorageLayout{return config.Config{},errors.New("unknown retired FI custody layout")}
    result.Storage.Layout=value
@@ -526,7 +531,9 @@ func selectFreshReplacementConfig(configArgument,oldPath string)(string,error){
 // the selected config into memory, validates the NEW source-volume layout,
 // authenticates the signed replacement payload, then requests explicit FI-only
 // destructive consent. Neither governed files nor AD/PKI are reset.
-func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer io.Writer)(string,bool,error){
+func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer io.Writer,retained ...*string)(string,bool,error){
+ if len(retained)>1{return "",false,errors.New("invalid retained inventory output")}
+ if len(retained)==1&&retained[0]!=nil{*retained[0]=""}
  pd,pf:=os.Getenv("ProgramData"),os.Getenv("ProgramFiles")
  if pd==""||pf==""{return "",false,errors.New("missing Windows ProgramData/ProgramFiles")}
  dataRoot,programRoot:=filepath.Join(pd,"FI"),filepath.Join(pf,"FI")
@@ -551,7 +558,7 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
  // fresh FI-free host nor a valid prior deployment to migrate or erase.
  // Retain the entire failed-install tree under explicit operator approval.
  if _,statErr:=os.Lstat(oldPath);errors.Is(statErr,os.ErrNotExist){
-   return retireFailedFIOnlyRollbackEvidence(dataRoot,programRoot,selectedPath,reader,writer)
+   return retireFailedFIOnlyRollbackEvidence(dataRoot,programRoot,selectedPath,reader,writer,retained...)
  }else if statErr!=nil{
    return "",false,fmt.Errorf("inspect retired FI installed config: %w",statErr)
  }
@@ -625,6 +632,7 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
   return "",false,fmt.Errorf("FI clean replacement boundary could not be proven: %w",err)
  }
  if err:=verifyRetiredFIServices();err!=nil{return "",false,err}
+ if err:=captureRetainedInventory(old.Storage.RetainedInventory,archives,retained);err!=nil{return "",false,err}
  for _,entry:=range archives{
   fmt.Fprintf(writer,"PRESERVED FI TREE: %s -> %s\n",entry.From,entry.To)
  }
@@ -646,4 +654,28 @@ func freshOverwriteFI(configArgument string,inline bool,reader io.Reader,writer 
    present=append(present,p)
   }
   return present,nil
+ }
+
+ // Carry only previously recorded, still identical directories and newly
+ // verified archive objects. Never adopt an object by its name alone.
+ func captureRetainedInventory(prior string,archives []fiRetainedTree,out []*string)error{
+  if len(out)==0||out[0]==nil{return nil}
+  previous,err:=config.DecodeRetainedInventory(prior)
+  if err!=nil{return err}
+  var items []config.RetainedDirectory
+  for _,item:=range previous{
+   if _,err:=os.Lstat(item.Path);errors.Is(err,os.ErrNotExist){continue}else if err!=nil{return err}
+   id,err:=retainedDirectoryIdentity(item.Path)
+   if err!=nil||id.VolumeSerial!=item.VolumeSerial||id.FileIndex!=item.FileIndex{return errors.Join(err,fmt.Errorf("FI previously retained identity changed: %q",item.Path))}
+   items=append(items,item)
+  }
+  for _,a:=range archives{
+   id,err:=retainedDirectoryIdentity(a.To)
+   if err!=nil||id!=a.Identity{return errors.Join(err,fmt.Errorf("FI retained identity changed before config binding: %q",a.To))}
+   items=append(items,config.RetainedDirectory{Path:a.To,VolumeSerial:id.VolumeSerial,FileIndex:id.FileIndex})
+  }
+  encoded,err:=config.EncodeRetainedInventory(items)
+  if err!=nil{return err}
+  *out[0]=encoded
+  return nil
  }

@@ -48,6 +48,7 @@ type PlanInputs struct {
 	StageDir        string
 	StateDir        string
     CustodyRoot string
+    RetainedInventory string
     USNMode string
     USNCaptureDir string
     USNCaptureEvery time.Duration
@@ -69,7 +70,7 @@ func (inputs PlanInputs) ConfigEmpty() bool {
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
 		strings.TrimSpace(inputs.StageDir) == "" &&
 		strings.TrimSpace(inputs.StateDir) == "" &&
-        strings.TrimSpace(inputs.CustodyRoot)=="" &&
+        strings.TrimSpace(inputs.CustodyRoot)=="" && inputs.RetainedInventory=="" &&
         inputs.USNMode=="" && inputs.USNCaptureDir=="" &&
         inputs.USNCaptureEvery==0 && inputs.USNProcessingEvery==0 &&
         inputs.USNCaptureMaxBytes==0 && inputs.USNCaptureMinFreeBytes==0 &&
@@ -437,6 +438,7 @@ func planConfiguration(
 		StageDir:      strings.TrimSpace(inputs.StageDir),
 		StateDir:      strings.TrimSpace(inputs.StateDir),
         CustodyRoot:strings.TrimSpace(inputs.CustodyRoot),
+        RetainedInventory:inputs.RetainedInventory,
         USNMode: strings.TrimSpace(inputs.USNMode),
         USNCaptureDir: strings.TrimSpace(inputs.USNCaptureDir),
         USNCaptureEvery: inputs.USNCaptureEvery,
@@ -538,6 +540,11 @@ func planConfiguration(
 		return
 	}
 
+    if proposal.RetainedInventory!=""{
+        if proposal.StorageLayout!=config.IndependentStorageLayout{plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"FI retained identities",Detail:"independent custody required"});return}
+        if err:=config.ValidateRetainedInventoryScope(proposal.RetainedInventory,proposal.GovernedRoots);err!=nil{plan.Actions=append(plan.Actions,PlanAction{Action:planActionBlocked,Authority:"CONFIG",Target:"FI retained identities",Detail:err.Error()});return}
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI retained native identities",Detail:proposal.RetainedInventory})
+    }
     if proposal.StorageLayout=="independent-v1"{
         count:=3
         if proposal.ProducerResources.Configured(){count=4}

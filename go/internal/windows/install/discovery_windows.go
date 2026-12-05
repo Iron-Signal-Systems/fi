@@ -77,6 +77,7 @@ type ConfigState struct {
     ProducerResources config.ProducerResourceSettings
     BoundedStorage config.BoundedStorageSettings
     CustodyRoot string
+    RetainedInventory string
     USNMode string
     USNCaptureDir string
     USNCaptureEvery time.Duration
@@ -332,6 +333,7 @@ func discoverConfig(report *Report) {
 		StageDir:        value.Storage.StageDir,
 		StateDir:        value.Storage.StateDir,
         CustodyRoot: value.Storage.CustodyRoot,
+        RetainedInventory:value.Storage.RetainedInventory,
         StorageLayout:value.Storage.Layout,
         IndependentWriters:value.Storage.IndependentWriters,
         ProducerResources:value.ProducerResources,

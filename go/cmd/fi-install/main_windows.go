@@ -143,6 +143,7 @@ func main() {
         }
     }
 
+    var retainedInventory string
     // Development replacement takes place before install.log is opened: Windows
     // cannot remove the old FI state tree while that log file is held open.
     if doApply {
@@ -161,7 +162,7 @@ func main() {
             fmt.Fprintf(os.Stderr,"FI CRL HTTPS PREFLIGHT: %v\n",err)
             os.Exit(1)
         }
-        selected,replacing,err:=freshOverwriteFI(*configPath,inline,os.Stdin,os.Stdout)
+        selected,replacing,err:=freshOverwriteFI(*configPath,inline,os.Stdin,os.Stdout,&retainedInventory)
         if err!=nil{
             fmt.Fprintf(os.Stderr,"FI FRESH REPLACEMENT BLOCKED: %v\n",err)
             os.Exit(1)
@@ -252,9 +253,10 @@ func main() {
 			os.Exit(1)
 		}
 
-		proposal, err := install.LoadDeploymentConfigProposal(
+		proposal, err := install.LoadReplacementDeploymentConfigProposal(
 			report,
 			*configPath,
+            retainedInventory,
 		)
 		if err != nil {
 			fmt.Fprintf(

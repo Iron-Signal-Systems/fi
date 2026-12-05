@@ -135,7 +135,7 @@ func inspectFailedFIOnlyRollbackEvidence(dataRoot string) (int, error) {
 // deleted, overwritten, or accepted as current source custody.
 func retireFailedFIOnlyRollbackEvidence(
     dataRoot, programRoot, newConfig string,
-    reader io.Reader, writer io.Writer,
+    reader io.Reader, writer io.Writer, retained ...*string,
 ) (string, bool, error) {
     if !filepath.IsAbs(programRoot) || !filepath.IsAbs(dataRoot) {
         return "",false,errors.New("FI replacement roots must be absolute")
@@ -185,6 +185,7 @@ func retireFailedFIOnlyRollbackEvidence(
     if len(dirs)>0{
         archives,err:=archiveFIOnlyTrees(dirs);if err!=nil{return "",false,err}
         if err:=verifyFreshFIArchiveBoundary(dirs,archives);err!=nil{return "",false,err}
+        if err:=captureRetainedInventory("",archives,retained);err!=nil{return "",false,err}
         for _,a:=range archives{fmt.Fprintf(writer,"PRESERVED FI TREE: %s -> %s\n",a.From,a.To)}
     }
     if err:=verifyRetiredFIServices();err!=nil{return "",false,err}

@@ -70,10 +70,15 @@ func LoadDeploymentConfigProposal(
 	return loadDeploymentConfigProposalWithIsolation(report, path, usn.VerifyVolumeSourceStorageIsolation)
 }
 
+// Only the fresh replacement caller supplies the verified identity inventory.
+func LoadReplacementDeploymentConfigProposal(report Report,path,retained string)(DeploymentConfigProposal,error){
+ return loadDeploymentConfigProposalWithIsolation(report,path,usn.VerifyVolumeSourceStorageIsolation,retained)
+}
+
 // The injected validator is only for isolated configuration-contract tests.
 // Production always uses actual Windows volume GUID identity checks.
 func loadDeploymentConfigProposalWithIsolation(
-	report Report, path string, validateIsolation func(config.Config) error,
+	report Report, path string, validateIsolation func(config.Config) error, retained ...string,
 ) (DeploymentConfigProposal, error) {
 	if validateIsolation == nil {
 		return DeploymentConfigProposal{}, errors.New("FI deployment storage isolation validator is required")
@@ -127,6 +132,11 @@ func loadDeploymentConfigProposalWithIsolation(
 			err,
 		)
 	}
+	if parsed.Storage.RetainedInventory!=""||len(retained)>1{return DeploymentConfigProposal{},errors.New("deployment source must not supply installer-owned retained identity inventory")}
+    if len(retained)==1&&retained[0]!=""{
+        if err:=config.ValidateRetainedInventoryScope(retained[0],parsed.GovernedRoots);err!=nil{return DeploymentConfigProposal{},err}
+        parsed.Storage.RetainedInventory=retained[0]
+    }
 	if err := validateIsolation(parsed); err != nil {
 		return DeploymentConfigProposal{}, fmt.Errorf("FI new-install storage isolation: %w", err)
 	}
@@ -141,6 +151,7 @@ func loadDeploymentConfigProposalWithIsolation(
 
 	inputs := PlanInputs{
         IndependentCustody:parsed.Storage.Layout==config.IndependentStorageLayout,
+        RetainedInventory:parsed.Storage.RetainedInventory,
         OperationalTuning:approvedOperationalTuning(parsed),
         ProducerResources:parsed.ProducerResources,
         BoundedStorage:cloneApprovedBoundedStorage(parsed.BoundedStorage),
@@ -195,6 +206,7 @@ func loadDeploymentConfigProposalWithIsolation(
 			StateDir:        inputs.StateDir,
             StorageLayout:parsed.Storage.Layout,
             CustodyRoot:inputs.CustodyRoot,
+            RetainedInventory:inputs.RetainedInventory,
             USNMode:inputs.USNMode,
             USNCaptureDir:inputs.USNCaptureDir,
             USNCaptureEvery:inputs.USNCaptureEvery,

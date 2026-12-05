@@ -114,6 +114,7 @@ type StorageSettings struct {
     CustodyRoot string
     InstallRoot string
     DataRoot string
+    RetainedInventory string // canonical installer-derived native directory inventory
     USNCaptureDir string
 	SpoolDir string
 	StageDir string
@@ -569,6 +570,9 @@ func assignSetting(value *Config, key string, rawValue string) error {
         value.Storage.IndependentWriters.Sender=rawValue
     case "storage.security_writer_sid":
         value.Storage.IndependentWriters.Security=rawValue
+    case "storage.retained_roots":
+        if _,err:=DecodeRetainedInventory(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
+        value.Storage.RetainedInventory=rawValue
     case "storage.install_root", "storage.data_root":
         if err:=validateWindowsPath(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
         if key=="storage.install_root"{value.Storage.InstallRoot=rawValue}else{value.Storage.DataRoot=rawValue}
@@ -807,6 +811,10 @@ func validateVersion11(value *Config, seen map[string]struct{}, deployment ...bo
         value.Collector.USNObservationEvery!=0 ||
         value.Collector.USNObservationMaxObjectsPerSegment!=0 {
         return errors.New("volume USN capture settings require collector.usn_mode=volume-source-v1")
+    }
+    if value.Storage.RetainedInventory!=""{
+        if value.Storage.Layout!=IndependentStorageLayout{return errors.New("retained FI inventory requires independent custody")}
+        if err:=ValidateRetainedInventoryScope(value.Storage.RetainedInventory,value.GovernedRoots);err!=nil{return err}
     }
     // Program/data roots are installer-derived, not operator-provided exclusions.
     if value.Storage.InstallRoot!=""||value.Storage.DataRoot!=""{
