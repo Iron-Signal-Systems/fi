@@ -518,11 +518,10 @@ func (w *privateC1FiveSQL) runUSNDispatcher(){
     }
     for job:=range w.usnPending{
         deps:=privateC1USNJobDependencies(job.rows)
-        // Legacy/scoped/selective USN may refer to an earlier generation
-        // or conflict with its source interval. Only these stateful jobs
-        // wait for earlier READY generations' acceptance. Raw volume
-        // headers/changes/exclusions and other families do not wait.
-        if failed==nil&&deps&(privateC1USNLegacy|privateC1USNScopedParent|privateC1USNSelectiveChild)!=0&&w.readyTicket!=nil{
+        // Historical stateful jobs keep their existing fence. FI v1 selective
+        // dependencies are proven before admission and only wait on their
+        // own generation's raw handoffs, never unrelated READY tickets.
+        if failed==nil&&deps&(privateC1USNLegacy|privateC1USNScopedParent)!=0&&w.readyTicket!=nil{
             failed=w.readyTicket.waitPrior(w.ctx)
         }
         // Reap any already completed jobs, retaining the first SQL failure.

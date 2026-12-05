@@ -138,7 +138,13 @@ type privateP6Lane struct{
     peakBytes int64
     lastReceivedAt time.Time
 }
+const c1V1SelectiveMaxRows=65536
+const c1V1SelectiveMaxBytes int64=256<<20
+
 type privateP6Buffers struct{
+    deferV1Selective bool
+    v1Selective []privateP6Record
+    v1SelectiveBytes int64
     sink privateP6SQLHandoff
     window int
     lastBatch int
@@ -220,6 +226,17 @@ func (b *privateP6Buffers) Add(ctx context.Context,row privateP6Record)error{
     b.inserted++ // admitted, not yet SQL-committed
     if privateP6Full(src){
         if err=b.flushSource(ctx);err!=nil{return err}
+    }
+    if b.deferV1Selective&&row.prepared.Record.RecordKind=="USNSelectiveObservation"{
+        if len(b.v1Selective)>=c1V1SelectiveMaxRows||int64(row.prepared.RecordBytes)>c1V1SelectiveMaxBytes-b.v1SelectiveBytes{
+            b.failed=errors.New("FI v1 P6: selective dependency buffer exceeds admission bound")
+            return b.failed
+        }
+        b.v1Selective=append(b.v1Selective,row)
+        b.v1SelectiveBytes+=int64(row.prepared.RecordBytes)
+        b.total++
+        b.lastBatch,b.lastOrdinal=row.signedBatchIndex,row.ordinal
+        return nil
     }
     lane:=&b.lanes[family]
     if family==privateP6USN && row.prepared.Record.RecordKind=="USNVolumeChange" {
@@ -376,6 +393,21 @@ func(b *privateP6Buffers) Finish(ctx context.Context)error{
         if err:=b.flushFamily(ctx,f,"end-of-input");err!=nil{return err}
     }
     if err:=b.flushUSNVolume(ctx,"end-of-input");err!=nil{return err}
+    // Only observations whose exact dependencies include this generation
+    // use this tail. Original source ordinals remain unchanged.
+    lane:=&b.lanes[privateP6USN]
+    for _,row:=range b.v1Selective{
+        if privateP6ShouldFlush(lane,int64(row.prepared.RecordBytes)){
+            if err:=b.flushFamily(ctx,privateP6USN,"dependency");err!=nil{return err}
+        }
+        privateP6Enqueue(lane,row)
+        if privateP6Full(lane){
+            if err:=b.flushFamily(ctx,privateP6USN,"dependency");err!=nil{return err}
+        }
+    }
+    if err:=b.flushFamily(ctx,privateP6USN,"end-of-input");err!=nil{return err}
+    b.v1Selective=nil
+    b.v1SelectiveBytes=0
     // P6's original SQL coordinator was synchronous. C1 waits for all five
     // shared worker commits across all five families before signed input completes.
     if wait,ok:=b.sink.(interface{WaitAll(context.Context)error});ok{

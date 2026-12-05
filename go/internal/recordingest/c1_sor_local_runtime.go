@@ -213,6 +213,12 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     if status!=c1handoff.FinalVerified{
         return result,errors.New("FI C1 local: unrecognized canonical status")
     }
+    // Missing v1 evidence is detected before Bootstrap can stage any SQL.
+    deferLocalSelective:=false
+    if !c.Custody.BenchmarkClone{
+        deferLocalSelective,err=c1V1CheckAdmission(ctx,c,g)
+        if err!=nil{return result,err}
+    }
     service,err:=NewC1SoRService(c.WorkerDSN,c.SQLWorkersMax)
     if err!=nil{return result,err}
     defer service.Close()
@@ -236,6 +242,7 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     sink:=&c1LocalDirectSQLSink{service:service,nextSequence:1}
     buffers,err:=newC1NativeP6Buffers(1,sink)
     if err!=nil{return result,err}
+    buffers.deferV1Selective=deferLocalSelective
     fmt.Printf("FI C1 SOR LOCAL INGEST CLOCK START utc=%s source=%s generation=%s sql_workers_max=%d direct=true shared_ram=false mtls_handoff=false original_p5=true original_p6=true\n",
         time.Now().UTC().Format(time.RFC3339Nano),
         start.SourceID,start.GenerationID,c.SQLWorkersMax)

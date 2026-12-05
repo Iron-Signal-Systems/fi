@@ -13,6 +13,7 @@ import (
     "errors"
     "fmt"
     "path/filepath"
+    "sort"
     "sync"
     "time"
 
@@ -34,15 +35,27 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
        c.Custody.VerifiedCacheRoot!=""{
         return 0,errors.New("FI C1 local READY: receiver-published verified batch cache is mandatory")
     }
-    markers,err:=generationready.ReadReceiptNamesForSource(readyRoot,c.SourceID,batchSize)
+    // Enumerate bounded metadata, not just the first hashed READY window:
+    // deferred observations must not starve later raw-only generations.
+    const maxReadyInventory=65536
+    markers,err:=generationready.ReadReceiptNamesForSource(readyRoot,c.SourceID,maxReadyInventory+1)
     if err!=nil{return 0,err}
+    if len(markers)>maxReadyInventory{return 0,errors.New("FI C1 READY: source queue exceeds bounded inventory")}
+    identities:=make(map[string]string,len(markers))
+    for _,marker:=range markers{
+        identity,e:=c1OriginalReadyReceipt(C1ReadyQueueConfig{SourceID:c.SourceID,GenerationLoad:C1SoRLocalGenerationLoad(c)},marker)
+        if e!=nil{return 0,e}
+        identities[marker]=identity.generationID
+    }
+    sort.Slice(markers,func(i,j int)bool{return identities[markers[i]]<identities[markers[j]]})
     owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
     workers:=1
     if owner!=nil{workers=owner.maxGenerations}
     if workers>len(markers){workers=len(markers)}
+    if uint64(workers)>batchSize{workers=int(batchSize)}
     if workers==0{return 0,nil}
-    // Assign in the same READY order as the historical single consumer.
-    // Tickets retain only the acceptance dependency for stateful USN.
+    // Receipt chronology is only a scheduling hint. v1 dependencies are
+    // proved from signed source identities, not filenames or queue position.
     tickets:=make([]*c1ReadyTicket,len(markers))
     for i:=range tickets{
         ticket:=&c1ReadyTicket{done:make(chan struct{})}
@@ -52,7 +65,7 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
     started:=time.Now()
     var mu sync.Mutex
     var wg sync.WaitGroup
-    next,accepted,newlyAccepted:=0,0,0
+    next,accepted,newlyAccepted,deferred,reserved:=0,0,0,0,0
     var records int64
     var first error
     wg.Add(workers)
@@ -61,17 +74,23 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
             defer wg.Done()
             for{
                 mu.Lock()
-                if first!=nil||next==len(markers){mu.Unlock();return}
+                if first!=nil||next==len(markers)||uint64(reserved)>=batchSize{mu.Unlock();return}
                 index:=next
                 next++
+                reserved++
                 mu.Unlock()
                 ticket:=tickets[index]
                 genCtx:=context.WithValue(ctx,c1ReadyTicketContextKey{},ticket)
                 e:=runC1SoRLocalReadyMarker(genCtx,c,readyRoot,markers[index])
-                ticket.err=e
+                isDeferred:=errors.Is(e,errC1V1DependencyDeferred)
+                if !isDeferred{ticket.err=e}
                 close(ticket.done)
                 mu.Lock()
-                if e!=nil{
+                if isDeferred{
+                    deferred++
+                    reserved--
+                    fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true\n",c.SourceID,identities[markers[index]])
+                }else if e!=nil{
                     if first==nil{first=e}
                 }else{
                     accepted++
@@ -85,8 +104,8 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
     elapsed:=time.Since(started)
     rate:=0.0
     if elapsed>0{rate=float64(records)/elapsed.Seconds()}
-    fmt.Printf("FI C1 READY PASS PERFORMANCE source=%s generation_workers=%d retired=%d newly_accepted=%d records=%d wall_seconds=%.3f effective_rec_s=%.2f complete=%t aggregate_wall=true\n",
-        c.SourceID,workers,accepted,newlyAccepted,records,elapsed.Seconds(),rate,first==nil)
+    fmt.Printf("FI C1 READY PASS PERFORMANCE source=%s generation_workers=%d retired=%d newly_accepted=%d deferred=%d records=%d wall_seconds=%.3f effective_rec_s=%.2f complete=%t aggregate_wall=true\n",
+        c.SourceID,workers,accepted,newlyAccepted,deferred,records,elapsed.Seconds(),rate,first==nil)
     return accepted,first
 }
 
