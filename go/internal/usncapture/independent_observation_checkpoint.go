@@ -167,6 +167,9 @@ type IndependentObservationCheckpoint struct {
 	capacityFailed bool
 	cleanupBoundary string
 	cleanupSHA256 string
+ // A live committed group owns exactly one outstanding release. Startup
+ // recovery uses the durable receipt; the live path never scans history.
+ pendingRelease []spool.ReleasedBatch
 }
 
 func OpenIndependentObservationCheckpoint(state,source string,anchor Cursor) (*IndependentObservationCheckpoint,error) {
@@ -228,6 +231,7 @@ func (l *IndependentObservationCheckpoint) receiptPath(start string) string { re
 
 func (l *IndependentObservationCheckpoint) Next() ([]Segment,error) {
  if l.capacityFailed{return nil,capturecapacity.ErrAuthority}
+ if len(l.pendingRelease)!=0{return nil,ErrReleasePending}
 	if _,err:=os.Lstat(l.intentPath(l.cursor.NextUSN));err==nil { return nil,ErrAmbiguousObservation
 	} else if !errors.Is(err,os.ErrNotExist) { return nil,err }
 	return ReadCommittedObservationGroup(l.source,l.cursor)
@@ -259,6 +263,7 @@ func validateIndependentObservationReceipt(r independentObservationReceipt,ancho
 
 func (l *IndependentObservationCheckpoint) Commit(p IndependentObservationGroupProof) error {
  if l.capacityFailed{return capturecapacity.ErrAuthority}
+ if len(l.pendingRelease)!=0{return ErrReleasePending}
 	var intent groupIntent
 	if err:=readGroupJSON(l.intentPath(l.cursor.NextUSN),&intent);err!=nil { return err }
 	if !reflect.DeepEqual(intent.Intervals,p.intervals) { return ErrConflict }
@@ -276,9 +281,22 @@ func (l *IndependentObservationCheckpoint) Commit(p IndependentObservationGroupP
 func (l *IndependentObservationCheckpoint) CommitAndRelease(p IndependentObservationGroupProof, publish func([]spool.ReleasedBatch)error) error {
 	if publish==nil {return errors.New("FI observation release publisher required")}
 	if err:=l.Commit(p);err!=nil{return err}
-	if len(p.members)==0{return nil}
-	if err:=publish(append([]spool.ReleasedBatch(nil),p.members...));err!=nil{return fmt.Errorf("%w: %v",ErrReleasePending,err)}
-	return nil
+	l.pendingRelease=append([]spool.ReleasedBatch(nil),p.members...)
+ if err:=l.RetryPendingRelease(publish);err!=nil{return fmt.Errorf("%w: %w",ErrReleasePending,err)}
+ return nil
+}
+
+// RetryPendingRelease retries only the current in-memory committed group.
+// The receipt/cursor is already durable. No new intent, observation work,
+// or scan of historical receipts is needed. A restart still reconstructs
+// release obligations using RecoverAndRelease.
+func(l *IndependentObservationCheckpoint)RetryPendingRelease(publish func([]spool.ReleasedBatch)error)error{
+ if l.capacityFailed{return capturecapacity.ErrAuthority}
+ if publish==nil{return errors.New("FI observation release publisher required")}
+ if len(l.pendingRelease)==0{return nil}
+ if err:=publish(append([]spool.ReleasedBatch(nil),l.pendingRelease...));err!=nil{return err}
+ l.pendingRelease=nil
+ return nil
 }
 
 func (l *IndependentObservationCheckpoint) advance(r independentObservationReceipt) error {
@@ -295,6 +313,10 @@ func (l *IndependentObservationCheckpoint) advance(r independentObservationRecei
 func (l *IndependentObservationCheckpoint) RecoverAndRelease(publish func([]spool.ReleasedBatch)error) error {
  if l.capacityFailed{return capturecapacity.ErrAuthority}
 	if publish==nil {return errors.New("FI observation release publisher required")}
+ if len(l.pendingRelease)!=0{
+  if err:=l.RetryPendingRelease(publish);err!=nil{return fmt.Errorf("%w: %w",ErrReleasePending,err)}
+  return nil
+ }
 	for {
 		var r independentObservationReceipt
 		err:=readGroupJSON(l.receiptPath(l.cursor.NextUSN),&r)
@@ -325,7 +347,7 @@ func (l *IndependentObservationCheckpoint) RecoverAndRelease(publish func([]spoo
 		end,_:=strconv.ParseUint(r.Intent.Intervals[len(r.Intent.Intervals)-1].Next,10,64)
 		if end>boundary{return fmt.Errorf("%w: observation release beyond private cursor",ErrCorrupt)}
 		if l.cleanupBoundary!=""&&cursorAtOrBefore(r.Intent.Intervals[len(r.Intent.Intervals)-1].Next,l.cleanupBoundary){continue}
-		if len(r.Members)>0{if err:=publish(r.Members);err!=nil{return fmt.Errorf("%w: %v",ErrReleasePending,err)}}
+		if len(r.Members)>0{if err:=publish(r.Members);err!=nil{return fmt.Errorf("%w: %w",ErrReleasePending,err)}}
 	}
 	return nil
 }

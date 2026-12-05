@@ -90,14 +90,28 @@ func TestIndependentObservationPackedPublicationAndReleaseRecovery(t *testing.T)
 		if len(m)!=1||m[0].RecordCount!=2{t.Fatal("exact packed release missing")}
 		return failed
 	})
-	if calls!=1||!errors.Is(err,ErrReleasePending){t.Fatalf("release interruption lost: %v",err)}
+	if calls!=1||!errors.Is(err,ErrReleasePending)||!errors.Is(err,failed){t.Fatalf("release interruption lost: %v",err)}
+ if _,err:=l.Next();!errors.Is(err,ErrReleasePending){t.Fatalf("pending release permitted new observation group: %v",err)}
+ if err:=l.RetryPendingRelease(func(m []spool.ReleasedBatch)error{
+  if !reflect.DeepEqual(m,proof.members){t.Fatal("live retry differs from committed membership")}
+  calls++
+  return failed
+ });!errors.Is(err,failed){t.Fatalf("live denial lost: %v",err)}
+ if _,err:=l.Next();!errors.Is(err,ErrReleasePending){t.Fatalf("failed retry permitted new work: %v",err)}
+ if err:=l.RetryPendingRelease(func(m []spool.ReleasedBatch)error{
+  if !reflect.DeepEqual(m,proof.members){t.Fatal("live retry differs from committed membership")}
+  calls++
+  return nil
+ });err!=nil{t.Fatal(err)}
+ if err:=l.RetryPendingRelease(func([]spool.ReleasedBatch)error{t.Fatal("settled live release retried");return nil});err!=nil{t.Fatal(err)}
+ if next,err:=l.Next();err!=nil||len(next)!=0{t.Fatalf("successful release did not reopen admission: %v",err)}
 	l,err=OpenIndependentObservationCheckpoint(state,dir,anchor);if err!=nil{t.Fatal(err)}
 	if err:=l.RecoverAndRelease(func(m []spool.ReleasedBatch)error{
 		if !reflect.DeepEqual(m,proof.members){t.Fatal("recovered release differs")}
 		calls++
 		return nil
 	});err!=nil{t.Fatal(err)}
-	if calls!=2{t.Fatal("release recovery did not run")}
+	if calls!=4{t.Fatal("release recovery did not run")}
 }
 
 func TestAccountedIndependentObservationCheckpointDenialAndRecovery(t *testing.T){

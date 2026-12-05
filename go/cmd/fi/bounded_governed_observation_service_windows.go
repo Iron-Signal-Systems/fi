@@ -144,16 +144,18 @@ func runBoundedGovernedObservationLoop(ctx context.Context,l governedObservation
     return l.history.AdoptCompletedHistoryCleanup(f.History)
    });err!=nil{return err}
   }
-  worked,err:=processBoundedGovernedObservationGroup(ctx,l.checkpoint,l.history,l.roots,l.paths,collector,policy,workers,l.publish)
-  if ctx.Err()!=nil{return nil}
-  if errors.Is(err,usncapture.ErrReleasePending){
-   err=l.checkpoint.RecoverAndRelease(l.publish)
-   if err==nil{continue}
+  // A committed but unreleased group must drain before any new work.
+  // Reuse the observation cadence on backpressure; no history scan.
+  worked:=false
+  err:=l.checkpoint.RetryPendingRelease(l.publish)
+  if err==nil{
+   worked,err=processBoundedGovernedObservationGroup(ctx,l.checkpoint,l.history,l.roots,l.paths,collector,policy,workers,l.publish)
   }
+  if ctx.Err()!=nil{return nil}
   if err!=nil{
    if logErr:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"GovernedObservationFailed",ScopeID:l.scope,ObservedAt:serviceNow(),Outcome:serviceOutcomePartial,Error:err.Error()});logErr!=nil{return errors.Join(err,logErr)}
    // Ambiguous publication or corruption cannot be retried blindly.
-   if errors.Is(err,usncapture.ErrAmbiguousObservation)||errors.Is(err,usncapture.ErrCorrupt)||errors.Is(err,usncapture.ErrGap){return fmt.Errorf("governed observation %s: %w",l.scope,err)}
+   if errors.Is(err,usncapture.ErrAmbiguousObservation)||errors.Is(err,usncapture.ErrCorrupt)||errors.Is(err,usncapture.ErrGap)||errors.Is(err,spool.ErrBatchCapacityAuthority)||errors.Is(err,ficustody.ErrStorageAccountingPoisoned){return fmt.Errorf("governed observation %s: %w",l.scope,err)}
   }else if worked{continue}
   select{case <-ctx.Done():return nil;case <-ticker.C:}
  }
