@@ -6,6 +6,7 @@ on:
     branches:
       - 'dev-backend'
       - 'backend-usn'
+      - 'backend-usn-fix-volume-selective-binding'
       - 'main'
     paths:
       - '.github/workflows/fi-c1-freebsd-postgres-native.yml'
@@ -67,7 +68,9 @@ permissions:
 jobs:
   disposable-freebsd-postgresql-18:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # VM provisioning can consume nearly 40 minutes before SQL tests.
+    # Preserve every acceptance test; allow bounded time for the full run.
+    timeout-minutes: 90
     steps:
       - name: Checkout FI C1 development branch
         uses: actions/checkout@v4
@@ -240,6 +243,15 @@ jobs:
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1FullVolumeUSNAndServerBaselineP5P6KindParity$' -v ./internal/recordingest)
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1BWindowTypedRootProofCoversAllP6Kinds$' -v ./internal/recordingest)
             (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1BGroupAndFinalProofShareTypedRootMap$' -v ./internal/recordingest)
-            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1(P6VolumeUSNSplitPreservesFiveFamiliesAndExactSignedSource|P6VolumeUSNFailureRetainsPendingSourceAndForbidsFinish|IndependentUSNVolumeJobsOverlapButStatefulJobsAreFenced)$' -v ./internal/recordingest)
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1(P6VolumeUSNSplitPreservesFiveFamiliesAndExactSignedSource|P6VolumeUSNFailureRetainsPendingSourceAndForbidsFinish|IndependentUSNVolumeJobsOverlapWithHeaderAndScopedCapture)$' -v ./internal/recordingest)
+            # VM actions need not forward runner environment variables.
+            # Bind the build to the trusted workflow's exact checked-out SHA.
+            # The builder labels candidate output with the real branch name,
+            # not backend-usn; no deployment authority is granted.
+            export GITHUB_ACTIONS=true
+            export GITHUB_REF_NAME='${{ github.ref_name }}'
+            export GITHUB_SHA='${{ github.sha }}'
+            [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+            (cd go && go test -tags fi_c1_sor_dev -count=1 -run '^TestC1V1' -v ./internal/recordingest)
             sh tools/deployment/freebsd/build-fi-backend-usn.sh "$(mktemp -u /var/tmp/fi-backend-usn-ci.XXXXXXXX)"
             FI_WINDOWS_EXPANDED_EXCLUSION_FIXTURE="$expanded_fixture" GITHUB_ACTIONS=true sh tools/deployment/freebsd/operations/fi_c1_freebsd_postgres18_native.sh

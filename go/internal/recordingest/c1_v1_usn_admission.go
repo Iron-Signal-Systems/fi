@@ -1,0 +1,267 @@
+//go:build fi_c1_sor_dev
+
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// FI v1: admission, not acceptance. Missing independent raw USN evidence
+// must never leave a partially committed canonical generation.
+package recordingest
+
+import (
+    "context"
+    "crypto/sha256"
+    "encoding/hex"
+    "encoding/json"
+    "errors"
+    "io"
+    "os"
+    "sort"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+    "github.com/jackc/pgx/v5"
+)
+
+var errC1V1DependencyDeferred=errors.New("FI v1 READY: exact original USN evidence not yet available")
+const c1V1MaxTriggers=1<<20
+const c1V1DeferredPlanCache=64
+
+type c1V1Interval struct{ scope,journal,start,next,digest string }
+type c1V1Event struct{ identity records.NTFSObjectIdentity; usn string }
+type c1V1Proof struct{
+    headers int64
+    expected int64
+    events int64
+    minCount,maxCount int64
+    wrongVolume bool
+    triggers map[c1V1Event]int64
+}
+type c1V1Demand struct{
+    interval c1V1Interval
+    volume records.VolumeIdentity
+    identity records.NTFSObjectIdentity
+    triggers []string
+    counts map[string]int64
+}
+type c1V1Plan struct{
+    demands []c1V1Demand
+    local map[c1V1Interval]*c1V1Proof
+    selectiveBytes int64
+    triggers int
+}
+
+func c1V1SelectiveInterval(p usnSelectiveObservationPayload)c1V1Interval{
+    return c1V1Interval{p.CaptureScopeID,p.JournalID,p.StartUSN,p.NextUSN,p.SourceBatchSHA256}
+}
+func c1V1ScanBatch(ctx context.Context,b PreparedBatch,fn func([]byte,string)error)error{
+    before,err:=os.Lstat(b.DataPath)
+    if err!=nil{return err}
+    if !before.Mode().IsRegular()||(before.Mode().Perm()!=0600&&before.Mode().Perm()!=0640)||before.Size()!=b.Manifest.DataBytes{
+        return errors.New("FI v1 admission: receiver cache inode or size changed")
+    }
+    file,err:=os.Open(b.DataPath)
+    if err!=nil{return err}
+    opened,e:=file.Stat()
+    if e!=nil||!os.SameFile(before,opened){_ =file.Close();return errors.New("FI v1 admission: receiver cache identity changed")}
+    digest:=sha256.New()
+    scanned,e:=streamCanonicalSpoolBlocks(ctx,io.TeeReader(file,digest),privateHeaderFirstBlockBytes,privateHeaderFirstMaxRecordBytes,
+        func(raw []byte,kind string,_ spoolDispatchFamily)error{return fn(raw,kind)})
+    if e=errors.Join(e,file.Close());e!=nil{return e}
+    if scanned.Records!=uint64(b.Manifest.RecordCount)||scanned.Bytes!=uint64(b.Manifest.DataBytes)||
+        hex.EncodeToString(digest.Sum(nil))!=b.Manifest.DataSHA256{
+        return errors.New("FI v1 admission: signed batch digest/count mismatch")
+    }
+    return nil
+}
+func c1V1ScanAdmission(ctx context.Context,g *PreparedGeneration)(*c1V1Plan,error){
+    p:=&c1V1Plan{local:make(map[c1V1Interval]*c1V1Proof)}
+    var rawBatches []int
+    // One cheap header scan per authenticated generation. Decode only
+    // selective outcomes; raw-only and unrelated generations keep no index.
+    for i,b:=range g.Batches{
+        hasRaw:=false
+        err:=c1V1ScanBatch(ctx,b,func(raw []byte,kind string)error{
+            if kind=="USNVolumeHeader"||kind=="USNVolumeChange"{hasRaw=true}
+            if kind!="USNSelectiveObservation"{return nil}
+            var rec spool.Record
+            var v usnSelectiveObservationPayload
+            if err:=json.Unmarshal(raw,&rec);err!=nil{return err}
+            if err:=json.Unmarshal(rec.Payload,&v);err!=nil{return err}
+            if err:=validateUSNSelectiveObservation(rec.ScopeID,v);err!=nil{return err}
+            p.selectiveBytes+=int64(len(raw))
+            p.triggers+=len(v.TriggerUSNs)
+            if len(p.demands)>=c1V1SelectiveMaxRows||p.selectiveBytes>c1V1SelectiveMaxBytes||p.triggers>c1V1MaxTriggers{
+                return errors.New("FI v1 admission: selective dependency inventory exceeds bounded capacity")
+            }
+            d:=c1V1Demand{interval:c1V1SelectiveInterval(v),volume:v.VolumeIdentity,identity:v.FileIdentity,counts:make(map[string]int64)}
+            for _,usn:=range v.TriggerUSNs{d.counts[usn]++}
+            for usn:=range d.counts{d.triggers=append(d.triggers,usn)}
+            sort.Strings(d.triggers)
+            p.demands=append(p.demands,d)
+            proof:=p.local[d.interval]
+            if proof==nil{proof=&c1V1Proof{triggers:make(map[c1V1Event]int64)};p.local[d.interval]=proof}
+            for _,usn:=range d.triggers{proof.triggers[c1V1Event{d.identity,usn}]=0}
+            return nil
+        })
+        if err!=nil{return nil,err}
+        if hasRaw{rawBatches=append(rawBatches,i)}
+    }
+    if len(p.demands)==0{return p,nil}
+    // Only mixed generations need a second scan, and only of batches
+    // containing raw volume evidence. Retain just the requested trigger
+    // keys, not all raw events or FileObservation payloads.
+    volumes:=make(map[c1V1Interval]records.VolumeIdentity)
+    for _,d:=range p.demands{
+        if old,ok:=volumes[d.interval];ok&&old!=d.volume{return nil,errors.New("FI v1 admission: conflicting requested volume identity")}
+        volumes[d.interval]=d.volume
+    }
+    for _,i:=range rawBatches{
+        err:=c1V1ScanBatch(ctx,g.Batches[i],func(raw []byte,kind string)error{
+            if kind!="USNVolumeHeader"&&kind!="USNVolumeChange"{return nil}
+            var rec spool.Record
+            if err:=json.Unmarshal(raw,&rec);err!=nil{return err}
+            if kind=="USNVolumeHeader"{
+                var h usnVolumeHeaderPayload
+                if err:=json.Unmarshal(rec.Payload,&h);err!=nil{return err}
+                key:=c1V1Interval{h.CaptureScopeID,h.JournalID,h.StartUSN,h.NextUSN,h.SourceBatchSHA256}
+                q:=p.local[key];if q==nil{return nil}
+                if err:=validateUSNVolumeHeader(rec.ScopeID,h);err!=nil{return err}
+                q.headers++;q.expected=int64(h.SourceRecordCount)
+                if h.VolumeIdentity!=volumes[key]{q.wrongVolume=true}
+                return nil
+            }
+            var v usnVolumeChangePayload
+            if err:=json.Unmarshal(rec.Payload,&v);err!=nil{return err}
+            key:=c1V1Interval{v.CaptureScopeID,v.JournalID,v.StartUSN,v.NextUSN,v.SourceBatchSHA256}
+            q:=p.local[key];if q==nil{return nil}
+            if err:=validateUSNVolumeChange(rec.ScopeID,v);err!=nil{return err}
+            count:=int64(v.SourceRecordCount)
+            if q.events==0||count<q.minCount{q.minCount=count}
+            if q.events==0||count>q.maxCount{q.maxCount=count}
+            q.events++
+            event:=c1V1Event{v.Change.FileIdentity,v.Change.USN}
+            if _,wanted:=q.triggers[event];wanted{q.triggers[event]++}
+            return nil
+        })
+        if err!=nil{return nil,err}
+    }
+    return p,nil
+}
+
+// Read only accepted external source rows, never another generation's
+// in-flight SQL. The same generation's raw evidence is proved from the
+// authenticated signed cache above and is committed first by P6.
+func c1V1AcceptedProof(ctx context.Context,tx pgx.Tx,source string,d c1V1Demand)(c1V1Proof,error){
+    q:=c1V1Proof{triggers:make(map[c1V1Event]int64)}
+    k:=d.interval
+    sha,err:=hex.DecodeString(k.digest);if err!=nil{return q,err}
+    err=tx.QueryRow(ctx,`
+SELECT count(*),coalesce(max(h.source_record_count),0)::bigint,
+ NOT coalesce(bool_and(v.source_id=$1 AND v.identity_method_version=$7 AND v.volume_guid=$8 AND v.volume_serial=$9::text::numeric),true)
+FROM fi.usn_volume_header h
+JOIN fi.ntfs_volume v USING(ntfs_volume_id)
+JOIN fi.source_record sr ON sr.source_record_id=h.source_record_id
+JOIN fi.source_batch sb USING(source_batch_id)
+JOIN fi.recorded_generation g USING(recorded_generation_id)
+WHERE h.source_id=$1 AND g.source_id=$1 AND h.capture_scope_id=$2
+ AND sr.record_kind='USNVolumeHeader' AND sr.scope_id=$2
+ AND h.journal_id=$3::text::numeric AND h.start_usn=$4::text::numeric AND h.next_usn=$5::text::numeric AND h.source_batch_sha256=$6
+ AND (SELECT count(*) FROM fi.ingest_journal j WHERE j.source_id=g.source_id AND j.generation_id=g.generation_id AND j.outcome='Accepted')=1
+ AND EXISTS(SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=g.source_id AND j.generation_id=g.generation_id
+  AND j.outcome='Accepted' AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)
+`,source,k.scope,k.journal,k.start,k.next,sha,d.volume.MethodVersion,d.volume.VolumeGUID,d.volume.VolumeSerial).Scan(&q.headers,&q.expected,&q.wrongVolume)
+    if err!=nil{return q,err}
+    var counts []int64
+    err=tx.QueryRow(ctx,`
+WITH events AS (
+ SELECT c.source_record_count,c.usn,c.file_identity_method,c.file_reference_number,c.file_sequence_number
+ FROM fi.usn_volume_change c
+ JOIN fi.source_record sr ON sr.source_record_id=c.source_record_id
+ JOIN fi.source_batch sb USING(source_batch_id)
+ JOIN fi.recorded_generation g USING(recorded_generation_id)
+ WHERE c.source_id=$1 AND g.source_id=$1 AND c.capture_scope_id=$2
+ AND sr.record_kind='USNVolumeChange' AND sr.scope_id=$2
+ AND c.journal_id=$3::text::numeric AND c.start_usn=$4::text::numeric AND c.next_usn=$5::text::numeric AND c.source_batch_sha256=$6
+ AND (SELECT count(*) FROM fi.ingest_journal j WHERE j.source_id=g.source_id AND j.generation_id=g.generation_id AND j.outcome='Accepted')=1
+ AND EXISTS(SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=g.source_id AND j.generation_id=g.generation_id
+  AND j.outcome='Accepted' AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)
+), triggers AS (
+ SELECT usn,count(*) AS n FROM events
+ WHERE file_identity_method=$7 AND file_reference_number=$8::text::numeric AND file_sequence_number=$9::text::numeric
+ GROUP BY usn
+), requested AS (
+ SELECT usn,ordinal FROM unnest($10::text[]) WITH ORDINALITY x(usn,ordinal)
+)
+SELECT (SELECT count(*) FROM events),
+ (SELECT coalesce(min(source_record_count),0)::bigint FROM events),
+ (SELECT coalesce(max(source_record_count),0)::bigint FROM events),
+ ARRAY(SELECT coalesce(t.n,0)::bigint FROM requested r LEFT JOIN triggers t ON t.usn=r.usn::numeric ORDER BY r.ordinal)
+`,source,k.scope,k.journal,k.start,k.next,sha,d.identity.MethodVersion,d.identity.FileReferenceNumber,d.identity.SequenceNumber,d.triggers).Scan(&q.events,&q.minCount,&q.maxCount,&counts)
+    if err!=nil{return q,err}
+    if len(counts)!=len(d.triggers){return q,errors.New("FI v1 admission: incomplete SQL trigger proof")}
+    for i,u:=range d.triggers{q.triggers[c1V1Event{d.identity,u}]=counts[i]}
+    return q,nil
+}
+
+// A complete interval with a missing claimed trigger is an integrity
+// failure, not a transient dependency. A genuinely incomplete interval
+// remains READY without any ledger mutation.
+func c1V1Decide(d c1V1Demand,a,l c1V1Proof)(bool,bool,error){
+    if a.wrongVolume||l.wrongVolume||a.headers+l.headers>1{
+        return false,false,errors.New("FI v1 admission: ambiguous or conflicting original volume header")
+    }
+    if a.headers+l.headers==0{return false,false,nil}
+    expected:=a.expected
+    if l.headers==1{expected=l.expected}
+    total:=a.events+l.events
+    if total>expected||(a.events>0&&(a.minCount!=expected||a.maxCount!=expected))||
+        (l.events>0&&(l.minCount!=expected||l.maxCount!=expected)){
+        return false,false,errors.New("FI v1 admission: original interval record-count conflict")
+    }
+    local:=l.headers==1
+    for u,n:=range d.counts{
+        event:=c1V1Event{d.identity,u}
+        if a.triggers[event]+l.triggers[event]<n{
+            if total==expected{return false,false,errors.New("FI v1 admission: trigger absent from complete original interval")}
+            return false,false,nil
+        }
+        if a.triggers[event]<n{local=true}
+    }
+    return true,local,nil
+}
+
+func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGeneration)(bool,error){
+    owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
+    key:=c1ReadyGenerationKey{source:c.SourceID,generation:g.ReceiptSHA256}
+    var p *c1V1Plan
+    if owner!=nil{owner.mu.Lock();p=owner.deferredPlans[key];owner.mu.Unlock()}
+    var err error
+    if p==nil{p,err=c1V1ScanAdmission(ctx,g);if err!=nil{return false,err}}
+    if len(p.demands)==0{return false,nil}
+    conn,_,err:=openC1SoRLocalSQL(ctx,c.WorkerDSN,"")
+    if err!=nil{return false,err}
+    defer conn.Close(context.Background())
+    tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+    if err!=nil{return false,err}
+    defer tx.Rollback(context.Background())
+    local,ready:=false,true
+    for _,d:=range p.demands{
+        a,err:=c1V1AcceptedProof(ctx,tx,c.SourceID,d);if err!=nil{return false,err}
+        ok,usesLocal,err:=c1V1Decide(d,a,*p.local[d.interval]);if err!=nil{return false,err}
+        ready=ready&&ok;local=local||usesLocal
+    }
+    if err=tx.Commit(ctx);err!=nil{return false,err}
+    if owner!=nil{
+        owner.mu.Lock()
+        if ready{delete(owner.deferredPlans,key)}else if len(owner.deferredPlans)<c1V1DeferredPlanCache{
+            // The global deferred cache also has an aggregate trigger cap.
+            total:=p.triggers
+            for k,v:=range owner.deferredPlans{if k!=key{total+=v.triggers}}
+            if total<=c1V1MaxTriggers{
+                if owner.deferredPlans==nil{owner.deferredPlans=make(map[c1ReadyGenerationKey]*c1V1Plan)}
+                owner.deferredPlans[key]=p
+            }
+        }
+        owner.mu.Unlock()
+    }
+    if !ready{return false,errC1V1DependencyDeferred}
+    return local,nil
+}

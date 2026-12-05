@@ -156,7 +156,17 @@ ORDER BY o.position`
     // schema; source-supplied names never become SQL identifiers.
     scopedQuery:=query
     if schema=="fi"{
-        const canonicalBaselineCases=`         WHEN 'ServerBaselineObservation' THEN EXISTS (
+        const canonicalBaselineCases=`         WHEN 'USNScopedCapture' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.usn_scoped_capture x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'USNVolumeHeader' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.usn_volume_header x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'USNVolumeChange' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.usn_volume_change x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'USNCustodyExclusion' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.usn_custody_exclusion x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'USNSelectiveObservation' THEN EXISTS (
+            SELECT 1 FROM fi_recovery_projection.usn_selective_observation x WHERE x.source_record_id=sr.source_record_id)
+         WHEN 'ServerBaselineObservation' THEN EXISTS (
             SELECT 1 FROM fi_recovery_projection.server_baseline_observation x WHERE x.source_record_id=sr.source_record_id)
          WHEN 'ServerBaselineCollectionError' THEN EXISTS (
             SELECT 1 FROM fi_recovery_projection.server_baseline_collection_error x WHERE x.source_record_id=sr.source_record_id)
