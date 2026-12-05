@@ -68,7 +68,9 @@ permissions:
 jobs:
   disposable-freebsd-postgresql-18:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # VM provisioning can consume nearly 40 minutes before SQL tests.
+    # Preserve every acceptance test; allow bounded time for the full run.
+    timeout-minutes: 90
     steps:
       - name: Checkout FI C1 development branch
         uses: actions/checkout@v4
