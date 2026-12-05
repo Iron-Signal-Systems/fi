@@ -27,11 +27,18 @@ commit=$(git -C "$root" rev-parse HEAD) || fail "missing source commit"
 [ -z "$(git -C "$root" status --porcelain)" ] ||
     fail "dirty checkout prohibited for controlled test build"
 branch=$(git -C "$root" symbolic-ref --short HEAD 2>/dev/null || :)
+build_branch=backend-usn
 if [ "$branch" != backend-usn ]; then
     [ "${GITHUB_ACTIONS:-}" = true ] &&
-    [ "${GITHUB_REF_NAME:-}" = backend-usn ] &&
     [ "${GITHUB_SHA:-}" = "$commit" ] ||
         fail "backend-usn branch (or exact authenticated CI commit) required"
+    case "${GITHUB_REF_NAME:-}" in
+        backend-usn|backend-usn-fix-volume-selective-binding)
+            build_branch=$GITHUB_REF_NAME ;;
+        *) fail "unapproved backend-usn CI branch" ;;
+    esac
+    [ -z "$branch" ] || [ "$branch" = "$build_branch" ] ||
+        fail "CI branch identity disagrees with checkout"
 fi
 version=$(go version) || fail "Go compiler unavailable"
 printf '%s\n' "$version" | grep -Eq '^go version go1[.]27[.]' ||
@@ -57,7 +64,7 @@ done
 [ -z "$(git -C "$root" status --porcelain)" ] ||
     fail "source changed during controlled build"
 {
-    printf 'FI_BACKEND_BRANCH=backend-usn\n'
+    printf 'FI_BACKEND_BRANCH=%s\n' "$build_branch"
     printf 'FI_BACKEND_COMMIT=%s\n' "$commit"
     printf 'FI_BACKEND_TOOLCHAIN=%s\n' "$version"
     for component in fi-receiver fi-c1-sor-local fi-c1-private-schema fi-telemetry-backend fi-crl-manager; do
