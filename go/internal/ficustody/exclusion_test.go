@@ -187,8 +187,8 @@ func TestMultiRootClassifierCannotEmitLegacyAttestation(t *testing.T){
 func TestExpandedClassificationRetainsArchiveAndOutsideEvidence(t *testing.T){
  s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),AdditionalRoots:[]records.NTFSObjectIdentity{fixtureIdentity("6")},
   ConfiguredRoots:[]records.USNAdditionalExclusionRoot{
-   {Role:records.USNRootInstall,Identity:fixtureIdentity("7")},
-   {Role:records.USNRootData,Identity:fixtureIdentity("8")},
+   {Role:records.USNRootConfiguredStorage,Identity:fixtureIdentity("7")},
+   {Role:records.USNRootConfiguredStorage,Identity:fixtureIdentity("8")},
    {Role:records.USNRootRetained,Identity:fixtureIdentity("9")},
   },
   Directories:[]DirectoryEdge{{fixtureIdentity("10"),fixtureIdentity("7")},{fixtureIdentity("11"),fixtureIdentity("8")},{fixtureIdentity("12"),fixtureIdentity("9")}},
@@ -216,8 +216,25 @@ func TestExpandedClassificationRetainsArchiveAndOutsideEvidence(t *testing.T){
  if err!=nil||len(next.Retain)!=1{t.Fatal("archive mutation authorized later exclusion")}
 }
 func TestExpandedClassificationRejectsNativeRootAliasAndMutation(t *testing.T){
- s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),ConfiguredRoots:[]records.USNAdditionalExclusionRoot{{Role:records.USNRootInstall,Identity:fixtureIdentity("7")}}}
+ s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),ConfiguredRoots:[]records.USNAdditionalExclusionRoot{{Role:records.USNRootConfiguredStorage,Identity:fixtureIdentity("7")}}}
  if _,err:=ClassifyExpanded(fixtureBatch(fixtureChange("7","1","101","2048","16")),s);err==nil{t.Fatal("active root security mutation hidden")}
  bad:=s;bad.ConfiguredRoots=[]records.USNAdditionalExclusionRoot{{Role:records.USNRootInstall,Identity:s.Root}}
  if _,err:=ClassifyExpanded(fixtureBatch(fixtureChange("20","5","101","2","32")),bad);err==nil{t.Fatal("native root alias accepted")}
+}
+
+func TestExpandedInstallAndDataAreObservedNotWriterAuthority(t *testing.T){
+ s:=Snapshot{Volume:fixtureVolume(),Root:fixtureIdentity("5"),ConfiguredRoots:[]records.USNAdditionalExclusionRoot{
+  {Role:records.USNRootInstall,Identity:fixtureIdentity("7")},
+  {Role:records.USNRootData,Identity:fixtureIdentity("8")},
+  {Role:records.USNRootConfiguredStorage,Identity:fixtureIdentity("9")},
+ }}
+ b:=fixtureBatch(
+  fixtureChange("20","7","101","2","32"),
+  fixtureChange("21","8","102","2","32"),
+  fixtureChange("7","1","103","2048","16"),
+  fixtureChange("22","9","104","2","32"),
+  fixtureChange("23","5","105","2","32"))
+ out,err:=ClassifyExpanded(b,s)
+ if err!=nil||len(out.Retain)!=3||len(out.Excluded)!=2{t.Fatalf("administrative namespace treated as FI-only: %+v %v",out,err)}
+ for i,want:=range []string{"101","102","103"}{if out.Retain[i].USN!=want{t.Fatal("administrative modification lost")}}
 }

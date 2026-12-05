@@ -81,19 +81,25 @@ func classifyNative(batch records.USNReadBatch, snapshot Snapshot, expanded bool
     roots,err:=snapshotRootSet(snapshot)
     if err!=nil{return rejected,err}
     archives:=map[records.NTFSObjectIdentity]bool{}
+    observed:=map[records.NTFSObjectIdentity]bool{}
     if expanded{
         var pool *records.NTFSObjectIdentity
         if len(snapshot.AdditionalRoots)==1{pool=&snapshot.AdditionalRoots[0]}
         if err:=records.ValidateUSNAdditionalExclusionRoots(snapshot.Root,pool,snapshot.ConfiguredRoots);err!=nil{return rejected,err}
         for _,root:=range snapshot.ConfiguredRoots{
-            if root.Role==records.USNRootRetained{archives[root.Identity]=true}else{roots[root.Identity]=true}
+            switch root.Role{
+            case records.USNRootRetained:archives[root.Identity]=true
+            case records.USNRootInstall,records.USNRootData:observed[root.Identity]=true
+            case records.USNRootConfiguredStorage:roots[root.Identity]=true
+            }
+
         }
     }
     edges:=make(map[records.NTFSObjectIdentity]records.NTFSObjectIdentity,len(snapshot.Directories))
     for _,edge:=range snapshot.Directories{
         if err:=records.ValidateNTFSObjectIdentity(edge.Directory);err!=nil{return rejected,err}
         if err:=records.ValidateNTFSObjectIdentity(edge.Parent);err!=nil{return rejected,err}
-        if roots[edge.Directory] || archives[edge.Directory] || edge.Directory==edge.Parent {
+        if roots[edge.Directory] || archives[edge.Directory] || observed[edge.Directory] || edge.Directory==edge.Parent {
             return rejected,errors.New("FI custody root rebinding/cyclic seed edge")
         }
         if prev,ok:=edges[edge.Directory];ok && prev!=edge.Parent{
@@ -147,7 +153,7 @@ func classifyNative(batch records.USNReadBatch, snapshot Snapshot, expanded bool
         if linkEvent || reparsed || (securityChange && parentInside) {
             tainted[change.FileIdentity]=true
         }
-        trusted:=parentInside && !archives[change.FileIdentity] && !tainted[change.FileIdentity] &&
+        trusted:=parentInside && !archives[change.FileIdentity] && !observed[change.FileIdentity] && !tainted[change.FileIdentity] &&
             !linkEvent && !reparsed && !securityChange
         if trusted{
             out.Excluded=append(out.Excluded,change)
@@ -157,7 +163,7 @@ func classifyNative(batch records.USNReadBatch, snapshot Snapshot, expanded bool
         // Update in event order AFTER deciding the recorded event; a
         // RenameNewName to outside custody invalidates all descendants by
         // severing their ancestor edge.
-        if directory&&!archives[change.FileIdentity]{
+        if directory&&!archives[change.FileIdentity]&&!observed[change.FileIdentity]{
             switch {
             case reason&reasonDelete!=0:
                 delete(edges,change.FileIdentity)
