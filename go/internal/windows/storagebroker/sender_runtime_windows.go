@@ -105,6 +105,14 @@ func(s *SenderRuntime) Close()error{
 // WorkingAccounting adapts authenticated per-volume root capabilities to
 // scheduler admission. A normal capacity denial is retryable; missing or
 // poisoned authority remains fatal. This supplies no reclamation credits.
+// Normalize only a proven non-mutating admission denial. Keep the original
+// detail in the message, but do not expose an unrelated second error leaf
+// to the sender retry classifier. Never downgrade uncertain mutations.
+func senderCapacityError(err error)error{
+ if ficustody.IsCapacityDenial(err){return fmt.Errorf("%w: %v",transportsender.ErrIndependentPoolCapacity,err)}
+ return err
+}
+
 func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.IndependentWorkingAccounting,error){
  if s==nil||len(s.Lanes)==0{return nil,ficustody.ErrAccountingAccess}
  out:=map[string]*transportsender.IndependentWorkingAccounting{}
@@ -127,7 +135,7 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
    DirectPool:s.directPool,
    Reserve:func(n uint64)(func(uint64)error,error){
     finish,err:=cap.Reserve(n)
-    if errors.Is(err,ficustody.ErrWorkingCapacity)||errors.Is(err,ficustody.ErrVolumeReserve){return nil,errors.Join(transportsender.ErrIndependentPoolCapacity,err)}
+    if err!=nil{return nil,senderCapacityError(err)}
     return finish,err
    },
    Poison:cap.Poison,
@@ -161,7 +169,7 @@ func(s *SenderRuntime) PoolAccounting()(*transportsender.IndependentPoolAccounti
  return &transportsender.IndependentPoolAccounting{
   Reserve:func(n uint64)(func(uint64)error,error){
    finish,err:=cap.Reserve(n)
-   if errors.Is(err,ficustody.ErrWorkingCapacity)||errors.Is(err,ficustody.ErrVolumeReserve){return nil,errors.Join(transportsender.ErrIndependentPoolCapacity,err)}
+   if err!=nil{return nil,senderCapacityError(err)}
    return finish,err
   },
   Poison:cap.Poison,
