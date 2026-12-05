@@ -84,17 +84,20 @@ func(l *AccountedLane) PublishRelease(members []ReleasedBatch)error{
  return nil
 }
 func(l *AccountedLane) publishRelease(members []ReleasedBatch)error{
+ return l.publishReleaseAccounted(members,l.capacity)
+}
+func(l *AccountedLane) publishReleaseAccounted(members []ReleasedBatch,capacity BatchCapacityAuthority)error{
  if err:=verifyReleaseDirectory(l.policy.ReleaseDirectory);err!=nil{return err}
  raw,name,err:=releaseEncoding(members)
  if err!=nil{return err}
  path:=filepath.Join(l.policy.ReleaseDirectory,name)
  if old,err:=readReleaseFile(path);err==nil{
-  if string(old)!=string(raw){return errors.Join(ErrBatchCapacityAuthority,l.capacity.Poison())}
+  if string(old)!=string(raw){return errors.Join(ErrBatchCapacityAuthority,capacity.Poison())}
   return nil
  }else if !errors.Is(err,os.ErrNotExist){return err}
- finish,err:=l.capacity.Reserve(uint64(len(raw)))
+ finish,err:=capacity.Reserve(uint64(len(raw)))
  if err!=nil{return err}
- fail:=func(e error)error{return errors.Join(ErrBatchCapacityAuthority,e,l.capacity.Poison())}
+ fail:=func(e error)error{return errors.Join(ErrBatchCapacityAuthority,e,capacity.Poison())}
  if finish==nil{return fail(errors.New("FI release reservation missing settlement"))}
  f,err:=os.CreateTemp(l.policy.ReleaseDirectory,".release-open-")
  if err!=nil{return fail(err)}

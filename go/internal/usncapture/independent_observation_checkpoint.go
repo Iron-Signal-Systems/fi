@@ -377,3 +377,52 @@ func(l *IndependentObservationCheckpoint)AdoptCompletedWorkingCleanup(r BoundedR
  l.cleanupSHA256=r.SHA256
  return nil
 }
+
+
+// PublishAccountedGroup uses the installed lane's existing reservation
+// authority for the entire publication. The observation owner remains
+// single-threaded; baseline publication on the same lane competes only
+// at admission, never for a second reservation after an intent.
+func(l *IndependentObservationCheckpoint) PublishAccountedGroup(ctx context.Context,dir string,collector spool.CollectorIdentity,intervals []ObservationInterval)error{
+ if l==nil||l.capacity==nil||!l.capacity.Valid()||ctx==nil||len(intervals)==0||len(intervals)>MaxPublicationGroupSegments{return capturecapacity.ErrAuthority}
+ var group []Segment
+ var records []spool.ReplayRecord
+ for _,interval:=range intervals{
+  group=append(group,interval.Segment)
+  for _,outcome:=range interval.Outcomes{
+   if len(records)>=MaxPublicationGroupRecords{return ErrCapacity}
+   raw,err:=json.Marshal(outcome.Payload)
+   if err!=nil{return err}
+   records=append(records,spool.ReplayRecord{Kind:"USNSelectiveObservation",ScopeID:outcome.ScopeID,Payload:raw})
+  }
+ }
+ intent,err:=json.Marshal(groupIntent{Version:groupIntentVersion,Intervals:groupIDs(group)})
+ if err!=nil{return err}
+ if len(intent)>maxGroupCheckpointBytes{return ErrCapacity}
+ next:=l.cursor
+ next.NextUSN=group[len(group)-1].Batch.NextUSN
+ // Intent is exact, receipt has an existing hard encoding bound, and
+ // cursor replacement reserves the entire successor file. The spool
+ // separately includes its existing maximum release object in admission.
+ checkpointPeak:=uint64(len(intent)+maxGroupCheckpointBytes+len(mustJSON(next)))
+ original:=l.capacity
+ withMetadata:=func(a capturecapacity.Authority,run func()error)error{
+  l.capacity=&a
+  defer func(){l.capacity=original}()
+  return run()
+ }
+ began:=false
+ err=spool.PublishReservedGroupTransactionForSpool(ctx,dir,collector,records,checkpointPeak,func(a capturecapacity.Authority)error{
+  return withMetadata(a,func()error{
+   if err:=l.Begin(group);err!=nil{return err}
+   began=true
+   return nil
+  })
+ },func(batches []spool.FinalizedBatch,a capturecapacity.Authority,release func([]spool.ReleasedBatch)error)error{
+  proof,err:=VerifyIndependentObservationGroup(context.WithoutCancel(ctx),intervals,batches)
+  if err!=nil{return err}
+  return withMetadata(a,func()error{return l.CommitAndRelease(proof,release)})
+ })
+ if err!=nil&&began&&!errors.Is(err,ErrReleasePending){return errors.Join(ErrAmbiguousObservation,err)}
+ return err
+}

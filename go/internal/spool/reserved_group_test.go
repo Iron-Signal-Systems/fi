@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
 func TestReservedUSNGroupUsesActualPartitionPeak(t *testing.T) {
@@ -107,4 +109,42 @@ func TestConfiguredStreamingTargetDoesNotChangeReplayPolicy(t *testing.T) {
 	if _, err := NewAccountedLane(fixture.policy, fixture.capacity, 4097); !errors.Is(err, ErrBatchCapacityAuthority) {
 		t.Fatalf("unsafe streaming target accepted: %v", err)
 	}
+}
+
+
+func TestReservedObservationTransactionAdmitsBeforeIntentAndRelease(t *testing.T){
+ denied:=errors.New("fixture capacity denied")
+ allow:=false
+ reserved,settled,begins,commits:=0,0,0,0
+ var peak,used uint64
+ lane:=explicitLaneFixture(t,BatchCapacityAuthority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   reserved++
+   if !allow{return nil,denied}
+   peak=n
+   return func(actual uint64)error{settled++;used=actual;return nil},nil
+  },
+  Poison:func()error{t.Fatal("unexpected capacity poison");return nil},
+ })
+ id:=CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)}
+ records:=[]ReplayRecord{{Kind:"fixture",ScopeID:"scope",Payload:json.RawMessage(`{"x":1}`)}}
+ metadata:=func(a capturecapacity.Authority)error{
+  finish,err:=a.Begin(32);if err!=nil{return err};return finish(16)
+ }
+ begin:=func(a capturecapacity.Authority)error{begins++;return metadata(a)}
+ commit:=func(b []FinalizedBatch,a capturecapacity.Authority,release func([]ReleasedBatch)error)error{
+  commits++
+  if len(b)!=1{t.Fatal("missing exact batch")}
+  if err:=metadata(a);err!=nil{return err}
+  m,err:=ReleasedBatchReference(b[0].ManifestPath,b[0].ManifestSHA256,b[0].Manifest.DataSHA256,b[0].Manifest.RecordCount)
+  if err!=nil{return err}
+  return release([]ReleasedBatch{m})
+ }
+ if err:=lane.publishReservedTransaction(context.Background(),id,records,64,begin,commit);!errors.Is(err,denied){t.Fatal(err)}
+ if begins!=0||commits!=0||settled!=0{t.Fatal("denied transaction mutated state")}
+ allow=true
+ if err:=lane.publishReservedTransaction(context.Background(),id,records,64,begin,commit);err!=nil{t.Fatal(err)}
+ if reserved!=2||settled!=1||begins!=1||commits!=1||used==0||used>peak{t.Fatalf("reservation lifecycle: %d %d %d %d %d/%d",reserved,settled,begins,commits,used,peak)}
+ entries,err:=os.ReadDir(lane.policy.ReleaseDirectory)
+ if err!=nil||len(entries)!=1{t.Fatal("committed release missing",err)}
 }
