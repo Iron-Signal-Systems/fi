@@ -58,8 +58,9 @@ func (p ProducerCapacityPolicies) Validate() error {
 	return nil
 }
 
-// ProducerLaneCapacity is a logical capacity domain. WorkingRoot remains
-// the installer-admitted physical witness; it is never a shared quota.
+// ProducerLaneCapacity identifies a native lane and its host-wide producer
+// budget. LimitBytes is the same shared ceiling on every lane, not additive.
+// The current sender still requires lane-local transaction allowances.
 type ProducerLaneCapacity struct {
 	Lane BoundedProducerLane
 	LimitBytes,TransactionHeadroomBytes,ProcessingHeadroomBytes uint64
@@ -98,10 +99,9 @@ func divideCapacity(total uint64,n,i int)uint64 {
 	return v
 }
 
-// PlanProducerCapacity partitions each producer's approved total among
-// its exact volume lanes, in deterministic drive order. Every producer
-// receives its full allocation exactly once, and no lane can consume a
-// peer producer's reserved headroom. No native mutations or admission.
+// PlanProducerCapacity binds each native lane to its producer's one shared
+// working budget. Only existing transaction/processing allowances remain
+// apportioned until their transaction admission replacement is complete.
 func PlanProducerCapacity(p BoundedPlacement, policies ProducerCapacityPolicies)([]ProducerLaneCapacity,error) {
 	if err:=policies.Validate();err!=nil{return nil,err}
 	seen:=map[string]bool{}
@@ -121,12 +121,12 @@ func PlanProducerCapacity(p BoundedPlacement, policies ProducerCapacityPolicies)
 		limit,_:=policy.Limit()
 		for i,lane:=range lanes{
 			n:=len(lanes)
-			entry:=ProducerLaneCapacity{Lane:lane,LimitBytes:divideCapacity(limit,n,i),
+			entry:=ProducerLaneCapacity{Lane:lane,LimitBytes:limit,
 				TransactionHeadroomBytes:divideCapacity(policy.TransactionHeadroomBytes,n,i),
 				ProcessingHeadroomBytes:divideCapacity(policy.ProcessingHeadroomBytes,n,i)}
 			if entry.TransactionHeadroomBytes==0||entry.TransactionHeadroomBytes>=entry.LimitBytes||
 				entry.ProcessingHeadroomBytes>=entry.LimitBytes-entry.TransactionHeadroomBytes||
-				entry.LimitBytes-entry.TransactionHeadroomBytes-entry.ProcessingHeadroomBytes<divideCapacity(policy.RolloverBytes,n,i){
+				entry.LimitBytes-entry.TransactionHeadroomBytes-entry.ProcessingHeadroomBytes<policy.RolloverBytes{
 				return nil,fmt.Errorf("FI producer %s has insufficient capacity for %s lane",id,lane.Drive)
 			}
 			out=append(out,entry)

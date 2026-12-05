@@ -20,41 +20,34 @@ func producerCapacityTestPolicies()ProducerCapacityPolicies{
 	v:=ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3,TransactionHeadroomBytes:1000<<20}
 	return ProducerCapacityPolicies{Collector:v,Governed:v,USN:v,Security:v}
 }
-func TestIndependentProducerCapacityPlanPreservesExactTotals(t *testing.T){
-	placement:=producerCapacityTestPlacement(t)
-	policies:=producerCapacityTestPolicies()
-	plan,err:=PlanProducerCapacity(placement,policies)
-	if err!=nil{t.Fatal(err)}
-	if len(plan)!=6{t.Fatalf("wanted six independent volume lanes: %+v",plan)}
-	totals:=map[ProducerID]uint64{}
-	headroom:=map[ProducerID]uint64{}
-	var inventory []AccountedRoot
-	ids:=map[string]string{}
-	for _,entry:=range plan{
-		id,err:=ProducerLaneID(entry.Lane);if err!=nil{t.Fatal(err)}
-		ids[id]=id
-		totals[entry.Lane.Producer.ID]+=entry.LimitBytes
-		headroom[entry.Lane.Producer.ID]+=entry.TransactionHeadroomBytes
-		inventory=append(inventory,AccountedRoot{ID:id,VolumeID:entry.Lane.Drive,LimitBytes:entry.LimitBytes,
-			MinFreeBytes:8<<30,TransactionHeadroomBytes:entry.TransactionHeadroomBytes})
-	}
-	for id,total:=range totals{
-		if total!=1500<<20||headroom[id]!=1000<<20{t.Fatalf("%s allocated %d, headroom %d",id,total,headroom[id])}
-	}
-	a,err:=NewStorageAccounting(inventory,func(string)(uint64,error){return 100<<30,nil})
-	if err!=nil{t.Fatal(err)}
-	// Exhaust one producer lane's ordinary quota on C:. Its peers on the
-	// same physical volume must still admit their own independent writes.
-	r,err:=a.Reserve(ids["C-collector"],"C",250<<20);if err!=nil{t.Fatal(err)}
-	if err=r.Finish(250<<20);err!=nil{t.Fatal(err)}
-	if _,err=a.Reserve(ids["C-collector"],"C",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("collector quota was not enforced: %v",err)}
-	for _,id:=range []string{"C-usn","C-security"}{
-		r,err=a.Reserve(ids[id],"C",64<<20);if err!=nil{t.Fatalf("peer %s blocked by collector: %v",id,err)}
-		if err=r.Finish(64<<20);err!=nil{t.Fatal(err)}
-	}
-	// Credit must return to the producer that owns the verified bytes.
-	if err=a.CreditVerifiedReclamation(ids["C-collector"],250<<20);err!=nil{t.Fatal(err)}
-	u,err:=a.Usage(ids["C-security"]);if err!=nil||u.UsedBytes!=64<<20{t.Fatalf("peer accounting changed: %+v %v",u,err)}
+func TestIndependentProducerCapacitySharesBudgetAcrossVolumes(t *testing.T){
+ placement:=producerCapacityTestPlacement(t)
+ plan,err:=PlanProducerCapacity(placement,producerCapacityTestPolicies())
+ if err!=nil{t.Fatal(err)}
+ if len(plan)!=6{t.Fatalf("wanted six native lanes: %+v",plan)}
+ var inventory []AccountedRoot
+ headroom:=map[ProducerID]uint64{}
+ for _,entry:=range plan{
+  id,err:=ProducerLaneID(entry.Lane);if err!=nil{t.Fatal(err)}
+  if entry.LimitBytes!=1500<<20{t.Fatalf("lane partition remains: %+v",entry)}
+  headroom[entry.Lane.Producer.ID]+=entry.TransactionHeadroomBytes
+  inventory=append(inventory,AccountedRoot{ID:id,VolumeID:entry.Lane.Drive,ProducerID:entry.Lane.Producer.ID,LimitBytes:entry.LimitBytes,MinFreeBytes:8<<30,TransactionHeadroomBytes:entry.TransactionHeadroomBytes})
+ }
+ for id,n:=range headroom{if n!=1000<<20{t.Fatalf("headroom %s: %d",id,n)}}
+ a,err:=NewStorageAccounting(inventory,func(string)(uint64,error){return 100<<30,nil});if err!=nil{t.Fatal(err)}
+ r,err:=a.Reserve("G-collector","G",400<<20);if err!=nil{t.Fatal("idle C capacity not available to G",err)}
+ c,err:=a.Reserve("C-collector","C",100<<20);if err!=nil{t.Fatal(err)}
+ if _,err=a.Reserve("G-collector","G",1);!errors.Is(err,ErrWorkingCapacity){t.Fatalf("shared cap ignored: %v",err)}
+ if err=r.Finish(400<<20);err!=nil{t.Fatal(err)}
+ if err=c.Finish(100<<20);err!=nil{t.Fatal(err)}
+ for _,id:=range []string{"C-usn","C-security"}{
+  r,err=a.Reserve(id,"C",64<<20);if err!=nil{t.Fatal(err)}
+  if err=r.Finish(64<<20);err!=nil{t.Fatal(err)}
+ }
+ if err=a.CreditVerifiedReclamation("G-collector",400<<20);err!=nil{t.Fatal(err)}
+ r,err=a.Reserve("C-collector","C",400<<20);if err!=nil{t.Fatal("cross-volume credit not returned",err)}
+ if err=r.Finish(0);err!=nil{t.Fatal(err)}
+ u,err:=a.Usage("C-security");if err!=nil||u.UsedBytes!=64<<20{t.Fatalf("peer charge changed: %+v %v",u,err)}
 }
 func TestIndependentProducerCapacityPlanRejectsInvalidOrDuplicateLanes(t *testing.T){
 	p:=producerCapacityTestPlacement(t)

@@ -10,7 +10,7 @@ import (
 
 // ValidateIndependentCapacityForPlacement is the shared read-only admission
 // gate for native fresh-install discovery and every runtime. Validate the
-// actual per-volume partition, not merely the total policy. Do not use
+// shared producer limit and current per-volume transaction allowances. Do not use
 // the old physical root limit to admit a producer.
 // These are minimum transaction feasibility checks, not a promise that
 // a particular workload fits or that its outage window is sufficient.
@@ -36,7 +36,9 @@ func ValidateIndependentCapacityForPlacement(c Config,p ficustody.BoundedPlaceme
  for _,entry:=range plan{
   name:=fmt.Sprintf("%s on %s:",entry.Lane.Producer.ID,entry.Lane.Drive)
   if entry.TransactionHeadroomBytes<receiptHeadroom{return fmt.Errorf("FI %s protected sender receipt capacity below %d",name,receiptHeadroom)}
-  ordinary:=entry.LimitBytes-entry.TransactionHeadroomBytes-entry.ProcessingHeadroomBytes
+  policy,err:=c.BoundedStorage.ProducerCapacity.For(entry.Lane.Producer.ID)
+  if err!=nil{return err}
+  ordinary:=entry.LimitBytes-policy.TransactionHeadroomBytes-policy.ProcessingHeadroomBytes
   if ordinary<=peak{return fmt.Errorf("FI %s ordinary allocation cannot admit a maximum streaming batch and checkpoint",name)}
   if entry.Lane.Producer.ID==ficustody.SecurityProducer&&entry.ProcessingHeadroomBytes<=securityMetadata{return fmt.Errorf("FI %s Security protected processing allocation must exceed %d",name,securityMetadata)}
  }

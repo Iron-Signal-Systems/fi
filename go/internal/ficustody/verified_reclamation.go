@@ -82,6 +82,7 @@ func(a *StorageAccounting) ReclaimVerifiedObject(ctx context.Context,rootID,obje
  }
  // Do not credit a poisoned ledger, even when an unrelated concurrent
  // transaction poisoned it while the object was being removed.
+ unlock:=root.budget.lock();defer unlock()
  v.mu.Lock()
  defer v.mu.Unlock()
  if v.poisoned||before.Bytes>root.used{
@@ -89,5 +90,6 @@ func(a *StorageAccounting) ReclaimVerifiedObject(ctx context.Context,rootID,obje
   return 0,ErrStorageAccountingPoisoned
  }
  root.used-=before.Bytes
+ if root.budget!=nil{root.budget.used-=before.Bytes}
  return before.Bytes,nil
 }

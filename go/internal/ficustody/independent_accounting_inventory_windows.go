@@ -87,7 +87,7 @@ func measureIndependentWorkingRoot(ctx context.Context,w BoundedRootWitness,lane
   if isProducer{
    id,err:=ProducerAccountingRootID(root.FinalPath,lane.Lane.Producer.ID)
    if err!=nil{return nil,err}
-   out=append(out,AccountedRoot{ID:id,VolumeID:volume,LimitBytes:lane.LimitBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.bytes,TransactionHeadroomBytes:lane.TransactionHeadroomBytes,ProcessingHeadroomBytes:lane.ProcessingHeadroomBytes})
+   out=append(out,AccountedRoot{ID:id,VolumeID:volume,ProducerID:lane.Lane.Producer.ID,LimitBytes:lane.LimitBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.bytes,TransactionHeadroomBytes:lane.TransactionHeadroomBytes,ProcessingHeadroomBytes:lane.ProcessingHeadroomBytes})
   }else{
    if m.bytes>^uint64(0)-metadata.UsedBytes{return nil,ErrReclamationProof}
    metadata.UsedBytes+=m.bytes
