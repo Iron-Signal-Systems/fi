@@ -3,6 +3,7 @@
 package config
 
 import (
+ "crypto/sha256"
  "encoding/hex"
  "encoding/json"
  "errors"
@@ -77,4 +78,13 @@ func ValidateRetainedInventoryScope(raw string,governed []string)error{
   }
  }
  return nil
+}
+
+// RetainedInventoryDigest binds canonical installed configuration to the
+// original native seed. Empty inventory preserves existing seed encodings.
+func RetainedInventoryDigest(raw string)(string,error){
+ if _,err:=DecodeRetainedInventory(raw);err!=nil{return "",err}
+ if raw==""{return "",nil}
+ sum:=sha256.Sum256([]byte(raw))
+ return hex.EncodeToString(sum[:]),nil
 }

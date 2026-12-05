@@ -21,6 +21,7 @@ type BoundedFreshSourcePlacement struct{
  Placement ficustody.BoundedPlacement
  SourceGUIDs map[string]string
  Sources []volumecoverage.Source
+ RetainedInventory string
 }
 
 // VerifyBoundedFreshSourcePlacement is read-only: it proves actual local
@@ -73,5 +74,18 @@ func verifyBoundedFreshSourcePlacement(value config.Config,sources []volumecover
  if value.BoundedStorage.IndependentProducerCapacityConfigured(){
   if err:=config.ValidateIndependentCapacityForPlacement(value,placement);err!=nil{return zero,err}
  }
- return BoundedFreshSourcePlacement{Placement:placement,SourceGUIDs:guids,Sources:append([]volumecoverage.Source(nil),sources...)},nil
+ return BoundedFreshSourcePlacement{Placement:placement,SourceGUIDs:guids,Sources:append([]volumecoverage.Source(nil),sources...),RetainedInventory:value.Storage.RetainedInventory},nil
+}
+
+// Verify every retained identity against the current admitted source
+// volume and exact non-reparse native ancestry. This is installation-only
+// readback: it cannot establish historical USN membership by itself.
+func verifyRetainedSeedInventory(p BoundedFreshSourcePlacement)(string,error){
+ items,err:=config.DecodeRetainedInventory(p.RetainedInventory)
+ if err!=nil{return "",err}
+ for _,item:=range items{
+  drive:=strings.ToUpper(item.Path[:1])
+  if err:=ficustody.VerifyRetainedDirectoryIdentity(item.Path,item.VolumeSerial,item.FileIndex,p.SourceGUIDs[drive]);err!=nil{return "",err}
+ }
+ return config.RetainedInventoryDigest(p.RetainedInventory)
 }

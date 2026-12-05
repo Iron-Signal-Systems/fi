@@ -49,6 +49,21 @@ func BoundedRootInstallPlan(working []BoundedRootSpec,pool BoundedRootSpec,s Ind
 // non-reparse handles without share-delete until the leaf ACL is read.
 // Reject mount-point traversal, SUBST subdirectory aliases and short names.
 func openBoundedRoot(path string)(IndependentObjectWitness,CustodyACLWitness,string,error){
+ return openBoundedRootWithACL(path,true)
+}
+
+// Read-only native identity verification for archived roots. No DACL
+// changes, extra permissions or recursive enumeration are necessary.
+func VerifyRetainedDirectoryIdentity(path string,serial uint32,index uint64,expectedGUID string)error{
+ w,_,guid,err:=openBoundedRootWithACL(path,false)
+ if err!=nil{return err}
+ if index==0||expectedGUID==""||w.FileIndex!=index||w.VolumeSerial!=serial||!strings.EqualFold(guid,expectedGUID){
+  return fmt.Errorf("FI retained directory native identity differs: %q",path)
+ }
+ return nil
+}
+
+func openBoundedRootWithACL(path string,readACL bool)(IndependentObjectWitness,CustodyACLWitness,string,error){
  var zero IndependentObjectWitness
  var acl CustodyACLWitness
  normalized,err:=normalizeWindowsDirectory(path)
@@ -68,13 +83,14 @@ func openBoundedRoot(path string)(IndependentObjectWitness,CustodyACLWitness,str
   current=filepath.Join(current,part)
   expected=strings.TrimRight(expected,"\\")+"\\"+part
   last:=i==len(parts)-1
-  child,w,err:=openIndependentObject(current,true,last)
+  child,w,err:=openIndependentObject(current,true,last&&readACL)
   if err!=nil{return zero,acl,"",err}
   handles=append(handles,child)
   if w.VolumeSerial!=drive.VolumeSerial||!strings.EqualFold(w.FinalPath,expected)||w.FileIndex==0{
    return zero,acl,"",fmt.Errorf("FI bounded storage native ancestry differs at %q",current)
   }
   if !last{continue}
+  if !readACL{return w,acl,guid,nil}
   sd,err:=windows.GetSecurityInfo(child,windows.SE_FILE_OBJECT,windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
   if err!=nil{return zero,acl,"",fmt.Errorf("read bounded root DACL %s: %w",current,err)}
   acl,digest,err:=decodeCustodyACLWitness(sd)

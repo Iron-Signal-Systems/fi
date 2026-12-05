@@ -40,6 +40,9 @@ type BoundedSourceSeed struct{
  PoolRoot *records.NTFSObjectIdentity `json:"pool_root,omitempty"`
  PoolRootSHA256 string `json:"pool_root_sha256,omitempty"`
  InstalledBoundarySHA256 string `json:"installed_boundary_sha256"`
+ // Commitment to installer-readback retained directory identities. Not
+ // authority to omit additional events under the legacy receipt contract.
+ RetainedInventorySHA256 string `json:"retained_inventory_sha256,omitempty"`
  MonitoredRoots []BoundedMonitoredRoot `json:"monitored_roots"`
  InitialState json.RawMessage `json:"initial_state"`
  WitnessSHA256 string `json:"witness_sha256"`
@@ -56,6 +59,7 @@ func boundedSeedHash(s BoundedSourceSeed)(string,error){
 
 func validateBoundedSeedFields(s BoundedSourceSeed)error{
  if s.Version!=BoundedNativeSeedVersion||!validCaptureSHA256(s.WorkingRootSHA256)||!validCaptureSHA256(s.InstalledBoundarySHA256){return ErrCorrupt}
+ if s.RetainedInventorySHA256!=""&&!validCaptureSHA256(s.RetainedInventorySHA256){return ErrCorrupt}
  if err:=validateCursor(s.Source);err!=nil{return err}
  scope,err:=VolumeCaptureScopeID(s.Source.VolumeIdentity)
  if err!=nil||scope!=s.Source.ScopeID{return errors.Join(err,ErrConflict)}

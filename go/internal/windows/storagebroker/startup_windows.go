@@ -108,6 +108,7 @@ type StartupConfig struct{
  SourceGUIDs map[string]string
  SourceScopes map[string]string // drive -> exact native capture scope
  GovernedRoots []string
+ RetainedInventorySHA256 string
  MaxInventoryNodes uint64
  TransactionHeadroom map[string]uint64 // configured drive -> protected bytes
 }

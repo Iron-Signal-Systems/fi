@@ -92,7 +92,7 @@ func prepareBoundedUSNSeeds(ctx context.Context,c storagebroker.StartupConfig,gr
   // native inspection, never silently backdated or changed on restart.
   seed:=usncapture.BoundedSourceSeed{
    Source:usncapture.Cursor{Version:usncapture.SchemaVersion,ScopeID:g.CaptureScopeID,JournalID:g.JournalID,VolumeIdentity:g.VolumeIdentity,NextUSN:last.NextUSN},
-   WorkingRoot:native.Snapshot.Root,MonitoredRoots:monitored,
+   WorkingRoot:native.Snapshot.Root,MonitoredRoots:monitored,RetainedInventorySHA256:c.RetainedInventorySHA256,
   }
   seed.WorkingRootSHA256,err=boundedWitnessHash(native.Roots[0].Identity)
   if err!=nil{return nil,err}
@@ -152,7 +152,7 @@ func inspectBoundedMonitoredRoots(ctx context.Context,g serviceUSNVolumeCapture)
 func verifyBoundedNativeSeedLive(ctx context.Context,route boundedUSNSourceRoute,seed usncapture.BoundedSourceSeed,c storagebroker.StartupConfig,plan []ficustody.BoundedInstallObject,objects []ficustody.IndependentObjectWitness)error{
  if err:=usncapture.ValidateBoundedSourceSeed(seed);err!=nil{return err}
  g:=route.Group
- if seed.Source.ScopeID!=g.CaptureScopeID||seed.Source.JournalID!=g.JournalID||seed.Source.VolumeIdentity!=g.VolumeIdentity||
+ if seed.RetainedInventorySHA256!=c.RetainedInventorySHA256||seed.Source.ScopeID!=g.CaptureScopeID||seed.Source.JournalID!=g.JournalID||seed.Source.VolumeIdentity!=g.VolumeIdentity||
   len(route.CustodyRoots)<1||len(route.CustodyRoots)>2||(seed.PoolRoot==nil)!=(len(route.CustodyRoots)==1){return usncapture.ErrConflict}
  hash,err:=boundedVolumeBoundaryHash(route,plan,objects)
  if err!=nil||hash!=seed.InstalledBoundarySHA256{return errors.Join(err,usncapture.ErrConflict)}
