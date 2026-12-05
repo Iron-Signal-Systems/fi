@@ -102,3 +102,22 @@ func TestBoundedSourceSingleRootCannotChangeOnAppendOrRecovery(t *testing.T){
  cursor,err:=readCursor(filepath.Join(dir,captureName))
  if err!=nil||cursor!=seed.Source{t.Fatal("bad historical root repaired cursor before validation")}
 }
+
+func TestBoundedSeedRetainedInventoryCommitment(t *testing.T){
+ old:=boundedSeedFixture(t,true)
+ raw,err:=json.Marshal(old);if err!=nil{t.Fatal(err)}
+ if strings.Contains(string(raw),"retained_inventory_sha256"){t.Fatal("empty inventory changed historical encoding")}
+ seed:=old
+ seed.WitnessSHA256=""
+ seed.RetainedInventorySHA256=strings.Repeat("d",64)
+ seed,err=SealBoundedSourceSeed(seed);if err!=nil{t.Fatal(err)}
+ if seed.WitnessSHA256==old.WitnessSHA256{t.Fatal("retained inventory not bound")}
+ dir:=filepath.Join(t.TempDir(),seed.Source.ScopeID)
+ if err:=InitializeBoundedSource(dir,seed,DefaultMaxPendingBytes);err!=nil{t.Fatal(err)}
+ got,err:=ReadBoundedSourceSeed(dir)
+ if err!=nil||got.RetainedInventorySHA256!=seed.RetainedInventorySHA256{t.Fatalf("readback: %+v %v",got,err)}
+ for _,value:=range []string{"",strings.Repeat("e",64),"not-a-hash"}{
+  changed:=seed;changed.RetainedInventorySHA256=value
+  if err:=ValidateBoundedSourceSeed(changed);err==nil{t.Fatal("changed retained commitment admitted")}
+ }
+}

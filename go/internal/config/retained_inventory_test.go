@@ -24,3 +24,14 @@ func TestRetainedInventoryCanonicalAndBounded(t *testing.T){
  if err:=ValidateRetainedInventoryScope(raw,[]string{`G:\FI-Test`});err!=nil{t.Fatal(err)}
  if err:=ValidateRetainedInventoryScope(raw,[]string{a.Path+`\customer`});err==nil{t.Fatal("governed overlap accepted")}
 }
+
+func TestRetainedInventoryDigest(t *testing.T){
+ if d,err:=RetainedInventoryDigest("");err!=nil||d!=""{t.Fatal("empty inventory commitment")}
+ a:=RetainedDirectory{Path:`C:\ProgramData\FI-retained-20261205T080000Z-0123456789abcdef01234567`,VolumeSerial:1,FileIndex:15}
+ raw,err:=EncodeRetainedInventory([]RetainedDirectory{a});if err!=nil{t.Fatal(err)}
+ d,err:=RetainedInventoryDigest(raw);if err!=nil||len(d)!=64{t.Fatal("invalid digest")}
+ a.FileIndex++
+ next,err:=EncodeRetainedInventory([]RetainedDirectory{a});if err!=nil{t.Fatal(err)}
+ changed,err:=RetainedInventoryDigest(next);if err!=nil||changed==d{t.Fatal("native identity change not bound")}
+ if _,err:=RetainedInventoryDigest(raw+" ");err==nil{t.Fatal("noncanonical inventory committed")}
+}

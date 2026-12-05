@@ -81,11 +81,15 @@ func verifyBoundedFreshSourcePlacement(value config.Config,sources []volumecover
 // volume and exact non-reparse native ancestry. This is installation-only
 // readback: it cannot establish historical USN membership by itself.
 func verifyRetainedSeedInventory(p BoundedFreshSourcePlacement)(string,error){
- items,err:=config.DecodeRetainedInventory(p.RetainedInventory)
+ return VerifyRetainedSeedInventory(p.RetainedInventory,p.SourceGUIDs)
+}
+
+func VerifyRetainedSeedInventory(raw string,guids map[string]string)(string,error){
+ items,err:=config.DecodeRetainedInventory(raw)
  if err!=nil{return "",err}
  for _,item:=range items{
   drive:=strings.ToUpper(item.Path[:1])
-  if err:=ficustody.VerifyRetainedDirectoryIdentity(item.Path,item.VolumeSerial,item.FileIndex,p.SourceGUIDs[drive]);err!=nil{return "",err}
+  if err:=ficustody.VerifyRetainedDirectoryIdentity(item.Path,item.VolumeSerial,item.FileIndex,guids[drive]);err!=nil{return "",err}
  }
- return config.RetainedInventoryDigest(p.RetainedInventory)
+ return config.RetainedInventoryDigest(raw)
 }

@@ -53,6 +53,8 @@ func boundedVolumeBoundaryHash(route boundedUSNSourceRoute,plan []ficustody.Boun
 
 func prepareBoundedUSNSeeds(ctx context.Context,c storagebroker.StartupConfig,groups []serviceUSNVolumeCapture,r boundedSeedReaders)([]boundedPreparedUSNSeed,error){
  if ctx==nil||r.Query==nil||r.Roots==nil||r.VerifyPlacement==nil||r.Scan==nil{return nil,ficustody.ErrAccountingAccess}
+ retainedDigest,err:=usn.VerifyRetainedSeedInventory(c.RetainedInventory,c.SourceGUIDs)
+ if err!=nil||retainedDigest!=c.RetainedInventorySHA256{return nil,errors.Join(err,usncapture.ErrConflict)}
  routes,err:=planBoundedUSNSources(c,groups)
  if err!=nil{return nil,err}
  plan,err:=ficustody.BoundedInstallPlan(c.Placement,c.Writers)
@@ -123,6 +125,7 @@ func prepareBoundedUSNSeeds(ctx context.Context,c storagebroker.StartupConfig,gr
   if err:=verifyBootstrapJournalRetainsUSN(g,p.Seed.Source.NextUSN,current);err!=nil{return nil,err}
   if _,err:=os.Lstat(p.Route.QueueDir);!errors.Is(err,os.ErrNotExist){return nil,errors.Join(err,usncapture.ErrConflict)}
  }
+ if afterDigest,err:=usn.VerifyRetainedSeedInventory(c.RetainedInventory,c.SourceGUIDs);err!=nil||afterDigest!=retainedDigest{return nil,errors.Join(err,usncapture.ErrConflict)}
  return out,nil
 }
 
