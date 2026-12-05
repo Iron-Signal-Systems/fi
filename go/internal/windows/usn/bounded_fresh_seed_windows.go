@@ -161,8 +161,11 @@ func verifyBoundedFreshJournal(s volumecoverage.Source,original records.USNJourn
 // directories and seed files have been exclusively created and sealed.
 // It inventories those native directories, then chooses one original
 // journal boundary per physical source. All writers must remain stopped.
-func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,sids ficustody.IndependentWriterSIDs,routes []BoundedFreshSeedRoute)([]usncapture.BoundedSourceSeed,error){
- if ctx==nil||len(routes)==0||len(routes)!=len(p.SourceGUIDs){return nil,ficustody.ErrAccountingAccess}
+func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,sids ficustody.IndependentWriterSIDs,routes []BoundedFreshSeedRoute,auditWriter ...string)([]usncapture.BoundedSourceSeed,error){
+ if ctx==nil||len(routes)==0||len(routes)!=len(p.SourceGUIDs)||len(auditWriter)>1{return nil,ficustody.ErrAccountingAccess}
+ writer:=""
+ if len(auditWriter)==1{writer=auditWriter[0]}
+ if (p.PrivilegedAuditPath=="")!=(writer==""){return nil,ficustody.ErrAccountingAccess}
  retainedDigest,err:=verifyRetainedSeedInventory(p)
  if err!=nil{return nil,err}
  plan,err:=ficustody.BoundedInstallPlan(p.Placement,sids)
@@ -188,6 +191,11 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
    for j,item:=range plan{if item.Root==r.CustodyRoots[i]&&item.Object.Path==item.Root.Path&&before[j]==w.Identity{found=true;break}}
    if !found{return nil,ficustody.ErrAccountingAccess}
   }
+  auditWitness:=""
+  if writer!=""{
+   native.Snapshot,auditWitness,err=PrepareFreshConfiguredAuditSeed(ctx,p,writer,native)
+   if err!=nil{return nil,err}
+  }
   last,err:=queryFreshInstallJournal(ctx,r.Source)
   if err!=nil{return nil,err}
   if err:=verifyBoundedFreshJournal(r.Source,first,last,first.NextUSN);err!=nil{return nil,err}
@@ -202,6 +210,12 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
   }
   seed.InstalledBoundarySHA256,err=BoundedVolumeBoundaryHash(r.Drive,r.CustodyRoots,plan,before)
   if err!=nil{return nil,err}
+  if auditWitness!=""{
+   seed.PrivilegedAuditWitnessSHA256=auditWitness
+   seed.PrivilegedAuditWriterSID=writer
+   seed.ConfiguredRootInventorySHA256,err=usncapture.ConfiguredRootInventoryDigest(seed.WorkingRoot,seed.PoolRoot,native.Snapshot.ConfiguredRoots)
+   if err!=nil{return nil,err}
+  }
   seed.InitialState,err=json.Marshal(native.Snapshot)
   if err!=nil{return nil,err}
   seed,err=usncapture.SealBoundedSourceSeed(seed)
@@ -212,6 +226,7 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
  after,err:=ficustody.VerifyBoundedInstalledPlacement(p.Placement,sids,p.SourceGUIDs)
  if err!=nil||!reflect.DeepEqual(before,after){return nil,errors.Join(err,ficustody.ErrAccountingAccess)}
  for i,r:=range routes{
+  if err:=VerifyConfiguredAuditSeed(p,out[i],true);err!=nil{return nil,err}
   monitored,err:=boundedFreshMonitoredRoots(ctx,r)
   if err!=nil||!reflect.DeepEqual(monitored,out[i].MonitoredRoots){return nil,errors.Join(err,usncapture.ErrConflict)}
   current,err:=queryFreshInstallJournal(ctx,r.Source)
@@ -241,6 +256,7 @@ func VerifyBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,s
   seen[r.Drive]=true
   seed,err:=usncapture.ReadBoundedSourceSeed(r.QueueDir)
   if err!=nil{return err}
+  if err:=VerifyConfiguredAuditSeed(p,seed,true);err!=nil{return err}
   if seed.RetainedInventorySHA256!=retainedDigest||seed.Source.ScopeID!=r.Source.CaptureScopeID||seed.Source.VolumeIdentity!=r.Source.VolumeIdentity||(seed.PoolRoot==nil)!=(len(r.CustodyRoots)==1){return usncapture.ErrConflict}
   digest,err:=BoundedVolumeBoundaryHash(r.Drive,r.CustodyRoots,plan,before)
   if err!=nil||digest!=seed.InstalledBoundarySHA256{return errors.Join(err,usncapture.ErrConflict)}

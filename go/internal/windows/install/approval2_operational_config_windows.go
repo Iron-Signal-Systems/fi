@@ -17,6 +17,7 @@ import (
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
 )
 
 func approval2OperationalConfigProposal(
@@ -458,9 +459,13 @@ func createApproval2OperationalConfig(
 
     var rollbackCustody func()error
     if value.BoundedStorage.Configured(){
-        rollback,err:=provisionApprovedBoundedCustody(report,value,independent)
+        auditPath,err:=privilegedaudit.DirectoryForDataRoot(value.Storage.DataRoot)
         if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
-        rollbackCustody=rollback
+        restoreAudit,err:=sealFreshApprovedAuditDirectory(auditPath,independent.USNReader.SID,createdDirectories)
+        if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
+        rollback,err:=provisionApprovedBoundedCustody(report,value,independent)
+        if err!=nil{return nil,errors.Join(err,restoreAudit(),rollbackApproval2CreatedDirectories(createdDirectories))}
+        rollbackCustody=func()error{return errors.Join(rollback(),restoreAudit())}
     }else if value.Storage.Layout==config.IndependentStorageLayout{
         layout,err:=value.IndependentProducerLayout()
         if err!=nil{return nil,errors.Join(err,rollbackApproval2CreatedDirectories(createdDirectories))}
@@ -1120,4 +1125,32 @@ func validateApproval2OperationalConfigPlan(
 	}
 
 	return nil
+}
+
+// The existing Approval 2 ACL contract must precede the original native
+// journal boundary. Only a newly created empty FI directory is eligible.
+// Restore its original descriptor before the CONFIG rollback removes it.
+func sealFreshApprovedAuditDirectory(path,writerSID string,created []string)(func()error,error){
+ found:=false
+ for _,dir:=range created{if strings.EqualFold(filepath.Clean(dir),path){found=true;break}}
+ if !found||writerSID==""{return nil,errors.New("FI fresh helper audit root is not transaction-owned")}
+ info,err:=os.Lstat(path)
+ if err!=nil{return nil,err}
+ if err:=requireApproval2PlainDirectory(path);err!=nil{return nil,err}
+ entries,err:=os.ReadDir(path)
+ if err!=nil||len(entries)!=0{return nil,errors.Join(err,errors.New("FI fresh helper audit directory is not empty"))}
+ prior,err:=captureNamedSecurityDescriptorSDDL(path)
+ if err!=nil{return nil,err}
+ restore:=func()error{
+  now,err:=os.Lstat(path)
+  if err!=nil||!os.SameFile(info,now){return errors.Join(err,errors.New("FI helper audit rollback identity changed"))}
+  entries,err:=os.ReadDir(path)
+  if err!=nil||len(entries)!=0{return errors.Join(err,errors.New("FI helper audit rollback preserves nonempty directory"))}
+  return restoreNamedSecurityDescriptorFromSDDL(path,prior)
+ }
+ err=withEnabledProcessPrivilege("SeRestorePrivilege",func()error{return setNamedSecurityDescriptorFromSDDL(path,desiredFirstReleaseNativeCustodySDDL(writerSID))})
+ if err!=nil{return nil,errors.Join(err,restore())}
+ now,err:=os.Lstat(path)
+ if err!=nil||!os.SameFile(info,now){return nil,errors.Join(err,restore(),errors.New("FI fresh helper audit identity changed during ACL seal"))}
+ return restore,nil
 }

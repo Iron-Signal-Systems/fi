@@ -23,6 +23,7 @@ type freshNativeSeedInstall struct{
  placement usn.BoundedFreshSourcePlacement
  routes []usn.BoundedFreshSeedRoute
  handles map[string]freshNativeSeedHandle
+ auditWriterSID string
 }
 func(n *freshNativeSeedInstall)close()error{
  var err error
@@ -81,7 +82,7 @@ func(n *freshNativeSeedInstall)createFile(path,sddl string,created *[]independen
  return nil
 }
 func(n *freshNativeSeedInstall)commit(sids ficustody.IndependentWriterSIDs,created []independentCreatedCustody)error{
- seeds,err:=usn.PrepareBoundedFreshSeeds(context.Background(),n.placement,sids,n.routes)
+ seeds,err:=usn.PrepareBoundedFreshSeeds(context.Background(),n.placement,sids,n.routes,n.auditWriterSID)
  if err!=nil{return err}
  if len(seeds)!=len(n.routes){return ficustody.ErrAccountingAccess}
  // Build and validate every payload before the first write.

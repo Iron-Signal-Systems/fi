@@ -59,3 +59,29 @@ func requireEmptyFreshAuditDirectory(path string)error{
  if len(names)!=0||err!=io.EOF{return errors.Join(err,errors.New("FI fresh privileged audit directory is not empty"))}
  return nil
 }
+
+// VerifyConfiguredAuditSeed reopens the exact native root and DACL and
+// compares the sealed witness. Fresh installer verification also proves
+// no helper has written a descendant before the original boundary.
+func VerifyConfiguredAuditSeed(p BoundedFreshSourcePlacement,seed usncapture.BoundedSourceSeed,fresh bool)error{
+ local:=false
+ if p.PrivilegedAuditPath!=""{
+  if len(p.PrivilegedAuditPath)<3{return ficustody.ErrAccountingAccess}
+  guid:=p.SourceGUIDs[strings.ToUpper(p.PrivilegedAuditPath[:1])]
+  if guid==""{return ficustody.ErrAccountingAccess}
+  local=strings.EqualFold(guid,seed.Source.VolumeIdentity.VolumeGUID)
+ }
+ if !local{
+  if seed.PrivilegedAuditWitnessSHA256!=""||seed.ConfiguredRootInventorySHA256!=""{return usncapture.ErrConflict}
+  return nil
+ }
+ if seed.PrivilegedAuditWitnessSHA256==""||seed.PrivilegedAuditWriterSID==""{return usncapture.ErrConflict}
+ actual,err:=ficustody.ReadConfiguredNativeRoot(p.PrivilegedAuditPath,records.USNRootConfiguredStorage,seed.PrivilegedAuditWriterSID,seed.Source.VolumeIdentity)
+ if err!=nil{return err}
+ digest,err:=BoundedWitnessHash(actual)
+ if err!=nil||digest!=seed.PrivilegedAuditWitnessSHA256{return errors.Join(err,usncapture.ErrConflict)}
+ inventory,err:=usncapture.ConfiguredRootInventoryDigest(seed.WorkingRoot,seed.PoolRoot,[]records.USNAdditionalExclusionRoot{actual.Root})
+ if err!=nil||inventory!=seed.ConfiguredRootInventorySHA256{return errors.Join(err,usncapture.ErrConflict)}
+ if fresh{return requireEmptyFreshAuditDirectory(p.PrivilegedAuditPath)}
+ return nil
+}

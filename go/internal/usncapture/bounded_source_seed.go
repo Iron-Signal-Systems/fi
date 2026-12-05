@@ -45,6 +45,9 @@ type BoundedSourceSeed struct{
  RetainedInventorySHA256 string `json:"retained_inventory_sha256,omitempty"`
  // Exact immutable expanded native identities are inside InitialState.
  ConfiguredRootInventorySHA256 string `json:"configured_root_inventory_sha256,omitempty"`
+ // Native ACL witness for the separately protected helper boundary.
+ PrivilegedAuditWitnessSHA256 string `json:"privileged_audit_witness_sha256,omitempty"`
+ PrivilegedAuditWriterSID string `json:"privileged_audit_writer_sid,omitempty"`
  MonitoredRoots []BoundedMonitoredRoot `json:"monitored_roots"`
  InitialState json.RawMessage `json:"initial_state"`
  WitnessSHA256 string `json:"witness_sha256"`
@@ -63,6 +66,8 @@ func validateBoundedSeedFields(s BoundedSourceSeed)error{
  if s.Version!=BoundedNativeSeedVersion||!validCaptureSHA256(s.WorkingRootSHA256)||!validCaptureSHA256(s.InstalledBoundarySHA256){return ErrCorrupt}
  if s.RetainedInventorySHA256!=""&&!validCaptureSHA256(s.RetainedInventorySHA256){return ErrCorrupt}
  if s.ConfiguredRootInventorySHA256!=""&&!validCaptureSHA256(s.ConfiguredRootInventorySHA256){return ErrCorrupt}
+ if (s.PrivilegedAuditWitnessSHA256=="")!=(s.PrivilegedAuditWriterSID==""){return ErrCorrupt}
+ if s.PrivilegedAuditWitnessSHA256!=""&&(!validCaptureSHA256(s.PrivilegedAuditWitnessSHA256)||s.ConfiguredRootInventorySHA256==""||!strings.HasPrefix(s.PrivilegedAuditWriterSID,"S-1-5-21-")){return ErrCorrupt}
  if err:=validateCursor(s.Source);err!=nil{return err}
  scope,err:=VolumeCaptureScopeID(s.Source.VolumeIdentity)
  if err!=nil||scope!=s.Source.ScopeID{return errors.Join(err,ErrConflict)}
