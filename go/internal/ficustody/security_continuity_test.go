@@ -11,3 +11,14 @@ func TestSecurityContinuityClassification(t *testing.T){
   if IsSecurityContinuityFile(state,filepath.Join(state,name)){t.Fatal("payload misclassified",name)}
  }
 }
+
+func TestSecurityReleaseClassification(t *testing.T){
+ dir:=t.TempDir()
+ hash:="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+ for _,name:=range []string{"release-"+hash+".json",".release-open-123"}{
+  if !IsSecurityReleaseFile(dir,filepath.Join(dir,name)){t.Fatal(name)}
+ }
+ for _,name:=range []string{"release-1.json","batch-"+hash+".json","release-"+hash+".json.tmp",filepath.Join("nested","release-"+hash+".json"),filepath.Join("..","release-"+hash+".json")}{
+  if IsSecurityReleaseFile(dir,filepath.Join(dir,name)){t.Fatal("foreign receipt",name)}
+ }
+}

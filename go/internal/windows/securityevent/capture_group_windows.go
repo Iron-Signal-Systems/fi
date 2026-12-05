@@ -16,7 +16,6 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
- "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
@@ -153,11 +152,11 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  if err!=nil{return false,err}
  v,err:=p.loadGroupStage()
  fresh:=errors.Is(err,os.ErrNotExist)
+ var ends []securitycapture.Cursor
  if fresh{
   v=capturedGroupStage{Version:capturedGroupVersion,Before:p.current.Cursor,After:p.current.Cursor,
    ScopeID:scope,Collector:collector,Limits:limits}
   var deadline time.Time
-  var ends []securitycapture.Cursor
   total:=0
   for len(v.Segments)<maxCapturedGroupSegments&&total<maxCapturedGroupEvents{
    if err:=ctx.Err();err!=nil{return false,err}
@@ -198,9 +197,7 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
   return false,errors.New("Security group frozen source or publication policy differs")
  }
  if err:=p.verifyGroupSource(v);err!=nil{return false,err}
- g,selected,err:=v.replay()
- if err!=nil{return false,err}
- members,err:=p.publishFrozenGroup(ctx,v,g,fresh)
+ v,members,selected,err:=admitSecurityCandidate(ctx,v,ends,fresh,p.publishFrozenGroup)
  if err!=nil{return false,err}
  if err:=ctx.Err();err!=nil{return false,err}
  t:=captureProcessingTransaction{Version:captureProcessingVersion,Before:p.current,
@@ -268,4 +265,21 @@ func(p *CaptureProcessor) publishFrozenGroup(ctx context.Context,v capturedGroup
   if err:=p.writeProcessingWith(p.groupStagePath(),v,capturedStageLimit,&a);err!=nil{return nil,err}
  }
  return p.lane.PublishReplayReserved(ctx,g,spool.BatchCapacityAuthority{Reserve:a.Reserve,Poison:a.Poison})
+}
+
+// Reduce only a never-frozen group whose complete initial reservation
+// was explicitly denied. Recovery of a durable group is immutable.
+func admitSecurityCandidate(ctx context.Context,v capturedGroupStage,ends []securitycapture.Cursor,fresh bool,attempt func(context.Context,capturedGroupStage,spool.ReplayGroup,bool)([]spool.ReleasedBatch,error))(capturedGroupStage,[]spool.ReleasedBatch,int,error){
+ if ctx==nil||attempt==nil||len(v.Segments)==0||fresh&&len(ends)<len(v.Segments){return v,nil,0,ficustody.ErrAccountingAccess}
+ for{
+  if err:=ctx.Err();err!=nil{return v,nil,0,err}
+  g,selected,err:=v.replay()
+  if err!=nil{return v,nil,0,err}
+  members,err:=attempt(ctx,v,g,fresh)
+  if err==nil{return v,members,selected,nil}
+  if !fresh||!ficustody.IsCapacityDenial(err)||len(v.Segments)==1{return v,nil,0,err}
+  n:=(len(v.Segments)+1)/2
+  v.Segments=v.Segments[:n]
+  v.After=ends[n-1]
+ }
 }

@@ -83,7 +83,7 @@ func measureIndependentWorkingRoot(ctx context.Context,w BoundedRootWitness,lane
   }
   m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes-nodes}
   if isProducer{m.metadataFile=func(path string)bool{return isDirectSenderReceipt(lane.Lane.Producer.FrozenRaw,path)}}
-  if isProducer&&lane.Lane.Producer.ID==SecurityProducer{m.continuityFile=func(path string)bool{return IsSecurityContinuityFile(lane.Lane.Producer.State,path)}}
+  if isProducer&&lane.Lane.Producer.ID==SecurityProducer{m.continuityFile=func(path string)bool{return IsSecurityContinuityFile(lane.Lane.Producer.State,path)||IsSecurityReleaseFile(lane.Lane.Producer.Release,path)}}
   if err:=m.measureNativeTree(ctx,filepath.Join(w.Spec.Path,e.Name()),strings.TrimRight(root.FinalPath,"\\")+"\\"+e.Name(),root,true,1);err!=nil{return nil,err}
   nodes+=m.nodes
   if isProducer{

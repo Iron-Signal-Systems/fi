@@ -20,6 +20,7 @@ import (
 type AccountedLane struct{
  policy Policy
  capacity BatchCapacityAuthority
+ releaseCapacity *BatchCapacityAuthority
  releaseMu sync.Mutex
  streamingTargetBatchBytes int64
 }
@@ -83,7 +84,15 @@ func(l *AccountedLane) PublishRelease(members []ReleasedBatch)error{
  }
  return nil
 }
+// BindReleaseCapacity is a construction-time route for producers whose
+// independent continuity ledger owns release metadata.
+func(l *AccountedLane) BindReleaseCapacity(a BatchCapacityAuthority)error{
+ if l==nil||a.Reserve==nil||a.Poison==nil||l.releaseCapacity!=nil||accountedLaneMode(){return ErrBatchCapacityAuthority}
+ l.releaseCapacity=&a
+ return nil
+}
 func(l *AccountedLane) publishRelease(members []ReleasedBatch)error{
+ if l.releaseCapacity!=nil{return l.publishReleaseAccounted(members,*l.releaseCapacity)}
  return l.publishReleaseAccounted(members,l.capacity)
 }
 func(l *AccountedLane) publishReleaseAccounted(members []ReleasedBatch,capacity BatchCapacityAuthority)error{
