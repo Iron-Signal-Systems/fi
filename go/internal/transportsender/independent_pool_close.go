@@ -50,7 +50,10 @@ func verifyClosedPoolWork(w IndependentPoolWork,sourceID string)(string,Independ
  c,err=loadIndependentClaimIntent(dir)
  if err!=nil{return "",c,receipt,err}
  if c.GenerationID!=w.GenerationID||c.SourceID!=sourceID{return "",c,receipt,errors.New("FI closed pool receipt identity differs")}
- receipt,err=readPoolHandoff(filepath.Join(dir,poolHandoffName))
+ // Source-retired is the durable closure witness and carries the exact
+ // same transfer as handoff. After delivery, only a valid matching ACK
+ // permits absence of the redundant handoff file.
+ receipt,err=readPoolHandoff(filepath.Join(dir,poolSourceRetiredName))
  if err!=nil{return "",c,receipt,err}
  digest,err:=independentClaimDigest(c)
  if err!=nil{return "",c,receipt,err}
@@ -60,8 +63,9 @@ func verifyClosedPoolWork(w IndependentPoolWork,sourceID string)(string,Independ
   return "",c,receipt,errors.New("FI closed pool receipt does not bind exact claim")
  }
  if err:=validateGenerationTransferResult(receipt.Transfer);err!=nil{return "",c,receipt,err}
- if ok,err:=poolReceiptState(dir,poolSourceRetiredName,receipt);err!=nil||!ok{
-  return "",c,receipt,errors.Join(err,errors.New("FI closed pool receipt missing source retirement"))
+ if ok,err:=poolReceiptState(dir,poolHandoffName,receipt);err!=nil{return "",c,receipt,err}else if !ok{
+  ack,err:=readIndependentDelivery(dir,c)
+  if err!=nil||ack.Transfer!=receipt.Transfer{return "",c,receipt,errors.Join(err,errors.New("FI closed pool receipt missing handoff without exact ACK"))}
  }
  return dir,c,receipt,nil
 }

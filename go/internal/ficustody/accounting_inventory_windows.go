@@ -196,32 +196,45 @@ func MeasureBoundedPoolGeneration(ctx context.Context,w BoundedRootWitness,id st
 // receipt while validating the ACK. This never reads private producer
 // capture/state/work.
 func MeasureBoundedClosedPoolReceipt(ctx context.Context,w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,id string,maxNodes uint64)(ReclamationFootprint,error){
- var zero ReclamationFootprint
- if ctx==nil||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,".")||maxNodes==0{return zero,ErrReclamationProof}
+ var out ReclamationFootprint
+ if ctx==nil||maxNodes==0{return out,ErrReclamationProof}
+ err:=withPinnedClosedPoolReceipt(w,lane,s,id,func(path string,anchor IndependentObjectWitness)error{
+  m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
+  if err:=m.measureNativeTree(ctx,path,anchor.FinalPath,anchor,true,0);err!=nil{return err}
+  if m.bytes==0{return ErrReclamationProof}
+  out=ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes}
+  return nil
+ })
+ return out,err
+}
+func withPinnedClosedPoolReceipt(w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,id string,fn func(string,IndependentObjectWitness)error)error{
+ if fn==nil||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return ErrReclamationProof}
  layout,err:=NewFourProducerWindowsLayout(w.Spec.Path)
- if err!=nil{return zero,err}
+ if err!=nil{return err}
  exact,err:=layout.Producer(lane.Producer.ID)
- if err!=nil{return zero,err}
+ if err!=nil{return err}
  exact.SenderStage=""
- if exact!=lane.Producer{return zero,ErrReclamationProof}
+ if exact!=lane.Producer{return ErrReclamationProof}
  root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
- if err!=nil{return zero,err}
- if !sameBoundedIdentity(root.Identity,w.Identity){return zero,ErrReclamationProof}
+ if err!=nil{return err}
+ if !sameBoundedIdentity(root.Identity,w.Identity){return ErrReclamationProof}
  frozen,err:=InspectBoundedLeaf(layout,s,lane.Producer.ID,ACLSenderFrozen)
- if err!=nil{return zero,err}
+ if err!=nil{return err}
  h,current,err:=openIndependentObject(lane.Producer.FrozenRaw,true,false)
- if err!=nil{return zero,err}
+ if err!=nil{return err}
  defer windows.CloseHandle(h)
- if current.FileIndex!=frozen.FileIndex||!nativePathMatch(current,root.Identity,frozen.FinalPath){return zero,ErrReclamationProof}
+ if current.FileIndex!=frozen.FileIndex||!nativePathMatch(current,root.Identity,frozen.FinalPath){return ErrReclamationProof}
  name:="pool-closed-"+id
  path:=filepath.Join(lane.Producer.FrozenRaw,name)
- m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
- if err:=m.measureNativeTree(ctx,path,strings.TrimRight(frozen.FinalPath,"\\")+"\\"+name,root.Identity,true,0);err!=nil{return zero,err}
- if m.bytes==0{return zero,ErrReclamationProof}
+ ch,cw,err:=openIndependentObject(path,true,false)
+ if err!=nil{return err}
+ defer windows.CloseHandle(ch)
+ if !nativePathMatch(cw,root.Identity,strings.TrimRight(frozen.FinalPath,"\\")+"\\"+name){return ErrReclamationProof}
+ if err:=fn(path,cw);err!=nil{return err}
  after,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
- if err!=nil{return zero,err}
- if !sameBoundedIdentity(after.Identity,w.Identity){return zero,ErrReclamationProof}
- return ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes},nil
+ if err!=nil{return err}
+ if !sameBoundedIdentity(after.Identity,w.Identity){return ErrReclamationProof}
+ return nil
 }
 
 // BoundedWorkingClaimFootprint separates immutable handoff receipts

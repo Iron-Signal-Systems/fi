@@ -217,6 +217,9 @@ func waitPoolSchedule(ctx context.Context,d time.Duration)bool{
 }
 
 func nextPendingPoolWork(pool,sourceID,claimRoot string)(IndependentPoolWork,bool,error){
+ return nextPendingPoolWorkForCompaction(pool,sourceID,claimRoot,false)
+}
+func nextPendingPoolWorkForCompaction(pool,sourceID,claimRoot string,compact bool)(IndependentPoolWork,bool,error){
  var zero IndependentPoolWork
  works,err:=ListIndependentPoolWork(claimRoot,sourceID)
  if err!=nil{return zero,false,err}
@@ -230,7 +233,11 @@ func nextPendingPoolWork(pool,sourceID,claimRoot string)(IndependentPoolWork,boo
   for _,name:=range []string{"generation-"+w.GenerationID,poolDeliveredPrefix+w.GenerationID}{
    if _,err:=os.Lstat(filepath.Join(pool,name));err==nil{return w,true,nil}else if !errors.Is(err,os.ErrNotExist){return zero,false,err}
   }
-  // Compact receipts survive reclamation for now. Never send them again.
+  // Resume an ACKed but interrupted duplicate-handoff compaction.
+  // The exact ACK means no transport is opened for this work.
+  if compact{
+   if _,err:=os.Lstat(filepath.Join(dir,poolHandoffName));err==nil{return w,true,nil}else if !errors.Is(err,os.ErrNotExist){return zero,false,err}
+  }
  }
  return zero,false,nil
 }
@@ -346,7 +353,8 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
    defer wg.Done()
    if !admit(){return}
    for ctx.Err()==nil{
-    w,found,err:=nextPendingPoolWork(c.Pool,c.SourceID,lane.ClaimRoot)
+    a:=c.Working[lane.ID]
+    w,found,err:=nextPendingPoolWorkForCompaction(c.Pool,c.SourceID,lane.ClaimRoot,a!=nil&&a.DirectPool&&c.Accounting!=nil&&c.Accounting.ReclaimGeneration!=nil)
     if err!=nil{report(lane.ID,"delivery discovery",err);return}
     if !found{if !waitPoolSchedule(ctx,c.PollInterval){return};continue}
     acked,err:=poolWorkHasAcknowledgement(w,c.SourceID)

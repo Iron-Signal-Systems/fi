@@ -69,7 +69,19 @@ func TestPoolCheckpointCoverageAcrossRolloversWithoutACK(t *testing.T){
  ack,err:=transportgeneration.NewAcknowledgement(transportgeneration.AcknowledgementOutcomeRecorded,transfer)
  if err!=nil{t.Fatal(err)}
  if _,err:=DeliverClosedPoolGeneration(ctx,pool,sourceID,work[0],newScriptedGenerationStream(t,decision,&ack));err!=nil{t.Fatal(err)}
+ lane:=IndependentPoolLane{ID:"fixture",Spool:source,ClaimRoot:claims}
+ if _,_,err:=RedundantClosedPoolHandoff(ctx,pool,sourceID,lane,work[0].GenerationID);err==nil{t.Fatal("compaction allowed before payload removal")}
  if err:=ReclaimClosedPoolGeneration(ctx,pool,sourceID,work[0]);err!=nil{t.Fatal(err)}
+ sha,size,err:=RedundantClosedPoolHandoff(ctx,pool,sourceID,lane,work[0].GenerationID)
+ if err!=nil||len(sha)!=64||size==0{t.Fatal("missing exact duplicate footprint",sha,size,err)}
+ dir,err:=poolWorkDir(work[0]);if err!=nil{t.Fatal(err)}
+ if err:=os.Remove(filepath.Join(dir,poolHandoffName));err!=nil{t.Fatal(err)}
+ if sha,size,err:=RedundantClosedPoolHandoff(ctx,pool,sourceID,lane,work[0].GenerationID);err!=nil||sha!=""||size!=0{t.Fatal("compaction replay not idempotent",err)}
+ other,err:=poolWorkDir(work[1]);if err!=nil{t.Fatal(err)}
+ raw,err:=os.ReadFile(filepath.Join(other,poolHandoffName));if err!=nil{t.Fatal(err)}
+ if err:=os.Remove(filepath.Join(other,poolHandoffName));err!=nil{t.Fatal(err)}
+ if _,_,_,err:=verifyClosedPoolWork(work[1],sourceID);err==nil{t.Fatal("missing handoff without ACK accepted")}
+ if err:=os.WriteFile(filepath.Join(other,poolHandoffName),raw,0600);err!=nil{t.Fatal(err)}
  got,err=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,members)
  if err!=nil||!got.Complete||got.Generations!=2||got.ProofSHA256!=proof{t.Fatalf("ACK plus pending compressed coverage: %+v %v",got,err)}
 }

@@ -333,7 +333,7 @@ func DeleteBoundedBaselineTasks(ctx context.Context,w BoundedRootWitness,s Indep
 // Only the exact reviewed immutable filenames may reach handle-based deletion.
 // The public entry points independently bind the native leaf and custody proof.
 func validBoundedRetirementFileName(name string)bool{
- return validUSNRetirementName(name)||validSecurityWorkingName(name)||validSecurityProcessingArtifact(name)||validSecurityRetentionReceiptName(name)||validSecurityReleaseReceiptName(name)||name=="tasks.jsonl"||validBaselineSegmentName(name)
+ return validUSNRetirementName(name)||validSecurityWorkingName(name)||validSecurityProcessingArtifact(name)||validSecurityRetentionReceiptName(name)||validSecurityReleaseReceiptName(name)||name=="pool-handoff.json"||name=="tasks.jsonl"||validBaselineSegmentName(name)
 }
 func validSecurityRetentionReceiptName(name string)bool{
  const prefix="security-processing.json.retention-"
@@ -594,6 +594,25 @@ func DeleteBoundedSecurityReleaseReceipt(ctx context.Context,w BoundedRootWitnes
  if !validSecurityReleaseReceiptName(name)||size==0||size>4<<20||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
  return withPinnedSecurityMetadataLeaf(w,s,ACLProducerRelease,func(dir string,a IndependentObjectWitness)error{
   got,err:=boundedUSNFile(ctx,dir,a,name,sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
+  return err
+ })
+}
+
+func MeasureBoundedClosedPoolHandoff(ctx context.Context,w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,id,sha string,size uint64)(ReclamationFootprint,error){
+ var out ReclamationFootprint
+ if size==0||size>1<<20{return out,ErrReclamationProof}
+ err:=withPinnedClosedPoolReceipt(w,lane,s,id,func(dir string,anchor IndependentObjectWitness)error{
+  var err error
+  out,err=boundedUSNFile(ctx,dir,anchor,"pool-handoff.json",sha,size,false,ReclamationFootprint{})
+  return err
+ })
+ return out,err
+}
+func DeleteBoundedClosedPoolHandoff(ctx context.Context,w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,id,sha string,size uint64,expected ReclamationFootprint)error{
+ if size==0||size>1<<20||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
+ return withPinnedClosedPoolReceipt(w,lane,s,id,func(dir string,anchor IndependentObjectWitness)error{
+  got,err:=boundedUSNFile(ctx,dir,anchor,"pool-handoff.json",sha,size,true,expected)
   if err==nil&&got!=expected{return ErrReclamationProof}
   return err
  })
