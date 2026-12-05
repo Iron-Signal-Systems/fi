@@ -2,7 +2,7 @@ name: FI FreeBSD C220 Runtime Build
 
 on:
   push:
-    branches: [dev-backend, backend-usn, backend-usn-fix-volume-selective-binding, main]
+    branches: [dev-backend, backend-usn, backend-usn-fix-volume-selective-binding, backend-usn-fix-interrupted-origin, main]
     paths:
       - 'go/cmd/fi-receiver/**'
       - 'go/cmd/fi-crl-manager/**'

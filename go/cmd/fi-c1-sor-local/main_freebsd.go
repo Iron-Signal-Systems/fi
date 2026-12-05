@@ -52,6 +52,8 @@ func main() {
     recoveryAccept:=f.Bool("reconcile-committed-accept",false,"operator-approved reverify via separate B and journal-only Accepted; no SQL replay")
     recoveryBaselineRepair:=f.Bool("reconcile-committed-baseline-repair",false,"operator-approved insert-only missing server-baseline typed evidence; Accepted remains withheld")
     recoveryUSNRepair:=f.Bool("reconcile-committed-usn-repair",false,"operator-approved insert-only missing v1 USN typed evidence; Accepted remains withheld")
+    recoveryUSNOrigin:=f.String("reconcile-committed-usn-origin","","explicit blocked generation ID; admit only the exact signed prerequisite generation")
+    recoveryOriginReceipt:=f.String("recovery-origin-receipt","","exact receiver receipt SHA256 of prerequisite generation")
     staging:=f.String("staging-root","","disposable local fast-pool scratch for receiver-verified batch extraction; never receiver custody")
     preflight:=f.Bool("preflight",false,"read-only: verify local mode, custody mounts and DB without staging or ingestion")
     cloneRoot:=f.String("benchmark-clone-root","","explicit isolated C220 benchmark PGDATA root; enforces physical worker/publisher cluster identity")
@@ -73,6 +75,8 @@ func main() {
     if *recoveryAccept{selectedRecoveryModes++}
     if *recoveryBaselineRepair{selectedRecoveryModes++}
     if *recoveryUSNRepair{selectedRecoveryModes++}
+    if *recoveryUSNOrigin!=""{selectedRecoveryModes++}
+    if (*recoveryUSNOrigin=="")!=(*recoveryOriginReceipt==""){fatal(errors.New("FI C1 recovery: blocked generation and exact prerequisite receipt required together"))}
     if selectedRecoveryModes>1 {
         fatal(errors.New("FI C1 recovery: audit, typed repair and publication modes are mutually exclusive"))
     }
@@ -151,7 +155,7 @@ func main() {
     if *cloneRoot!=""{
         if e:=recordingest.PreflightC1SoRBenchmarkClone(ctx,config,*cloneRoot,*cloneSystemID);e!=nil{fatal(e)}
     }
-    if *recoveryAudit||*recoveryAccept||*recoveryBaselineRepair||*recoveryUSNRepair{
+    if *recoveryAudit||*recoveryAccept||*recoveryBaselineRepair||*recoveryUSNRepair||*recoveryUSNOrigin!=""{
         if *source==""||*gen==""||*ready!=""||*continuous||*preflight||
            *replay||*cloneRoot!=""||*cloneSystemID!=""||*cacheRoot!=""||
            *receiverCache=="" {
@@ -159,7 +163,7 @@ func main() {
         }
         // An active normal C1 worker must never overlap the operator's
         // independent read-only proof and exact journal publication.
-        if *recoveryAccept||*recoveryBaselineRepair||*recoveryUSNRepair{
+        if *recoveryAccept||*recoveryBaselineRepair||*recoveryUSNRepair||*recoveryUSNOrigin!=""{
             if st,e:=os.Lstat("/var/run/fi-c1-sor-live.pid");e==nil||!errors.Is(e,os.ErrNotExist){
                 _=st
                 fatal(errors.New("FI C1 recovery: live C1 PID file exists or is uninspectable; do not publish"))
@@ -167,12 +171,21 @@ func main() {
             expectedApproval:="ACCEPT_REVERIFIED_"+*gen
             if *recoveryBaselineRepair{expectedApproval="REPAIR_MISSING_BASELINE_"+*gen}
             if *recoveryUSNRepair{expectedApproval="REPAIR_MISSING_USN_"+*gen}
+            if *recoveryUSNOrigin!=""{expectedApproval="RECOVER_USN_ORIGIN_"+*recoveryUSNOrigin+"_"+*recoveryOriginReceipt}
             if os.Getenv("FI_C1_RECOVERY_APPROVED")!=expectedApproval{
                 fatal(errors.New("FI C1 recovery: exact generation-scoped FI_C1_RECOVERY_APPROVED required"))
             }
         }
         signed,e:=recordingest.LoadC1SoRReceiverVerifiedCache(ctx,config,*gen)
         if e!=nil{fatal(e)}
+        if *recoveryUSNOrigin!=""{
+            blocked,e:=recordingest.LoadC1SoRReceiverVerifiedCache(ctx,config,*recoveryUSNOrigin)
+            if e!=nil{_ =signed.Close();fatal(e)}
+            result,e:=recordingest.RecoverC1DirectUSNOrigin(ctx,config,blocked,signed,*recoveryOriginReceipt)
+            if e=errors.Join(e,blocked.Close(),signed.Close());e!=nil{fatal(e)}
+            fmt.Printf("FI C1 USN ORIGIN ACCEPTED source=%s generation=%s records=%d independent_B=true blocked_unchanged=true ready_unchanged=true\n",result.SourceID,result.GenerationID,result.Records)
+            return
+        }
         if *recoveryBaselineRepair||*recoveryUSNRepair{
             repair:=recordingest.RepairC1DirectCommittedServerBaseline
             if *recoveryUSNRepair{repair=recordingest.RepairC1DirectCommittedUSN}

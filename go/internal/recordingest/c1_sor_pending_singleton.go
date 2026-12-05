@@ -86,6 +86,7 @@ type c1ReadyOwner struct{
     maxGenerations int
     peakActive int
     deferredPlans map[c1ReadyGenerationKey]*c1V1Plan
+    recovery *c1V1OriginAuthority // only set by explicit exact-origin recovery
 }
 
 func(o *c1ReadyOwner)retire(key c1ReadyGenerationKey,accepted bool){

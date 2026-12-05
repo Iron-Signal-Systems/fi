@@ -191,6 +191,9 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
         if _,exists:=owner.active[key];exists||len(owner.active)>=owner.maxGenerations{
             return nil,errors.New("C1 READY: duplicate generation or admission capacity exceeded")
         }
+        if owner.recovery!=nil&&!owner.recovery.permitsTarget(key,start.ReceiptSHA256){
+            return nil,errors.New("C1 recovery: only the explicitly proved origin receipt may be admitted")
+        }
         owner.writes.RLock()
         defer owner.writes.RUnlock()
     }
@@ -227,6 +230,7 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
                 e=fmt.Errorf("C1 direct: unfinished generation %s/%s requires operator reconciliation",k.source,k.generation)
                 break
             }
+            if owner.recovery!=nil&&owner.recovery.permitsBlocked(k,receipt){continue}
             if expected,ok:=owner.active[k];!ok||expected!=receipt{
                 e=fmt.Errorf("C1 READY: unfinished generation %s/%s is not owned by this process; reconciliation required",k.source,k.generation)
                 break
