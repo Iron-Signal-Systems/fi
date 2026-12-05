@@ -18,6 +18,7 @@ import (
 func TestAcceptedGenerationReclamationExactReadyAndRetry(t *testing.T){
     f:=newGenerationTransactionFixture(t,false)
     f.config.Recorder.VerifiedBatchRoot=t.TempDir()
+    if err:=os.Chmod(f.config.Recorder.VerifiedBatchRoot,0700);err!=nil{t.Fatal(err)}
     first,err:=ReceiveGenerationAndAcknowledge(bytes.NewReader(f.transactionBytes),new(bytes.Buffer),f.config)
     if err!=nil{t.Fatal(err)}
     c:=Config{
