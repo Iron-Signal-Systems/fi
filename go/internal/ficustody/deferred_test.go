@@ -6,6 +6,7 @@ import(
   "strings"
   "encoding/json"
   "path/filepath"
+  "os"
   "crypto/sha256"
   "encoding/hex"
 
@@ -163,6 +164,10 @@ func TestExpandedDeferredCaptureRecoversExactDurableChain(t *testing.T){
  if err!=nil||out==nil{t.Fatalf("retained interval: %+v %v",out,err)}
  if out.Receipt.Policy!=records.USNCustodyExclusionExpanded||out.Receipt.OriginalRecordCount!=3||out.Receipt.RetainedRecordCount!=1||out.Receipt.ExcludedRecordCount!=2||out.Receipt.NativeWitnessSHA256!=seed.WitnessSHA256{t.Fatal("expanded receipt lost interval evidence")}
  if err:=d.PersistPrepared(out,store);err!=nil{t.Fatal(err)}
+ if destination:=os.Getenv("FI_WINDOWS_EXPANDED_EXCLUSION_FIXTURE");destination!=""{
+  encoded,err:=json.Marshal(out.Receipt);if err!=nil{t.Fatal(err)}
+  if err:=os.WriteFile(destination,encoded,0600);err!=nil{t.Fatal(err)}
+ }
  reopened,err:=usncapture.OpenBoundedAccounted(dir,seed,usncapture.DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
  recovered,err:=RecoverBoundedDeferredCapture(reopened,seed,liveWitness)
  if err!=nil||recovered.DurableUSN()!="300"||recovered.VolatileUSN()!="300"{t.Fatalf("expanded durable recovery: %v",err)}
