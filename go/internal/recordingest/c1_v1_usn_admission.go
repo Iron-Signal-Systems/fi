@@ -108,9 +108,16 @@ func c1V1ScanAdmission(ctx context.Context,g *PreparedGeneration)(*c1V1Plan,erro
     // Only mixed generations need a second scan, and only of batches
     // containing raw volume evidence. Retain just the requested trigger
     // keys, not all raw events or FileObservation payloads.
+    if err:=c1V1ScanRawProofs(ctx,g,p,rawBatches);err!=nil{return nil,err}
+    return p,nil
+}
+
+// Scan only the requested interval/trigger keys in another authenticated
+// receipt. The recovery path supplies all of that receipt's batch indices.
+func c1V1ScanRawProofs(ctx context.Context,g *PreparedGeneration,p *c1V1Plan,rawBatches []int)error{
     volumes:=make(map[c1V1Interval]records.VolumeIdentity)
     for _,d:=range p.demands{
-        if old,ok:=volumes[d.interval];ok&&old!=d.volume{return nil,errors.New("FI v1 admission: conflicting requested volume identity")}
+        if old,ok:=volumes[d.interval];ok&&old!=d.volume{return errors.New("FI v1 admission: conflicting requested volume identity")}
         volumes[d.interval]=d.volume
     }
     for _,i:=range rawBatches{
@@ -141,9 +148,9 @@ func c1V1ScanAdmission(ctx context.Context,g *PreparedGeneration)(*c1V1Plan,erro
             if _,wanted:=q.triggers[event];wanted{q.triggers[event]++}
             return nil
         })
-        if err!=nil{return nil,err}
+        if err!=nil{return err}
     }
-    return p,nil
+    return nil
 }
 
 // Read only accepted external source rows, never another generation's
