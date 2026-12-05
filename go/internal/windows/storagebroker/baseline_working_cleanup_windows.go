@@ -94,7 +94,7 @@ var errBaselineCustodyPending=errors.New("baseline sender custody incomplete")
 
 // Read the existing sealed receipt and catalog. Verify sender coverage
 // in bounded groups; retain the exact receipt and catalog themselves.
-func(b *baselineWorkingCleanup)verify(ctx context.Context,run,dir string)(rooteval.Progress,string,string,error){
+func(b *baselineWorkingCleanup)verify(ctx context.Context,run,dir string,prior *rooteval.CompletedTaskCleanup)(rooteval.Progress,string,string,error){
  var zero rooteval.Progress
  if err:=b.scope.verifyRetentionRoots();err!=nil{return zero,"","",err}
  receiptPath:=filepath.Join(b.state,"run-"+run+".json")
@@ -126,6 +126,14 @@ func(b *baselineWorkingCleanup)verify(ctx context.Context,run,dir string)(rootev
  count:=0
  flush:=func()error{
   if len(members)==0{return nil}
+  // A protected committed cleanup marker already proves the entire
+  // completed catalog's sender custody. Still validate current catalog
+  // membership, counters and digest; never rescan sender history for it.
+  if prior!=nil{
+   count+=len(members)
+   members=members[:0]
+   return nil
+  }
   proof,err:=transportsender.VerifyPoolCheckpointCoverage(ctx,b.scope.route.Spool,b.scope.route.ClaimRoot,b.scope.pool.Spec.Path,b.scope.source,members)
   if err!=nil{return err}
   if !proof.Complete{return errBaselineCustodyPending}
@@ -157,7 +165,28 @@ func(b *baselineWorkingCleanup)verify(ctx context.Context,run,dir string)(rootev
  if err:=flush();err!=nil{return zero,"","",err}
  if count==0{return zero,"","",errBaselineCustodyPending}
  if err:=b.scope.verifyRetentionRoots();err!=nil{return zero,"","",err}
+ if prior!=nil{
+  if err:=prior.Validate(p,actual);err!=nil{return zero,"","",errors.Join(err,ficustody.ErrReclamationProof)}
+  return p,actual,prior.CustodySHA256,nil
+ }
  return p,actual,hex.EncodeToString(hash.Sum(nil)),nil
+}
+
+// Read an earlier cleanup proof only inside the authority-owned pinned
+// retirement namespace. A missing marker is not a missing native root.
+func(b *baselineWorkingCleanup)priorCleanup(dir string)(*rooteval.CompletedTaskCleanup,error){
+ path,err:=rooteval.CompletedTaskCleanupPath(dir)
+ if err!=nil{return nil,err}
+ var prior *rooteval.CompletedTaskCleanup
+ err=ficustody.WithPinnedBoundedRetirementState(b.scope.working,b.scope.writers,func(state string)error{
+  if !strings.EqualFold(filepath.Dir(path),state){return ficustody.ErrReclamationProof}
+  r,err:=rooteval.ReadCompletedTaskCleanup(dir)
+  if errors.Is(err,os.ErrNotExist){return nil}
+  if err!=nil{return err}
+  prior=&r
+  return nil
+ })
+ return prior,err
 }
 func(b *baselineWorkingCleanup)publish(dir string,r rooteval.CompletedTaskCleanup)error{
  path,err:=rooteval.CompletedTaskCleanupPath(dir)
@@ -190,16 +219,24 @@ func(b *baselineWorkingCleanup)publish(dir string,r rooteval.CompletedTaskCleanu
 func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string)error{
  // Only runs with a sealed receipt and existing temporary tasks qualify.
  if _,err:=os.Lstat(filepath.Join(b.state,"run-"+run+".json"));err!=nil{return err}
- p,catalog,proof,err:=b.verify(ctx,run,dir)
+ prior,err:=b.priorCleanup(dir)
  if err!=nil{return err}
- task:=filepath.Join(dir,"tasks.jsonl")
- f,err:=os.Open(task)
+ p,catalog,proof,err:=b.verify(ctx,run,dir,prior)
  if err!=nil{return err}
- hash:=sha256.New()
- n,e:=io.Copy(hash,io.LimitReader(f,p.Tail+1))
- if err:=errors.Join(e,f.Close());err!=nil{return err}
- if n!=p.Tail{return ficustody.ErrReclamationProof}
- taskSHA:=hex.EncodeToString(hash.Sum(nil))
+ n:=p.Tail
+ var taskSHA string
+ if prior!=nil{
+  // Native measurement below rechecks the exact committed task digest.
+  taskSHA=prior.TaskSHA256
+ }else{
+  f,err:=os.Open(filepath.Join(dir,"tasks.jsonl"))
+  if err!=nil{return err}
+  hash:=sha256.New()
+  got,e:=io.Copy(hash,io.LimitReader(f,p.Tail+1))
+  if err:=errors.Join(e,f.Close());err!=nil{return err}
+  if got!=p.Tail{return ficustody.ErrReclamationProof}
+  taskSHA=hex.EncodeToString(hash.Sum(nil))
+ }
  w,s,id:=b.scope.working,b.scope.writers,b.scope.lane.Producer.ID
  inspect:=func(ctx context.Context,root,key string)(ficustody.ReclamationFootprint,error){
   if root!=b.rootID()||key!=run{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
@@ -211,12 +248,8 @@ func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string)error
  if err!=nil||footprint.Identity==""{return errors.Join(err,ficustody.ErrReclamationProof)}
  r,err:=rooteval.NewCompletedTaskCleanup(p,catalog,taskSHA,proof)
  if err!=nil{return err}
- // A previously committed marker is authoritative even if sender custody
- // transitioned to ACK since its publication. Its exact proof is retained.
- if prior,e:=rooteval.ReadCompletedTaskCleanup(dir);e==nil{
-  if err:=prior.Validate(p,catalog);err!=nil||prior.TaskSHA256!=taskSHA{return errors.Join(err,ficustody.ErrReclamationProof)}
-  r=prior
- }else if !errors.Is(e,os.ErrNotExist){return e}
+ // Preserve the exact committed marker on recovery.
+ if prior!=nil{r=*prior}
  if err:=b.publish(dir,r);err!=nil{return err}
  _,err=b.a.ReclaimVerifiedObject(ctx,b.rootID(),run,ficustody.VerifiedReclamation{
   Inspect:inspect,
@@ -238,7 +271,7 @@ func(b *baselineWorkingCleanup)step(ctx context.Context)error{
   if _,err:=os.Lstat(filepath.Join(dir,"tasks.jsonl"));errors.Is(err,os.ErrNotExist){continue}else if err!=nil{return err}
   if _,err:=os.Lstat(filepath.Join(b.state,"run-"+e.Name()+".json"));errors.Is(err,os.ErrNotExist){continue}else if err!=nil{return err}
   err:=b.cleanRun(ctx,e.Name(),dir)
-  if errors.Is(err,errBaselineCustodyPending)||errors.Is(err,os.ErrNotExist){continue}
+  if err==nil||errors.Is(err,errBaselineCustodyPending)||errors.Is(err,os.ErrNotExist){continue}
   return err
  }
  return nil
