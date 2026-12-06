@@ -177,6 +177,9 @@ WHERE source_id=$1 AND volume_guid=$2 AND volume_serial=$3::text::numeric
 }
 
 func projectContentHashes(ctx context.Context, tx pgx.Tx, sourceRecordID int64, value records.ContentHashObservation) error {
+    return projectContentHashesWithProof(ctx,tx,sourceRecordID,value,nil)
+}
+func projectContentHashesWithProof(ctx context.Context,tx pgx.Tx,sourceRecordID int64,value records.ContentHashObservation,proof *ntfs.ValidatedDescriptors)error{
 	var bytesHashed any
 	var md5, sha1, sha256 []byte
 	var err error
@@ -195,12 +198,14 @@ func projectContentHashes(ctx context.Context, tx pgx.Tx, sourceRecordID int64, 
 	if state, ok := ctx.Value(contentHashCopyContextKey{}).(*contentHashCopyState); ok && state != nil {
 		var numeric any
 		if bytesHashed != nil {
-			decimal := fmt.Sprint(bytesHashed)
-			number, valid := new(big.Int).SetString(decimal, 10)
-			if !valid {
-				return fmt.Errorf("invalid FI bytes_hashed numeric value %q", decimal)
-			}
-			numeric = pgtype.Numeric{Int: number, Exp: 0, Valid: true}
+            if proof!=nil&&proof.HashCountValidated{
+                numeric=fileBulkNumericUint(proof.HashBytes)
+            }else{
+                decimal:=value.BytesHashed
+                number,valid:=new(big.Int).SetString(decimal,10)
+                if !valid{return fmt.Errorf("invalid FI bytes_hashed numeric value %q",decimal)}
+                numeric=pgtype.Numeric{Int:number,Exp:0,Valid:true}
+            }
 		}
 
 		return state.add(ctx, tx, []any{
