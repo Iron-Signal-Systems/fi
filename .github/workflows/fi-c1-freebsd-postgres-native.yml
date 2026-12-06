@@ -37,6 +37,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh'
       - 'go/internal/recordingest/c1_*.go'
       - 'go/internal/recordingest/projector_usn_scoped*.go'
+      - 'go/internal/recordingest/usn_scoped_raw_equivalence.sql'
       - 'go/internal/recordingest/projector_usn_selective*.go'
       - 'go/internal/recordingest/projector_usn_volume*.go'
       - 'go/internal/recordingest/projector_usn_exclusion*.go'

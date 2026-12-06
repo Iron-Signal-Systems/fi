@@ -93,11 +93,16 @@ func validateUSNScopedCapture(scopeID string, v usnScopedCapturePayload) error {
         v.GovernedRecordCount+v.UnresolvedRecordCount!=v.IncludedRecordCount {
         return errors.New("FI scoped USN record conservation failed")
     }
+    // Validate the original event contract and order once through
+    // ValidateUSNReadBatch below. The classification pass only adds the
+    // scoped-specific range and policy checks.
+    var originalRecords []records.USNChangeObservation
+    if len(v.Included)>0 {
+        originalRecords=make([]records.USNChangeObservation,len(v.Included))
+    }
     governed,unresolved:=0,0
     for i,entry:=range v.Included{
-        if err:=records.ValidateUSNChangeObservation(entry.Source);err!=nil{
-            return fmt.Errorf("validate scoped USN event %d: %w",i,err)
-        }
+        originalRecords[i]=entry.Source
         pos,err:=strictScopedDecimal(entry.Source.USN)
         if err!=nil||pos<start||pos>=end{return fmt.Errorf("scoped source event %d outside original journal interval",i)}
         switch entry.Class{
@@ -122,9 +127,7 @@ func validateUSNScopedCapture(scopeID string, v usnScopedCapturePayload) error {
         JournalID:v.JournalID,
         StartUSN:v.StartUSN,
         NextUSN:v.NextUSN,
-    }
-    for _,entry:=range v.Included {
-        original.Records=append(original.Records,entry.Source)
+        Records:originalRecords,
     }
     if err:=records.ValidateUSNReadBatch(original);err!=nil{
         return fmt.Errorf("invalid reconstructed raw USN source: %w",err)

@@ -126,3 +126,26 @@ func TestUSNScopedCaptureZeroEventBatchDigestVerifiesBothGoSliceEncodings(t *tes
         }
     }
 }
+
+func TestUSNScopedCaptureRejectsUnsortedOriginalWithMatchingDigest(t *testing.T) {
+    v:=testUSNScopedCapturePayload()
+    second:=v.Included[0]
+    second.Source.USN="103"
+    v.Included=append(v.Included,second)
+    v.SourceRecordCount=2
+    v.IncludedRecordCount=2
+    v.GovernedRecordCount=2
+    raw:=records.USNReadBatch{
+        ObservedAt:v.CapturedAt,CollectionMethod:v.CollectionMethod,
+        ScopeID:v.CaptureScopeID,VolumeIdentity:v.VolumeIdentity,
+        JournalID:v.JournalID,StartUSN:v.StartUSN,NextUSN:v.NextUSN,
+        Records:[]records.USNChangeObservation{v.Included[0].Source,v.Included[1].Source},
+    }
+    b,err:=json.Marshal(raw)
+    if err!=nil{t.Fatal(err)}
+    sum:=sha256.Sum256(b)
+    v.SourceBatchSHA256=hex.EncodeToString(sum[:])
+    if err:=validateUSNScopedCapture(v.GovernedScopeID,v);err==nil{
+        t.Fatal("accepted unsorted raw events with a matching source digest")
+    }
+}
