@@ -153,6 +153,9 @@ func RunC1SoRLocalReadySourcesPass(ctx context.Context,c C1SoRLocalConfig,
 type c1ReadyTicketContextKey struct{}
 type c1ReadyTicket struct{
     previous *c1ReadyTicket
+    // Continuous admission snapshots only still-active earlier tickets.
+    // Do not retain an unbounded linked list across process lifetime.
+    prerequisites []*c1ReadyTicket
     done chan struct{}
     err error // immutable after done closes
     activeAtAdmission int
@@ -160,6 +163,13 @@ type c1ReadyTicket struct{
 }
 
 func(t *c1ReadyTicket)waitPrior(ctx context.Context)error{
+    for _,prior:=range t.prerequisites{
+        select{
+        case <-ctx.Done():return ctx.Err()
+        case <-prior.done:
+            if prior.err!=nil{return fmt.Errorf("C1 READY: earlier generation not Accepted for stateful USN: %w",prior.err)}
+        }
+    }
     for prior:=t.previous;prior!=nil;prior=prior.previous{
         select{
         case <-ctx.Done():return ctx.Err()

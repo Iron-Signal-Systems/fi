@@ -38,8 +38,8 @@ func main() {
     gen:=f.String("generation-id","","one original signed generation")
     ready:=f.String("ready-root","","original receiver READY queue (single finite pass)")
     batch:=f.Uint64("ready-batch-size",16,"max READY retirements per process-wide pass")
-    continuous:=f.Bool("continuous",false,"run governed READY passes until interrupted; disabled by default")
-    poll:=f.Duration("poll-interval",5*time.Second,"interval between finite READY passes; only with continuous")
+    continuous:=f.Bool("continuous",false,"run rolling governed READY scheduler until interrupted; disabled by default")
+    poll:=f.Duration("poll-interval",5*time.Second,"idle/deferred READY discovery interval; only with continuous")
     custody:=f.String("custody-root","","receiver original generation custody mounted read-only in fi-sor")
     recorded:=f.String("recorded-root","","receiver original recorded receipts mounted read-only in fi-sor")
     namespaces:=f.Bool("source-namespaces",false,"original per-source receipt namespaces")
@@ -230,25 +230,21 @@ func main() {
         if err!=nil{fatal(err)}
         defer closeExecutor()
         ctx=sharedCtx
-        for {
-            if ctx.Err()!=nil{return}
-            retired,e:=recordingest.RunC1SoRLocalReadySourcesPass(ctx,config,orderedSources,*ready,*batch)
-            if e!=nil{fatal(e)}
-            fmt.Printf("FI C1 SOR LOCAL READY PASS source=%s accepted=%d original_custody_preserved=true continuous=%t\n",
-                strings.Join(orderedSources,","),retired,*continuous)
-            if !*continuous{return}
-            // A bounded pass limits inventory, not throughput. Recheck every
-            // registered source immediately while retirement makes progress.
-            // All-empty or dependency-only passes still wait, avoiding spin.
-            if retired>0{continue}
-            timer:=time.NewTimer(*poll)
-            select {
-            case <-ctx.Done():
-                timer.Stop()
-                return
-            case <-timer.C:
+        if *continuous{
+            if e:=recordingest.RunC1SoRLocalReadyContinuous(ctx,config,orderedSources,*ready,*poll);e!=nil{
+                if ctx.Err()!=nil&&errors.Is(e,ctx.Err()){return}
+                // Release the shared executor after all admitted generations
+                // have returned, before fatal exits the process.
+                closeExecutor()
+                fatal(e)
             }
+            return
         }
+        retired,e:=recordingest.RunC1SoRLocalReadySourcesPass(ctx,config,orderedSources,*ready,*batch)
+        if e!=nil{closeExecutor();fatal(e)}
+        fmt.Printf("FI C1 SOR LOCAL READY PASS source=%s accepted=%d original_custody_preserved=true continuous=false\n",
+            strings.Join(orderedSources,","),retired)
+        return
     }
     receipt,e:=recordingest.C1SoRLocalRecordedReceipt(config,*gen)
     if e!=nil{fatal(e)}
