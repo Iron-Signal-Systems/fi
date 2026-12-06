@@ -105,7 +105,7 @@ storage.usn_capture_dir = C:\ProgramData\FI\usn-capture
   }
   if err==nil{t.Errorf("%s: unsafe or incomplete inventory accepted",name)}
  }
- want:=map[string]bool{"FICollector":true,"FIGovernedRootCollector":true,"FIUSNEngine":true,"FISecurityEngine":true,"FISender":true,"FIObjReader":true,"FIUSNReader":true,"FICRLRefresher":true,"FIRootConfigUpdater":true,"FIStorageAuthority":true}
+ want:=map[string]bool{"FICollector":true,"FIGovernedRootCollector":true,"FIGovernedObservationEngine":true,"FIUSNEngine":true,"FISecurityEngine":true,"FISender":true,"FIObjReader":true,"FIUSNReader":true,"FICRLRefresher":true,"FIRootConfigUpdater":true,"FIStorageAuthority":true}
  for _,name:=range overwriteServices{
   if !want[name]{t.Fatalf("unreviewed or duplicate retirement service: %s",name)}
   delete(want,name)
