@@ -57,7 +57,7 @@ $releaseID = "iss-fi-usn-$short"
 # requires typed operator consent before touching FI-owned state.
 if (-not $BuildOnly) {
     $target = Invoke-Command -ComputerName $ComputerName -Authentication Kerberos -ScriptBlock {
-        $names = @('FICollector','FIGovernedRootCollector','FIUSNEngine','FISecurityEngine','FISender','FIUSNReader','FIObjReader','FICRLRefresher','FIRootConfigUpdater')
+        $names = @('FIStorageAuthority','FICollector','FIGovernedRootCollector','FIUSNEngine','FISecurityEngine','FISender','FIUSNReader','FIObjReader','FICRLRefresher','FIRootConfigUpdater')
         $services = @(Get-Service -Name $names -ErrorAction SilentlyContinue)
         [pscustomobject]@{
             ServiceCount = [int]$services.Count
@@ -145,6 +145,11 @@ try {
         Write-Host "SIGNED BUILD-ONLY PACKAGE READY: $packagePath"
         Write-Host "APPROVED COMMIT: $commit"
         Write-Host 'No WinRM transfer, installation, service activation, or 22B mutation occurred.'
+        if ($SourceBranch -eq 'windows-usn-storage-simplification') {
+            Write-Host 'BOUNDED STORAGE CANDIDATE: do not reuse the legacy installed configuration.'
+            Write-Host 'Before staging, review docs/deployment/WINDOWS-BOUNDED-STORAGE-ACCEPTANCE.md at the approved commit.'
+            Write-Host 'This build is not installed acceptance or release approval.'
+        }
         Write-Host 'No package transfer has occurred. This package can be staged on existing'
         Write-Host 'ISS-FS-22B for a separate explicitly approved FI-only development replacement.'
     } else {
