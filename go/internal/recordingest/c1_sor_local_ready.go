@@ -41,13 +41,13 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
     markers,err:=generationready.ReadReceiptNamesForSource(readyRoot,c.SourceID,maxReadyInventory+1)
     if err!=nil{return 0,err}
     if len(markers)>maxReadyInventory{return 0,errors.New("FI C1 READY: source queue exceeds bounded inventory")}
-    identities:=make(map[string]string,len(markers))
+    identities:=make(map[string]c1ReadyReceiptIdentity,len(markers))
     for _,marker:=range markers{
         identity,e:=c1OriginalReadyReceipt(C1ReadyQueueConfig{SourceID:c.SourceID,GenerationLoad:C1SoRLocalGenerationLoad(c)},marker)
         if e!=nil{return 0,e}
-        identities[marker]=identity.generationID
+        identities[marker]=identity
     }
-    sort.Slice(markers,func(i,j int)bool{return identities[markers[i]]<identities[markers[j]]})
+    sort.Slice(markers,func(i,j int)bool{return identities[markers[i]].generationID<identities[markers[j]].generationID})
     owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
     workers:=1
     if owner!=nil{workers=owner.maxGenerations}
@@ -81,7 +81,7 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
                 mu.Unlock()
                 ticket:=tickets[index]
                 genCtx:=context.WithValue(ctx,c1ReadyTicketContextKey{},ticket)
-                e:=runC1SoRLocalReadyMarker(genCtx,c,readyRoot,markers[index])
+                e:=runC1SoRLocalReadyIdentity(genCtx,c,readyRoot,markers[index],identities[markers[index]])
                 isDeferred:=errors.Is(e,errC1V1DependencyDeferred)
                 if !isDeferred{ticket.err=e}
                 close(ticket.done)
@@ -89,7 +89,7 @@ func RunC1SoRLocalReadyPass(ctx context.Context,c C1SoRLocalConfig,
                 if isDeferred{
                     deferred++
                     reserved--
-                    fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true\n",c.SourceID,identities[markers[index]])
+                    fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true\n",c.SourceID,identities[markers[index]].generationID)
                 }else if e!=nil{
                     if first==nil{first=e}
                 }else{
@@ -131,12 +131,25 @@ func(t *c1ReadyTicket)waitPrior(ctx context.Context)error{
 
 func runC1SoRLocalReadyMarker(ctx context.Context,c C1SoRLocalConfig,readyRoot,marker string)error{
     load:=C1SoRLocalGenerationLoad(c)
+    if err:=ctx.Err();err!=nil{return err}
+    want,err:=c1OriginalReadyReceipt(C1ReadyQueueConfig{
+        SourceID:c.SourceID,GenerationLoad:load,
+    },marker)
+    if err!=nil{return err}
+    return runC1SoRLocalReadyIdentity(ctx,c,readyRoot,marker,want)
+}
+
+// The pass already read the immutable receipt for chronology. Preserve its
+// full identity, not just its generation name. Before SQL mutation the live
+// cache loader independently binds the same receipt to authenticated custody.
+func runC1SoRLocalReadyIdentity(ctx context.Context,c C1SoRLocalConfig,
+    readyRoot,marker string,want c1ReadyReceiptIdentity)error{
     var newlyAcceptedRecords int64
         if err:=ctx.Err();err!=nil{return err}
-        want,err:=c1OriginalReadyReceipt(C1ReadyQueueConfig{
-            SourceID:c.SourceID,GenerationLoad:load,
-        },marker)
-        if err!=nil{return err}
+        if want.generationID==""||!c1ExactSHA256Hex(want.receiptSHA)||
+            generationrecorder.RecordedReceiptObjectName(c.SourceID,want.generationID)!=marker{
+            return errors.New("FI C1 local READY: invalid scheduled original receipt identity")
+        }
         status,err:=c1ReadCanonicalAcceptanceAfterB(ctx,c.WorkerDSN,
             c.SourceID,want.generationID,want.receiptSHA)
         if err!=nil{return fmt.Errorf("FI C1 local READY: canonical read-only status: %w",err)}
@@ -151,6 +164,11 @@ func runC1SoRLocalReadyMarker(ctx context.Context,c C1SoRLocalConfig,readyRoot,m
             g,e:=LoadC1SoRReceiverVerifiedCache(ctx,c,want.generationID)
             if e!=nil{return fmt.Errorf("FI C1 local READY: original receiver batch source: %w",e)}
             extractionElapsed:=time.Since(overallStart)
+            if g.Receipt.Descriptor.SourceID!=c.SourceID||
+               g.Receipt.Descriptor.GenerationID!=want.generationID||
+               g.ReceiptSHA256!=want.receiptSHA{
+                return errors.Join(errors.New("FI C1 local READY: cache receipt differs from scheduled immutable receipt"),g.Close())
+            }
             result,runErr:=RunC1SoRLocalGeneration(ctx,c,g)
             closeErr:=g.Close()
             completeElapsed:=time.Since(overallStart)

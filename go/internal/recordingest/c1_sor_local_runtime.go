@@ -213,12 +213,15 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     if status!=c1handoff.FinalVerified{
         return result,errors.New("FI C1 local: unrecognized canonical status")
     }
+    admissionStart:=time.Now()
     // Missing v1 evidence is detected before Bootstrap can stage any SQL.
     deferLocalSelective:=false
     if !c.Custody.BenchmarkClone{
         deferLocalSelective,err=c1V1CheckAdmission(ctx,c,g)
         if err!=nil{return result,err}
     }
+    admissionElapsed:=time.Since(admissionStart)
+    bootstrapStart:=time.Now()
     service,err:=NewC1SoRService(c.WorkerDSN,c.SQLWorkersMax)
     if err!=nil{return result,err}
     defer service.Close()
@@ -233,6 +236,8 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
         if ids[i]<=0{return result,fmt.Errorf("FI C1 local: signed batch %d has no SQL identity",i)}
         signed[i].SourceBatchID=ids[i]
     }
+    bootstrapElapsed:=time.Since(bootstrapStart)
+    prepStart:=time.Now()
     prep,_:=ctx.Value(c1SharedPrepContextKey{}).(*privateP5Pool)
     if prep==nil{
         prep,err=newC1P5RuntimePool(ctx,1)
@@ -246,6 +251,8 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     fmt.Printf("FI C1 SOR LOCAL INGEST CLOCK START utc=%s source=%s generation=%s sql_workers_max=%d direct=true shared_ram=false mtls_handoff=false original_p5=true original_p6=true\n",
         time.Now().UTC().Format(time.RFC3339Nano),
         start.SourceID,start.GenerationID,c.SQLWorkersMax)
+    fmt.Printf("FI C1 LOCAL ADMISSION TIMING source=%s generation=%s dependency_seconds=%.3f bootstrap_seconds=%.3f preparation_seconds=%.3f\n",
+        start.SourceID,start.GenerationID,admissionElapsed.Seconds(),bootstrapElapsed.Seconds(),time.Since(prepStart).Seconds())
     ingestStart:=time.Now()
     var totals privateC1PrepTotals
     groupRows,groupSizes,err:=privateC1ConsumeContinuousSigned(

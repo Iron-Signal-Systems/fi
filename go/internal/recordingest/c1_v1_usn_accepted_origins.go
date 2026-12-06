@@ -9,14 +9,28 @@ import (
  "context"
  "errors"
  "fmt"
+ "time"
 
  "github.com/jackc/pgx/v5"
 )
 
 func verifyC1V1AcceptedOrigins(ctx context.Context,tx pgx.Tx,generationID int64)error{
+ started:=time.Now()
+ defer func(){fmt.Printf("FI C1 USN ACCEPTED ORIGIN TIMING recorded_generation_id=%d elapsed_seconds=%.3f\n",generationID,time.Since(started).Seconds())}()
  var id int64
  err:=tx.QueryRow(ctx,`
-WITH observations AS (
+WITH accepted_origins AS MATERIALIZED (
+ SELECT g.recorded_generation_id
+ FROM fi.recorded_generation g
+ JOIN fi.recorded_generation current_generation
+   ON current_generation.recorded_generation_id=$1 AND current_generation.source_id=g.source_id
+ JOIN fi.ingest_journal j ON j.source_id=g.source_id AND j.generation_id=g.generation_id
+   AND j.outcome='Accepted'
+ GROUP BY g.recorded_generation_id,g.transfer_sha256,g.record_count
+ HAVING count(*)=1 AND count(*) FILTER (
+   WHERE j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count
+ )=1
+), observations AS (
  SELECT o.* FROM fi.usn_selective_observation o
  JOIN fi.source_record sr USING(source_record_id)
  JOIN fi.source_batch sb USING(source_batch_id)
@@ -35,10 +49,8 @@ JOIN fi.source_batch hb ON hb.source_batch_id=hs.source_batch_id
 JOIN fi.recorded_generation hg ON hg.recorded_generation_id=hb.recorded_generation_id
 JOIN fi.ntfs_object obj ON obj.ntfs_object_id=o.file_ntfs_object_id
 WHERE (
- hg.recorded_generation_id<>$1 AND (
-  (SELECT count(*) FROM fi.ingest_journal j WHERE j.source_id=hg.source_id AND j.generation_id=hg.generation_id AND j.outcome='Accepted')<>1
-  OR NOT EXISTS(SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=hg.source_id AND j.generation_id=hg.generation_id
-   AND j.outcome='Accepted' AND j.transfer_sha256=hg.transfer_sha256 AND j.records_committed=hg.record_count)
+ hg.recorded_generation_id<>$1 AND NOT EXISTS(
+   SELECT 1 FROM accepted_origins a WHERE a.recorded_generation_id=hg.recorded_generation_id
  )
 ) OR EXISTS(
  SELECT 1 FROM claimed t WHERE t.source_record_id=o.source_record_id AND t.n>(
@@ -53,10 +65,9 @@ WHERE (
    AND c.source_record_count=h.source_record_count
    AND c.file_identity_method=obj.identity_method_version AND c.file_reference_number=obj.file_reference_number
    AND c.file_sequence_number=obj.sequence_number AND c.usn=t.usn
-   AND (cg.recorded_generation_id=$1 OR (
-    (SELECT count(*) FROM fi.ingest_journal j WHERE j.source_id=cg.source_id AND j.generation_id=cg.generation_id AND j.outcome='Accepted')=1
-    AND EXISTS(SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=cg.source_id AND j.generation_id=cg.generation_id
-     AND j.outcome='Accepted' AND j.transfer_sha256=cg.transfer_sha256 AND j.records_committed=cg.record_count)))
+   AND (cg.recorded_generation_id=$1 OR EXISTS(
+    SELECT 1 FROM accepted_origins a WHERE a.recorded_generation_id=cg.recorded_generation_id
+   ))
  )
 )
 LIMIT 1
