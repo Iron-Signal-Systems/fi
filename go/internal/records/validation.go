@@ -283,42 +283,65 @@ func ValidateReparseObservation(reparse ReparseObservation) error {
 // that every interpreted field is the deterministic projection of the raw
 // UTF-16 stream name.
 func ValidateStreamIdentity(identity StreamIdentity) error {
+    _,err:=validateStreamIdentityRaw(identity)
+    return err
+}
+
+// ValidatedStreamNames are the exact signed binary stream names.
+type ValidatedStreamNames struct{ Name,RawName []byte }
+
+func validateStreamIdentityRaw(identity StreamIdentity)(ValidatedStreamNames,error){
+    var names ValidatedStreamNames
 	if err := require(identity.RawNameUTF16LEBase64URL, "stream_identity.raw_name_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedStreamNames{},err
 	}
-	rawUnits, err := decodeUTF16LEBase64URLUnits(identity.RawNameUTF16LEBase64URL, "stream_identity.raw_name_utf16le_base64url")
+	raw,err:=decodeUTF16LEBase64URLBytes(identity.RawNameUTF16LEBase64URL,"stream_identity.raw_name_utf16le_base64url")
 	if err != nil {
-		return err
+		return ValidatedStreamNames{},err
 	}
 
+    names.RawName=raw
+    rawUnits:=make([]uint16,len(raw)/2)
+    for i:=range rawUnits{rawUnits[i]=binary.LittleEndian.Uint16(raw[i*2:])}
 	switch identity.Kind {
 	case StreamDefaultData:
 		if identity.NameUTF16LEBase64URL != "" || identity.StreamType != "$DATA" {
-			return invalid("Conflict", "stream_identity")
+			return ValidatedStreamNames{},invalid("Conflict", "stream_identity")
 		}
 	case StreamNamedData, StreamOther:
 		if err := require(identity.NameUTF16LEBase64URL, "stream_identity.name_utf16le_base64url"); err != nil {
-			return err
+			return ValidatedStreamNames{},err
 		}
-		if err := validateUTF16LEBase64URL(identity.NameUTF16LEBase64URL, "stream_identity.name_utf16le_base64url"); err != nil {
-			return err
+		names.Name,err=decodeUTF16LEBase64URLBytes(identity.NameUTF16LEBase64URL,"stream_identity.name_utf16le_base64url")
+        if err!=nil{
+			return ValidatedStreamNames{},err
 		}
 		if err := require(identity.StreamType, "stream_identity.stream_type"); err != nil {
-			return err
+			return ValidatedStreamNames{},err
 		}
 	default:
-		return invalid("UnsupportedValue", "stream_identity.kind")
+		return ValidatedStreamNames{},invalid("UnsupportedValue", "stream_identity.kind")
 	}
 
 	expected := StreamIdentityFromRawUTF16(rawUnits)
 	if identity != expected {
-		return invalid("Conflict", "stream_identity")
+		return ValidatedStreamNames{},invalid("Conflict", "stream_identity")
 	}
-	return nil
+	return names,nil
 }
 
 // ValidateStreamInventory validates stream-enumeration state and ordering.
 func ValidateStreamInventory(inventory StreamInventory) error {
+    return validateStreamInventory(inventory,nil)
+}
+
+func ValidateStreamInventoryRaw(inventory StreamInventory)([]ValidatedStreamNames,error){
+    var names []ValidatedStreamNames
+    if err:=validateStreamInventory(inventory,&names);err!=nil{return nil,err}
+    return names,nil
+}
+
+func validateStreamInventory(inventory StreamInventory,names *[]ValidatedStreamNames) error {
 	if err := validateObservationState(inventory.State, "stream_inventory.state"); err != nil {
 		return err
 	}
@@ -337,9 +360,9 @@ func ValidateStreamInventory(inventory StreamInventory) error {
 
 	previous := ""
 	for i, stream := range inventory.Streams {
-		if err := ValidateStreamIdentity(stream.Identity); err != nil {
-			return err
-		}
+		raw,err:=validateStreamIdentityRaw(stream.Identity)
+        if err!=nil{return err}
+        if names!=nil{*names=append(*names,raw)}
 		if err := validateDecimal(stream.LogicalSize, fmt.Sprintf("stream_inventory.streams[%d].logical_size", i)); err != nil {
 			return err
 		}
