@@ -196,6 +196,7 @@ RETURNING source_record_id
   }
  }
  audit("RelationallyEquivalent",2,2)
+ proveNormalizedUSNArrivalOrders(t,ctx,tx,scopedRecord,[]int64{eventRecord0,eventRecord1})
  if _,err:=tx.Exec(ctx,"SAVEPOINT scoped_raw_fault");err!=nil{t.Fatal(err)}
  if _,err:=tx.Exec(ctx,"UPDATE fi.usn_volume_change SET source_info_raw=7 WHERE source_record_id=$1",eventRecord1);err!=nil{t.Fatal(err)}
  audit("FactMismatch",2,1)
