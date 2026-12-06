@@ -257,19 +257,25 @@ RETURNING source_record_id
     // canonical projector, including nested File evidence and duplicate
     // trigger values that must be counted separately for each observation.
     if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_group");err!=nil{t.Fatal(err)}
+    // A distinct governed scope can independently observe the same original
+    // File-ID/USN; B correctly rejects duplicate interval/root/scope/File-ID.
+    secondPrepared:=prepared[1]
+    secondPrepared.value.GovernedScopeID=payload.GovernedScopeID+"-second"
+    secondPrepared.value.RootIdentity=payload.FileIdentity
+    if err:=validateUSNSelectiveObservation(secondPrepared.value.GovernedScopeID,secondPrepared.value);err!=nil{t.Fatal(err)}
     var secondObservationID int64
     if err:=tx.QueryRow(ctx,`
 INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,
  written_at,record_bytes,record_sha256,ingest_version)
 VALUES ($1,2,$2,'USNSelectiveObservation',$3,$4,512,$5,$6)
 RETURNING source_record_id
-`,batchID,SpoolRecordVersion,payload.GovernedScopeID,time.Now().UTC(),digest[:],IngestVersion).Scan(&secondObservationID);err!=nil{t.Fatal(err)}
+`,batchID,SpoolRecordVersion,secondPrepared.value.GovernedScopeID,time.Now().UTC(),digest[:],IngestVersion).Scan(&secondObservationID);err!=nil{t.Fatal(err)}
     groupCtx:=context.WithValue(ctx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
     groupCtx=context.WithValue(groupCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
     canonical:=privateProjectionTx{Tx:tx,schema:"fi",canonicalDirect:true}
     group:=[]c1SelectiveBulkItem{
         {id:observedRecordID,scope:observed.GovernedScopeID,prepared:prepared[0],bytes:4096},
-        {id:secondObservationID,scope:payload.GovernedScopeID,prepared:prepared[1],bytes:512},
+        {id:secondObservationID,scope:secondPrepared.value.GovernedScopeID,prepared:secondPrepared,bytes:512},
     }
     groupNested:=newFileObservationBulkState()
     if err:=c1ProjectSelectiveBulk(groupCtx,canonical,sourceID,group,groupNested);err!=nil{t.Fatalf("group projector: %v",err)}
@@ -296,7 +302,7 @@ INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,
  written_at,record_bytes,record_sha256,ingest_version)
 VALUES ($1,2,$2,'USNSelectiveObservation',$3,$4,512,$5,$6)
 RETURNING source_record_id
-`,batchID,SpoolRecordVersion,payload.GovernedScopeID,time.Now().UTC(),digest[:],IngestVersion).Scan(&secondObservationID);err!=nil{t.Fatal(err)}
+`,batchID,SpoolRecordVersion,secondPrepared.value.GovernedScopeID,time.Now().UTC(),digest[:],IngestVersion).Scan(&secondObservationID);err!=nil{t.Fatal(err)}
     groupCtx=context.WithValue(ctx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
     groupCtx=context.WithValue(groupCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
     group[1].id=secondObservationID
