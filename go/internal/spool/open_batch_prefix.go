@@ -74,16 +74,26 @@ func (c *prefixLineCounter) Write(p []byte)(int,error){
 // not truncate, adopt or publish it. Invoke only under exclusive producer
 // recovery ownership. Missing or altered committed bytes fail closed.
 func VerifyOpenPrefix(workDir string,p OpenBatchPrefix)(suffixBytes int64,err error){
-	if !filepath.IsAbs(workDir)||!validOpenBatchID(p.BatchID)||p.Records<=0||
+	if !filepath.IsAbs(workDir){return 0,errors.New("FI open batch directory must be absolute")}
+	if err:=p.Validate();err!=nil{return 0,err}
+	return verifyPrefixFile(filepath.Join(workDir,"batch-"+p.BatchID+".open"),p)
+}
+
+// Validate checks the persisted witness shape without reading its evidence.
+func (p OpenBatchPrefix) Validate() error {
+	if !validOpenBatchID(p.BatchID)||p.Records<=0||
 		p.Bytes<=0||int64(p.Records)>p.Bytes||!validSHA256(p.SHA256)||
 		p.Collector.ExecutablePath==""||!validSHA256(p.Collector.ExecutableSHA256){
-		return 0,errors.New("FI invalid open batch prefix witness")
+		return errors.New("FI invalid open batch prefix witness")
 	}
 	at,err:=time.Parse(time.RFC3339Nano,p.CreatedAt)
 	if err!=nil||at.IsZero()||at.UTC().Format("2006-01-02T15:04:05.000000000Z")!=p.CreatedAt{
-		return 0,errors.New("FI invalid open batch creation time")
+		return errors.New("FI invalid open batch creation time")
 	}
-	path:=filepath.Join(workDir,"batch-"+p.BatchID+".open")
+	return nil
+}
+
+func verifyPrefixFile(path string,p OpenBatchPrefix)(int64,error){
 	before,err:=os.Lstat(path)
 	if err!=nil{return 0,err}
 	if !before.Mode().IsRegular()||before.Size()<p.Bytes{return 0,ErrBatchSizeMismatch}
@@ -104,4 +114,47 @@ func VerifyOpenPrefix(workDir string,p OpenBatchPrefix)(suffixBytes int64,err er
 		return 0,errors.New("FI open batch changed during verification")
 	}
 	return opened.Size()-p.Bytes,nil
+}
+
+
+// VerifyPreparedPrefix recognizes the same witness after the open file has
+// been renamed to a private prepared data artifact. It grants no release.
+func VerifyPreparedPrefix(workDir string,p OpenBatchPrefix)(int64,error){
+	if !filepath.IsAbs(workDir){return 0,errors.New("FI prepared directory must be absolute")}
+	if err:=p.Validate();err!=nil{return 0,err}
+	return verifyPrefixFile(filepath.Join(workDir,"batch-"+p.BatchID+".jsonl"),p)
+}
+
+// VerifyFinalizedPrefix is a recovery-only proof for an EXACT sealed prefix.
+// A batch containing additional, uncheckpointed records cannot discharge
+// the witness. Its source owner must resolve that interrupted transaction.
+func VerifyFinalizedPrefix(dir string,p OpenBatchPrefix)(FinalizedBatch,error){
+	var zero FinalizedBatch
+	if !filepath.IsAbs(dir){return zero,errors.New("FI finalized directory must be absolute")}
+	if err:=p.Validate();err!=nil{return zero,err}
+	path:=filepath.Join(dir,"batch-"+p.BatchID+".manifest.json")
+	info,err:=os.Lstat(path)
+	if err!=nil{return zero,err}
+	if !info.Mode().IsRegular()||info.Size()<=0||info.Size()>maxAccountedManifestBytes{return zero,errors.New("FI invalid finalized prefix manifest")}
+	f,err:=os.Open(path)
+	if err!=nil{return zero,err}
+	defer f.Close()
+	opened,err:=f.Stat()
+	if err!=nil{return zero,err}
+	if !os.SameFile(info,opened)||opened.Size()!=info.Size(){return zero,errors.New("FI finalized manifest changed")}
+	raw,err:=io.ReadAll(io.LimitReader(f,maxAccountedManifestBytes+1))
+	if err!=nil{return zero,err}
+	if int64(len(raw))!=info.Size(){return zero,ErrBatchSizeMismatch}
+	m,err:=DecodeManifest(bytes.NewReader(raw))
+	if err!=nil{return zero,err}
+	if m.BatchID!=p.BatchID||m.Collector!=p.Collector||m.CreatedAt!=p.CreatedAt||
+		m.RecordCount!=p.Records||m.DataBytes!=p.Bytes||m.DataSHA256!=p.SHA256{
+		return zero,errors.New("FI finalized batch differs from committed open prefix")
+	}
+	data:=filepath.Join(dir,m.DataFile)
+	n,err:=verifyPrefixFile(data,p)
+	if err!=nil{return zero,err}
+	if n!=0{return zero,ErrBatchSizeMismatch}
+	sum:=sha256.Sum256(raw)
+	return FinalizedBatch{DataPath:data,ManifestPath:path,Manifest:m,ManifestSHA256:hex.EncodeToString(sum[:])},nil
 }

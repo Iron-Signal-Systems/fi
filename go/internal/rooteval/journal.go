@@ -19,6 +19,7 @@ import (
  "sync/atomic"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 const Version="fi-root-eval-work/4"
@@ -46,6 +47,7 @@ type Progress struct {
  ManifestTail int64 `json:"manifest_tail"`
  BatchCount int64 `json:"batch_count"`
  CompletionRanges string `json:"completion_ranges,omitempty"`
+ OpenBatch spool.OpenBatchPrefix `json:"open_batch_prefix,omitzero"`
 }
 type Counters struct{ Entries,FileObservations,IncompleteObservations,CollectionErrors,HashErrors,DelegatedNamespaces int64 }
 type Journal struct{
@@ -124,6 +126,7 @@ func openJournal(dir,root,runID,started string,capacity *capturecapacity.Authori
   p.CollectionErrors<0||p.HashErrors<0||p.IncompleteObservations<0||p.DelegatedNamespaces<0||p.DelegatedNamespaces>p.Entries{
   return nil,errors.New("root-evaluation checkpoint version, identity or offsets invalid")
  }
+ if p.OpenBatch!=(spool.OpenBatchPrefix{}){if err:=p.OpenBatch.Validate();err!=nil{return nil,err}}
  floor,err:=taskRetirementFloorForProgress(dir,p)
  if err!=nil{return nil,err}
  // Check manifest integrity before performing any task staging recovery.
@@ -294,6 +297,10 @@ func (j *Journal) commitThrough(nextHead,allowedTail int64,counts Counters,newBa
  return nil
 }
 func (j *Journal) commitThroughRanges(nextHead,allowedTail int64,counts Counters,newBatches []Batch,completed string)error{
+ if j==nil||j.progress.OpenBatch!=(spool.OpenBatchPrefix{}){return errors.New("baseline open batch requires explicit prefix transaction")}
+ return j.commitThroughRangesWithPrefix(nextHead,allowedTail,counts,newBatches,completed,spool.OpenBatchPrefix{})
+}
+func (j *Journal) commitThroughRangesWithPrefix(nextHead,allowedTail int64,counts Counters,newBatches []Batch,completed string,prefix spool.OpenBatchPrefix)error{
  if j==nil||j.queue==nil||j.manifests==nil{return errors.New("root-evaluation journal not open")}
  if nextHead<j.progress.Head||nextHead>allowedTail||j.pendingTail<j.progress.Tail{
   return errors.New("invalid root-evaluation durable cursor movement")
@@ -320,6 +327,7 @@ func (j *Journal) commitThroughRanges(nextHead,allowedTail int64,counts Counters
  next.Head=nextHead
  next.Tail=j.pendingTail
  next.CompletionRanges=completed
+ next.OpenBatch=prefix
  next.Entries+=counts.Entries
  next.FileObservations+=counts.FileObservations
  next.IncompleteObservations+=counts.IncompleteObservations

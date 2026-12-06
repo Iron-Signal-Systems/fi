@@ -12,6 +12,7 @@ import(
  "os"
  "path/filepath"
  "strings"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 const completedTaskCleanupVersion="fi-baseline-working-cleanup/1"
@@ -54,7 +55,7 @@ func NewCompletedTaskCleanup(p Progress,catalog,task,proof string)(CompletedTask
 }
 func(r CompletedTaskCleanup)Validate(p Progress,catalog string)error{
  if r.Version!=completedTaskCleanupVersion||r.Progress!=p||p.Version!=Version||p.Head!=p.Tail||p.Tail<=0||
-  p.CompletionRanges!=""||r.CatalogSHA256!=catalog||!validCleanupHash(catalog)||!validCleanupHash(r.TaskSHA256)||!validCleanupHash(r.CustodySHA256){
+  p.OpenBatch!=(spool.OpenBatchPrefix{})||p.CompletionRanges!=""||r.CatalogSHA256!=catalog||!validCleanupHash(catalog)||!validCleanupHash(r.TaskSHA256)||!validCleanupHash(r.CustodySHA256){
   return errors.New("completed task cleanup proof differs from sealed baseline")
  }
  return nil

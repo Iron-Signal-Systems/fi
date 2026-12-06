@@ -113,6 +113,7 @@ func validatedBaselineWorkers(ctx context.Context,root,scope string,j *rooteval.
 
 func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(context.Context)error)(
  *spool.Writer,func(rooteval.Counters)error,error){
+ if j.Status().OpenBatch!=(spool.OpenBatchPrefix{}){return nil,nil,errors.New("baseline open prefix recovery must precede legacy writer startup")}
  dir,err:=baselineJournalSpool(ctx,j)
  if err!=nil{return nil,nil,err}
  exe,err:=runtimeidentity.CurrentExecutable()

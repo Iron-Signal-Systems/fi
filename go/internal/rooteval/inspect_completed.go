@@ -11,6 +11,7 @@ import (
  "io"
  "os"
  "path/filepath"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 // InspectCompleted is a strictly read-only completed-run verifier. The
@@ -44,7 +45,7 @@ func InspectCompleted(dir,root,runID,started string,visit func(Batch)error)(Prog
  var extra any
  if err:=dec.Decode(&extra);err!=io.EOF{return zero,"",errors.New("trailing completed evaluation checkpoint")}
  if p.Version!=Version||p.Root!=root||p.RunID!=runID||p.StartedUTC!=started||
-  p.Head!=p.Tail||p.Tail<=0||p.CompletionRanges!=""||p.Entries<0||p.ManifestTail<0||p.BatchCount<0||
+  p.Head!=p.Tail||p.Tail<=0||p.OpenBatch!=(spool.OpenBatchPrefix{})||p.CompletionRanges!=""||p.Entries<0||p.ManifestTail<0||p.BatchCount<0||
   p.FileObservations<0||p.IncompleteObservations<0||p.CollectionErrors<0||p.HashErrors<0||
   p.DelegatedNamespaces<0||p.DelegatedNamespaces>p.Entries{
   return zero,"",errors.New("completed evaluation identity, offsets or counters invalid")

@@ -92,6 +92,10 @@ func NextTaskRetirement(p Progress,floor int64)(int64,bool,error){
   (floor%taskSegmentBytes!=0&&(floor!=p.Head||p.Head!=p.Tail)){
   return 0,false,errors.New("invalid baseline retirement progress")
  }
+ // Retain task staging while a committed open evidence prefix has not
+ // become a verified catalog member. The future live path may retire
+ // incrementally only after its recovery proof is complete.
+ if p.OpenBatch.Records!=0{return floor,false,nil}
  if floor==p.Tail{return floor,false,nil}
  if p.Head-floor>=taskSegmentBytes{return floor+taskSegmentBytes,true,nil}
  if p.Head==p.Tail&&p.Head>floor{return p.Head,true,nil}
