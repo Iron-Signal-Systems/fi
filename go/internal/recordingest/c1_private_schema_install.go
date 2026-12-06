@@ -87,7 +87,7 @@ func C1PrivateSchemaPlan()([]C1PrivateSchemaStatement,error){
         return nil,errors.New("C1 schema: unapproved private recovery ledger")
     }
     plan=append(plan,C1PrivateSchemaStatement{Name:"fi_recovery_private_ledger",SQL:ledger})
-    if len(plan)!=16{return nil,errors.New("C1 schema: missing full fifteen-migration private staging DDL")}
+    if len(plan)!=17{return nil,errors.New("C1 schema: missing full sixteen-migration private staging DDL")}
     return plan,nil
 }
 

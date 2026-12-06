@@ -63,6 +63,7 @@ func TestC1PrivateSchemaRealPostgres18AtomicDDL(t *testing.T){
             t.Fatalf("canonical fixture migration %s: %v",m.Name,err)
         }
     }
+    c1TestRetainedIngestIndexes(t,ctx,admin,"fi")
     // Exercise one actual source-only USN event and its child relational
     // projection under the disposable PostgreSQL 18 engine. The helper
     // rolls back all source rows and asserts no canonical residue.
@@ -197,6 +198,7 @@ func TestC1PrivateSchemaRealPostgres18AtomicDDL(t *testing.T){
         t.Fatalf("C1 complete private schemas/canonical unchanged failure: private=%d expected=%d ledger=%d canonical=%d/%d",
             privateTables,canonicalBefore,ledgerTables,canonicalAfter,canonicalBefore)
     }
+    c1TestRetainedIngestIndexes(t,ctx,admin,"fi_recovery_projection")
     // Verify the real fi-sor SQL worker DATABASE role can read and write
     // every new private table while retaining no schema CREATE privilege.
     // New private objects belong to the offline admin only; this is not a
@@ -629,4 +631,19 @@ WHERE CASE
     t.Log("PASS: disposable PostgreSQL18 C1 full private schema atomic rollback/install, canonical FI untouched")
     _=filepath.Separator
     _=strings.Builder{}
+}
+
+func c1TestRetainedIngestIndexes(t *testing.T,ctx context.Context,conn *pgx.Conn,schema string){
+    t.Helper()
+    var redundant,retained int
+    if err:=conn.QueryRow(ctx,`
+SELECT count(*) FILTER (WHERE c.relname IN ('ingest_journal_attempt_idx','usn_volume_change_interval_idx')),
+ count(*) FILTER (WHERE i.indisunique AND i.indisvalid AND i.indisready
+  AND ((tbl.relname='ingest_journal' AND pg_get_indexdef(i.indexrelid) LIKE '%(attempt_id, event_sequence)%')
+  OR (tbl.relname='usn_volume_change' AND pg_get_indexdef(i.indexrelid) LIKE '%(source_id, capture_scope_id, journal_id, start_usn, next_usn, source_batch_sha256, change_ordinal)%')))
+FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+JOIN pg_class tbl ON tbl.oid=i.indrelid
+JOIN pg_namespace n ON n.oid=tbl.relnamespace
+WHERE n.nspname=$1`,schema).Scan(&redundant,&retained);err!=nil{t.Fatal(err)}
+    if redundant!=0||retained!=2{t.Fatalf("index migration %s redundant=%d retained_unique=%d",schema,redundant,retained)}
 }

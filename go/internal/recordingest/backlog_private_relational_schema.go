@@ -33,9 +33,10 @@ var privateProjectionApprovedFiles = map[string]struct{}{
     "0013_usn_multi_root_exclusion.sql": {},
     "0014_usn_expanded_exclusion_policy.sql": {},
     "0015_usn_selective_volume_binding.sql": {},
+    "0016_redundant_ingest_indexes.sql": {},
 }
 
-// RewritePrivateProjectionMigration is restricted to the fifteen audited FI
+// RewritePrivateProjectionMigration is restricted to the sixteen audited FI
 // relational migrations. It is a FIXTURE constructor, not a general SQL
 // rewriting API, and does not authorize migrations against the production SoR.
 //

@@ -10,7 +10,7 @@ import (
 func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
     plan,err:=C1PrivateSchemaPlan()
     if err!=nil{t.Fatal(err)}
-    if len(plan)!=16{t.Fatalf("expected fifteen canonical migrations and recovery ledger, got %d",len(plan))}
+    if len(plan)!=17{t.Fatalf("expected sixteen canonical migrations and recovery ledger, got %d",len(plan))}
     if plan[0].Name!="0001_relational.sql"||
         plan[4].Name!="0005_usn_capture_binding.sql"||
         plan[5].Name!="0006_usn_scoped_capture.sql"||
@@ -23,8 +23,9 @@ func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
         plan[12].Name!="0013_usn_multi_root_exclusion.sql"||
         plan[13].Name!="0014_usn_expanded_exclusion_policy.sql"||
         plan[14].Name!="0015_usn_selective_volume_binding.sql"||
-        plan[15].Name!="fi_recovery_private_ledger"{
-        t.Fatal("native private schemas lost exact fifteen FI DDL source order")
+        plan[15].Name!="0016_redundant_ingest_indexes.sql"||
+        plan[16].Name!="fi_recovery_private_ledger"{
+        t.Fatal("native private schemas lost exact sixteen FI DDL source order")
     }
     for _,item:=range plan{
         // Audit executable SQL, not explanatory "--" migration comments.
@@ -50,7 +51,7 @@ func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
     }
     if !strings.Contains(plan[0].SQL,
         "CREATE SCHEMA fi_recovery_projection AUTHORIZATION fi_owner")||
-        !strings.Contains(plan[15].SQL,"CREATE TABLE fi_recovery.typed_window")||
+        !strings.Contains(plan[16].SQL,"CREATE TABLE fi_recovery.typed_window")||
         !strings.Contains(plan[8].SQL,"fi_recovery_projection.server_baseline_receipt")||
         !strings.Contains(plan[9].SQL,"fi_recovery_projection.usn_custody_exclusion")||
         !strings.Contains(plan[10].SQL,"fi_recovery_projection.usn_volume_source_coverage")||
@@ -94,5 +95,17 @@ func TestC1V1SelectiveVolumeBindingMigrationIsolation(t *testing.T){
         strings.Contains(sql,"REFERENCES fi_recovery_projection.usn_scoped_capture")||
         strings.Contains(sql,"UPDATE ")||strings.Contains(sql,"DELETE ")||strings.Contains(sql,"TRUNCATE "){
         t.Fatal("v1 selective binding must be FK-only and retain immutable source evidence")
+    }
+}
+
+func TestC1RedundantIndexesMigrationIsolation(t *testing.T){
+    plan,err:=C1PrivateSchemaPlan()
+    if err!=nil{t.Fatal(err)}
+    sql:=plan[15].SQL
+    if strings.Count(sql,"DROP INDEX ")!=2||
+        !strings.Contains(sql,"DROP INDEX fi_recovery_projection.ingest_journal_attempt_idx;")||
+        !strings.Contains(sql,"DROP INDEX fi_recovery_projection.usn_volume_change_interval_idx;")||
+        strings.Contains(sql,"DROP CONSTRAINT")||strings.Contains(sql,"DROP TABLE")||strings.Contains(sql,"CASCADE"){
+        t.Fatal("index-only migration changed evidence or constraint contract")
     }
 }
