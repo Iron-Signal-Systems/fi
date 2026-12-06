@@ -939,18 +939,18 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
 	)
     if value.Collector.USNMode=="volume-source-v1"{
         fmt.Fprintf(&builder,
-            "collector.usn_mode = %s\ncollector.usn_capture_every = %s\ncollector.usn_processing_every = %s\ncollector.usn_capture_max_bytes = %d\ncollector.usn_capture_min_free_bytes = %d\ncollector.usn_observation_every = %s\ncollector.usn_observation_max_objects_per_segment = %d\n",
+            "collector.usn_mode = %s\ncollector.usn_capture_every = %s\ncollector.usn_processing_every = %s\ncollector.usn_capture_max_bytes = %s\ncollector.usn_capture_min_free_bytes = %s\ncollector.usn_observation_every = %s\ncollector.usn_observation_max_objects_per_segment = %d\n",
             value.Collector.USNMode,value.Collector.USNCaptureEvery,
-            value.Collector.USNProcessingEvery,value.Collector.USNCaptureMaxBytes,
-            value.Collector.USNCaptureMinFreeBytes,
+            value.Collector.USNProcessingEvery,config.FormatStorageSize(value.Collector.USNCaptureMaxBytes),
+            config.FormatStorageSize(value.Collector.USNCaptureMinFreeBytes),
             value.Collector.USNObservationEvery,
             value.Collector.USNObservationMaxObjectsPerSegment)
     }
 	fmt.Fprintf(
 		&builder,
-		"\nspool.target_batch_bytes = %d\nspool.max_record_bytes = %d\nspool.max_batch_records = %d\n",
-		value.Spool.TargetBatchBytes,
-		value.Spool.MaxRecordBytes,
+		"\nspool.target_batch_bytes = %s\nspool.max_record_bytes = %s\nspool.max_batch_records = %d\n",
+		config.FormatStorageSize(uint64(value.Spool.TargetBatchBytes)),
+		config.FormatStorageSize(uint64(value.Spool.MaxRecordBytes)),
 		value.Spool.MaxBatchRecords,
 	)
 	fmt.Fprintf(
@@ -975,7 +975,7 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
         p:=value.ProducerResources
         if value.BoundedStorage.Configured(){
             t:=p.Publication
-            fmt.Fprintf(&builder,"spool.streaming_target_batch_bytes = %d\nspool.batch_max_age = %s\nbaseline.checkpoint_every = %s\nbaseline.checkpoint_entries = %d\nusn.publication_every = %s\nusn.publication_group_max_bytes = %d\n",t.StreamingTargetBatchBytes,t.BatchMaxAge,t.BaselineCheckpointEvery,t.BaselineCheckpointEntries,t.USNPublicationEvery,t.USNGroupMaxBytes)
+            fmt.Fprintf(&builder,"spool.streaming_target_batch_bytes = %s\nspool.batch_max_age = %s\nbaseline.checkpoint_every = %s\nbaseline.checkpoint_entries = %d\nusn.publication_every = %s\nusn.publication_group_max_bytes = %s\n",config.FormatStorageSize(uint64(t.StreamingTargetBatchBytes)),t.BatchMaxAge,t.BaselineCheckpointEvery,t.BaselineCheckpointEntries,t.USNPublicationEvery,config.FormatStorageSize(uint64(t.USNGroupMaxBytes)))
         }
         for _,item:=range []struct{prefix string;min,max,cpu int}{
             {"collector",p.Collector.MinWorkers,p.Collector.MaxWorkers,p.Collector.MaxCPUPercent},
@@ -996,13 +996,13 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
 	fmt.Fprintf(&builder, "\nsource.id = %s\n", value.Source.ID)
 	fmt.Fprintf(
 		&builder,
-		"\nsender.poll_interval = %s\nsender.retry_backoff = %s\nsender.generation_interval = %s\nsender.generation_max_encoded_bytes = %d\nsender.generation_transfer_timeout = %s\nsender.recovery_threshold_bytes = %d\nsender.recovery_timeout = %s\n",
+		"\nsender.poll_interval = %s\nsender.retry_backoff = %s\nsender.generation_interval = %s\nsender.generation_max_encoded_bytes = %s\nsender.generation_transfer_timeout = %s\nsender.recovery_threshold_bytes = %s\nsender.recovery_timeout = %s\n",
 		value.Sender.PollInterval,
 		value.Sender.RetryBackoff,
 		value.Sender.GenerationInterval,
-		value.Sender.GenerationMaxEncodedBytes,
+		config.FormatStorageSize(value.Sender.GenerationMaxEncodedBytes),
 		value.Sender.GenerationTransferTimeout,
-		value.Sender.RecoveryThresholdBytes,
+		config.FormatStorageSize(value.Sender.RecoveryThresholdBytes),
 		value.Sender.RecoveryTimeout,
 	)
 	fmt.Fprintf(

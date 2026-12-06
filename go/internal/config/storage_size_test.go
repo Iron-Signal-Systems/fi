@@ -17,3 +17,15 @@ func TestStorageSizeHumanUnits(t *testing.T){
  if _,err:=WorkingStorageLimit(^uint64(0),3);err==nil{t.Fatal("working allowance overflow")}
  if _,err:=WorkingStorageLimit(0,3);err==nil{t.Fatal("zero working allowance")}
 }
+
+func TestFormatStorageSizeExactRoundTrip(t *testing.T){
+ for n,want:=range map[uint64]string{
+  0:"0",1:"1",1024:"1k",512<<20:"512m",1366<<20:"1366m",
+  5<<30:"5g",5<<40:"5t",3<<29:"1536m",1025:"1025",^uint64(0):"18446744073709551615",
+ }{
+  got:=FormatStorageSize(n)
+  if got!=want{t.Fatalf("format %d: got %q want %q",n,got,want)}
+  back,err:=ParseStorageSize(got)
+  if err!=nil||back!=n{t.Fatalf("round trip %q: %d %v",got,back,err)}
+ }
+}
