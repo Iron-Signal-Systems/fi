@@ -264,6 +264,14 @@ func runC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     sink:=&c1LocalDirectSQLSink{service:service,nextSequence:1}
     buffers,err:=newC1NativeP6Buffers(1,sink)
     if err!=nil{return result,err}
+    // Native canonical USN handoff must not silently impose the old
+    // 4096-row/16 MiB ceiling ahead of the larger selective projector.
+    // Preserve the disposable clone and independent raw volume COPY profile.
+    if service.DirectCanonical{
+        limits,limitErr:=c1SelectiveLimits()
+        if limitErr!=nil{return result,limitErr}
+        buffers.lanes[privateP6USN].limit=privateP6Limits{rows:limits.rows,bytes:int64(limits.signedBytes)}
+    }
     buffers.deferV1Selective=deferLocalSelective
     fmt.Printf("FI C1 SOR LOCAL INGEST CLOCK START utc=%s source=%s generation=%s sql_workers_max=%d direct=true shared_ram=false mtls_handoff=false original_p5=true original_p6=true\n",
         time.Now().UTC().Format(time.RFC3339Nano),
