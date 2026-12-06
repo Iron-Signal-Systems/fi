@@ -7,6 +7,8 @@ package storagebroker
 
 import (
  "context"
+ "fmt"
+ "errors"
  "os"
  "path/filepath"
  "strings"
@@ -25,14 +27,27 @@ type scmNativePartition struct {
  file string
 }
 
-func setSCMFixtureACL(path,raw string) error {
+// Keep the installer-style administrative handles acquired before the
+// restrictive DACL is applied. Restoring through these handles neither
+// depends on implicit owner rights nor changes the production ACL.
+func openSCMFixtureACLHandle(path string)(windows.Handle,error){
+ p,err:=windows.UTF16PtrFromString(path)
+ if err!=nil{return windows.InvalidHandle,err}
+ h,err:=windows.CreateFile(p,windows.WRITE_DAC|windows.WRITE_OWNER|windows.READ_CONTROL,
+  windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,nil,
+  windows.OPEN_EXISTING,windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
+ if err!=nil{return windows.InvalidHandle,fmt.Errorf("open fixture ACL handle %s: %w",path,err)}
+ return h,nil
+}
+
+func setSCMFixtureACL(h windows.Handle,raw string) error {
  sd,err:=windows.SecurityDescriptorFromString(raw)
  if err!=nil{return err}
  owner,_,err:=sd.Owner()
  if err!=nil{return err}
  dacl,_,err:=sd.DACL()
  if err!=nil{return err}
- return windows.SetNamedSecurityInfo(path,windows.SE_FILE_OBJECT,
+ return windows.SetSecurityInfo(h,windows.SE_FILE_OBJECT,
   windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
   owner,nil,dacl,nil)
 }
@@ -75,30 +90,49 @@ func prepareSCMNativePartition(t *testing.T,ctx context.Context) scmNativePartit
  // The LocalSystem fixture can write the disposable leaf, but its
  // root and producer parent retain exact production ACL definitions.
  const writable="O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)"
+ handles:=map[string]windows.Handle{}
+ // Cleanup registration precedes any ACL mutation. The pinned handles
+ // were opened on fixture-created objects with the original permissive
+ // DACL and remain valid even when fresh WRITE_DAC opens are denied.
  t.Cleanup(func(){
   for _,path:=range []string{root,lane.Producer.Root,lane.Producer.Work,pool}{
-   if err:=setSCMFixtureACL(path,writable);err!=nil{t.Errorf("restore fixture ACL %s: %v",path,err)}
+   if h,ok:=handles[path];ok{
+    if err:=errors.Join(setSCMFixtureACL(h,writable),windows.CloseHandle(h));err!=nil{
+     t.Errorf("restore fixture ACL %s: %v",path,err)
+    }
+   }
   }
  })
- if err:=setSCMFixtureACL(lane.Producer.Work,writable);err!=nil{t.Fatal(err)}
+ for _,path:=range []string{root,lane.Producer.Root,lane.Producer.Work,pool}{
+  h,err:=openSCMFixtureACLHandle(path)
+  if err!=nil{t.Fatal(err)}
+  handles[path]=h
+ }
+ apply:=func(path,raw string){
+  t.Helper()
+  if err:=setSCMFixtureACL(handles[path],raw);err!=nil{t.Fatalf("apply fixture ACL %s: %v",path,err)}
+ }
+ // Apply children first so parent protection does not interfere with
+ // installation of a descendant's independent protected DACL.
+ apply(lane.Producer.Work,writable)
  for _,item:=range []struct{path string;role ficustody.IndependentParentRole;id ficustody.ProducerID}{
-  {root,ficustody.ACLAnchorParent,""},
   {lane.Producer.Root,ficustody.ACLProducerParent,ficustody.USNProducer},
+  {root,ficustody.ACLAnchorParent,""},
  }{
   raw,err:=ficustody.IndependentParentSDDL(out.writers,item.id,item.role)
   if err!=nil{t.Fatal(err)}
-  if err:=setSCMFixtureACL(item.path,raw);err!=nil{t.Fatal(err)}
+  apply(item.path,raw)
  }
  raw,err:=ficustody.BoundedPoolSDDL(out.writers)
  if err!=nil{t.Fatal(err)}
- if err:=setSCMFixtureACL(pool,raw);err!=nil{t.Fatal(err)}
+ apply(pool,raw)
  roots,err:=ficustody.InspectBoundedRootInventory(out.placement.Working,out.placement.SenderPool,out.writers)
- if err!=nil{t.Fatal(err)}
+ if err!=nil{t.Fatalf("admit native fixture roots: %v",err)}
  out.witness=roots[0]
  policy:=ficustody.ProducerCapacityPolicy{RolloverBytes:1024,WorkingMultiplier:3}
  out.policies=ficustody.ProducerCapacityPolicies{Collector:policy,Governed:policy,USN:policy,Security:policy}
  m,err:=ficustody.MeasureQuiescentProducerPartition(ctx,out.placement,out.witness,out.writers,out.policies,ficustody.USNProducer,100)
- if err!=nil{t.Fatal(err)}
+ if err!=nil{t.Fatalf("measure empty fixture partition: %v",err)}
  if m.Payload.UsedBytes!=0{t.Fatal("fixture not empty")}
  out.target=m.Payload
  out.peer=ficustody.AccountedRoot{ID:"fixture-peer",VolumeID:out.target.VolumeID,LimitBytes:4096,MinFreeBytes:1}
