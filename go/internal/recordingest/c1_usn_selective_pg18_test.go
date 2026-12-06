@@ -233,6 +233,16 @@ RETURNING source_record_id
         rejectedRecordID,missing.GovernedScopeID,missing);err==nil{
         t.Fatal("set-based SQL admitted an original USN trigger absent from signed source")
     }
+    // The one-statement parent/trigger insertion must not leave a
+    // partial observation even before the caller rolls back its savepoint.
+    var rejectedParents,rejectedTriggers int64
+    if err:=tx.QueryRow(ctx,`SELECT
+      (SELECT count(*) FROM fi.usn_selective_observation WHERE source_record_id=$1),
+      (SELECT count(*) FROM fi.usn_selective_observation_trigger WHERE source_record_id=$1)
+    `,rejectedRecordID).Scan(&rejectedParents,&rejectedTriggers);err!=nil{t.Fatal(err)}
+    if rejectedParents!=0||rejectedTriggers!=0{
+        t.Fatalf("unproven trigger left partial evidence: parents=%d triggers=%d",rejectedParents,rejectedTriggers)
+    }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_missing_trigger");err!=nil{t.Fatal(err)}
     var remaining int64
     if err:=tx.QueryRow(ctx,`
