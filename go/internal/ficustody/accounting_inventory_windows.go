@@ -27,6 +27,8 @@ const maxInventoryDepth=128
 
 type nativeOccupancy struct{
  bytes,nodes uint64
+ // A digest is required for reclamation footprints. Exclusive startup
+ // occupancy does not consume a namespace digest and explicitly omits it.
  digest hash.Hash
  maxNodes uint64
  // Optional partition of a measured file into the volume metadata
@@ -47,12 +49,11 @@ func nativePathMatch(w,anchor IndependentObjectWitness,expected string)bool{
 func(m *nativeOccupancy) measureNativeTree(ctx context.Context,path,expected string,anchor IndependentObjectWitness,dir bool,depth int)error{
  if err:=ctx.Err();err!=nil{return err}
  if depth>maxInventoryDepth||m.nodes>=m.maxNodes{return errors.New("FI native occupancy inventory bound exceeded")}
- h,w,err:=openIndependentObject(path,dir,false)
+ var info windows.ByHandleFileInformation
+ h,w,err:=openIndependentObjectWithInfo(path,dir,false,&info)
  if err!=nil{return err}
  defer windows.CloseHandle(h)
  if !nativePathMatch(w,anchor,expected){return ErrReclamationProof}
- var info windows.ByHandleFileInformation
- if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return err}
  if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0||(!dir&&info.NumberOfLinks!=1){return ErrReclamationProof}
  size:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
  if dir{size=0}
@@ -63,7 +64,9 @@ func(m *nativeOccupancy) measureNativeTree(ctx context.Context,path,expected str
  m.nodes++
  // A namespace/metadata witness, NOT a content-integrity digest.
  // Exact content/custody proof remains the retirement policy's job.
- fmt.Fprintf(m.digest,"%q|%t|%d|%d|%d|%d\n",strings.ToLower(w.FinalPath),dir,w.FileIndex,size,info.LastWriteTime.HighDateTime,info.LastWriteTime.LowDateTime)
+ if m.digest!=nil{
+  fmt.Fprintf(m.digest,"%q|%t|%d|%d|%d|%d\n",strings.ToLower(w.FinalPath),dir,w.FileIndex,size,info.LastWriteTime.HighDateTime,info.LastWriteTime.LowDateTime)
+ }
  if !dir{return nil}
  entries,err:=os.ReadDir(path)
  if err!=nil{return err}
@@ -87,6 +90,13 @@ func measureAdmittedBoundedRoot(ctx context.Context,w BoundedRootWitness,child s
 // caller-supplied dot paths. Only the explicit pool measurement wrapper
 // can select such a name.
 func measureAdmittedBoundedRootObject(ctx context.Context,w BoundedRootWitness,child string,maxNodes uint64,poolObject bool)(ReclamationFootprint,error){
+ return measureAdmittedBoundedRootMode(ctx,w,child,maxNodes,poolObject,true)
+}
+
+// Only full-root, quiescent accounting inventory may omit the digest.
+// A reclamation footprint must always retain its exact identity.
+func measureAdmittedBoundedRootMode(ctx context.Context,w BoundedRootWitness,child string,maxNodes uint64,poolObject,withDigest bool)(ReclamationFootprint,error){
+ if !withDigest&&(child!=""||poolObject){return ReclamationFootprint{},ErrReclamationProof}
  if ctx==nil||maxNodes==0||w.Spec.Path==""||w.VolumeGUID==""{return ReclamationFootprint{},ErrReclamationProof}
  if child!=""&&!validReclamationObjectID(child){
   if !poolObject||w.Spec.Role!=BoundedSenderPool||!strings.HasPrefix(child,".pool-delivered-")||!validReclamationObjectID(strings.TrimPrefix(child,".pool-delivered-")){return ReclamationFootprint{},ErrReclamationProof}
@@ -107,7 +117,8 @@ func measureAdmittedBoundedRootObject(ctx context.Context,w BoundedRootWitness,c
   if err!=nil{return ReclamationFootprint{},err}
   dir=info.IsDir()
  }
- m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
+ m:=nativeOccupancy{maxNodes:maxNodes}
+ if withDigest{m.digest=sha256.New()}
  if err:=m.measureNativeTree(ctx,path,expected,anchor,dir,0);err!=nil{return ReclamationFootprint{},err}
  after,_,guid,err:=openBoundedRoot(w.Spec.Path)
  if err!=nil{return ReclamationFootprint{},err}
@@ -115,7 +126,9 @@ func measureAdmittedBoundedRootObject(ctx context.Context,w BoundedRootWitness,c
  // Zero-length existing objects are not absent. Refuse to use them
  // as reclamation targets; startup inventory may still count them.
  if child!=""&&m.bytes==0&&!poolObject{return ReclamationFootprint{},ErrReclamationProof}
- return ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes},nil
+ var identity string
+ if m.digest!=nil{identity=hex.EncodeToString(m.digest.Sum(nil))}
+ return ReclamationFootprint{Identity:identity,Bytes:m.bytes},nil
 }
 
 // MeasureBoundedRootInventory is used only during exclusive startup
@@ -130,7 +143,7 @@ func MeasureBoundedRootInventory(ctx context.Context,roots []BoundedRootWitness,
   id:=strings.ToLower(w.Identity.FinalPath)
   if id==""||seen[id]||w.Spec.MaxBytes==0||w.Spec.MinFreeBytes==0{return nil,ErrReclamationProof}
   seen[id]=true
-  f,err:=measureAdmittedBoundedRoot(ctx,w,"",maxNodesPerRoot)
+  f,err:=measureAdmittedBoundedRootMode(ctx,w,"",maxNodesPerRoot,false,false)
   if err!=nil{return nil,err}
   out=append(out,AccountedRoot{ID:id,VolumeID:strings.ToLower(w.VolumeGUID),LimitBytes:w.Spec.MaxBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:f.Bytes})
  }

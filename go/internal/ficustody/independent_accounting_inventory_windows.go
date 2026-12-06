@@ -7,7 +7,6 @@ package ficustody
 
 import (
  "context"
- "crypto/sha256"
  "errors"
  "fmt"
  "os"
@@ -81,7 +80,8 @@ func measureIndependentWorkingRoot(ctx context.Context,w BoundedRootWitness,lane
   if !isProducer&&name!=BoundedRetirementDirectoryName&&!(anchor&&name=="sender"){
    return nil,fmt.Errorf("unclassified FI working namespace %q",e.Name())
   }
-  m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes-nodes}
+  // Only measured occupancy and its partition are consumed here.
+  m:=nativeOccupancy{maxNodes:maxNodes-nodes}
   if isProducer{m.metadataFile=func(path string)bool{return isDirectSenderReceipt(lane.Lane.Producer.FrozenRaw,path)}}
   if isProducer&&lane.Lane.Producer.ID==SecurityProducer{m.continuityFile=func(path string)bool{return IsSecurityContinuityFile(lane.Lane.Producer.State,path)||IsSecurityReleaseFile(lane.Lane.Producer.Release,path)}}
   if err:=m.measureNativeTree(ctx,filepath.Join(w.Spec.Path,e.Name()),strings.TrimRight(root.FinalPath,"\\")+"\\"+e.Name(),root,true,1);err!=nil{return nil,err}
