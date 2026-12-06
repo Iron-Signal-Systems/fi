@@ -1053,11 +1053,10 @@ func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,ro
         started:=time.Now()
         lane.backpressureWaits++
         var err error
-        if f==privateP6USN && w.sharedExecutor!=nil {
-            // The dispatcher owns the actual USN dependency fences. A
-            // reader credit is not a signed-order dependency: reclaim any
-            // completed job rather than waiting behind an unrelated slow one.
-            err=w.waitAnyUSNFamily(ctx)
+        if w.sharedExecutor!=nil {
+            // Broadcast commit fences own dependencies. The reader's credit
+            // is not a signed-order dependency in any independent family.
+            err=w.waitAnyFamily(ctx,f)
         }else{
             err=w.waitNextFamily(ctx,f)
         }
@@ -1320,24 +1319,45 @@ func(w *privateC1FiveSQL) waitNextFamily(ctx context.Context,f privateP6Family)e
     }
 }
 
-// Only the signed reader owns these one-shot acknowledgments. USN's
-// dependency dispatcher retains its separate broadcast commit fences;
-// reclaiming a completed reader credit out of order cannot release one.
-// Keep the bounded envelope and propagate every failed or missing ACK.
-func(w *privateC1FiveSQL) waitAnyUSNFamily(ctx context.Context)error{
-    if w==nil||ctx==nil||w.ctx==nil||w.lanes[privateP6USN]==nil{
-        return errors.New("FI C1: invalid USN family acknowledgment")
+// Only the signed reader owns these one-shot acknowledgments. Dependency
+// dispatch retains separate broadcast commit fences. Retire the matching
+// File fence only after its SQL ACK; retain every other unresolved fence.
+func(w *privateC1FiveSQL) waitAnyFamily(ctx context.Context,f privateP6Family)error{
+    if w==nil||ctx==nil||w.ctx==nil||f>=privateP6FamilyCount||w.lanes[f]==nil{
+        return errors.New("FI C1: invalid SQL family acknowledgment")
     }
-    lane:=w.lanes[privateP6USN]
+    lane:=w.lanes[f]
+    if f==privateP6File&&len(lane.fileReceipts)!=len(lane.outstanding){
+        return errors.New("FI C1: mismatched File commit broadcast fences")
+    }
     if len(lane.outstanding)==0{return nil}
     retire:=func(i int,err error,ok bool)error{
+        if f==privateP6File{
+            // The worker publishes the broadcast receipt before its reader
+            // ACK. A missing or unclosed fence must never disappear.
+            fence:=lane.fileReceipts[i]
+            if fence==nil||fence.done==nil{
+                w.failed=errors.New("FI C1: missing File commit broadcast fence")
+                return w.failed
+            }
+            select{
+            case <-fence.done:
+                if fence.err!=nil&&err==nil{err=fence.err}
+            default:
+                w.failed=errors.New("FI C1: File ACK preceded commit broadcast fence")
+                return w.failed
+            }
+            copy(lane.fileReceipts[i:],lane.fileReceipts[i+1:])
+            lane.fileReceipts[len(lane.fileReceipts)-1]=nil
+            lane.fileReceipts=lane.fileReceipts[:len(lane.fileReceipts)-1]
+        }
         copy(lane.outstanding[i:],lane.outstanding[i+1:])
         last:=len(lane.outstanding)-1
         lane.outstanding[last]=nil
         lane.outstanding=lane.outstanding[:last]
         if !ok&&err==nil{err=errors.New("missing SQL writer acknowledgment")}
         if err!=nil{
-            w.failed=fmt.Errorf("FI C1: family %s SQL commit: %w",privateP6FamilyNames[privateP6USN],err)
+            w.failed=fmt.Errorf("FI C1: family %s SQL commit: %w",privateP6FamilyNames[f],err)
             return w.failed
         }
         return nil
@@ -1353,7 +1373,7 @@ func(w *privateC1FiveSQL) waitAnyUSNFamily(ctx context.Context)error{
         }
     }
     // No job has finished. Sleep until any exact ACK or cancellation.
-    // The select is bounded by the existing USN family credit limit.
+    // The select is bounded by the existing per-family credit limit.
     cases:=make([]reflect.SelectCase,0,len(lane.outstanding)+2)
     cases=append(cases,reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(ctx.Done())},
         reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(w.ctx.Done())})
@@ -1366,6 +1386,10 @@ func(w *privateC1FiveSQL) waitAnyUSNFamily(ctx context.Context)error{
     var err error
     if ok&&!v.IsNil(){err=v.Interface().(error)}
     return retire(i-2,err,ok)
+}
+
+func(w *privateC1FiveSQL) waitAnyUSNFamily(ctx context.Context)error{
+    return w.waitAnyFamily(ctx,privateP6USN)
 }
 
 func(w *privateC1FiveSQL) WaitFamily(ctx context.Context,f privateP6Family)error{
