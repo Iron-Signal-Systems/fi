@@ -76,6 +76,17 @@ import (
 func(w *privateP6SQLCoordinator) other(ctx context.Context,
     rows []privateP6Record,ids []int64)error{
     if len(rows)!=len(ids){return errors.New("FI P6 Other: source IDs mismatch")}
+    // Live SQL reports the complete module interval, including buffer
+    // drains and identity prefetch. Preserve historical clone timings.
+    liveTiming:=w.tx.canonicalDirect&&w.tx.schema=="fi"
+    if liveTiming{
+        started:=time.Now()
+        defer func(){
+            elapsed:=time.Since(started)
+            w.profile.Projection+=elapsed
+            w.profile.OtherProjection+=elapsed
+        }()
+    }
     prepared,err:=w.prepareServerBaselineObservations(ctx,rows)
     if err!=nil{return err}
     // Keep the existing bounded Other transaction, source-parent binding and
@@ -92,7 +103,8 @@ func(w *privateP6SQLCoordinator) other(ctx context.Context,
             kind!="ServerBaselineObservation"&&kind!="ServerBaselineCollectionError"&&kind!="ServerBaselineReceipt"{
             return errors.New("FI P6 Other: unreviewed relational kind")
         }
-        started:=time.Now()
+        var started time.Time
+        if !liveTiming{started=time.Now()}
         if kind!="ServerBaselineObservation" {
             if err:=state.flush(ctx,w.tx);err!=nil{return err}
         }
@@ -104,16 +116,21 @@ func(w *privateP6SQLCoordinator) other(ctx context.Context,
         }else{
             err=ProjectSourceRecord(rowCtx,w.tx,w.sourceID,ids[i],r.prepared)
         }
+        if !liveTiming{
+            elapsed:=time.Since(started)
+            w.profile.Projection+=elapsed
+            w.profile.OtherProjection+=elapsed
+        }
+        if err!=nil{return err}
+    }
+    var started time.Time
+    if !liveTiming{started=time.Now()}
+    if err:=state.flush(ctx,w.tx);err!=nil{return err}
+    if !liveTiming{
         elapsed:=time.Since(started)
         w.profile.Projection+=elapsed
         w.profile.OtherProjection+=elapsed
-        if err!=nil{return err}
     }
-    started:=time.Now()
-    if err:=state.flush(ctx,w.tx);err!=nil{return err}
-    elapsed:=time.Since(started)
-    w.profile.Projection+=elapsed
-    w.profile.OtherProjection+=elapsed
     w.profile.ServerBaselineCopyRows+=state.copied
     w.profile.ServerBaselineCopyCalls+=state.calls
     w.profile.ServerBaselineCopyWall+=state.wall
