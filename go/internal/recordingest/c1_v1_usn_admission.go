@@ -291,9 +291,9 @@ func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGenera
     var err error
     if p==nil{p,err=c1V1ScanAdmission(ctx,g);if err!=nil{return false,err}}
     if len(p.demands)==0{return false,nil}
-    conn,_,err:=openC1SoRLocalSQL(ctx,c.WorkerDSN,"")
+    conn,release,err:=leaseC1ControlSQL(ctx,c.WorkerDSN,false)
     if err!=nil{return false,err}
-    defer conn.Close(context.Background())
+    defer release(false)
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return false,err}
     defer tx.Rollback(context.Background())
@@ -313,6 +313,9 @@ func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGenera
         }
     }
     if err=tx.Commit(ctx);err!=nil{return false,err}
+    // Release before taking the READY registry mutex, avoiding lock/pool
+    // inversion with ledger staging. The deferred release is idempotent.
+    release(true)
     if owner!=nil{
         owner.mu.Lock()
         if ready{delete(owner.deferredPlans,key)}else if len(owner.deferredPlans)<c1V1DeferredPlanCache{

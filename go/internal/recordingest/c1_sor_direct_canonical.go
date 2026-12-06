@@ -26,9 +26,10 @@ import (
 // Fail closed if the dedicated C1 worker has not been intentionally granted
 // insert-only access to canonical fi. No GRANT or schema mutation here.
 func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
-    conn,_,err:=openC1SoRLocalSQL(ctx,dsn,"")
+    conn,release,err:=leaseC1ControlSQL(ctx,dsn,false)
     if err!=nil{return err}
-    defer conn.Close(context.Background())
+    reusable:=false
+    defer func(){release(reusable)}()
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
@@ -77,7 +78,9 @@ SELECT EXISTS (
 `).Scan(&binding)
     if err!=nil{return err}
     if !binding{return errors.New("FI v1 C1 direct: selective volume binding migration 0015 required before admission")}
-    return tx.Commit(ctx)
+    err=tx.Commit(ctx)
+    reusable=err==nil
+    return err
 }
 
 func(s *C1SoRService)bootstrapDirectCanonical(ctx context.Context,
@@ -204,9 +207,10 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
             return nil,errors.New("C1 READY: duplicate generation or admission capacity exceeded")
         }
     }
-    conn,_,err:=openC1SoRLocalSQL(ctx,s.DSN,"")
+    conn,release,err:=leaseC1ControlSQL(ctx,s.DSN,false)
     if err!=nil{return nil,err}
-    defer conn.Close(context.Background())
+    reusable:=false
+    defer func(){release(reusable)}()
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
     if err!=nil{return nil,err}
     defer tx.Rollback(context.Background())
@@ -253,6 +257,7 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
         if owner!=nil{owner.failed=err}
         return nil,err
     }
+    reusable=true
     // The signed ledger transaction committed the exact roster in order.
     // Retain it for A counts and B's parent plan, not another SQL round trip.
     s.stagedReceiverPlan=original
@@ -409,9 +414,10 @@ func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
     if expectedProof!=independentB{
         return errors.New("C1 direct: B's independent committed-group proof differs from signed batch plan")
     }
-    conn,err:=openC1SoRLocalPublisherSQL(ctx,dsn)
+    conn,release,err:=leaseC1ControlSQL(ctx,dsn,true)
     if err!=nil{return err}
-    defer conn.Close(context.Background())
+    reusable:=false
+    defer func(){release(reusable)}()
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
@@ -522,5 +528,6 @@ func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
     if err=tx.Commit(ctx);err!=nil{
         return fmt.Errorf("C1 direct: Accepted COMMIT uncertain; reconcile read-only before any retry: %w",err)
     }
+    reusable=true
     return nil
 }

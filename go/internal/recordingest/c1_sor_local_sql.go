@@ -109,8 +109,10 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
     shared:=context.WithValue(ctx,c1SharedSQLContextKey{},executor)
     shared=context.WithValue(shared,c1SharedPrepContextKey{},prep)
     shared=context.WithValue(shared,c1ReadyOwnerContextKey{},ownership)
+    control:=newC1ControlSQLPools(maxGenerations,dsn)
+    shared=context.WithValue(shared,c1ControlSQLContextKey{},control)
     fmt.Printf("FI C1 READY OWNERSHIP START generations_max=%d process_lock=true generation_proofs_independent=true\n",maxGenerations)
-    return shared,func(){prep.Close();executor.Close();lockSession.Close()},nil
+    return shared,func(){prep.Close();executor.Close();control.close();lockSession.Close()},nil
 }
 
 // Per-generation job counts and Security concurrency stay generation-local.

@@ -66,9 +66,10 @@ func c1ReadCanonicalAcceptanceAfterB(ctx context.Context,dsn,
     if ctx==nil||source==""||generation==""{
         return c1handoff.FinalNone,errors.New("C1 canonical: original signed identity required")
     }
-    conn,_,err:=openC1SoRLocalSQL(ctx,dsn,"")
+    conn,release,err:=leaseC1ControlSQL(ctx,dsn,false)
     if err!=nil{return c1handoff.FinalNone,err}
-    defer conn.Close(context.Background())
+    reusable:=false
+    defer func(){release(reusable)}()
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{
         IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly,
     })
@@ -77,6 +78,7 @@ func c1ReadCanonicalAcceptanceAfterB(ctx context.Context,dsn,
     status,err:=c1CanonicalStatusInSnapshot(ctx,tx,source,generation,receiptSHA)
     if err!=nil{return c1handoff.FinalNone,err}
     if err=tx.Commit(ctx);err!=nil{return c1handoff.FinalNone,err}
+    reusable=true
     return status,nil
 }
 
