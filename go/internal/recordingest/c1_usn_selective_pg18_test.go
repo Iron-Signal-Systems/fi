@@ -483,4 +483,129 @@ WHERE source_record_id=$1
     if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err!=nil{
         t.Fatalf("combined accepted-origin proof rejected restored valid evidence: %v",err)
     }
+    proveSelectiveAcceptedOriginScale(t,ctx,tx,observedRecordID,observationGenerationID,
+        rawGenerationID,originalBatchID,batchID,headerID)
 }
+
+// Reproduce the physical C220 cardinality with a cold/stale-statistics
+// relational fixture: 20,150 observations, about 60k original triggers,
+// distinct file identities and one shared original interval. No ANALYZE,
+// planner overrides or additional indexes. Signed intake is covered by
+// the separate native end-to-end gate; this measures final SQL proof only.
+func proveSelectiveAcceptedOriginScale(t *testing.T,ctx context.Context,tx pgx.Tx,
+    observedID,observationGenerationID,rawGenerationID,rawBatchID,observationBatchID,headerID int64){
+    t.Helper()
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_origin_scale");err!=nil{t.Fatal(err)}
+    defer func(){
+        if _,err:=tx.Exec(context.Background(),"ROLLBACK TO SAVEPOINT fi_selective_origin_scale");err!=nil{t.Fatal(err)}
+    }()
+    exec:=func(q string,args ...any){
+        t.Helper()
+        if _,err:=tx.Exec(ctx,q,args...);err!=nil{t.Fatal(err)}
+    }
+    const extra=20149
+    const events=extra*3+2
+    exec(`
+UPDATE fi.usn_volume_header SET source_record_count=$2 WHERE source_record_id=$1
+`,headerID,events)
+    exec(`
+UPDATE fi.usn_volume_change c SET source_record_count=$2
+FROM fi.source_record sr WHERE sr.source_record_id=c.source_record_id AND sr.source_batch_id=$1
+`,rawBatchID,events)
+    exec(`
+UPDATE fi.recorded_generation SET record_count=$2 WHERE recorded_generation_id=$1
+`,rawGenerationID,events+1)
+    exec(`
+UPDATE fi.source_batch SET record_count=$2 WHERE source_batch_id=$1
+`,rawBatchID,events+1)
+    exec(`
+UPDATE fi.ingest_journal j SET records_seen=g.record_count,records_committed=g.record_count
+FROM fi.recorded_generation g WHERE g.recorded_generation_id=$1
+AND j.source_id=g.source_id AND j.generation_id=g.generation_id AND j.outcome='Accepted'
+`,rawGenerationID)
+    exec(`
+INSERT INTO fi.ntfs_object(ntfs_volume_id,identity_method_version,file_reference_number,sequence_number)
+SELECT obj.ntfs_volume_id,obj.identity_method_version,1000000000+i,obj.sequence_number
+FROM fi.usn_selective_observation o JOIN fi.ntfs_object obj ON obj.ntfs_object_id=o.file_ntfs_object_id
+CROSS JOIN generate_series(1,$2::int) i WHERE o.source_record_id=$1
+`,observedID,extra)
+    exec(`
+WITH template AS MATERIALIZED (
+ SELECT c.* FROM fi.usn_volume_change c JOIN fi.source_record sr USING(source_record_id)
+ WHERE sr.source_batch_id=$1 ORDER BY c.change_ordinal LIMIT 1
+), added AS (
+ INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,
+ written_at,record_bytes,record_sha256,ingest_version)
+ SELECT sr.source_batch_id,3+i,sr.version,sr.record_kind,sr.scope_id,
+ sr.written_at,sr.record_bytes,sr.record_sha256,sr.ingest_version
+ FROM template t JOIN fi.source_record sr USING(source_record_id)
+ CROSS JOIN generate_series(1,$2::int*3) i
+ RETURNING source_record_id,record_ordinal
+)
+INSERT INTO fi.usn_volume_change(source_record_id,source_id,capture_scope_id,journal_id,start_usn,next_usn,
+ source_batch_sha256,source_record_count,change_ordinal,file_identity_method,file_reference_number,
+ file_sequence_number,parent_identity_method,parent_reference_number,parent_sequence_number,usn,event_timestamp,
+ major_version,minor_version,reason_raw,source_info_raw,security_id,file_attributes_raw,file_name_utf16le)
+SELECT a.source_record_id,t.source_id,t.capture_scope_id,t.journal_id,t.start_usn,t.next_usn,
+ t.source_batch_sha256,t.source_record_count,a.record_ordinal-2,t.file_identity_method,
+ 1000000001+(a.record_ordinal-4)/3,t.file_sequence_number,t.parent_identity_method,
+ t.parent_reference_number,t.parent_sequence_number,t.start_usn+(a.record_ordinal-4)%3,
+ t.event_timestamp,t.major_version,t.minor_version,t.reason_raw,t.source_info_raw,t.security_id,
+ t.file_attributes_raw,t.file_name_utf16le
+FROM added a CROSS JOIN template t
+`,rawBatchID,extra)
+    exec(`
+UPDATE fi.recorded_generation SET record_count=$2 WHERE recorded_generation_id=$1
+`,observationGenerationID,extra+1)
+    exec(`
+UPDATE fi.source_batch SET record_count=$2 WHERE source_batch_id=$1
+`,observationBatchID,extra+1)
+    exec(`
+WITH added AS (
+ INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,
+ written_at,record_bytes,record_sha256,ingest_version)
+ SELECT sr.source_batch_id,1+i,sr.version,sr.record_kind,sr.scope_id,
+ sr.written_at,sr.record_bytes,sr.record_sha256,sr.ingest_version
+ FROM fi.source_record sr CROSS JOIN generate_series(1,$2::int) i WHERE sr.source_record_id=$1
+ RETURNING source_record_id,record_ordinal
+), parents AS (
+ INSERT INTO fi.usn_selective_observation(source_record_id,original_capture_source_record_id,
+ capture_scope_id,governed_scope_id,ntfs_volume_id,root_ntfs_object_id,file_ntfs_object_id,
+ journal_id,start_usn,next_usn,source_batch_sha256,observed_at,observation_status,
+ reason_code,error_text,has_ntfs_observation,has_content_hashes,trigger_count)
+ SELECT a.source_record_id,o.original_capture_source_record_id,o.capture_scope_id,o.governed_scope_id,
+ o.ntfs_volume_id,o.root_ntfs_object_id,obj.ntfs_object_id,o.journal_id,o.start_usn,o.next_usn,
+ o.source_batch_sha256,o.observed_at,o.observation_status,o.reason_code,o.error_text,
+ o.has_ntfs_observation,o.has_content_hashes,3
+ FROM added a CROSS JOIN fi.usn_selective_observation o
+ JOIN fi.ntfs_object template ON template.ntfs_object_id=o.file_ntfs_object_id
+ JOIN fi.ntfs_object obj ON obj.ntfs_volume_id=o.ntfs_volume_id
+ AND obj.sequence_number=template.sequence_number
+ WHERE o.source_record_id=$1 AND obj.file_reference_number=999999999+a.record_ordinal
+ RETURNING source_record_id,start_usn
+)
+INSERT INTO fi.usn_selective_observation_trigger(source_record_id,trigger_ordinal,usn)
+SELECT p.source_record_id,i,p.start_usn+i-1 FROM parents p CROSS JOIN generate_series(1,3) i
+`,observedID,extra)
+    var observations,triggers int64
+    if err:=tx.QueryRow(ctx,`
+SELECT count(DISTINCT o.source_record_id),count(t.trigger_ordinal)
+FROM fi.usn_selective_observation o JOIN fi.usn_selective_observation_trigger t USING(source_record_id)
+JOIN fi.source_record sr USING(source_record_id) WHERE sr.source_batch_id=$1
+`,observationBatchID).Scan(&observations,&triggers);err!=nil{t.Fatal(err)}
+    if observations!=extra+1||triggers!=events{t.Fatalf("scale fixture cardinality: %d/%d",observations,triggers)}
+    start:=time.Now()
+    bounded,cancel:=context.WithTimeout(ctx,20*time.Second)
+    err:=verifyC1V1AcceptedOrigins(bounded,tx,observationGenerationID)
+    cancel()
+    if err!=nil{t.Fatalf("20k selective origin verification failed: %v",err)}
+    fmt.Printf("FI SELECTIVE ACCEPTED ORIGIN SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",observations,triggers,time.Since(start))
+    exec(`
+UPDATE fi.usn_selective_observation_trigger SET usn=usn+1000000000000
+WHERE source_record_id=$1 AND trigger_ordinal=1
+`,observedID)
+    if err:=verifyC1V1AcceptedOrigins(ctx,tx,observationGenerationID);err==nil{
+        t.Fatal("scale proof accepted a fabricated original trigger")
+    }
+}
+
