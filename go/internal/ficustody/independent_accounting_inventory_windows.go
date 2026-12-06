@@ -82,21 +82,16 @@ func measureIndependentWorkingRoot(ctx context.Context,w BoundedRootWitness,lane
   }
   // Only measured occupancy and its partition are consumed here.
   m:=nativeOccupancy{maxNodes:maxNodes-nodes}
-  if isProducer{m.metadataFile=func(path string)bool{return isDirectSenderReceipt(lane.Lane.Producer.FrozenRaw,path)}}
-  if isProducer&&lane.Lane.Producer.ID==SecurityProducer{m.continuityFile=func(path string)bool{return IsSecurityContinuityFile(lane.Lane.Producer.State,path)||IsSecurityReleaseFile(lane.Lane.Producer.Release,path)}}
+  if isProducer{m=producerOccupancy(lane,maxNodes-nodes)}
   if err:=m.measureNativeTree(ctx,filepath.Join(w.Spec.Path,e.Name()),strings.TrimRight(root.FinalPath,"\\")+"\\"+e.Name(),root,true,1);err!=nil{return nil,err}
   nodes+=m.nodes
   if isProducer{
-   id,err:=ProducerAccountingRootID(root.FinalPath,lane.Lane.Producer.ID)
+   partition,err:=accountProducerOccupancy(w,root,lane,m)
    if err!=nil{return nil,err}
-   if m.metadataBytes>m.bytes||m.metadataBytes>^uint64(0)-metadata.UsedBytes{return nil,ErrReclamationProof}
-   metadata.UsedBytes+=m.metadataBytes
-   if m.continuityBytes>m.bytes-m.metadataBytes{return nil,ErrReclamationProof}
-   if lane.Lane.Producer.ID==SecurityProducer{
-    continuityID,err:=SecurityContinuityRootID(root.FinalPath);if err!=nil{return nil,err}
-    out=append(out,AccountedRoot{ID:continuityID,VolumeID:volume,LimitBytes:w.Spec.MaxBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.continuityBytes})
-   }else if m.continuityBytes!=0{return nil,ErrReclamationProof}
-   out=append(out,AccountedRoot{ID:id,VolumeID:volume,ProducerID:lane.Lane.Producer.ID,LimitBytes:lane.LimitBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.bytes-m.metadataBytes-m.continuityBytes,TransactionHeadroomBytes:lane.TransactionHeadroomBytes,ProcessingHeadroomBytes:lane.ProcessingHeadroomBytes})
+   if partition.SenderReceiptBytes>^uint64(0)-metadata.UsedBytes{return nil,ErrReclamationProof}
+   metadata.UsedBytes+=partition.SenderReceiptBytes
+   if partition.Continuity!=nil{out=append(out,*partition.Continuity)}
+   out=append(out,partition.Payload)
   }else{
    if m.bytes>^uint64(0)-metadata.UsedBytes{return nil,ErrReclamationProof}
    metadata.UsedBytes+=m.bytes
