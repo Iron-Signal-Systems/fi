@@ -10,6 +10,7 @@ import (
     "context"
     "errors"
     "fmt"
+    "os"
     "time"
 
     "github.com/jackc/pgx/v5"
@@ -26,7 +27,7 @@ func verifyUSNSelectiveObservationsComplete(
         return errors.New("FI verifier B: source-bound observation SQL context required")
     }
     started:=time.Now()
-    defer func(){fmt.Printf("FI C1 USN SELECTIVE COMPLETENESS TIMING recorded_generation_id=%d elapsed_seconds=%.3f\n",generationID,time.Since(started).Seconds())}()
+    defer func(){fmt.Fprintf(os.Stderr,"FI C1 USN SELECTIVE COMPLETENESS TIMING recorded_generation_id=%d elapsed_seconds=%.3f\n",generationID,time.Since(started).Seconds())}()
     var id int64
     err:=tx.QueryRow(ctx,`
 SELECT o.source_record_id

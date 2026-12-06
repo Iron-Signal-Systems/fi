@@ -9,6 +9,7 @@ import (
  "context"
  "errors"
  "fmt"
+    "os"
  "time"
 
  "github.com/jackc/pgx/v5"
@@ -16,7 +17,7 @@ import (
 
 func verifyC1V1AcceptedOrigins(ctx context.Context,tx pgx.Tx,generationID int64)error{
  started:=time.Now()
- defer func(){fmt.Printf("FI C1 USN ACCEPTED ORIGIN TIMING recorded_generation_id=%d elapsed_seconds=%.3f\n",generationID,time.Since(started).Seconds())}()
+ defer func(){fmt.Fprintf(os.Stderr,"FI C1 USN ACCEPTED ORIGIN TIMING recorded_generation_id=%d elapsed_seconds=%.3f\n",generationID,time.Since(started).Seconds())}()
  var id int64
  err:=tx.QueryRow(ctx,`
 WITH accepted_origins AS MATERIALIZED (
