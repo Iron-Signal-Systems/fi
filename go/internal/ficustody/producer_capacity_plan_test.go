@@ -61,3 +61,31 @@ func TestIndependentProducerCapacityPlanRejectsInvalidOrDuplicateLanes(t *testin
 	p.Lanes=append(p.Lanes,p.Lanes[0])
 	if _,err:=PlanProducerCapacity(p,c);err==nil{t.Fatal("duplicate producer lane accepted")}
 }
+
+func TestFiveProducerPlacementAndIndependentObservationCapacity(t *testing.T){
+ working,pool:=placementFixture()
+ p,err:=PlanFiveProducerBoundedPlacement(`C:\FI\custody`,working,pool,[]string{"C","G"},[]string{"G"})
+ if err!=nil{t.Fatal(err)}
+ if len(p.Lanes)!=7{t.Fatalf("expected seven volume lanes: %+v",p.Lanes)}
+ g,err:=p.Lane("G",GovernedProducer);if err!=nil{t.Fatal(err)}
+ o,err:=p.Lane("G",GovernedObservationProducer);if err!=nil{t.Fatal(err)}
+ if g.Producer.Root==o.Producer.Root||g.Producer.State==o.Producer.State||g.Producer.Spool==o.Producer.Spool||g.Producer.Release==o.Producer.Release||o.Producer.Capture!=""{t.Fatal("governed execution namespaces not independent")}
+ if _,err:=p.Lane("C",GovernedObservationProducer);err==nil{t.Fatal("observation lane escaped governed volume")}
+ c:=producerCapacityTestPolicies()
+ if _,err:=PlanProducerCapacity(p,c);err==nil{t.Fatal("missing observation capacity accepted")}
+ c.GovernedObservation=ProducerCapacityPolicy{RolloverBytes:1<<30,WorkingMultiplier:3}
+ plan,err:=PlanProducerCapacity(p,c);if err!=nil{t.Fatal(err)}
+ var inventory []AccountedRoot
+ for _,v:=range plan{
+  id,err:=ProducerLaneID(v.Lane);if err!=nil{t.Fatal(err)}
+  inventory=append(inventory,AccountedRoot{ID:id,VolumeID:v.Lane.Drive,ProducerID:v.Lane.Producer.ID,LimitBytes:v.LimitBytes,MinFreeBytes:8<<30,ProcessingHeadroomBytes:v.ProcessingHeadroomBytes})
+ }
+ a,err:=NewStorageAccounting(inventory,func(string)(uint64,error){return 100<<30,nil});if err!=nil{t.Fatal(err)}
+ r,err:=a.Reserve("G-governed-collector","G",1500<<20);if err!=nil{t.Fatal(err)}
+ if err:=r.Finish(1500<<20);err!=nil{t.Fatal(err)}
+ r,err=a.Reserve("G-governed-observation","G",3<<30);if err!=nil{t.Fatal("baseline consumed observation budget",err)}
+ if err:=r.Finish(3<<30);err!=nil{t.Fatal(err)}
+ if _,err:=a.Reserve("G-governed-observation","G",1);!errors.Is(err,ErrWorkingCapacity){t.Fatal("observation capacity not enforced",err)}
+ old,err:=PlanBoundedPlacement(`C:\FI\custody`,working,pool,[]string{"C","G"},[]string{"G"});if err!=nil{t.Fatal(err)}
+ if _,err:=PlanProducerCapacity(old,c);err==nil{t.Fatal("observation policy silently ignored by four-producer placement")}
+}

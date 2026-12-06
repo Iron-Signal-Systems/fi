@@ -29,20 +29,27 @@ func (p ProducerCapacityPolicy) Limit() (uint64, error) {
 // ProducerCapacityPolicies is a value-only approval contract.
 type ProducerCapacityPolicies struct {
 	Collector, Governed, USN, Security ProducerCapacityPolicy
+	GovernedObservation ProducerCapacityPolicy
 }
 
 func (p ProducerCapacityPolicies) For(id ProducerID) (ProducerCapacityPolicy,error) {
 	switch id {
 	case ServerProducer: return p.Collector,nil
 	case GovernedProducer: return p.Governed,nil
+	case GovernedObservationProducer: return p.GovernedObservation,nil
 	case USNProducer: return p.USN,nil
 	case SecurityProducer: return p.Security,nil
 	default: return ProducerCapacityPolicy{},errors.New("FI unknown producer capacity owner")
 	}
 }
 
+func (p ProducerCapacityPolicies) producerIDs() []ProducerID {
+ ids:=[]ProducerID{ServerProducer,GovernedProducer,USNProducer,SecurityProducer}
+ if p.GovernedObservation!=(ProducerCapacityPolicy{}){ids=append(ids,GovernedObservationProducer)}
+ return ids
+}
 func (p ProducerCapacityPolicies) Validate() error {
-	for _,id:=range []ProducerID{ServerProducer,GovernedProducer,USNProducer,SecurityProducer} {
+ for _,id:=range p.producerIDs() {
 		policy,_:=p.For(id)
 		if _,err:=policy.Limit();err!=nil{return fmt.Errorf("%s: %w",id,err)}
 	}
@@ -63,6 +70,7 @@ func ProducerLaneID(lane BoundedProducerLane) (string,error) {
 		return "",ErrAccountingAccess
 	}
 	layout,err:=NewFourProducerWindowsLayout(lane.WorkingRoot)
+	if lane.Producer.ID==GovernedObservationProducer{layout,err=NewFiveProducerWindowsLayout(lane.WorkingRoot)}
 	if err!=nil{return "",err}
 	exact,err:=layout.Producer(lane.Producer.ID)
 	if err!=nil{return "",err}
@@ -98,8 +106,22 @@ func PlanProducerCapacity(p BoundedPlacement, policies ProducerCapacityPolicies)
 		seen[id]=true
 		byProducer[lane.Producer.ID]=append(byProducer[lane.Producer.ID],lane)
 	}
-	var out []ProducerLaneCapacity
-	for _,id:=range []ProducerID{ServerProducer,GovernedProducer,USNProducer,SecurityProducer}{
+ // A fifth capacity cannot be silently ignored, and a fifth lane
+ // cannot inherit the baseline's budget. Match exact per-volume lanes.
+ five:=policies.GovernedObservation!=(ProducerCapacityPolicy{})
+ observations:=byProducer[GovernedObservationProducer]
+ if five!=(len(observations)>0){return nil,ErrAccountingAccess}
+ if five{
+  governed:=byProducer[GovernedProducer]
+  if len(governed)!=len(observations){return nil,ErrAccountingAccess}
+  for _,o:=range observations{
+   matched:=false
+   for _,g:=range governed{if g.Drive==o.Drive&&g.WorkingRoot==o.WorkingRoot{matched=true;break}}
+   if !matched{return nil,ErrAccountingAccess}
+  }
+ }
+ var out []ProducerLaneCapacity
+ for _,id:=range policies.producerIDs(){
 		lanes:=byProducer[id]
 		if len(lanes)==0||id==SecurityProducer&&(len(lanes)!=1||lanes[0].WorkingRoot!=p.Anchor){return nil,ErrAccountingAccess}
 		sort.Slice(lanes,func(i,j int)bool{return lanes[i].Drive<lanes[j].Drive})
