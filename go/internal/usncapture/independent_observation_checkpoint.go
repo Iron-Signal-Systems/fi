@@ -440,3 +440,41 @@ func observationCheckpointReservationBound(cursor Cursor,group []Segment,batchCo
  cursor.NextUSN=group[len(group)-1].Batch.NextUSN
  return uint64(len(raw)+len(mustJSON(cursor)))+receiptBound,nil
 }
+
+// VerifyBoundedObservationRecovery is a read-only admission check for the
+// stopped observation owner. No cursor advancement, release, deletion or
+// capacity reservation is performed by the storage authority. The resumed
+// producer remains responsible for replaying committed receipts.
+// Caller excludes source retirement and mutation of observation state.
+func VerifyBoundedObservationRecovery(ctx context.Context,state,source string,seed BoundedSourceSeed,floor *BoundedRetirementRecord)error{
+ if ctx==nil||!filepath.IsAbs(source)||filepath.Base(source)!=seed.Source.ScopeID||state==source{return ErrConflict}
+ if err:=VerifyBoundedObservationSeed(state,seed);err!=nil{return err}
+ cursor,err:=readCursor(filepath.Join(state,observationCursorName))
+ if err!=nil{return err}
+ if !sameIdentity(seed.Source,cursor)||!cursorAtOrBefore(seed.Source.NextUSN,cursor.NextUSN){return ErrConflict}
+ if floor!=nil{if err:=VerifyObservationRetirementBoundary(cursor,*floor);err!=nil{return err}}
+ processed,err:=readCursor(filepath.Join(source,processedName))
+ if err!=nil{return err}
+ if !sameIdentity(cursor,processed)||!cursorAtOrBefore(cursor.NextUSN,processed.NextUSN){return ErrConflict}
+ // Simulate the exact receipt-ahead recovery without writing the cursor.
+ // An intent without a durable receipt is ambiguous, not a reset request.
+ l:=IndependentObservationCheckpoint{state:state,source:source,cursor:cursor}
+ for {
+  if err:=ctx.Err();err!=nil{return err}
+  var r independentObservationReceipt
+  err:=readGroupJSON(l.receiptPath(l.cursor.NextUSN),&r)
+  if errors.Is(err,os.ErrNotExist){
+   if _,err:=os.Lstat(l.intentPath(l.cursor.NextUSN));err==nil{return ErrAmbiguousObservation}else if !errors.Is(err,os.ErrNotExist){return err}
+   return nil
+  }
+  if err!=nil{return err}
+  if err:=validateIndependentObservationReceipt(r,l.cursor);err!=nil{return err}
+  var intent groupIntent
+  if err:=readGroupJSON(l.intentPath(l.cursor.NextUSN),&intent);err!=nil{return err}
+  if !reflect.DeepEqual(intent,r.Intent){return ErrCorrupt}
+  actual,err:=ReadCommittedObservationGroup(source,l.cursor)
+  if err!=nil{return err}
+  if !reflect.DeepEqual(groupIDs(actual),intent.Intervals){return ErrCorrupt}
+  l.cursor.NextUSN=r.Intent.Intervals[len(r.Intent.Intervals)-1].Next
+ }
+}

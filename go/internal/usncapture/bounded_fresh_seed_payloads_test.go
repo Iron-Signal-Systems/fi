@@ -5,6 +5,8 @@ package usncapture
 
 import(
  "os"
+ "context"
+ "errors"
  "path/filepath"
  "testing"
 
@@ -44,6 +46,16 @@ func TestBoundedFreshSeedPayloadsMatchOriginalSourceAndPrivateCheckpoint(t *test
    if err:=VerifyBoundedObservationSeed(state,s);err!=nil{t.Fatal(err)}
    l,err:=OpenAccountedIndependentObservationCheckpoint(state,source,s.Source,a,false)
    if err!=nil||l.Cursor()!=s.Source{t.Fatal("private checkpoint readback",err)}
+   if err:=VerifyBoundedObservationRecovery(context.Background(),state,source,s,nil);err!=nil{t.Fatal("read-only checkpoint recovery",err)}
+   before,err:=os.ReadFile(filepath.Join(state,observationCursorName));if err!=nil{t.Fatal(err)}
+   intent:=l.intentPath(l.Cursor().NextUSN)
+   if err:=os.WriteFile(intent,[]byte("{}"),0600);err!=nil{t.Fatal(err)}
+   if err:=VerifyBoundedObservationRecovery(context.Background(),state,source,s,nil);!errors.Is(err,ErrAmbiguousObservation){t.Fatal("intent-only recovery admitted",err)}
+   if err:=os.Remove(intent);err!=nil{t.Fatal(err)}
+   after,err:=os.ReadFile(filepath.Join(state,observationCursorName));if err!=nil||string(before)!=string(after){t.Fatal("authority changed private cursor",err)}
+   if err:=os.Remove(filepath.Join(state,observationCursorName));err!=nil{t.Fatal(err)}
+   if err:=VerifyBoundedObservationRecovery(context.Background(),state,source,s,nil);err==nil{t.Fatal("missing private cursor admitted")}
+   if err:=os.WriteFile(filepath.Join(state,observationCursorName),before,0600);err!=nil{t.Fatal(err)}
    if err:=os.Remove(filepath.Join(state,boundedObservationSeedName));err!=nil{t.Fatal(err)}
    if err:=VerifyBoundedObservationSeed(state,s);err==nil{t.Fatal("missing private original marker accepted")}
    if err:=VerifyBoundedFreshSeedPayloads(source,state,s);err==nil{t.Fatal("partial installation accepted")}

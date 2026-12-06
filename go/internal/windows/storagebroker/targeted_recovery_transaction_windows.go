@@ -81,6 +81,11 @@ func recoverProducerPartition(ctx context.Context,a *ficustody.StorageAccounting
       worker,err:=newSecurityWorkingCleanup(a,c,roots)
       if err!=nil{return err}
       if err:=worker.stepGuarded(ctx,true);err!=nil{return err}
+     case ficustody.GovernedObservationProducer:
+      // Observation has no baseline task cleanup or source deletion
+      // authority. Prove its private checkpoint against the current
+      // protected source floor; the owner resumes receipt publication.
+      if err:=verifyObservationPartitionRecovery(ctx,c,target);err!=nil{return err}
      case ficustody.ServerProducer,ficustody.GovernedProducer:
       workers,err:=newBaselineWorkingCleanup(a,c,roots)
       if err!=nil{return err}

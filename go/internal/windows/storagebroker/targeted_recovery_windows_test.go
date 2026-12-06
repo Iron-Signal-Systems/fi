@@ -57,3 +57,20 @@ func TestTargetedWriterSequenceNeverResumesAfterFailedProof(t *testing.T){
  }
  if err:=runTargetedWriterSequence(context.Background(),AuthorityServiceName,targetedSCMOps{},nil);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("authority selected for targeted stop",err)}
 }
+
+func TestObservationTargetedRecoveryOnlyRestartsObservationAndSender(t *testing.T){
+ states:=map[string]windows.SERVICE_STATUS_PROCESS{
+  observationWriterRole:{CurrentState:windows.SERVICE_RUNNING,ProcessId:7},
+  "FISender":{CurrentState:windows.SERVICE_RUNNING,ProcessId:8},
+ }
+ var calls []string
+ ops:=targetedSCMOps{
+  status:func(role string)(windows.SERVICE_STATUS_PROCESS,error){s,ok:=states[role];if !ok{t.Fatalf("unrelated service queried: %s",role)};return s,nil},
+  verifyAuthority:func()error{return nil},
+  stop:func(role string)error{calls=append(calls,"stop "+role);states[role]=windows.SERVICE_STATUS_PROCESS{CurrentState:windows.SERVICE_STOPPED};return nil},
+  start:func(role string)error{calls=append(calls,"start "+role);states[role]=windows.SERVICE_STATUS_PROCESS{CurrentState:windows.SERVICE_RUNNING,ProcessId:10};return nil},
+ }
+ err:=runTargetedWriterSequence(context.Background(),observationWriterRole,ops,func(verify func()error)error{calls=append(calls,"measure");return verify()})
+ want:=[]string{"stop FISender","stop "+observationWriterRole,"measure","start "+observationWriterRole,"start FISender"}
+ if err!=nil||!reflect.DeepEqual(calls,want){t.Fatalf("observation recovery: %v %v",calls,err)}
+}
