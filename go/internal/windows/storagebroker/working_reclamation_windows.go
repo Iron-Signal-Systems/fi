@@ -90,6 +90,7 @@ func newWorkingReclamationHandler(ctx context.Context,a *ficustody.StorageAccoun
   // Startup independently proves the new frozen ACL on every lane,
   // before any writer is enabled. A root inventory alone is not enough.
   layout,err:=ficustody.NewFourProducerWindowsLayout(scope.lane.WorkingRoot)
+  if c.Writers.GovernedObservation!=""{layout,err=ficustody.NewFiveProducerWindowsLayout(scope.lane.WorkingRoot)}
   if err!=nil{return nil,err}
   if _,err:=ficustody.InspectBoundedLeaf(layout,c.Writers,scope.lane.Producer.ID,ficustody.ACLSenderFrozen);err!=nil{return nil,err}
   scopes[route.ID]=scope

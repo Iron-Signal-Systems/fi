@@ -61,3 +61,34 @@ func TestDirectSenderUsesReceiptDomainInsteadOfProducerPayload(t *testing.T){
  runtime.Lanes[0].ReceiptCapacity=runtime.Lanes[0].Capacity
  if _,err:=runtime.WorkingAccounting();err==nil{t.Fatal("receipt reservation can use producer payload root")}
 }
+
+func TestFiveProducerSenderRoutesObservationOnGovernedVolumeOnly(t *testing.T){
+ working:=[]ficustody.BoundedRootSpec{
+  {Role:ficustody.BoundedWorkingRoot,Drive:"C",Path:`C:\FI-Work`,MaxBytes:100,MinFreeBytes:1},
+  {Role:ficustody.BoundedWorkingRoot,Drive:"G",Path:`G:\FI-Work`,MaxBytes:100,MinFreeBytes:1},
+ }
+ pool:=ficustody.BoundedRootSpec{Role:ficustody.BoundedSenderPool,Drive:"G",Path:`G:\FI-Pool`,MaxBytes:1000,MinFreeBytes:1}
+ p,err:=ficustody.PlanFiveProducerBoundedPlacement(working[0].Path,working,pool,[]string{"C","G"},[]string{"G"})
+ if err!=nil{t.Fatal(err)}
+ routes,err:=senderScheduleLanes(p)
+ if err!=nil||len(routes)!=7{t.Fatalf("routes: %+v %v",routes,err)}
+ seen:=map[string]bool{}
+ for _,r:=range routes{
+  if seen[r.Spool]||seen[r.ClaimRoot]||r.Spool==r.ClaimRoot{t.Fatal("aliased route")}
+  seen[r.Spool]=true;seen[r.ClaimRoot]=true
+ }
+ observation,err:=p.Lane("G",ficustody.GovernedObservationProducer)
+ if err!=nil{t.Fatal(err)}
+ baseline,err:=p.Lane("G",ficustody.GovernedProducer)
+ if err!=nil{t.Fatal(err)}
+ if observation.Producer.Spool==baseline.Producer.Spool||observation.Producer.FrozenRaw==baseline.Producer.FrozenRaw{t.Fatal("observation shares baseline custody")}
+ found:=false
+ for _,r:=range routes{
+  if r.ID=="G-governed-observation"{
+   found=true
+   if r.Spool!=observation.Producer.Spool||r.ClaimRoot!=observation.Producer.FrozenRaw{t.Fatal("observation route differs from placement")}
+  }
+  if r.ID=="C-governed-observation"{t.Fatal("observation routed outside governed volume")}
+ }
+ if !found{t.Fatal("observation route missing")}
+}

@@ -223,6 +223,7 @@ func MeasureBoundedClosedPoolReceipt(ctx context.Context,w BoundedRootWitness,la
 func withPinnedClosedPoolReceipt(w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,id string,fn func(string,IndependentObjectWitness)error)error{
  if fn==nil||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return ErrReclamationProof}
  layout,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if s.GovernedObservation!=""{layout,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return err}
  exact,err:=layout.Producer(lane.Producer.ID)
  if err!=nil{return err}
@@ -260,6 +261,7 @@ func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,l
  var zero BoundedWorkingClaimFootprint
  if ctx==nil||maxNodes==0||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive{return zero,ErrReclamationProof}
  layout,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if s.GovernedObservation!=""{layout,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return zero,err}
  exact,err:=layout.Producer(lane.Producer.ID)
  if err!=nil{return zero,err}
