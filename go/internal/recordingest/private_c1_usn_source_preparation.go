@@ -8,6 +8,7 @@ package recordingest
 import "errors"
 
 var (
+    c1USNScopedEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"USNScopedCapture","scope_id":`)
     c1USNHeaderEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"USNVolumeHeader","scope_id":`)
     c1USNChangeEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"USNVolumeChange","scope_id":`)
     c1USNSelectiveEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"USNSelectiveObservation","scope_id":`)
@@ -34,6 +35,12 @@ func c1DecodeTypedUSN[T any](raw,prefix []byte,kind string)(SourceRecord,T,error
 // decision, or original trigger proof is fabricated in the CPU worker.
 func privateC1PrepareUSNOnce(raw []byte,kind string)(SourceRecord,error){
     switch kind{
+    case "USNScopedCapture":
+        source,value,err:=c1DecodeTypedUSN[usnScopedCapturePayload](raw,c1USNScopedEnvelopePrefix,kind)
+        if err!=nil{return SourceRecord{},err}
+        if err=validateUSNScopedCapture(source.Record.ScopeID,value);err!=nil{return SourceRecord{},projectionValidationError(kind,err)}
+        source.privateC1ValidatedUSNScoped=&value
+        return source,nil
     case "USNVolumeHeader":
         source,value,err:=c1DecodeTypedUSN[usnVolumeHeaderPayload](raw,c1USNHeaderEnvelopePrefix,kind)
         if err!=nil{return SourceRecord{},err}
@@ -71,4 +78,18 @@ func c1SelectivePayloadForProjection(source SourceRecord)(c1PreparedSelective,er
     if err:=decodeStrictPayload(source.Record.Payload,&p.value);err!=nil{return p,err}
     if err:=validateUSNSelectiveObservationWithProof(source.Record.ScopeID,p.value,&p.proof);err!=nil{return p,err}
     return p,nil
+}
+
+ // The P5 worker has already validated the full original source digest.
+ // Keep strict fallback for historical, standalone and test callers.
+func c1ScopedPayloadForProjection(source SourceRecord)(usnScopedCapturePayload,error){
+    var v usnScopedCapturePayload
+    if source.Record.RecordKind!="USNScopedCapture"{return v,errors.New("FI C1 USN: scoped kind mismatch")}
+    if p:=source.privateC1ValidatedUSNScoped;p!=nil{
+        if p.GovernedScopeID!=source.Record.ScopeID{return v,errors.New("FI C1 USN: prepared scoped identity mismatch")}
+        return *p,nil
+    }
+    if err:=decodeStrictPayload(source.Record.Payload,&v);err!=nil{return v,err}
+    if err:=validateUSNScopedCapture(source.Record.ScopeID,v);err!=nil{return v,err}
+    return v,nil
 }

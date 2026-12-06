@@ -24,9 +24,8 @@ func(w *privateP6SQLCoordinator) prepareUSNIdentities(ctx context.Context,rows [
     for i,r:=range rows{
         if r.prepared.Record.RecordKind=="USNScopedCapture"{
             if ids[i]<=0{return nil,nil,errors.New("FI P6 USN: missing scoped source FK")}
-            var v usnScopedCapturePayload
-            if err:=decodeStrictPayload(r.prepared.Record.Payload,&v);err!=nil{return nil,nil,err}
-            if err:=validateUSNScopedCapture(r.prepared.Record.ScopeID,v);err!=nil{return nil,nil,err}
+            v,err:=c1ScopedPayloadForProjection(r.prepared)
+            if err!=nil{return nil,nil,err}
             scoped[i]=v
             inputs=append(inputs,scopedUSNIdentityInput(w.sourceID,ids[i],v))
             continue

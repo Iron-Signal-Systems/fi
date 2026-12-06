@@ -56,6 +56,7 @@ type privateFamilyP3CoverageValue struct {
 type SourceRecord struct {
     privateC1ValidatedFile *validatedSourceFileObservation
     privateC1ValidatedBaseline *serverBaselineObservationPayload
+    privateC1ValidatedUSNScoped *usnScopedCapturePayload
     privateC1ValidatedUSNHeader *usnVolumeHeaderPayload
     privateC1ValidatedUSNChange *usnVolumeChangePayload
     privateC1ValidatedUSNSelective *c1PreparedSelective
