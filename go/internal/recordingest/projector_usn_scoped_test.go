@@ -12,6 +12,8 @@ import (
     "testing"
     "time"
 
+    "github.com/jackc/pgx/v5/pgtype"
+
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
@@ -148,4 +150,31 @@ func TestUSNScopedCaptureRejectsUnsortedOriginalWithMatchingDigest(t *testing.T)
     if err:=validateUSNScopedCapture(v.GovernedScopeID,v);err==nil{
         t.Fatal("accepted unsorted raw events with a matching source digest")
     }
+}
+
+func TestScopedUSNCopyCursorPreservesNativeValuesAndUnsignedUSN(t *testing.T){
+    stamp:=time.Now().UTC()
+    rows:=[]scopedUSNCopyRow{
+        {sourceRecordID:7,ordinal:1,fileID:8,parentID:9,usn:^uint64(0),timestamp:stamp,minor:1,class:"Governed",scopeReason:"proof",reason:4294967295,sourceInfo:1,security:2,attributes:3,filename:[]byte{97,0}},
+        {sourceRecordID:7,ordinal:2,fileID:8,parentID:9,usn:17,timestamp:stamp,class:"Unresolved"},
+    }
+    cursor:=&scopedUSNCopySource{rows:rows}
+    if _,err:=cursor.Values();err==nil{t.Fatal("inactive cursor accepted")}
+    for i,want:=range rows{
+        if !cursor.Next(){t.Fatal("missing original ordinal")}
+        values,err:=cursor.Values()
+        if err!=nil||len(values)!=15{t.Fatalf("invalid COPY row: %v",err)}
+        numeric,ok:=values[4].(pgtype.Numeric)
+        if !ok||!numeric.Valid||numeric.Int.Uint64()!=want.usn||
+            values[0]!=want.sourceRecordID||values[1]!=i+1||values[2]!=want.fileID||
+            values[3]!=want.parentID||values[5]!=want.timestamp||values[6]!=int16(2)||
+            values[7]!=want.minor||values[8]!=want.class||values[9]!=want.scopeReason||
+            values[10]!=want.reason||values[11]!=want.sourceInfo||values[12]!=want.security||values[13]!=want.attributes{
+            t.Fatalf("scoped row %d lost original fields: %v",i,values)
+        }
+        got,ok:=values[14].([]byte)
+        if !ok||string(got)!=string(want.filename){t.Fatal("filename lost")}
+    }
+    if cursor.Next()||cursor.Err()!=nil{t.Fatal("unexpected extra row")}
+    if _,err:=cursor.Values();err==nil{t.Fatal("exhausted cursor accepted")}
 }

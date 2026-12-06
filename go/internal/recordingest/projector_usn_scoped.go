@@ -246,11 +246,11 @@ func projectValidatedUSNScopedCaptures(ctx context.Context,tx pgx.Tx,sourceID st
         "minor_version","scope_class","scope_reason","reason_raw",
         "source_info_raw","security_id","file_attributes_raw","file_name_utf16le",
     }
-    rows:=make([][]any,0,maxRows)
+    rows:=make([]scopedUSNCopyRow,0,maxRows)
     rowBytes:=0
     flush:=func()error{
         if len(rows)==0{return nil}
-        committed,e:=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_scoped_change"},columns,pgx.CopyFromRows(rows))
+        committed,e:=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_scoped_change"},columns,&scopedUSNCopySource{rows:rows})
         if e!=nil{return fmt.Errorf("COPY source-bound FI scoped USN events: %w",e)}
         if committed!=int64(len(rows)){return errors.New("FI scoped USN COPY lost original source-event rows")}
         clear(rows)
@@ -265,25 +265,64 @@ func projectValidatedUSNScopedCaptures(ctx context.Context,tx pgx.Tx,sourceID st
             parentID,err:=ensureNTFSObject(ctx,tx,volumeID,entry.Source.ParentIdentity);if err!=nil{return err}
             timestamp,err:=time.Parse(time.RFC3339Nano,entry.Source.Timestamp);if err!=nil{return err}
             filename,err:=base64.RawURLEncoding.DecodeString(entry.Source.FileNameUTF16LEBase64URL);if err!=nil{return err}
-            usn,err:=scopedUSNNumeric(entry.Source.USN);if err!=nil{return err}
+            usn,err:=strictScopedDecimal(entry.Source.USN);if err!=nil{return err}
             minor,err:=strconv.ParseUint(entry.Source.MinorVersion,10,15);if err!=nil{return err}
             reason,err:=strconv.ParseUint(entry.Source.ReasonRaw,10,32);if err!=nil{return err}
             sourceInfo,err:=strconv.ParseUint(entry.Source.SourceInfoRaw,10,32);if err!=nil{return err}
             security,err:=strconv.ParseUint(entry.Source.SecurityID,10,32);if err!=nil{return err}
             attributes,err:=strconv.ParseUint(entry.Source.FileAttributesRaw,10,32);if err!=nil{return err}
-            // Count the variable-width fields plus a conservative fixed
-            // row allowance, never collect a full generation in memory.
+            // Bound the retained native row values, filename and strings.
+            // No per-event interface vector or arbitrary precision allocation.
             size:=256+len(filename)+len(entry.Class)+len(entry.Reason)
             if len(rows)>0&&(len(rows)>=maxRows||rowBytes+size>maxBytes){
                 if err:=flush();err!=nil{return err}
             }
-            rows=append(rows,[]any{
-                capture.sourceRecordID,index+1,fileID,parentID,usn,timestamp,
-                2,int(minor),entry.Class,entry.Reason,int64(reason),int64(sourceInfo),
-                int64(security),int64(attributes),filename,
+            rows=append(rows,scopedUSNCopyRow{
+                sourceRecordID:capture.sourceRecordID,ordinal:index+1,fileID:fileID,parentID:parentID,
+                usn:usn,timestamp:timestamp,minor:int16(minor),class:entry.Class,scopeReason:entry.Reason,
+                reason:int64(reason),sourceInfo:int64(sourceInfo),security:int64(security),
+                attributes:int64(attributes),filename:filename,
             })
             rowBytes+=size
         }
     }
     return flush()
 }
+
+// The COPY cursor owns its mutable numeric and column vector. pgx consumes
+// each Values result before advancing. No per-event []any or big.Int is
+// retained, and neither the signed capture ordinal nor any field changes.
+type scopedUSNCopyRow struct {
+    sourceRecordID, fileID, parentID int64
+    ordinal int
+    usn uint64
+    timestamp time.Time
+    minor int16
+    class,scopeReason string
+    reason,sourceInfo,security,attributes int64
+    filename []byte
+}
+type scopedUSNCopySource struct {
+    rows []scopedUSNCopyRow
+    index int
+    ready bool
+    values [15]any
+    number big.Int
+}
+func(s *scopedUSNCopySource)Next()bool{
+    s.ready=false
+    if s.index>=len(s.rows){return false}
+    r:=&s.rows[s.index]
+    s.number.SetUint64(r.usn)
+    s.values=[15]any{r.sourceRecordID,r.ordinal,r.fileID,r.parentID,
+        pgtype.Numeric{Int:&s.number,Valid:true},r.timestamp,int16(2),r.minor,
+        r.class,r.scopeReason,r.reason,r.sourceInfo,r.security,r.attributes,r.filename}
+    s.index++
+    s.ready=true
+    return true
+}
+func(s *scopedUSNCopySource)Values()([]any,error){
+    if !s.ready{return nil,errors.New("FI scoped USN COPY: no active row")}
+    return s.values[:],nil
+}
+func(s *scopedUSNCopySource)Err()error{return nil}
