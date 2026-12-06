@@ -376,10 +376,12 @@ func (p *privateP5Pool) newStream(
                 stat.DispatchBytes+=uint64(len(raw))
                 sess.telemetry.InputRecords++
                 sess.telemetry.InputBytes+=uint64(len(raw))
-                task:=&privateP5Task{line:row,stream:sess}
                 sess.wg.Add(1)
                 if p.shared!=nil{
+                    task:=p.shared.acquireTask(row,sess)
                     if err:=p.submitSharedP5(task);err!=nil{
+                        // Failed send never transferred wrapper ownership.
+                        p.shared.releaseTask(task)
                         sess.wg.Done()
                         s.privateFamilyBudget.release(int64(len(raw)))
                         return err
@@ -387,6 +389,7 @@ func (p *privateP5Pool) newStream(
                     if n:=len(p.shared.tasks);n>stat.PeakDepth{stat.PeakDepth=n}
                     return nil
                 }
+                task:=&privateP5Task{line:row,stream:sess}
                 select {
                 case <-sessionCtx.Done():
                     sess.wg.Done()
