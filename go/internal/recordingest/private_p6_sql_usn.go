@@ -17,6 +17,10 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     // visibility. Accumulate validated exact signed rows in bounded COPY,
     // within this SAME USN transaction and before its SQL commit acknowledgment.
     copyState:=&usnVolumeChangeCopyState{}
+    // A selective observation's nested file is the same relational shape
+    // as FileObservation, but keeps its original USN source-record FK.
+    // Use a transaction-local bulk state, never a cross-generation queue.
+    nested:=newFileObservationBulkState()
     for i,r:=range rows{
         if ids[i]<=0{return errors.New("FI P6 USN: missing signed source FK")}
         if r.prepared.Record.RecordKind!="USNReadBoundary" &&
@@ -30,6 +34,13 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             return errors.New("FI P6 USN: unreviewed dependent kind")
         }
         rowCtx:=ctx
+        if r.prepared.Record.RecordKind=="USNSelectiveObservation"{
+            rowCtx=context.WithValue(rowCtx,fileObservationBulkContextKey{},nested)
+            rowCtx=context.WithValue(rowCtx,fileObservationBulkBytesContextKey{},r.prepared.RecordBytes)
+        }else{
+            // Preserve visibility before any other stateful USN kind.
+            if err:=nested.flush(ctx,w.tx);err!=nil{return err}
+        }
         if r.prepared.Record.RecordKind=="USNObjectObservation"{
             rowCtx=context.WithValue(ctx,fileObservationBulkBytesContextKey{},
                 r.prepared.RecordBytes)
@@ -50,6 +61,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
         if err!=nil{return err}
     }
     if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+    if err:=nested.flush(ctx,w.tx);err!=nil{return err}
     if copyState.committed>0 {
         fmt.Printf("FI C1 USN VOLUME CHANGE COPY rows=%d calls=%d wall=%s source_parent_preserved=true same_sql_transaction=true\n",
             copyState.committed,copyState.calls,copyState.wall)

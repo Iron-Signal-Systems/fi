@@ -26,7 +26,8 @@ func projectUSNSelectiveObservation(
     if ctx==nil||tx==nil||sourceID==""||sourceRecordID<=0{
         return errors.New("FI selective NTFS requires recorded signed source identity")
     }
-    if err:=validateUSNSelectiveObservation(scopeID,value);err!=nil{return err}
+    var proof *validatedSourceFileObservation
+    if err:=validateUSNSelectiveObservationWithProof(scopeID,value,&proof);err!=nil{return err}
     volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,value.VolumeIdentity)
     if err!=nil{return err}
     rootID,err:=ensureNTFSObject(ctx,tx,volumeID,value.RootIdentity)
@@ -141,10 +142,17 @@ SELECT (SELECT count(*) FROM matching_headers),(SELECT count(*) FROM inserted_tr
         )
     }
     if value.Status=="Observed"{
-        nested:=*value.NTFS
-        nested.ContentHashes=value.ContentHashes
-        // validateUSNSelectiveObservation already validated this exact nested snapshot and hashes.
-        if err:=projectNTFSObservation(ctx,tx,sourceID,sourceRecordID,nested,value.ContentHashes);err!=nil{
+        if proof==nil{return errors.New("FI selective NTFS: missing validated observation proof")}
+        if state,ok:=ctx.Value(fileObservationBulkContextKey{}).(*fileObservationBulkState);ok&&state!=nil{
+            recordBytes,_:=ctx.Value(fileObservationBulkBytesContextKey{}).(int)
+            if recordBytes<=0{return errors.New("FI selective NTFS: missing signed bulk source byte count")}
+            if err:=state.add(ctx,tx,fileObservationBulkRecord{
+                sourceID:sourceID,sourceRecordID:sourceRecordID,value:proof.observation,
+                hashes:value.ContentHashes,bytes:int64(recordBytes),validatedSource:proof,
+            });err!=nil{return fmt.Errorf("queue exact selective NTFS file: %w",err)}
+            return nil
+        }
+        if err:=projectNTFSObservation(ctx,tx,sourceID,sourceRecordID,proof.observation,value.ContentHashes);err!=nil{
             return fmt.Errorf("project exact independently observed NTFS file: %w",err)
         }
     }

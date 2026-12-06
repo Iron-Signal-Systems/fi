@@ -79,3 +79,17 @@ func TestUSNIndependentOutcomeNeverForgesSourceOrObservedFile(t *testing.T){
         })
     }
 }
+
+func TestUSNSelectiveUnavailableCannotSupplyBulkValidationProof(t *testing.T){
+    p:=testUSNSelectiveSourceOutcome()
+    proof:=&validatedSourceFileObservation{}
+    if err:=validateUSNSelectiveObservationWithProof(p.GovernedScopeID,p,&proof);err!=nil{
+        t.Fatal(err)
+    }
+    if proof!=nil{t.Fatal("unavailable outcome produced a nested file proof")}
+    p.Status="Observed"
+    p.ReasonCode=""
+    if err:=validateUSNSelectiveObservationWithProof(p.GovernedScopeID,p,&proof);err==nil||proof!=nil{
+        t.Fatal("invented observed status produced a file validation proof")
+    }
+}
