@@ -93,52 +93,27 @@ func newFileChildBulkTables() fileChildBulkTables {
 	}
 }
 
-// copyFileObservationBulkChildren prepares *all* child projections before
-// publishing rows. Parent file_observation/metadata rows have already crossed
+// copyFileObservationBulkChildren writes child projections in FK order.
+// Parent file_observation/metadata rows have already crossed
 // their COPY boundary. These tables have the following FK ordering:
 // file -> child parent -> stream/ACE child. ACE and hash COPY states are
 // deliberately invoked only after their own FK parents exist.
 func copyFileObservationBulkChildren(ctx context.Context, tx pgx.Tx, pending []fileObservationBulkPrepared, counters *ntfsStageTimingCounters) error {
-	tables := newFileChildBulkTables()
-	for _, p := range pending {
-		err := appendFileChildBulkRows(&tables, p.record)
-		if err != nil {
-			return fmt.Errorf("FI file child source record %d (ordinal %d): %w", p.record.sourceRecordID, p.record.ordinal, err)
-		}
-	}
-
-	stages := []*fileChildBulkTable{
-		&tables.prefix,
-		&tables.reparse,
-		&tables.inventory,
-		&tables.streams,
-		&tables.security,
-		&tables.sacl,
-		&tables.warnings,
-	}
-	for i := range stages {
-		started := time.Now()
-		if err := stages[i].copy(ctx, tx); err != nil {
-			return err
-		}
-		elapsed := time.Since(started)
-		if counters != nil {
-			switch i {
-			case 0:
-				counters.Prefix += elapsed
-			case 1:
-				counters.Reparse += elapsed
-			case 2, 3:
-				counters.Streams += elapsed
-			case 4:
-				counters.Security += elapsed
-			case 5:
-				counters.SACL += elapsed
-			case 6:
-				counters.Warnings += elapsed
-			}
-		}
-	}
+    if fileBulkLimitsFromContext(ctx).Name==c1LiveFileBulkProfile{
+        if err:=copyC1LiveFileChildTables(ctx,tx,pending,counters);err!=nil{return err}
+    }else{
+        tables:=newFileChildBulkTables()
+        for _,p:=range pending{
+            if err:=appendFileChildBulkRows(&tables,p.record);err!=nil{
+                return fmt.Errorf("FI file child source record %d (ordinal %d): %w",p.record.sourceRecordID,p.record.ordinal,err)
+            }
+        }
+        for i,table:=range tables.ordered(){
+            started:=time.Now()
+            if err:=table.copy(ctx,tx);err!=nil{return err}
+            recordFileChildStageTime(counters,i,time.Since(started))
+        }
+    }
 
 	// Content hash and ACE writers are already bounded COPY implementations.
 	// Their states are retained, rather than introducing competing writers.
@@ -175,18 +150,49 @@ func copyFileObservationBulkChildren(ctx context.Context, tx pgx.Tx, pending []f
 	return nil
 }
 
-func appendFileChildBulkRows(t *fileChildBulkTables, p fileObservationBulkRecord) error {
-	id := p.sourceRecordID
-	v := p.value
+func(t *fileChildBulkTables)ordered()[]*fileChildBulkTable{
+    return []*fileChildBulkTable{&t.prefix,&t.reparse,&t.inventory,&t.streams,&t.security,&t.sacl,&t.warnings}
+}
+func recordFileChildStageTime(c *ntfsStageTimingCounters,i int,elapsed time.Duration){
+    if c==nil{return}
+    switch i{
+    case 0:c.Prefix+=elapsed
+    case 1:c.Reparse+=elapsed
+    case 2,3:c.Streams+=elapsed
+    case 4:c.Security+=elapsed
+    case 5:c.SACL+=elapsed
+    case 6:c.Warnings+=elapsed
+    }
+}
+
+// Reference and live paths consume the same row builders. Live does not
+// construct seven full child matrices: it completes one FK-ordered table
+// at a time, with one bounded row buffer reused after each COPY.
+func appendFileChildBulkRows(t *fileChildBulkTables,p fileObservationBulkRecord)error{
+    for i,table:=range t.ordered(){
+        if err:=visitFileChildRows(p,i,func(row []any)error{
+            table.rows=append(table.rows,row)
+            return nil
+        });err!=nil{return err}
+    }
+    return nil
+}
+
+func visitFileChildRows(p fileObservationBulkRecord,stage int,emit func([]any)error)error{
+    id:=p.sourceRecordID
+    v:=p.value
+    switch stage{
+    case 0:
 	if v.ContentPrefix != nil {
 		observed, prefix, err := prepareContentPrefixProjection(*v.ContentPrefix)
 		if err != nil {
 			return err
 		}
-		t.prefix.rows = append(t.prefix.rows, []any{id, string(v.ContentPrefix.State), observed, prefix,
-			nullString(v.ContentPrefix.ReasonCode), nullString(v.ContentPrefix.Detail)})
+		if err:=emit([]any{id, string(v.ContentPrefix.State), observed, prefix,
+			nullString(v.ContentPrefix.ReasonCode), nullString(v.ContentPrefix.Detail)});err!=nil{return err}
 	}
 
+    case 1:
 	raw, err := decodeBase64URL(v.Reparse.RawBufferBase64URL, false, "reparse.raw_buffer")
 	if err != nil {
 		return err
@@ -215,12 +221,14 @@ func appendFileChildBulkRows(t *fileChildBulkTables, p fileObservationBulkRecord
 		}
 		flags = int64(parsed)
 	}
-	t.reparse.rows = append(t.reparse.rows, []any{id, string(v.Reparse.State), string(v.Reparse.DataState),
+	if err:=emit([]any{id, string(v.Reparse.State), string(v.Reparse.DataState),
 		string(v.Reparse.DataFormat), tag, nullString(v.Reparse.TagName), raw, substitute, printName,
-		flags, nullString(v.Reparse.ReasonCode)})
+		flags, nullString(v.Reparse.ReasonCode)});err!=nil{return err}
 
-	t.inventory.rows = append(t.inventory.rows, []any{id, string(v.StreamInventory.State),
-		nullString(v.StreamInventory.ReasonCode)})
+    case 2:
+	if err:=emit([]any{id, string(v.StreamInventory.State),
+		nullString(v.StreamInventory.ReasonCode)});err!=nil{return err}
+    case 3:
 	for i, stream := range v.StreamInventory.Streams {
 		name, err := decodeBase64URL(stream.Identity.NameUTF16LEBase64URL, false, "stream.name")
 		if err != nil {
@@ -238,29 +246,70 @@ func appendFileChildBulkRows(t *fileChildBulkTables, p fileObservationBulkRecord
 		if err != nil {
 			return fmt.Errorf("stream.allocated_size: %w", err)
 		}
-		t.streams.rows = append(t.streams.rows, []any{id, i + 1, string(stream.Identity.Kind), name,
-			nullString(stream.Identity.StreamType), rawName, logical, allocated})
+		if err:=emit([]any{id, i + 1, string(stream.Identity.Kind), name,
+			nullString(stream.Identity.StreamType), rawName, logical, allocated});err!=nil{return err}
 	}
 
-    var sec,sacl []any
-    if p.validatedSource!=nil&&p.validatedSource.descriptors!=nil {
-        raw:=p.validatedSource.descriptors
-        sec,err=prepareFileChildSecurityRowFromRaw(id,v.Security,raw.DACL)
-        if err!=nil{return err}
-        sacl,err=prepareFileChildSACLRowFromRaw(id,v.SACL,raw.SACL)
-        if err!=nil{return err}
-    }else{
-        sec,err=prepareFileChildSecurityRow(id,v.Security)
-        if err!=nil{return err}
-        sacl,err=prepareFileChildSACLRow(id,v.SACL)
-        if err!=nil{return err}
-    }
-    t.security.rows=append(t.security.rows,sec)
-    t.sacl.rows=append(t.sacl.rows,sacl)
+    case 4:
+    var row []any
+    var err error
+    if p.validatedSource!=nil&&p.validatedSource.descriptors!=nil{
+        row,err=prepareFileChildSecurityRowFromRaw(id,v.Security,p.validatedSource.descriptors.DACL)
+    }else{row,err=prepareFileChildSecurityRow(id,v.Security)}
+    if err!=nil{return err}
+    return emit(row)
+    case 5:
+    var row []any
+    var err error
+    if p.validatedSource!=nil&&p.validatedSource.descriptors!=nil{
+        row,err=prepareFileChildSACLRowFromRaw(id,v.SACL,p.validatedSource.descriptors.SACL)
+    }else{row,err=prepareFileChildSACLRow(id,v.SACL)}
+    if err!=nil{return err}
+    return emit(row)
+    case 6:
 	for i, warning := range v.Warnings {
-		t.warnings.rows = append(t.warnings.rows, []any{id, i + 1, warning.Code, nullString(warning.Detail)})
+		if err:=emit([]any{id, i + 1, warning.Code, nullString(warning.Detail)});err!=nil{return err}
 	}
-	return nil
+    default:return fmt.Errorf("FI unknown file child stage %d",stage)
+    }
+    return nil
+}
+
+func copyC1LiveFileChildTables(ctx context.Context,tx pgx.Tx,pending []fileObservationBulkPrepared,counters *ntfsStageTimingCounters)error{
+    limits:=fileBulkLimitsFromContext(ctx)
+    tables:=newFileChildBulkTables()
+    for stage,table:=range tables.ordered(){
+        started:=time.Now()
+        bytes:=0
+        flush:=func()error{
+            if err:=table.copy(ctx,tx);err!=nil{return err}
+            clear(table.rows)
+            table.rows=table.rows[:0]
+            bytes=0
+            return nil
+        }
+        emit:=func(row []any)error{
+            size:=fileChildCopyRowBytes(row)
+            if len(table.rows)>0&&(len(table.rows)>=limits.ChildMaxRows||size>limits.HashMaxBytes-bytes){
+                if err:=flush();err!=nil{return err}
+            }
+            table.rows=append(table.rows,row)
+            bytes+=size
+            if len(table.rows)>=limits.ChildMaxRows||bytes>=limits.HashMaxBytes{return flush()}
+            return nil
+        }
+        for i:=range pending{
+            p:=&pending[i].record
+            if err:=visitFileChildRows(*p,stage,emit);err!=nil{
+                return fmt.Errorf("FI file child %s source record %d (ordinal %d): %w",table.name,p.sourceRecordID,p.ordinal,err)
+            }
+        }
+        if err:=flush();err!=nil{return err}
+        // Release completed stage storage before starting the next table.
+        table.rows=nil
+        recordFileChildStageTime(counters,stage,time.Since(started))
+    }
+    return nil
 }
 
 func prepareFileChildSecurityRow(id int64, value records.SecurityObservation) ([]any, error) {
@@ -327,17 +376,22 @@ func prepareFileChildSACLRowFromRaw(id int64,value records.SACLObservation,raw [
 func c1FileChildCopyEnd(rows [][]any,offset,maxRows,maxBytes int)int{
     end,used:=offset,0
     for end<len(rows)&&end-offset<maxRows{
-        size:=64+len(rows[end])*32
-        for _,v:=range rows[end]{
-            switch x:=v.(type){
-            case []byte:size+=len(x)
-            case string:size+=len(x)
-            }
-        }
+        size:=fileChildCopyRowBytes(rows[end])
         if end>offset&&size>maxBytes-used{break}
         used+=size
         end++
         if used>=maxBytes{break}
     }
     return end
+}
+
+func fileChildCopyRowBytes(row []any)int{
+    size:=64+len(row)*32
+    for _,v:=range row{
+        switch x:=v.(type){
+        case []byte:size+=len(x)
+        case string:size+=len(x)
+        }
+    }
+    return size
 }
