@@ -68,3 +68,31 @@ func TestSecurityCoverageBulkEmptyFlush(t *testing.T) {
 		t.Fatalf("unexpected empty-flush counters: %+v", state.profile.CoverageBulk)
 	}
 }
+
+func TestSecurityCoverageRootCursorPreservesSignedOrder(t *testing.T) {
+    roots:=[]records.WindowsSecurityRootAuditCoverage{
+        {ScopeID:"first",GovernedRoot:"C:\\FI",SACLState:"Present",RecommendedChangeAuditPresent:true},
+        {ScopeID:"second",GovernedRoot:"D:\\FI",SACLState:"Error",ReasonCode:"NotKnown"},
+    }
+    cursor:=&securityCoverageRootCursor{pending:[]securityCoverageBulkRecord{
+        {sourceRecordID:101},
+        {sourceRecordID:108,value:records.WindowsSecurityCoverageObservation{Roots:roots}},
+        {sourceRecordID:115},
+        {sourceRecordID:122,value:records.WindowsSecurityCoverageObservation{Roots:roots[:1]}},
+    }}
+    if _,err:=cursor.Values();err==nil{t.Fatal("Values before Next accepted")}
+    wantIDs:=[]int64{108,108,122}
+    wantOrdinals:=[]int{1,2,1}
+    wantScopes:=[]string{"first","second","first"}
+    n:=0
+    for cursor.Next(){
+        row,err:=cursor.Values()
+        if err!=nil{t.Fatal(err)}
+        if n>=len(wantIDs)||len(row)!=8||row[0]!=wantIDs[n]||row[1]!=wantOrdinals[n]||row[2]!=wantScopes[n]{
+            t.Fatalf("root COPY order/identity mismatch: %v",row)
+        }
+        n++
+    }
+    if n!=len(wantIDs)||cursor.Err()!=nil{t.Fatalf("root COPY cardinality mismatch: %d",n)}
+    if _,err:=cursor.Values();err==nil{t.Fatal("Values after exhaustion accepted")}
+}
