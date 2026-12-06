@@ -41,7 +41,7 @@ type governedObservationRuntimeLane struct{
 func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselineRuntime,base config.Config,routes []boundedGovernedEvaluation,report serviceAppendRecordFunc)(func(context.Context)error,error){
  interval:=base.Collector.USNObservationEvery
  policy:=usncapture.ObservationPolicy{Version:usncapture.ObservationPolicyVersion,MaxObjectsPerSegment:base.Collector.USNObservationMaxObjectsPerSegment}
- if ctx==nil||r==nil||r.producer!=ficustody.GovernedProducer||interval<=0||policy.MaxObjectsPerSegment<1||policy.MaxObjectsPerSegment>65536||report==nil{return nil,ficustody.ErrAccountingAccess}
+ if ctx==nil||r==nil||!governedObservationOwner(base,r.producer)||interval<=0||policy.MaxObjectsPerSegment<1||policy.MaxObjectsPerSegment>65536||report==nil{return nil,ficustody.ErrAccountingAccess}
  image,err:=runtimeidentity.CurrentExecutable()
  if err!=nil{return nil,err}
  collector:=spool.CollectorIdentity{ExecutablePath:image.Path,ExecutableSHA256:image.SHA256}
@@ -64,6 +64,7 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   peer,err:=r.startup.Placement.Lane(drive,ficustody.USNProducer)
   if err!=nil||peer.WorkingRoot!=own.Witness.Lane.WorkingRoot{return nil,ficustody.ErrAccountingAccess}
   layout,err:=ficustody.NewFourProducerWindowsLayout(peer.WorkingRoot)
+  if r.producer==ficustody.GovernedObservationProducer{layout,err=ficustody.NewFiveProducerWindowsLayout(peer.WorkingRoot)}
   if err!=nil{return nil,err}
   if _,err:=ficustody.InspectIndependentParent(layout,r.startup.Writers,ficustody.USNProducer,ficustody.ACLProducerParent);err!=nil{return nil,err}
   capture,err:=ficustody.InspectBoundedLeaf(layout,r.startup.Writers,ficustody.USNProducer,ficustody.ACLProducerCapture)
@@ -92,7 +93,7 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   }
   if len(paths)!=len(seed.MonitoredRoots)-1{return nil,usncapture.ErrConflict}
   bounded,ok:=baselineLaneFromContext(local)
-  if !ok{return nil,ficustody.ErrAccountingAccess}
+  if !ok||bounded.producer!=r.producer{return nil,ficustody.ErrAccountingAccess}
   state:=filepath.Join(bounded.state,"observations",source.CaptureScopeID)
   if err:=usncapture.VerifyBoundedObservationSeed(state,seed);err!=nil{return nil,err}
   checkpoint,err:=usncapture.OpenAccountedIndependentObservationCheckpoint(state,queue,seed.Source,bounded.capacity,false)

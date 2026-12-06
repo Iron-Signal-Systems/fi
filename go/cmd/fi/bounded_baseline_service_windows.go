@@ -15,6 +15,7 @@ import (
  "path/filepath"
  "strings"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
@@ -45,15 +46,29 @@ func (r *boundedBaselineRuntime) Close()error{
  return err
 }
 
+// Select only the specific producer's resource contract. A separately
+// admitted observation process must never inherit baseline permits.
+func boundedEvaluationResources(base config.Config,id ficustody.ProducerID)(adaptivework.Settings,error){
+ var settings adaptivework.Settings
+ switch id{
+ case ficustody.ServerProducer:settings=base.ProducerResources.Collector
+ case ficustody.GovernedProducer:settings=base.ProducerResources.Governed
+ case ficustody.GovernedObservationProducer:
+  if !base.ProducerResources.FiveProducerConfigured()||!base.BoundedStorage.FiveProducerConfigured(){return settings,ficustody.ErrAccountingAccess}
+  settings=base.ProducerResources.GovernedObservation
+ default:return settings,ficustody.ErrAccountingAccess
+ }
+ return settings,settings.Validate()
+}
+
 // The producer owns one CPU budget and adaptive controller across its
 // volume-local evaluators. No producer waits for a peer service or takes
 // a peer state lock. All reservations remain valid through worker drain.
 func openBoundedBaselineRuntime(ctx context.Context,base config.Config,id ficustody.ProducerID)(*boundedBaselineRuntime,error){
  if err:=config.ResolvePublicationSettings(&base);err!=nil{return nil,err}
- if ctx==nil||!base.BoundedStorage.Configured()||!base.ProducerResources.Configured()||(id!=ficustody.ServerProducer&&id!=ficustody.GovernedProducer){return nil,ficustody.ErrAccountingAccess}
- settings:=base.ProducerResources.Collector
- if id==ficustody.GovernedProducer{settings=base.ProducerResources.Governed}
- if err:=settings.Validate();err!=nil{return nil,err}
+ if ctx==nil||!base.BoundedStorage.Configured()||!base.ProducerResources.Configured(){return nil,ficustody.ErrAccountingAccess}
+ settings,err:=boundedEvaluationResources(base,id)
+ if err!=nil{return nil,err}
  discovery,err:=discoverServerBaselineVolumePlan(ctx)
  if err!=nil{return nil,err}
  startup,err:=storagebroker.StartupConfigFromSources(base,discovery.Sources)
@@ -113,7 +128,7 @@ type boundedGovernedEvaluation struct{
 }
 
 func(r *boundedBaselineRuntime) governedRoutes(ctx context.Context,base config.Config)([]boundedGovernedEvaluation,error){
- if r.producer!=ficustody.GovernedProducer||len(base.GovernedRoots)!=len(base.RootBaselines){return nil,ficustody.ErrAccountingAccess}
+ if (r.producer!=ficustody.GovernedProducer&&r.producer!=ficustody.GovernedObservationProducer)||len(base.GovernedRoots)!=len(base.RootBaselines){return nil,ficustody.ErrAccountingAccess}
  var out []boundedGovernedEvaluation
  seen:=map[string]bool{}
  for _,root:=range base.GovernedRoots{
@@ -153,8 +168,13 @@ func runBoundedGovernedCollector(ctx context.Context,base config.Config,path str
  routes,err:=r.governedRoutes(ctx,base)
  if err!=nil{return err}
  if err:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"BoundedGovernedStarted",ObservedAt:serviceNow(),Outcome:serviceOutcomeComplete});err!=nil{return err}
- observation,err:=openBoundedGovernedObservationRuntime(ctx,r,base,routes,report)
- if err!=nil{return err}
+ var observation func(context.Context)error
+ // The installed four-producer path stays unchanged until all five
+ // producer activation gates are switched together.
+ if !base.ProducerResources.FiveProducerConfigured(){
+  observation,err=openBoundedGovernedObservationRuntime(ctx,r,base,routes,report)
+  if err!=nil{return err}
+ }
  ready()
  return runGovernedCollectorLanes(ctx,func(ctx context.Context)error{
   var failures error

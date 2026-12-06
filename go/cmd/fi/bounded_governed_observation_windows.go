@@ -81,7 +81,7 @@ func processBoundedGovernedObservationGroup(ctx context.Context,checkpoint *usnc
  if ctx==nil{return false,ficustody.ErrAccountingAccess}
  lane,ok:=baselineLaneFromContext(ctx)
  admission:=baselineAdmissionFromContext(ctx)
- if !ok||lane.producer!=ficustody.GovernedProducer||!lane.capacity.Valid()||admission==nil||checkpoint==nil||history==nil||publish==nil{return false,ficustody.ErrAccountingAccess}
+ if !ok||(lane.producer!=ficustody.GovernedProducer&&lane.producer!=ficustody.GovernedObservationProducer)||!lane.capacity.Valid()||admission==nil||checkpoint==nil||history==nil||publish==nil{return false,ficustody.ErrAccountingAccess}
  group,err:=checkpoint.Next()
  if err!=nil||len(group)==0{return false,err}
  prepared,err:=prepareGroupedGovernedObservations(ctx,group,roots,paths,policy,workers,admission,history.AcceptCommittedSegment,observeCurrentSelectedNTFS)
