@@ -163,11 +163,13 @@ func c1TestSignedMTLSRAMPostgres18(t *testing.T,ctx context.Context,
             if first.Record.RecordKind=="WindowsSecurityEvent"&&!selected{
                 t.Fatal("C1 signed Security P5 single-pass provenance was not selected")
             }
+            var securityProof *securityBulkRecord
+            if selected{securityProof=&security}
             ordinal++
             signedRows=append(signedRows,privateP6Record{
                 signedBatchIndex:i,sourceBatchID:batchSQLIDs[i],
                 ordinal:ordinal,prepared:prepared,
-                selectedSinglePass:selected,singlePassSecurity:&security,
+                selectedSinglePass:selected,singlePassSecurity:securityProof,
             })
         }
         if ordinal!=batchCounts[i]{
