@@ -57,6 +57,14 @@ func(l *AccountedLane) NewWriter(collector CollectorIdentity)(*Writer,error){
  p.TargetBatchBytes=l.streamingTargetBatchBytes
  return newWriter(p.Directory,p.MaxBatchRecords,collector,p,true,&l.capacity,true)
 }
+// NewTaskWriter uses the common publication target rather than the old
+// streaming checkpoint-specific size. Its source coordinator controls
+// durable checkpoint and finalization separately.
+func(l *AccountedLane) NewTaskWriter(collector CollectorIdentity)(*Writer,error){
+ if l==nil||!laneAdmitted(l){return nil,ErrBatchCapacityAuthority}
+ p:=l.policy
+ return newWriter(p.Directory,p.MaxBatchRecords,collector,p,true,&l.capacity,true)
+}
 func(l *AccountedLane) ReplayLimits()ReplayLimits{
  return ReplayLimits{l.policy.MaxBatchRecords,l.policy.MaxRecordBytes,l.policy.TargetBatchBytes}
 }

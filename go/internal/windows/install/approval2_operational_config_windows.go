@@ -975,7 +975,7 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
         p:=value.ProducerResources
         if value.BoundedStorage.Configured(){
             t:=p.Publication
-            fmt.Fprintf(&builder,"spool.streaming_target_batch_bytes = %d\nbaseline.checkpoint_every = %s\nbaseline.checkpoint_entries = %d\nusn.publication_every = %s\nusn.publication_group_max_bytes = %d\n",t.StreamingTargetBatchBytes,t.BaselineCheckpointEvery,t.BaselineCheckpointEntries,t.USNPublicationEvery,t.USNGroupMaxBytes)
+            fmt.Fprintf(&builder,"spool.streaming_target_batch_bytes = %d\nspool.batch_max_age = %s\nbaseline.checkpoint_every = %s\nbaseline.checkpoint_entries = %d\nusn.publication_every = %s\nusn.publication_group_max_bytes = %d\n",t.StreamingTargetBatchBytes,t.BatchMaxAge,t.BaselineCheckpointEvery,t.BaselineCheckpointEntries,t.USNPublicationEvery,t.USNGroupMaxBytes)
         }
         for _,item:=range []struct{prefix string;min,max,cpu int}{
             {"collector",p.Collector.MinWorkers,p.Collector.MaxWorkers,p.Collector.MaxCPUPercent},

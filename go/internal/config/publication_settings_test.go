@@ -12,6 +12,7 @@ func TestPublicationSettingsExplicitValues(t *testing.T) {
 	for key, raw := range map[string]string{
 		"spool.streaming_target_batch_bytes": "16777216",
 		"baseline.checkpoint_every":          "45s",
+		"spool.batch_max_age": "3m",
 		"baseline.checkpoint_entries":        "2048",
 		"usn.publication_every":              "2m",
 		"usn.publication_group_max_bytes":    "100663296",
@@ -21,11 +22,11 @@ func TestPublicationSettingsExplicitValues(t *testing.T) {
 			t.Fatalf("%s: %v %v", key, ok, err)
 		}
 	}
-	want := PublicationSettings{StreamingTargetBatchBytes: 16 << 20, BaselineCheckpointEvery: 45 * time.Second, BaselineCheckpointEntries: 2048, USNPublicationEvery: 2 * time.Minute, USNGroupMaxBytes: 96 << 20}
+	want := PublicationSettings{StreamingTargetBatchBytes: 16 << 20, BatchMaxAge:3*time.Minute, BaselineCheckpointEvery: 45 * time.Second, BaselineCheckpointEntries: 2048, USNPublicationEvery: 2 * time.Minute, USNGroupMaxBytes: 96 << 20}
 	if p != want {
 		t.Fatalf("got %+v want %+v", p, want)
 	}
-	for _, key := range []string{"spool.streaming_target_batch_bytes", "baseline.checkpoint_every", "baseline.checkpoint_entries", "usn.publication_every", "usn.publication_group_max_bytes"} {
+	for _, key := range []string{"spool.streaming_target_batch_bytes", "spool.batch_max_age", "baseline.checkpoint_every", "baseline.checkpoint_entries", "usn.publication_every", "usn.publication_group_max_bytes"} {
 		if ok, err := assignPublicationSetting(&p, key, "0"); !ok || err == nil {
 			t.Fatalf("invalid zero accepted: %s", key)
 		}
@@ -43,7 +44,7 @@ func TestPublicationSettingsDefaultsAndExplicitOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := c.ProducerResources.Publication
-	if p.StreamingTargetBatchBytes != 32<<20 || p.BaselineCheckpointEvery != 30*time.Second || p.BaselineCheckpointEntries != 2048 || p.USNPublicationEvery != 290*time.Second || p.USNGroupMaxBytes != 128<<20 {
+	if p.BatchMaxAge != 5*time.Minute || p.StreamingTargetBatchBytes != 32<<20 || p.BaselineCheckpointEvery != 30*time.Second || p.BaselineCheckpointEntries != 2048 || p.USNPublicationEvery != 290*time.Second || p.USNGroupMaxBytes != 128<<20 {
 		t.Fatalf("defaults or override lost: %+v", p)
 	}
 	if err := ResolvePublicationSettings(&c); err != nil || p != c.ProducerResources.Publication {

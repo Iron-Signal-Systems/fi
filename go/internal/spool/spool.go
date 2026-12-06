@@ -293,6 +293,10 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 	}
 	encoded,err:=encodeSpoolRecord(recordKind,scopeID,payload,w.maxBatchBytes)
 	if err!=nil{return err}
+	return w.appendStreamingEncoded(encoded)
+}
+
+func(w *Writer) appendStreamingEncoded(encoded []byte)error{
 	encodedBytes:=int64(len(encoded))
 
 	if w.file == nil {

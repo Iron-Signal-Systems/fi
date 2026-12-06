@@ -19,7 +19,7 @@ import (
 // new reservation. The witness must come from that producer's journal.
 // This is a recovery primitive, not a new source checkpoint or release.
 func (l *AccountedLane) ResumeMeasuredOpenPrefix(p OpenBatchPrefix,identity CollectorIdentity)(*Writer,error){
-	w,err:=l.NewWriter(identity)
+	w,err:=l.NewTaskWriter(identity)
 	if err!=nil{return nil,err}
 	if err:=w.resumeMeasuredOpenPrefix(p);err!=nil{return nil,err}
 	return w,nil

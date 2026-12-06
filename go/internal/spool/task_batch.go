@@ -80,3 +80,29 @@ func (w *Writer) TaskBatchClosure(now time.Time,maxAge time.Duration)(BatchClosu
 	b:=BatchBoundary{MaxRecords:w.batchSize,TargetBytes:w.targetBatchBytes,MaxAge:maxAge}
 	return b.AfterAppend(w.count,w.dataBytes,now.Sub(created)),nil
 }
+
+
+// AppendTaskSplit handles an exceptional source task that cannot fit one
+// batch. The caller commits all its verified batch membership together.
+// No source checkpoint or sender release may occur between its records.
+func(w *Writer) AppendTaskSplit(t *PreparedTask)error{
+	if _,err:=w.CanAppendTask(t);!errors.Is(err,ErrTaskExceedsBatch){
+		if err!=nil{return err}
+		return errors.New("FI split requested for task that fits a batch")
+	}
+	if w.file!=nil||w.count!=0||len(w.finalized)!=0{return ErrTaskBatchBoundary}
+	for _,raw:=range t.records{
+		if err:=w.appendStreamingEncoded(raw);err!=nil{return err}
+	}
+	t.records=nil
+	t.bytes=0
+	return nil
+}
+
+func(w *Writer) TaskBatchDeadline(maxAge time.Duration)(time.Time,error){
+	if w==nil||w.closed{return time.Time{},ErrWriterClosed}
+	if w.count==0||maxAge<=0{return time.Time{},nil}
+	at,err:=time.Parse(time.RFC3339Nano,w.createdAt)
+	if err!=nil{return time.Time{},err}
+	return at.Add(maxAge),nil
+}
