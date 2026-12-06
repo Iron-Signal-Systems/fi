@@ -110,3 +110,39 @@ func TestC1P5SessionFamilyCountersRemainExact(t *testing.T){
         t.Fatal("family counters did not converge")
     }
 }
+
+func TestC1P5TaskWrapperReuseDoesNotMutateDeliveredEvidence(t *testing.T){
+    executor:=&c1SharedP5Executor{}
+    session:=&privateP5Session{}
+    raw:=[]byte("original signed evidence")
+    task:=executor.acquireTask(privateParallelLine{
+        ordinal:1,raw:raw,source:SourceRecord{RawRecordBytes:raw,RecordBytes:len(raw)},
+    },session)
+    // Model the value transfer to the result channel before recycling.
+    delivered:=task.line
+    executor.releaseTask(task)
+    if task.stream!=nil||task.line.raw!=nil||task.line.source.RawRecordBytes!=nil{
+        t.Fatal("idle wrapper retained generation evidence")
+    }
+    next:=executor.acquireTask(privateParallelLine{ordinal:2,raw:[]byte("new record")},session)
+    if delivered.ordinal!=1||string(delivered.raw)!="original signed evidence"||
+        string(delivered.source.RawRecordBytes)!="original signed evidence"{
+        t.Fatal("wrapper reuse modified previously delivered evidence")
+    }
+    if next.line.ordinal!=2||next.line.source.RawRecordBytes!=nil{
+        t.Fatal("reused wrapper carried old prepared state")
+    }
+    executor.releaseTask(next)
+}
+
+func BenchmarkC1P5TaskWrapperReuse(b *testing.B){
+    executor:=&c1SharedP5Executor{}
+    session:=&privateP5Session{}
+    line:=privateParallelLine{ordinal:1,raw:[]byte("signed evidence")}
+    b.ReportAllocs()
+    b.ResetTimer()
+    for i:=0;i<b.N;i++{
+        task:=executor.acquireTask(line,session)
+        executor.releaseTask(task)
+    }
+}
