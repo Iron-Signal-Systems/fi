@@ -48,6 +48,10 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     // visibility. Accumulate validated exact signed rows in bounded COPY,
     // within this SAME USN transaction and before its SQL commit acknowledgment.
     copyState:=&usnVolumeChangeCopyState{}
+    // Every row belongs to the same SQL transaction and COPY owner.
+    // Bind that immutable context association once per handoff rather
+    // than allocating a new context for each raw USN event.
+    ctx=context.WithValue(ctx,usnVolumeChangeCopyContextKey{},copyState)
     // A selective observation's nested file is the same relational shape
     // as FileObservation, but keeps its original USN source-record FK.
     // Use a transaction-local bulk state, never a cross-generation queue.
@@ -137,7 +141,6 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
         }
         started:=time.Now()
-        rowCtx=context.WithValue(rowCtx,usnVolumeChangeCopyContextKey{},copyState)
         var err error
         if r.prepared.Record.RecordKind=="USNSelectiveObservation"{
             p,ok:=prepared[i]
