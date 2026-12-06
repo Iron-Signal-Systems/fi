@@ -230,15 +230,6 @@ func ParseDeploymentProposal(reader io.Reader)(Config,error){
 }
 
 func parse(reader io.Reader,deployment bool) (Config, error) {
- value,err:=parseValidated(reader,deployment)
- if err!=nil{return Config{},err}
- // Retain the operational activation gate until the native integration
- // review completes. The internal validator is exercised by unit tests.
- if value.ProducerResources.FiveProducerConfigured(){return Config{},errors.New("FI five-producer activation is not yet integrated")}
- return value,nil
-}
-
-func parseValidated(reader io.Reader,deployment bool) (Config, error) {
 	if reader == nil {
 		return Config{}, errors.New("reader is required")
 	}
@@ -417,9 +408,9 @@ func parseValidated(reader io.Reader,deployment bool) (Config, error) {
 			return Config{}, err
 		}
 	}
-    // Do not permit a partially integrated fifth producer to enter either
-    // installer mutation or runtime. Remove this gate only with complete
-    // native service, sender and retirement activation.
+    // Admit only the complete five-producer resource, capacity and
+    // identity contract. Native placement, SCM and installer approval
+    // remain independent mandatory gates.
     if value.ProducerResources.FiveProducerConfigured()||value.BoundedStorage.FiveProducerConfigured()||value.Storage.IndependentWriters.GovernedObservation!=""{
         if err:=validateFiveProducerActivationContract(&value,deployment);err!=nil{return Config{},fmt.Errorf("FI five-producer activation: %w",err)}
     }

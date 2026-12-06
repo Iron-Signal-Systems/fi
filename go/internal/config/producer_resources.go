@@ -106,8 +106,8 @@ func validateProducerResources(value *Config,seen map[string]struct{},deployment
 	return nil
 }
 
-// Validate the complete prospective fifth producer contract before the
-// final activation gate. This is structural only, never runtime admission.
+// Validate the complete fifth producer contract. This is structural
+// admission only; native runtime placement and identity remain mandatory.
 func validateFiveProducerActivationContract(c *Config,deployment bool)error{
  if c==nil||c.VersionID!=Version11||c.Storage.Layout!=IndependentStorageLayout||c.Collector.USNMode!="volume-source-v1"||!c.BoundedStorage.Configured()||!c.ProducerResources.FiveProducerConfigured()||!c.BoundedStorage.FiveProducerConfigured(){
   return errors.New("complete bounded observation resources and storage required")

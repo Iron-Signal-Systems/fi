@@ -28,7 +28,7 @@ release gates; do not infer acceptance from a signed build alone.
 - Verify the signed output manifest, hashes and installer trust. The existing
   fi-collector.exe implements FICollector, FIUSNEngine, FISecurityEngine and
   FIStorageAuthority through distinct service arguments. No additional
-  authority executable is expected.
+  authority executable is expected. The separate signed fi-governed-observation-engine.exe is required.
 - Preserve the build-only gate. A separate explicit approval is required
   before the existing transfer script may stage the reviewed signed package.
 
@@ -44,13 +44,22 @@ Review these configuration groups:
 
 | Group | Required review |
 | --- | --- |
-| Independent custody | Explicit four producers; one configured working root per admitted source volume, anchor included; disjoint governed and sender-pool namespaces. |
-| Producer allocation | Explicit collector, governed, USN and security rollover sizes and multiplier 3; each producer budget is shared across its volume lanes. |
+| Independent custody | Explicit five producers; one configured working root per admitted source volume, anchor included; disjoint governed and sender-pool namespaces. |
+| Producer allocation | Explicit collector, governed, governed_observation, USN and security rollover sizes and multiplier 3; each producer budget is shared across its volume lanes. |
 | Physical volume | Each storage.volume.<DRIVE>.root, rollover_size and min_free; the volume metadata allocation remains separate. |
 | Sender pool | One distinct path; approved size or time mode, hard max_size, outage_window only for time mode; delivery_workers=1 for initial acceptance unless separately approved. |
 | Publication | sender.generation_interval=5m; spool.max_batch_records=250000, spool.target_batch_bytes=128M, spool.batch_max_age=5m are initial candidate settings, not measured throughput guarantees. Explicitly review spool.streaming_target_batch_bytes, source group ceilings, max_record_bytes and sender generation envelope feasibility. |
 | Workers | Two per producer for the initial comparative test, with approved CPU policy; preserve explicit resource settings. |
-| Identities | Five independent writer accounts plus the dedicated LocalSystem authority; installer discovers and binds SIDs. Never insert synthetic fixture SIDs into the proposal. |
+| Identities | Six independent writer accounts plus the dedicated LocalSystem authority; installer discovers and binds SIDs. Never insert synthetic fixture SIDs into the proposal. |
+
+For the fifth producer, explicitly specify governed_observation.workers_min,
+governed_observation.workers_max, governed_observation.max_cpu_percent,
+storage.producer.governed_observation.rollover_size and
+storage.producer.governed_observation.rollover_multiplier. Retain the
+existing other producer settings and physical reserve. All six supporting
+service max_cpu_percent keys are optional; explicit 100 is unrestricted
+CPU capacity in an independent native job. Review their settings before
+building the approved proposal. Do not use fixture SIDs.
 
 Security currently derives protected conversion headroom from one rollover
 inside its existing allocation. Do not configure a separate headroom key.
@@ -76,8 +85,9 @@ approvals only after separate authorization.
 After approved fresh installation, require the installer final result PASS
 and authoritative rediscovery convergence. Inspect the actual service
 configuration and identity for FIStorageAuthority, FICollector,
-FIGovernedRootCollector, FIUSNEngine, FISecurityEngine, FISender and the
-configured helper services. Authority runs independently; all five custody
+FIGovernedRootCollector, FIGovernedObservationEngine, FIUSNEngine,
+FISecurityEngine, FISender, FIUSNReader, FIObjReader, FICRLRefresher and
+FIRootConfigUpdater. Authority runs independently; all six custody
 writers depend on it. A deliberately receiver-pending sender is not delivery
 acceptance. Confirm exact protected cleanup-lock ownership and normal
 service startup with the real installed tokens.

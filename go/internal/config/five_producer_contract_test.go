@@ -39,7 +39,7 @@ func TestIncompleteFiveProducerRuntimeCannotActivate(t *testing.T){
  }
 }
 
-func TestCompleteFiveProducerConfigurationValidatedBeforeActivation(t *testing.T){
+func TestCompleteFiveProducerConfigurationAdmission(t *testing.T){
  base:=adaptiveProposalFixture()+"collector.workers_max = 16\n"
  prior,err:=ParseDeploymentProposal(strings.NewReader(base))
  if err!=nil{t.Fatal(err)}
@@ -59,19 +59,19 @@ func TestCompleteFiveProducerConfigurationValidatedBeforeActivation(t *testing.T
   settings+="storage.producer."+p+".rollover_size = 500m\nstorage.producer."+p+".rollover_multiplier = 3\n"
  }
  settings+="governed_observation.workers_min = 2\ngoverned_observation.workers_max = 4\ngoverned_observation.max_cpu_percent = 20\nsender.max_cpu_percent = 70\n"
- p,err:=parseValidated(strings.NewReader(base+settings),true)
+ p,err:=ParseDeploymentProposal(strings.NewReader(base+settings))
  if err!=nil{t.Fatal("complete proposal rejected",err)}
  if !p.ProducerResources.FiveProducerConfigured()||p.ProducerResources.GovernedObservation.MaxCPUPercent!=20||p.ProducerResources.ServiceCPU.Sender!=70{t.Fatal("independent controls lost")}
  layout,err:=p.IndependentProducerLayout()
  if err!=nil||!layout.FiveProducers(){t.Fatal("incorrect five-producer projection",err)}
  installed:=independentStorageFixture()+"\ncollector.workers_max = 16\nstorage.security_writer_sid = S-1-5-21-111-222-333-1005\nstorage.governed_observation_writer_sid = S-1-5-21-111-222-333-1006\n"+settings
- if _,err:=parseValidated(strings.NewReader(installed),false);err!=nil{t.Fatal("complete installed contract rejected",err)}
+ if _,err:=Parse(strings.NewReader(installed));err!=nil{t.Fatal("complete installed contract rejected",err)}
  for _,bad:=range []string{
   strings.Replace(installed,"storage.governed_observation_writer_sid = S-1-5-21-111-222-333-1006\n","",1),
   strings.Replace(installed,"333-1006","333-1002",1),
   strings.Replace(installed,"storage.producer.governed_observation.rollover_multiplier = 3\n","",1),
   strings.Replace(installed,"governed_observation.workers_min = 2\n","",1),
- }{if _,err:=parseValidated(strings.NewReader(bad),false);err==nil{t.Fatal("incomplete contract accepted")}}
- if _,err:=ParseDeploymentProposal(strings.NewReader(base+settings));err==nil{t.Fatal("operational activation gate opened")}
- if _,err:=Parse(strings.NewReader(installed));err==nil{t.Fatal("operational runtime gate opened")}
+ }{if _,err:=Parse(strings.NewReader(bad));err==nil{t.Fatal("incomplete contract accepted")}}
+ if _,err:=Parse(strings.NewReader(base+settings));err==nil{t.Fatal("unbound proposal admitted as runtime")}
+ if _,err:=ParseDeploymentProposal(strings.NewReader(installed));err==nil{t.Fatal("operator-supplied writer SIDs admitted")}
 }
