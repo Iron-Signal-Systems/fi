@@ -4,7 +4,10 @@
 
 package ntfs
 
-import "github.com/Iron-Signal-Systems/fi/go/internal/records"
+import (
+    "time"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
+)
 
 // ValidateObservation checks the shared record representation immediately
 // before a successful NTFS observation leaves this package.
@@ -30,6 +33,9 @@ type ValidatedDescriptors struct {
     RootPaths,FilePaths records.ValidatedPathBytes
     StreamNames []records.ValidatedStreamNames
     PathsAndStreamsValidated bool
+    Metadata records.ValidatedMetadataValues
+    ObservedAt time.Time
+    MetadataValidated bool
 }
 
 func ValidateObservationWithDescriptors(observation Observation)(ValidatedDescriptors,error){
@@ -58,12 +64,15 @@ func validateObservation(observation Observation, descriptors *ValidatedDescript
 	}
     filePaths,err:=records.ValidatePathBindingRaw(observation.PathBinding)
     if err!=nil{return err}
-	if err := records.ValidateObservedAt(observation.ObservedAt); err != nil {
-		return err
-	}
-	if err := records.ValidateMetadataObservation(observation.Metadata); err != nil {
-		return err
-	}
+    observedAt,err:=records.ValidateObservedAtValue(observation.ObservedAt)
+    if err!=nil{return err}
+    metadata,err:=records.ValidateMetadataObservationValues(observation.Metadata)
+    if err!=nil{return err}
+    if descriptors!=nil{
+        descriptors.Metadata=metadata
+        descriptors.ObservedAt=observedAt
+        descriptors.MetadataValidated=true
+    }
 	dacl,err:=records.ValidateSecurityObservationRaw(observation.Security)
 	if err!=nil{return err}
 	sacl,err:=records.ValidateSACLObservationRaw(observation.SACL)
