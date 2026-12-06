@@ -231,10 +231,14 @@ WITH interval_events AS MATERIALIZED (
    AND e.file_reference_number=r.reference_number AND e.file_sequence_number=r.sequence_number AND e.usn=r.usn
  GROUP BY r.ordinal
 )
-SELECT (SELECT count(*) FROM events),
- (SELECT coalesce(min(source_record_count),0)::bigint FROM events),
- (SELECT coalesce(max(source_record_count),0)::bigint FROM events),
+SELECT stats.event_count,stats.min_count,stats.max_count,
  ARRAY(SELECT coalesce(t.n,0)::bigint FROM requested r LEFT JOIN triggers t USING(ordinal) ORDER BY r.ordinal)
+FROM (
+ SELECT count(*) AS event_count,
+   coalesce(min(source_record_count),0)::bigint AS min_count,
+   coalesce(max(source_record_count),0)::bigint AS max_count
+ FROM events
+) stats
 `,source,k.scope,k.journal,k.start,k.next,sha,string(encoded)).Scan(&q.events,&q.minCount,&q.maxCount,&counts)
     if err!=nil{return q,err}
     if len(counts)!=len(keys){return q,errors.New("FI v1 admission: incomplete SQL trigger proof")}

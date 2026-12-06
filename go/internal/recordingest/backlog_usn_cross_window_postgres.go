@@ -132,25 +132,30 @@ HAVING count(*)<>1 LIMIT 1
 	var expectedObjects, expectedChanges int
 	var gotObjects, gotChanges int64
 	err = tx.QueryRow(ctx, `
-SELECT b.source_record_id,b.source_distinct_object_count,b.source_record_count,
-  (SELECT count(*) FROM fi.usn_object_observation AS ob
-   WHERE ob.usn_read_boundary_source_record_id=b.source_record_id) AS objects,
-  (SELECT count(*) FROM fi.usn_object_change AS ch
-   JOIN fi.usn_object_observation AS ob ON ob.source_record_id=ch.source_record_id
-   WHERE ob.usn_read_boundary_source_record_id=b.source_record_id) AS changes
-FROM fi.usn_read_boundary AS b
-JOIN fi.source_record AS sr ON sr.source_record_id=b.source_record_id
-JOIN fi.source_batch AS sb ON sb.source_batch_id=sr.source_batch_id
-WHERE sb.recorded_generation_id=$1 AND b.source_batch_sha256 IS NOT NULL
-AND (
-  b.source_distinct_object_count <> (
-    SELECT count(*) FROM fi.usn_object_observation AS ob
-    WHERE ob.usn_read_boundary_source_record_id=b.source_record_id)
-  OR b.source_record_count <> (
-    SELECT count(*) FROM fi.usn_object_change AS ch
-    JOIN fi.usn_object_observation AS ob ON ob.source_record_id=ch.source_record_id
-    WHERE ob.usn_read_boundary_source_record_id=b.source_record_id)
+WITH boundaries AS MATERIALIZED (
+ SELECT b.source_record_id,b.source_distinct_object_count,b.source_record_count
+ FROM fi.usn_read_boundary b
+ JOIN fi.source_record sr USING(source_record_id)
+ JOIN fi.source_batch sb USING(source_batch_id)
+ WHERE sb.recorded_generation_id=$1 AND b.source_batch_sha256 IS NOT NULL
+), objects AS MATERIALIZED (
+ SELECT ob.source_record_id,ob.usn_read_boundary_source_record_id AS boundary_id
+ FROM boundaries b
+ JOIN fi.usn_object_observation ob ON ob.usn_read_boundary_source_record_id=b.source_record_id
+), object_counts AS (
+ SELECT boundary_id,count(*) AS n FROM objects GROUP BY boundary_id
+), change_counts AS (
+ SELECT o.boundary_id,count(*) AS n
+ FROM objects o JOIN fi.usn_object_change ch USING(source_record_id)
+ GROUP BY o.boundary_id
 )
+SELECT b.source_record_id,b.source_distinct_object_count,b.source_record_count,
+ coalesce(o.n,0),coalesce(c.n,0)
+FROM boundaries b
+LEFT JOIN object_counts o ON o.boundary_id=b.source_record_id
+LEFT JOIN change_counts c ON c.boundary_id=b.source_record_id
+WHERE b.source_distinct_object_count<>coalesce(o.n,0)
+   OR b.source_record_count<>coalesce(c.n,0)
 LIMIT 1
 `, shadowGenerationID).Scan(&boundaryID, &expectedObjects, &expectedChanges, &gotObjects, &gotChanges)
 	if err == nil {
