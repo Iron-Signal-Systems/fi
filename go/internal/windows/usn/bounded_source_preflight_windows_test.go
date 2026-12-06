@@ -79,7 +79,7 @@ func TestFiveProducerFreshSeedRoutesUseObservationState(t *testing.T){
  for _,drive:=range []string{"C","G"}{
   guid:=`\\?\volume{11111111-1111-1111-1111-111111111111}\`
   if drive=="G"{guid=`\\?\volume{22222222-2222-2222-2222-222222222222}\`}
-  volume:=records.VolumeIdentity{VolumeGUID:guid}
+  volume:=records.VolumeIdentity{MethodVersion:"ntfs-volume/1",VolumeGUID:guid,VolumeSerial:"9"}
   scope,err:=usncapture.VolumeCaptureScopeID(volume)
   if err!=nil{t.Fatal(err)}
   p.SourceGUIDs[drive]=guid
