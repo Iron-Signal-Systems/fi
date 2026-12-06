@@ -87,7 +87,7 @@ func encodeC1PreparedRAMRows(rows []privateP6Record)([]byte,error){
             record.CoverageValue=r.prepared.PrivateFamilyP3Coverage.value
             record.CoverageObservedAt=r.prepared.PrivateFamilyP3Coverage.observedAt
         case "WindowsSecurityEvent":
-            if !r.selectedSinglePass ||
+            if !r.selectedSinglePass || r.singlePassSecurity==nil ||
                 r.singlePassSecurity.prepared.RecordDigest!=r.prepared.RecordDigest ||
                 !r.singlePassSecurity.eventRecordID.Valid ||
                 r.singlePassSecurity.eventRecordID.Int==nil{
@@ -104,7 +104,7 @@ func encodeC1PreparedRAMRows(rows []privateP6Record)([]byte,error){
                 return nil,errors.New("C1 RAM: wrong P5 family provenance attached to other source")
             }
         }
-        if r.prepared.Record.RecordKind!="WindowsSecurityEvent" && r.selectedSinglePass{
+        if r.prepared.Record.RecordKind!="WindowsSecurityEvent" && (r.selectedSinglePass||r.singlePassSecurity!=nil){
             return nil,errors.New("C1 RAM: non-Security record claims Security single pass")
         }
         if (r.prepared.Record.RecordKind!="FileObservation"&&r.prepared.PrivateFamilyP3File!=nil)||
@@ -186,7 +186,7 @@ func decodeC1PreparedRAMRows(data []byte)([]privateP6Record,error){
                 return nil,errors.New("C1 RAM: Security single-pass validation was lost")
             }
             record.selectedSinglePass=true
-            record.singlePassSecurity=securityBulkRecord{
+            record.singlePassSecurity=&securityBulkRecord{
                 sourceBatchID:w.BatchID,ordinal:w.Ordinal,
                 prepared:prepared,digest:prepared.RecordDigest[:],
                 value:w.SecurityValue,observedAt:w.SecurityObservedAt,
