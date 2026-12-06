@@ -107,6 +107,9 @@ type Store struct {
     retention *retentionFloor
     authorityRawPrefixBytes uint64
     authorityFloorSHA256 string
+    // Process-local proof of the exact source envelope bytes independently
+    // verified at group intent. Never persisted or used for startup recovery.
+    liveGroupWitness *groupSourceWitness
 }
 
 // Open recovers after a crash, including the case in which a segment was
@@ -640,6 +643,10 @@ func (s *Store) loadSegmentLocked(name string) (Segment, error) {
 // A captured segment is immutable. A caller with a verified cursor snapshot
 // can hash it without blocking the raw capture goroutine.
 func loadSegmentAt(dir,name string,capture Cursor)(Segment,error){
+ return loadSegmentAtWithWitness(dir,name,capture,nil)
+}
+
+func loadSegmentAtWithWitness(dir,name string,capture Cursor,witness *groupEnvelopeWitness)(Segment,error){
 	path := filepath.Join(dir, name)
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -704,6 +711,9 @@ func loadSegmentAt(dir,name string,capture Cursor)(Segment,error){
 	if name != segmentNameMust(entry.Batch.StartUSN) || !matchesBatch(capture, entry.Batch) {
 		return Segment{}, fmt.Errorf("%w: segment identity mismatch", ErrCorrupt)
 	}
+	if witness!=nil{
+        *witness=groupEnvelopeWitness{name:name,bytes:int64(len(raw)),sha256:sha256.Sum256(raw)}
+    }
 	return Segment{Name: name, Batch: entry.Batch, Work: entry.Work, SHA256: entry.SHA256,Exclusion:entry.Exclusion,CustodyState:append(json.RawMessage(nil),entry.CustodyState...),CustodyPreviousStateSHA256:entry.CustodyPreviousStateSHA256}, nil
 }
 

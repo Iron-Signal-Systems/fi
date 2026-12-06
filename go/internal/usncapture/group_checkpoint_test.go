@@ -109,3 +109,51 @@ func TestAccountedUSNGroupAndRecoveryReserveBeforeMetadata(t *testing.T){
  reopened,err:=OpenAccounted(dir,DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
  if reopened.ProcessingCursor()!=store.ProcessingCursor()||calls!=7{t.Fatalf("recovery mismatch or duplicate reservation: %d",calls)}
 }
+
+
+func TestLiveGroupWitnessRejectsChangedEnvelopeAndPreservesCursor(t *testing.T){
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ dir:=filepath.Join(t.TempDir(),"capture")
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+ store,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ for _,x:=range intervals{if err:=store.Append(x.Segment.Batch);err!=nil{t.Fatal(err)}}
+ selected,_,err:=store.NextPublicationGroup()
+ if err!=nil{t.Fatal(err)}
+ if err:=store.BeginPublicationGroup(selected);err!=nil{t.Fatal(err)}
+ if store.liveGroupWitness==nil||len(store.liveGroupWitness.files)!=2{t.Fatal("missing live intent witness")}
+ proof,err:=VerifyVolumePublicationGroup(context.Background(),intervals,writeGroupFixture(t,intervals,false))
+ if err!=nil{t.Fatal(err)}
+ path:=filepath.Join(dir,selected[0].Name)
+ raw,err:=os.ReadFile(path)
+ if err!=nil{t.Fatal(err)}
+ // Same decoded JSON and retained digest, but altered envelope bytes.
+ // This must not silently fall back to semantic validation.
+ changed:=append(append([]byte(nil),raw...),' ')
+ if err:=os.WriteFile(path,changed,0600);err!=nil{t.Fatal(err)}
+ if err:=store.CommitPublicationGroup(proof);!errors.Is(err,ErrCorrupt){t.Fatalf("changed envelope accepted: %v",err)}
+ if store.ProcessingCursor()!=anchor{t.Fatal("changed envelope advanced cursor")}
+ if _,err:=os.Stat(groupReceiptPath(dir,anchor.NextUSN));!errors.Is(err,os.ErrNotExist){t.Fatal("changed envelope created receipt")}
+ if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
+ if err:=store.CommitPublicationGroup(proof);err!=nil{t.Fatal(err)}
+ if store.liveGroupWitness!=nil{t.Fatal("committed witness retained")}
+}
+
+func TestGroupCommitAfterRestartRetainsFullSourceVerification(t *testing.T){
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ dir:=filepath.Join(t.TempDir(),"capture")
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+ store,err:=Open(dir,DefaultMaxPendingBytes);if err!=nil{t.Fatal(err)}
+ for _,x:=range intervals{if err:=store.Append(x.Segment.Batch);err!=nil{t.Fatal(err)}}
+ selected,_,err:=store.NextPublicationGroup();if err!=nil{t.Fatal(err)}
+ if err:=store.BeginPublicationGroup(selected);err!=nil{t.Fatal(err)}
+ reopened,err:=Open(dir,DefaultMaxPendingBytes);if err!=nil{t.Fatal(err)}
+ if reopened.liveGroupWitness!=nil{t.Fatal("live witness unexpectedly persisted")}
+ proof,err:=VerifyVolumePublicationGroup(context.Background(),intervals,writeGroupFixture(t,intervals,false));if err!=nil{t.Fatal(err)}
+ if err:=reopened.CommitPublicationGroup(proof);err!=nil{t.Fatal(err)}
+ if reopened.ProcessingCursor().NextUSN!=intervals[1].Segment.Batch.NextUSN{t.Fatal("restart did not commit group")}
+}

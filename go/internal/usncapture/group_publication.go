@@ -111,31 +111,28 @@ func preparePublicationGroup(intervals []PublicationInterval)(map[publicationInt
 
 func matchGroupRecord(states map[publicationIntervalIdentity]*groupExpectedInterval,r spool.Record)error{
  if r.Version!=spool.RecordVersion{return errors.New("invalid grouped USN spool version")}
- // The original interval fields are common to all four record families.
- // Exclusion uses RetainedBatchSHA256 rather than SourceBatchSHA256.
- var key struct{
-  Scope string `json:"capture_scope_id"`
-  Journal string `json:"journal_id"`
-  Start string `json:"start_usn"`
-  Next string `json:"next_usn"`
-  Digest string `json:"source_batch_sha256"`
-  Retained string `json:"retained_batch_sha256"`
+ // Decode each record once into its strict concrete wire type. The
+ // typed source identity routes the record to the exact interval.
+ lookup:=func(scope,journal,start,next,digest string)(*groupExpectedInterval,error){
+  state,ok:=states[publicationIntervalIdentity{Scope:scope,Journal:journal,Start:start,Next:next,Digest:digest}]
+  if !ok{return nil,errors.New("FI grouped spool record has foreign original interval")}
+  return state,nil
  }
- if err:=json.Unmarshal(r.Payload,&key);err!=nil{return err}
- if r.RecordKind=="USNCustodyExclusion"{key.Digest=key.Retained}
- state,ok:=states[publicationIntervalIdentity{Scope:key.Scope,Journal:key.Journal,Start:key.Start,Next:key.Next,Digest:key.Digest}]
- if !ok{return errors.New("FI grouped spool record has foreign original interval")}
  switch r.RecordKind{
  case "USNVolumeHeader":
   var h VolumeSourceHeader
   if err:=strictGroupJSON(r.Payload,&h);err!=nil{return err}
-  if state.seenHeader||r.ScopeID!=key.Scope||!reflect.DeepEqual(h,state.header){return errors.New("FI grouped original header changed or duplicated")}
+  state,err:=lookup(h.CaptureScopeID,h.JournalID,h.StartUSN,h.NextUSN,h.SourceBatchSHA256)
+  if err!=nil{return err}
+  if state.seenHeader||r.ScopeID!=h.CaptureScopeID||!reflect.DeepEqual(h,state.header){return errors.New("FI grouped original header changed or duplicated")}
   state.seenHeader=true
  case "USNVolumeChange":
   var c VolumeSourceChange
   if err:=strictGroupJSON(r.Payload,&c);err!=nil{return err}
+  state,err:=lookup(c.CaptureScopeID,c.JournalID,c.StartUSN,c.NextUSN,c.SourceBatchSHA256)
+  if err!=nil{return err}
   n:=c.RecordOrdinal
-  if r.ScopeID!=key.Scope||n<0||n>=len(state.seenChanges)||state.seenChanges[n]||
+  if r.ScopeID!=c.CaptureScopeID||n<0||n>=len(state.seenChanges)||state.seenChanges[n]||
    !reflect.DeepEqual(c,OriginalVolumeChangeAt(state.header,n,state.source.Batch.Records[n])){
    return errors.New("FI grouped original event changed, duplicated or out of range")
   }
@@ -144,7 +141,9 @@ func matchGroupRecord(states map[publicationIntervalIdentity]*groupExpectedInter
  case "USNCustodyExclusion":
   var e records.USNCustodyExclusionReceipt
   if err:=strictGroupJSON(r.Payload,&e);err!=nil{return err}
-  if state.seenExclusion||r.ScopeID!=key.Scope||state.source.Exclusion==nil||
+  state,err:=lookup(e.CaptureScopeID,e.JournalID,e.StartUSN,e.NextUSN,e.RetainedBatchSHA256)
+  if err!=nil{return err}
+  if state.seenExclusion||r.ScopeID!=e.CaptureScopeID||state.source.Exclusion==nil||
    records.ValidateUSNCustodyExclusionReceipt(e)!=nil||!reflect.DeepEqual(e,*state.source.Exclusion){
    return errors.New("FI grouped original exclusion changed or duplicated")
   }
@@ -152,6 +151,8 @@ func matchGroupRecord(states map[publicationIntervalIdentity]*groupExpectedInter
  case "USNScopedCapture":
   var p ScopedProjection
   if err:=strictGroupJSON(r.Payload,&p);err!=nil{return err}
+  state,err:=lookup(p.CaptureScopeID,p.JournalID,p.StartUSN,p.NextUSN,p.SourceBatchSHA256)
+  if err!=nil{return err}
   want,ok:=state.projections[r.ScopeID]
   if !ok||state.gotProjections[r.ScopeID]||!reflect.DeepEqual(p,want){return errors.New("FI grouped governed projection changed or duplicated")}
   state.gotProjections[r.ScopeID]=true
