@@ -11,6 +11,7 @@ import (
     "fmt"
     "runtime"
     "sync"
+    "sync/atomic"
     "time"
 )
 
@@ -18,9 +19,10 @@ import (
 // still select the exact preparer and telemetry; they do not own workers.
 type c1SharedP5Executor struct{
     tasks chan *privateP5Task
-    mu sync.Mutex
-    min,max,live,outstanding,busy,peakBusy int
-    processed uint64
+    mu sync.Mutex // worker creation only; never acquired per completed record
+    min,max int
+    live,outstanding,busy,peakBusy atomic.Int64
+    processed atomic.Uint64
 }
 func c1SharedP5WorkerLimit()int{
     n:=runtime.GOMAXPROCS(0)
@@ -40,7 +42,7 @@ func newC1SharedP5RuntimePool(ctx context.Context,max int)(*privateP5Pool,error)
     p:=&privateP5Pool{ctx:owner,cancel:cancel,windowIndex:1,
         shared:&c1SharedP5Executor{min:min,max:max,tasks:make(chan *privateP5Task,max)}}
     p.shared.mu.Lock()
-    for p.shared.live<min{p.spawnSharedP5Locked()}
+    for p.shared.live.Load()<int64(min){p.spawnSharedP5Locked()}
     p.shared.mu.Unlock()
     fmt.Printf("FI C1 SHARED P5 START workers_min=%d workers_max=%d ready_queue_max=%d family_tags=5 process_wide=true\n",min,max,max)
     return p,nil
@@ -50,18 +52,15 @@ func newC1SharedP5RuntimePool(ctx context.Context,max int)(*privateP5Pool,error)
 // closing the pool, so worker additions cannot race its terminal Wait.
 func(p *privateP5Pool)spawnSharedP5Locked(){
     e:=p.shared
-    id:=e.live
-    e.live++
+    id:=int(e.live.Add(1)-1)
     p.wg.Add(1)
     go func(){
         defer p.wg.Done()
         for task:=range e.tasks{
             s:=task.stream
             family:=task.line.headerFamily
-            e.mu.Lock()
-            e.busy++
-            if e.busy>e.peakBusy{e.peakBusy=e.busy}
-            e.mu.Unlock()
+            busy:=e.busy.Add(1)
+            c1P5RaisePeak(&e.peakBusy,busy)
             s.onAssign(family,false,len(e.tasks))
             if s.ctx.Err()==nil{
                 stat:=&s.telemetry.Lanes[family].WorkersStats[id]
@@ -79,11 +78,9 @@ func(p *privateP5Pool)spawnSharedP5Locked(){
                 }
             }
             s.onFinished(family)
-            e.mu.Lock()
-            e.busy--
-            e.outstanding--
-            e.processed++
-            e.mu.Unlock()
+            e.busy.Add(-1)
+            e.outstanding.Add(-1)
+            e.processed.Add(1)
             s.wg.Done()
         }
     }()
@@ -92,16 +89,28 @@ func(p *privateP5Pool)spawnSharedP5Locked(){
 func(p *privateP5Pool)submitSharedP5(task *privateP5Task)error{
     e:=p.shared
     if err:=task.stream.ctx.Err();err!=nil{return err}
-    e.mu.Lock()
-    e.outstanding++
-    // Grow only when admitted demand exceeds existing worker capacity.
-    // Retain warm CPU goroutines for the process lifetime.
-    if e.outstanding>e.live&&e.live<e.max{p.spawnSharedP5Locked()}
-    e.mu.Unlock()
+    demand:=e.outstanding.Add(1)
+    // Once the executor is warm, no reader or worker takes the growth
+    // mutex. Recheck under the lock only when a new worker is needed.
+    if live:=e.live.Load();demand>live&&live<int64(e.max){
+        e.mu.Lock()
+        if live=e.live.Load();e.outstanding.Load()>live&&live<int64(e.max){
+            p.spawnSharedP5Locked()
+        }
+        e.mu.Unlock()
+    }
     select{
     case e.tasks<-task:return nil
     case <-task.stream.ctx.Done():
-        e.mu.Lock();e.outstanding--;e.mu.Unlock()
+        e.outstanding.Add(-1)
         return task.stream.ctx.Err()
+    }
+}
+
+// Most records do not establish a new peak. The common path is one load;
+// compare-and-swap is used only when the observed maximum increases.
+func c1P5RaisePeak(peak *atomic.Int64,value int64){
+    for old:=peak.Load();value>old;old=peak.Load(){
+        if peak.CompareAndSwap(old,value){return}
     }
 }
