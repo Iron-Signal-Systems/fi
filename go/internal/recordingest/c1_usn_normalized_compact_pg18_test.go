@@ -134,6 +134,53 @@ WHERE v.source_record_id IS NULL OR ROW(e.file_method,e.file_number,e.file_seque
   exec("ROLLBACK TO SAVEPOINT compact_arrival")
   exec("RELEASE SAVEPOINT compact_arrival")
  }
+ proveCanonicalNormalizedUSNLayout(t,ctx,tx,source,fixtures,ids,scopedIDs,want)
  exec("ROLLBACK TO SAVEPOINT compact_normalized_scale")
  exec("RELEASE SAVEPOINT compact_normalized_scale")
+}
+
+func proveCanonicalNormalizedUSNLayout(t *testing.T,ctx context.Context,tx pgx.Tx,source string,fixtures []scopedUSNProjection,rawIDs,scopedIDs []int64,want int64){
+ t.Helper()
+ exec:=func(q string,args ...any){t.Helper();if _,err:=tx.Exec(ctx,q,args...);err!=nil{t.Fatal(err)}}
+ exec("SAVEPOINT canonical_normalized_layout")
+ exec(normalizedUSNSchemaCandidate,pgx.QueryExecModeSimpleProtocol)
+ // The prototype stage already exists in this transaction. It is empty
+ // following the previous rollback and shared by the exact Go writer.
+ store:=normalizedUSNCanonical
+ intervals,err:=store.resolve(ctx,tx,source,fixtures)
+ if err!=nil{t.Fatal(err)}
+ for _,raw:=range []bool{true,false}{
+  rows:=make([]normalizedUSNRow,0,4096)
+  cursor:=0
+  for i,f:=range fixtures{
+   for j,e:=range f.value.Included{
+    id:=f.sourceRecordID
+    if raw{id=rawIDs[cursor]}
+    rows=append(rows,normalizedUSNRow{source:id,interval:intervals[i],ordinal:j,event:e.Source,class:e.Class,reason:e.Reason,raw:raw})
+    cursor++
+    if len(rows)==cap(rows){if err:=store.flush(ctx,tx,rows,raw);err!=nil{t.Fatal(err)};clear(rows);rows=rows[:0]}
+   }
+  }
+  if err:=store.flush(ctx,tx,rows,raw);err!=nil{t.Fatal(err)}
+ }
+ for _,check:=range []struct{legacy,readback string;ids []int64}{
+  {"usn_volume_change","usn_normalized_raw_readback",rawIDs},
+  {"usn_scoped_change","usn_normalized_scoped_readback",scopedIDs},
+ }{
+  // Identifiers are fixed in the fixture. Both directions catch missing,
+  // changed and additional rows including exact scoped surrogate FKs.
+  q:="WITH original AS (SELECT * FROM fi."+check.legacy+" WHERE source_record_id=ANY($1::bigint[])), projected AS (SELECT * FROM fi."+check.readback+") SELECT (SELECT count(*) FROM projected), (SELECT count(*) FROM ((SELECT * FROM original EXCEPT ALL SELECT * FROM projected) UNION ALL (SELECT * FROM projected EXCEPT ALL SELECT * FROM original)) d)"
+  var n,bad int64
+  if err:=tx.QueryRow(ctx,q,check.ids).Scan(&n,&bad);err!=nil||n!=want||bad!=0{t.Fatalf("canonical normalized %s rows=%d/%d mismatch=%d error=%v",check.legacy,n,want,bad,err)}
+ }
+ var facts,bytes,legacyBytes int64
+ if err:=tx.QueryRow(ctx,`SELECT
+ (SELECT count(*) FROM fi.usn_normalized_event),
+ (SELECT sum(pg_total_relation_size(c.oid))::bigint FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='fi' AND c.relname IN ('usn_normalized_interval','usn_normalized_event','usn_normalized_raw_origin','usn_normalized_scoped_origin')),
+ (SELECT sum(pg_total_relation_size(c.oid))::bigint FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='fi_ci_usn_normalized' AND c.relname IN ('legacy_raw','legacy_scoped'))`).Scan(&facts,&bytes,&legacyBytes);err!=nil||facts!=want{t.Fatalf("canonical normalized facts=%d/%d error=%v",facts,want,err)}
+ t.Logf("FI NORMALIZED CANONICAL CANDIDATE facts=%d raw_links=%d scoped_links=%d legacy_bytes=%d normalized_bytes=%d indexed_readbacks=true exact_rows=true migration_installed=false",facts,want,want,legacyBytes,bytes)
+ exec("ROLLBACK TO SAVEPOINT canonical_normalized_layout")
+ exec("RELEASE SAVEPOINT canonical_normalized_layout")
+ var absent bool
+ if err:=tx.QueryRow(ctx,"SELECT to_regclass('fi.usn_normalized_event') IS NULL AND to_regclass('fi.usn_normalized_raw_readback') IS NULL").Scan(&absent);err!=nil||!absent{t.Fatal("normalized candidate DDL rollback left canonical residue")}
 }
