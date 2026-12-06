@@ -81,6 +81,7 @@ type c1ReadyOwner struct{
     session *C1SoRService
     mu sync.Mutex
     active map[c1ReadyGenerationKey]string
+    initialLedgerReconciled bool // only set after first clean ledger transaction commits under singleton
     failed error
     sourceFences sync.Map // source identity -> *sync.RWMutex; lifetime is the shared executor
     maxGenerations int

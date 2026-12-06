@@ -224,31 +224,14 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     if prior!=0||pending!=0{
         return nil,fmt.Errorf("C1 direct: conflicting generation requires operator reconciliation prior=%d pending=%d",prior,pending)
     }
-    {
-        // Every unfinished ledger must correspond to an exact live
-        // generation owned by this process. Never adopt stale/dirty SQL.
-        rows,e:=tx.Query(ctx,`SELECT g.source_id,g.generation_id,encode(g.receipt_sha256,'hex')
-          FROM fi.recorded_generation g WHERE NOT EXISTS (
-            SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=g.source_id
-            AND j.generation_id=g.generation_id AND j.outcome='Accepted'
-            AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)`)
-        if e!=nil{return nil,e}
-        for rows.Next(){
-            var k c1ReadyGenerationKey
-            var receipt string
-            if e=rows.Scan(&k.source,&k.generation,&receipt);e!=nil{break}
-            if owner==nil{
-                e=fmt.Errorf("C1 direct: unfinished generation %s/%s requires operator reconciliation",k.source,k.generation)
-                break
-            }
-            if expected,ok:=owner.active[k];!ok||expected!=receipt{
-                e=fmt.Errorf("C1 READY: unfinished generation %s/%s is not owned by this process; reconciliation required",k.source,k.generation)
-                break
-            }
-        }
-        if e==nil{e=rows.Err()}
-        rows.Close()
-        if e!=nil{if owner!=nil{owner.failed=e};return nil,e}
+    // The singleton excludes other C1 writers. Reconcile historical SQL
+    // once before the first new ledger under this ownership lifetime.
+    // All later ledger mutations are tracked by the bounded active roster;
+    // uncertain commits and unaccepted retirement poison that owner.
+    // Standalone operation continues to reconcile on every invocation.
+    if err:=c1VerifyInitialCanonicalLedger(ctx,tx,owner);err!=nil{
+        if owner!=nil{owner.failed=err}
+        return nil,err
     }
     ids,err:=c1StageOriginalCanonicalLedgerTx(ctx,tx,original)
     if err!=nil{return nil,err}
@@ -262,6 +245,10 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     // Retain it for A counts and B's parent plan, not another SQL round trip.
     s.stagedReceiverPlan=original
     if owner!=nil{
+        if !owner.initialLedgerReconciled{
+            owner.initialLedgerReconciled=true
+            fmt.Printf("FI C1 READY HISTORICAL LEDGER RECONCILED singleton_lifetime=true active_before=%d\n",len(owner.active))
+        }
         owner.active[key]=start.ReceiptSHA256
         if len(owner.active)>owner.peakActive{owner.peakActive=len(owner.active)}
         if ticket,ok:=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket);ok&&ticket!=nil{
@@ -530,4 +517,32 @@ func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
     }
     reusable=true
     return nil
+}
+
+// The caller holds the original singleton and, for shared READY, owner.mu.
+// A new process never inherits this result. Do not adopt an unfinished
+// ledger, even if its source/generation matches the incoming READY marker.
+// Administrative maintenance that changes canonical evidence requires
+// stopping C1; the application role is strictly insert-only.
+func c1VerifyInitialCanonicalLedger(ctx context.Context,tx pgx.Tx,owner *c1ReadyOwner)error{
+    if ctx==nil||tx==nil{return errors.New("C1 direct: ledger reconciliation requires a transaction")}
+    if owner!=nil{
+        if owner.failed!=nil{return owner.failed}
+        if owner.initialLedgerReconciled{return nil}
+        if len(owner.active)!=0{return errors.New("C1 READY: active ledger before initial reconciliation")}
+    }
+    var source,generation string
+    err:=tx.QueryRow(ctx,`
+SELECT g.source_id,g.generation_id
+FROM fi.recorded_generation g
+WHERE NOT EXISTS (
+    SELECT 1 FROM fi.ingest_journal j
+    WHERE j.source_id=g.source_id
+      AND j.generation_id=g.generation_id AND j.outcome='Accepted'
+      AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)
+LIMIT 1
+`).Scan(&source,&generation)
+    if errors.Is(err,pgx.ErrNoRows){return nil}
+    if err!=nil{return fmt.Errorf("C1 direct: initial ledger reconciliation: %w",err)}
+    return fmt.Errorf("C1 direct: unfinished generation %s/%s requires operator reconciliation",source,generation)
 }
