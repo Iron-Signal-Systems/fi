@@ -627,6 +627,45 @@ JOIN fi.source_record sr USING(source_record_id) WHERE sr.source_batch_id=$1
     cancel()
     if err!=nil{t.Fatalf("20k selective origin verification failed: %v",err)}
     fmt.Printf("FI SELECTIVE ACCEPTED ORIGIN SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",observations,triggers,time.Since(start))
+    // Exercise the exact guarded bulk statement on a full 8192-row group.
+    // Keep the existing independently verified fixture for the tamper test.
+    exec("SAVEPOINT fi_selective_projection_scale")
+    var encoded string
+    var projectionIDs []int64
+    var projectionTriggers int64
+    if err:=tx.QueryRow(ctx,`
+WITH picked AS (
+ SELECT o.* FROM fi.usn_selective_observation o
+ JOIN fi.source_record sr USING(source_record_id)
+ WHERE sr.source_batch_id=$1 ORDER BY o.source_record_id LIMIT $2
+), payload AS (
+ SELECT p.*,ARRAY(SELECT tr.usn::text FROM fi.usn_selective_observation_trigger tr
+   WHERE tr.source_record_id=p.source_record_id ORDER BY tr.trigger_ordinal) AS trigger_values
+ FROM picked p
+)
+SELECT jsonb_agg(jsonb_build_object('id',source_record_id,'capture',capture_scope_id,
+ 'scope',governed_scope_id,'volume',ntfs_volume_id,'root',root_ntfs_object_id,'object',file_ntfs_object_id,
+ 'journal',journal_id::text,'start_usn',start_usn::text,'next_usn',next_usn::text,
+ 'digest',encode(source_batch_sha256,'hex'),'observed_at',observed_at,
+ 'status',observation_status,'reason',reason_code,'error_text',error_text,
+ 'has_ntfs',has_ntfs_observation,'has_hashes',has_content_hashes,'triggers',trigger_values))::text,
+ array_agg(source_record_id),sum(trigger_count)::bigint
+FROM payload
+`,observationBatchID,c1SelectiveBulkRows).Scan(&encoded,&projectionIDs,&projectionTriggers);err!=nil{t.Fatal(err)}
+    if len(projectionIDs)!=c1SelectiveBulkRows{t.Fatal("projection scale input cardinality mismatch")}
+    exec("DELETE FROM fi.usn_selective_observation_trigger WHERE source_record_id=ANY($1::bigint[])",projectionIDs)
+    exec("DELETE FROM fi.usn_selective_observation WHERE source_record_id=ANY($1::bigint[])",projectionIDs)
+    projectionStart:=time.Now()
+    projectionCtx,projectionCancel:=context.WithTimeout(ctx,20*time.Second)
+    var proven bool
+    var parents,children int64
+    projectionErr:=tx.QueryRow(projectionCtx,c1SelectiveBulkSQL,sourceID,encoded,int64(len(projectionIDs))).Scan(&proven,&parents,&children)
+    projectionCancel()
+    if projectionErr!=nil||!proven||parents!=int64(len(projectionIDs))||children!=projectionTriggers{
+        t.Fatalf("dense guarded projection failed: %t %d/%d %d/%d %v",proven,parents,len(projectionIDs),children,projectionTriggers,projectionErr)
+    }
+    fmt.Printf("FI SELECTIVE PROJECTION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",parents,children,time.Since(projectionStart))
+    exec("ROLLBACK TO SAVEPOINT fi_selective_projection_scale")
     exec(`
 UPDATE fi.usn_selective_observation_trigger SET usn=usn+1000000000000
 WHERE source_record_id=$1 AND trigger_ordinal=1
