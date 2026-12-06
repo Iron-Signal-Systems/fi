@@ -11,6 +11,10 @@ on:
       - 'tools/deployment/freebsd/runtime.d/fi-telemetry-*'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_telemetry*'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh'
+      - 'tools/deployment/freebsd/build-fi-backend-usn.sh'
+      - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh'
+      - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_normalized_0018.sh'
+      - 'database/candidates/0018_usn_normalized_*.sql'
       - '.github/workflows/fi-c1-c220-operational.yml'
   workflow_dispatch:
 permissions:
@@ -55,7 +59,10 @@ jobs:
             tools/deployment/freebsd/runtime.d/fi-telemetry-upload.rc.d \
             tools/deployment/freebsd/operations/fi_c1_c220_telemetry_peer_auth.sh \
             tools/deployment/freebsd/operations/fi_c1_c220_telemetry_acceptance.sh \
-            tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh
+            tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh \
+            tools/deployment/freebsd/build-fi-backend-usn.sh \
+            tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh \
+            tools/deployment/freebsd/operations/fi_c1_c220_apply_normalized_0018.sh
           do
             sh -n "$script"
           done

@@ -135,7 +135,7 @@ WHERE v.source_record_id IS NULL OR ROW(e.file_method,e.file_number,e.file_seque
   exec("RELEASE SAVEPOINT compact_arrival")
  }
  proveCanonicalNormalizedUSNLayout(t,ctx,tx,source,fixtures,ids,scopedIDs,want)
- proveNormalizedUSNOfflineBackfill(t,ctx,tx,ids[0])
+ proveNormalizedUSNOfflineBackfill(t,ctx,tx,ids[0],source,fixtures[0])
  exec("ROLLBACK TO SAVEPOINT compact_normalized_scale")
  exec("RELEASE SAVEPOINT compact_normalized_scale")
 }
@@ -200,7 +200,7 @@ func proveCanonicalNormalizedUSNLayout(t *testing.T,ctx context.Context,tx pgx.T
  if err:=tx.QueryRow(ctx,"SELECT to_regclass('fi.usn_normalized_event') IS NULL AND to_regclass('fi.usn_normalized_raw_readback') IS NULL").Scan(&absent);err!=nil||!absent{t.Fatal("normalized candidate DDL rollback left canonical residue")}
 }
 
-func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.Tx,conflictID int64){
+func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.Tx,conflictID int64,source string,fixture scopedUSNProjection){
  t.Helper()
  exec:=func(q string,args ...any){t.Helper();if _,err:=tx.Exec(ctx,q,args...);err!=nil{t.Fatal(err)}}
  exec("SAVEPOINT normalized_offline_backfill")
@@ -246,8 +246,27 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
  exec("GRANT USAGE ON SCHEMA fi TO fi_c1_writer,fi_c1_publisher")
  exec("GRANT SELECT,INSERT ON fi.ingest_journal TO fi_c1_publisher")
  exec(normalizedUSNACLCandidate,pgx.QueryExecModeSimpleProtocol)
+ // Use the production-equivalent writer's existing base read permissions.
+ exec("GRANT SELECT ON fi.source_record,fi.source_batch,fi.recorded_generation,fi.usn_scoped_capture TO fi_c1_writer")
+ // This is a disposable fixture only. Remove one origin and prove that
+ // the actual Go COPY projector can restore it under the writer role.
+ exec("DELETE FROM fi.usn_normalized_raw_origin WHERE source_record_id=$1",conflictID)
+ exec("DROP TABLE pg_temp.fi_usn_normalized_stage")
  exec("SET LOCAL ROLE fi_c1_writer")
  if err:=c1NormalizedUSNWorkerPermissions(ctx,tx);err!=nil{t.Fatal(err)}
+ v:=fixture.value
+ payload:=usnVolumeChangePayload{Version:usnOriginalVolumeVersion,CaptureScopeID:v.CaptureScopeID,
+  JournalID:v.JournalID,StartUSN:v.StartUSN,NextUSN:v.NextUSN,SourceBatchSHA256:v.SourceBatchSHA256,
+  SourceRecordCount:v.SourceRecordCount,RecordOrdinal:0,Change:v.Included[0].Source}
+ projection:=&normalizedUSNProjection{store:normalizedUSNCanonical}
+ state:=&usnVolumeChangeCopyState{normalized:projection.raw}
+ liveCtx:=context.WithValue(ctx,usnVolumeChangeCopyContextKey{},state)
+ if err:=projectValidatedUSNVolumeChange(liveCtx,tx,source,conflictID,v.CaptureScopeID,payload);err!=nil{t.Fatal(err)}
+ if err:=state.flush(liveCtx,tx);err!=nil{t.Fatal(err)}
+ if state.committed!=1{t.Fatal("live role normalized projection did not commit one origin")}
+ var restored int64
+ if err:=tx.QueryRow(ctx,"SELECT count(*) FROM fi.usn_volume_change WHERE source_record_id=$1",conflictID).Scan(&restored);err!=nil||restored!=1{t.Fatal("live role readback did not restore one exact origin",err)}
+
  exec("CREATE TEMP TABLE fi_normalized_acl_probe(id bigint) ON COMMIT DROP")
  exec("INSERT INTO pg_temp.fi_normalized_acl_probe VALUES (1)")
  exec("SAVEPOINT normalized_acl_denied")
@@ -261,7 +280,7 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
  exec("RESET ROLE")
  exec("ROLLBACK TO SAVEPOINT normalized_live_acl")
  exec("RELEASE SAVEPOINT normalized_live_acl")
- t.Log("FI NORMALIZED LIVE ACL PASS writer_temp=true writer_insert_only=true publisher_evidence_insert=false rollback_write=false")
+ t.Log("FI NORMALIZED LIVE ACL PASS writer_temp=true writer_insert_only=true publisher_evidence_insert=false rollback_write=false actual_writer_copy=true")
 
  var oldRows int64
  if err:=tx.QueryRow(ctx,"SELECT (SELECT count(*) FROM fi.usn_volume_change_rollback)+(SELECT count(*) FROM fi.usn_scoped_change_rollback)").Scan(&oldRows);err!=nil||oldRows!=0{t.Fatal("normalized cutover retains duplicate physical event rows")}
