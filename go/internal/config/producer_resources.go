@@ -18,17 +18,32 @@ import (
 type ProducerResourceSettings struct {
 	Collector adaptivework.Settings
 	Governed adaptivework.Settings
+	GovernedObservation adaptivework.Settings
 	USN adaptivework.Settings
 	Security adaptivework.Settings
     Publication PublicationSettings
+    Retirement RetirementSettings
 }
 
 func (p ProducerResourceSettings) Configured() bool {return p!=(ProducerResourceSettings{})}
+
+func (p ProducerResourceSettings) FiveProducerConfigured()bool{return p.GovernedObservation!=(adaptivework.Settings{})}
+
+// ResolveFiveProducerResources requires explicitly supplied independent
+// worker and CPU bounds. Only non-operational controller state is defaulted.
+func (p *ProducerResourceSettings) ResolveFiveProducerResources()error{
+ if p==nil{return errors.New("FI producer resources missing")}
+ lane:=&p.GovernedObservation
+ if lane.MinWorkers==0||lane.MaxWorkers==0||lane.MaxCPUPercent==0{return errors.New("FI governed observation worker and CPU settings required")}
+ lane.IdleCooldown=adaptivework.DefaultSettings().IdleCooldown
+ return lane.Validate()
+}
 
 func (p *ProducerResourceSettings) lane(prefix string)*adaptivework.Settings{
 	switch prefix{
 	case "collector":return &p.Collector
 	case "governed":return &p.Governed
+	case "governed_observation":return &p.GovernedObservation
 	case "usn":return &p.USN
 	case "security":return &p.Security
 	default:return nil
@@ -36,6 +51,7 @@ func (p *ProducerResourceSettings) lane(prefix string)*adaptivework.Settings{
 }
 
 func assignProducerResourceSetting(p *ProducerResourceSettings,key,raw string)(bool,error){
+    if handled,err:=assignRetirementSetting(&p.Retirement,key,raw);handled{return true,err}
     if handled,err:=assignPublicationSetting(&p.Publication,key,raw);handled{return true,err}
 	prefix,field,ok:=strings.Cut(key,".")
 	if !ok{return false,nil}

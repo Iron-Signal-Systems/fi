@@ -167,6 +167,9 @@ type IndependentObservationCheckpoint struct {
 	capacityFailed bool
 	cleanupBoundary string
 	cleanupSHA256 string
+ // A live committed group owns exactly one outstanding release. Startup
+ // recovery uses the durable receipt; the live path never scans history.
+ pendingRelease []spool.ReleasedBatch
 }
 
 func OpenIndependentObservationCheckpoint(state,source string,anchor Cursor) (*IndependentObservationCheckpoint,error) {
@@ -228,6 +231,7 @@ func (l *IndependentObservationCheckpoint) receiptPath(start string) string { re
 
 func (l *IndependentObservationCheckpoint) Next() ([]Segment,error) {
  if l.capacityFailed{return nil,capturecapacity.ErrAuthority}
+ if len(l.pendingRelease)!=0{return nil,ErrReleasePending}
 	if _,err:=os.Lstat(l.intentPath(l.cursor.NextUSN));err==nil { return nil,ErrAmbiguousObservation
 	} else if !errors.Is(err,os.ErrNotExist) { return nil,err }
 	return ReadCommittedObservationGroup(l.source,l.cursor)
@@ -259,6 +263,7 @@ func validateIndependentObservationReceipt(r independentObservationReceipt,ancho
 
 func (l *IndependentObservationCheckpoint) Commit(p IndependentObservationGroupProof) error {
  if l.capacityFailed{return capturecapacity.ErrAuthority}
+ if len(l.pendingRelease)!=0{return ErrReleasePending}
 	var intent groupIntent
 	if err:=readGroupJSON(l.intentPath(l.cursor.NextUSN),&intent);err!=nil { return err }
 	if !reflect.DeepEqual(intent.Intervals,p.intervals) { return ErrConflict }
@@ -276,9 +281,22 @@ func (l *IndependentObservationCheckpoint) Commit(p IndependentObservationGroupP
 func (l *IndependentObservationCheckpoint) CommitAndRelease(p IndependentObservationGroupProof, publish func([]spool.ReleasedBatch)error) error {
 	if publish==nil {return errors.New("FI observation release publisher required")}
 	if err:=l.Commit(p);err!=nil{return err}
-	if len(p.members)==0{return nil}
-	if err:=publish(append([]spool.ReleasedBatch(nil),p.members...));err!=nil{return fmt.Errorf("%w: %v",ErrReleasePending,err)}
-	return nil
+	l.pendingRelease=append([]spool.ReleasedBatch(nil),p.members...)
+ if err:=l.RetryPendingRelease(publish);err!=nil{return fmt.Errorf("%w: %w",ErrReleasePending,err)}
+ return nil
+}
+
+// RetryPendingRelease retries only the current in-memory committed group.
+// The receipt/cursor is already durable. No new intent, observation work,
+// or scan of historical receipts is needed. A restart still reconstructs
+// release obligations using RecoverAndRelease.
+func(l *IndependentObservationCheckpoint)RetryPendingRelease(publish func([]spool.ReleasedBatch)error)error{
+ if l.capacityFailed{return capturecapacity.ErrAuthority}
+ if publish==nil{return errors.New("FI observation release publisher required")}
+ if len(l.pendingRelease)==0{return nil}
+ if err:=publish(append([]spool.ReleasedBatch(nil),l.pendingRelease...));err!=nil{return err}
+ l.pendingRelease=nil
+ return nil
 }
 
 func (l *IndependentObservationCheckpoint) advance(r independentObservationReceipt) error {
@@ -295,6 +313,10 @@ func (l *IndependentObservationCheckpoint) advance(r independentObservationRecei
 func (l *IndependentObservationCheckpoint) RecoverAndRelease(publish func([]spool.ReleasedBatch)error) error {
  if l.capacityFailed{return capturecapacity.ErrAuthority}
 	if publish==nil {return errors.New("FI observation release publisher required")}
+ if len(l.pendingRelease)!=0{
+  if err:=l.RetryPendingRelease(publish);err!=nil{return fmt.Errorf("%w: %w",ErrReleasePending,err)}
+  return nil
+ }
 	for {
 		var r independentObservationReceipt
 		err:=readGroupJSON(l.receiptPath(l.cursor.NextUSN),&r)
@@ -325,7 +347,7 @@ func (l *IndependentObservationCheckpoint) RecoverAndRelease(publish func([]spoo
 		end,_:=strconv.ParseUint(r.Intent.Intervals[len(r.Intent.Intervals)-1].Next,10,64)
 		if end>boundary{return fmt.Errorf("%w: observation release beyond private cursor",ErrCorrupt)}
 		if l.cleanupBoundary!=""&&cursorAtOrBefore(r.Intent.Intervals[len(r.Intent.Intervals)-1].Next,l.cleanupBoundary){continue}
-		if len(r.Members)>0{if err:=publish(r.Members);err!=nil{return fmt.Errorf("%w: %v",ErrReleasePending,err)}}
+		if len(r.Members)>0{if err:=publish(r.Members);err!=nil{return fmt.Errorf("%w: %w",ErrReleasePending,err)}}
 	}
 	return nil
 }
@@ -354,4 +376,67 @@ func(l *IndependentObservationCheckpoint)AdoptCompletedWorkingCleanup(r BoundedR
  l.cleanupBoundary=r.After().NextUSN
  l.cleanupSHA256=r.SHA256
  return nil
+}
+
+
+// PublishAccountedGroup uses the installed lane's existing reservation
+// authority for the entire publication. The observation owner remains
+// single-threaded; baseline publication on the same lane competes only
+// at admission, never for a second reservation after an intent.
+func(l *IndependentObservationCheckpoint) PublishAccountedGroup(ctx context.Context,dir string,collector spool.CollectorIdentity,intervals []ObservationInterval)error{
+ if l==nil||l.capacity==nil||!l.capacity.Valid()||ctx==nil||len(intervals)==0||len(intervals)>MaxPublicationGroupSegments{return capturecapacity.ErrAuthority}
+ var group []Segment
+ var records []spool.ReplayRecord
+ for _,interval:=range intervals{
+  group=append(group,interval.Segment)
+  for _,outcome:=range interval.Outcomes{
+   if len(records)>=MaxPublicationGroupRecords{return ErrCapacity}
+   raw,err:=json.Marshal(outcome.Payload)
+   if err!=nil{return err}
+   records=append(records,spool.ReplayRecord{Kind:"USNSelectiveObservation",ScopeID:outcome.ScopeID,Payload:raw})
+  }
+ }
+ checkpointBound:=func(batchCount int)(uint64,error){
+  return observationCheckpointReservationBound(l.cursor,group,batchCount)
+ }
+ original:=l.capacity
+ withMetadata:=func(a capturecapacity.Authority,run func()error)error{
+  l.capacity=&a
+  defer func(){l.capacity=original}()
+  return run()
+ }
+ began:=false
+ err:=spool.PublishReservedGroupTransactionForSpool(ctx,dir,collector,records,checkpointBound,func(a capturecapacity.Authority)error{
+  return withMetadata(a,func()error{
+   if err:=l.Begin(group);err!=nil{return err}
+   began=true
+   return nil
+  })
+ },func(batches []spool.FinalizedBatch,a capturecapacity.Authority,release func([]spool.ReleasedBatch)error)error{
+  proof,err:=VerifyIndependentObservationGroup(context.WithoutCancel(ctx),intervals,batches)
+  if err!=nil{return err}
+  return withMetadata(a,func()error{return l.CommitAndRelease(proof,release)})
+ })
+ if err!=nil&&began&&!errors.Is(err,ErrReleasePending){return errors.Join(ErrAmbiguousObservation,err)}
+ return err
+}
+
+
+// Size the actual intent and successor cursor plus a conservative receipt
+// using the planned number of batches. Never reserve the maximum receipt
+// file for every group, especially the frequent no-work intervals.
+func observationCheckpointReservationBound(cursor Cursor,group []Segment,batchCount int)(uint64,error){
+ if len(group)==0||len(group)>MaxPublicationGroupSegments{return 0,ErrCapacity}
+ intent:=groupIntent{Version:groupIntentVersion,Intervals:groupIDs(group)}
+ raw,err:=json.Marshal(intent)
+ if err!=nil{return 0,err}
+ if len(raw)>maxGroupCheckpointBytes{return 0,ErrCapacity}
+ members,err:=spool.ReleaseMembershipBytesBound(batchCount)
+ if err!=nil{return 0,err}
+ receipt,err:=json.Marshal(independentObservationReceipt{Version:independentObservationReceiptVersion,Intent:intent,EvidenceSHA:strings.Repeat("a",64),SHA256:strings.Repeat("a",64)})
+ if err!=nil{return 0,err}
+ receiptBound:=uint64(len(receipt))+members
+ if receiptBound>maxGroupCheckpointBytes{return 0,ErrCapacity}
+ cursor.NextUSN=group[len(group)-1].Batch.NextUSN
+ return uint64(len(raw)+len(mustJSON(cursor)))+receiptBound,nil
 }

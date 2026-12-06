@@ -103,3 +103,35 @@ func TestGovernedObservationOnlyReadsOriginalCapture(t *testing.T){
   if found!=(role==ACLProducerCapture){t.Fatal("incorrect governed source read admission")}
  }
 }
+
+func TestFiveProducerObservationACLIsolation(t *testing.T){
+ s:=independentACLFixture()
+ s.Security="S-1-5-21-111111111-222222222-333333333-1005"
+ s.GovernedObservation="S-1-5-21-111111111-222222222-333333333-1006"
+ for _,id:=range []ProducerID{GovernedProducer,GovernedObservationProducer,USNProducer,SecurityProducer,ServerProducer}{
+  roles:=[]IndependentACLRole{ACLProducerState,ACLProducerWork,ACLProducerSpool,ACLProducerRelease,ACLSenderFrozen,ACLPublicationLock}
+  if id==USNProducer||id==SecurityProducer{roles=append(roles,ACLProducerCapture)}
+  for _,role:=range roles{
+   w,err:=IndependentLeafACL(s,id,role);if err!=nil{t.Fatal(err)}
+   if err:=ValidateIndependentLeafACL(w,s,id,role);err!=nil{t.Fatal(err)}
+   found:=false
+   for _,ace:=range w.Entries{
+    if id!=GovernedProducer&&ace.SID==s.Governed{t.Fatal("baseline has peer access")}
+    if ace.SID!=s.GovernedObservation{continue}
+    found=true
+    if id==USNProducer&&role==ACLProducerCapture{
+     if ace.Mask!=producerReadMask||ace.Flags!=producerInheritFlags{t.Fatal("source capture is not strictly read-only")}
+    }else if id!=GovernedObservationProducer{t.Fatal("observation reader has unrelated peer access")}
+   }
+   want:=id==USNProducer&&role==ACLProducerCapture||id==GovernedObservationProducer&&role!=ACLSenderFrozen
+   if found!=want{t.Fatalf("wrong observation rights %s/%s",id,role)}
+  }
+ }
+ w,err:=IndependentParentACL(s,USNProducer,ACLProducerParent);if err!=nil{t.Fatal(err)}
+ for _,ace:=range w.Entries{
+  if ace.SID==s.Governed{t.Fatal("baseline can traverse USN parent")}
+  if ace.SID==s.GovernedObservation&&(ace.Mask!=producerReadMask||ace.Flags!=0){t.Fatal("broadened traversal")}
+ }
+ w,err=BoundedCleanupLockACL(s);if err!=nil{t.Fatal(err)}
+ for _,ace:=range w.Entries{if ace.SID==s.GovernedObservation&&(ace.Mask!=producerReadMask||ace.Flags!=0){t.Fatal("observation can mutate cleanup lock")}}
+}

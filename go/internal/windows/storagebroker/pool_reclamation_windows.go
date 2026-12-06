@@ -9,6 +9,7 @@ import (
  "context"
  "errors"
  "strings"
+ "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
@@ -124,6 +125,40 @@ func newPoolReclamationHandler(ctx context.Context,a *ficustody.StorageAccountin
   scope,ok:=scopes[lane]
   if !ok||root!=strings.ToLower(scope.pool.Identity.FinalPath){return ficustody.ErrAccountingAccess}
   _,err:=reclaimAcknowledgedPool(ctx,a,scope,id)
-  return err
+  if err!=nil||!c.independentCapacity(){return err}
+  return reclaimRedundantClosedHandoff(ctx,a,scope,id)
  },nil
+}
+
+// Compaction shares the authority's existing native cleanup guard with
+// USN/Security custody coverage on this volume. Sender delivery owns this
+// closed claim until the authenticated reclamation request returns.
+func reclaimRedundantClosedHandoff(ctx context.Context,a *ficustody.StorageAccounting,s poolReclaimScope,id string)error{
+ for{
+  if err:=ctx.Err();err!=nil{return err}
+  guard,err:=ficustody.TryBoundedCleanupGuard(s.working,s.writers,true)
+  if errors.Is(err,ficustody.ErrCleanupBusy){
+   timer:=time.NewTimer(100*time.Millisecond)
+   select{case <-ctx.Done():timer.Stop();return ctx.Err();case <-timer.C:}
+   continue
+  }
+  if err!=nil{return err}
+  err=func()error{
+   sha,size,err:=transportsender.RedundantClosedPoolHandoff(ctx,s.pool.Spec.Path,s.source,s.route,id)
+   if err!=nil||size==0{return err}
+   root:=s.metadataRootID()
+   _,err=a.ReclaimVerifiedObject(ctx,root,id,ficustody.VerifiedReclamation{
+    Inspect:func(ctx context.Context,account,object string)(ficustody.ReclamationFootprint,error){
+     if account!=root||object!=id{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+     return ficustody.MeasureBoundedClosedPoolHandoff(ctx,s.working,s.lane,s.writers,id,sha,size)
+    },
+    Reclaim:func(ctx context.Context,account,object string,before ficustody.ReclamationFootprint)error{
+     if account!=root||object!=id{return ficustody.ErrAccountingAccess}
+     return ficustody.DeleteBoundedClosedPoolHandoff(ctx,s.working,s.lane,s.writers,id,sha,size,before)
+    },
+   })
+   return err
+  }()
+  return errors.Join(err,guard.Close())
+ }
 }

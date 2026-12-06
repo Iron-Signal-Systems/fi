@@ -26,7 +26,7 @@ func NextIndependentClaim(ctx context.Context, source, root, sourceID string, li
 // snapshotIndependentRollover admits only the released membership visible
 // at this rollover. Subsequent releases wait for the next interval.
 func snapshotIndependentRollover(source string)(map[string]bool,error){
- released,err:=spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(source),"release"))
+ released,err:=readIndependentRolloverReleases(context.Background(),source)
  if err!=nil{return nil,err}
  paths,err:=scanPublishedBatchManifests(source)
  if err!=nil{return nil,err}
@@ -61,7 +61,7 @@ func nextIndependentClaimAccounted(ctx context.Context,source,root,sourceID stri
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return IndependentClaim{}, false, err
 	}
-	released, err := spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(source), "release"))
+	released, err := readIndependentRolloverReleases(ctx,source)
 	if err != nil {
 		return IndependentClaim{}, false, err
 	}
@@ -158,4 +158,13 @@ func ResumeAcknowledgedIndependentClaim(ctx context.Context, source, root, sourc
 	}
 	_, err = CompleteIndependentClaim(ctx, source, root, sourceID)
 	return err == nil, err
+}
+
+// The authority may retire completed release files using the same short
+// namespace guard. No sender can open a release during exact unlink.
+func readIndependentRolloverReleases(ctx context.Context,source string)(map[string]spool.ReleasedBatch,error){
+ guard,err:=spool.AcquirePublishBoundaryContext(ctx,source)
+ if err!=nil{return nil,err}
+ released,err:=spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(source),"release"))
+ return released,errors.Join(err,guard.Close())
 }

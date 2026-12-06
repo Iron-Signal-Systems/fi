@@ -5,7 +5,8 @@
 
 package securityevent
 
-import(
+import (
+ "context"
  "fmt"
  "os"
  "strings"
@@ -15,6 +16,7 @@ import(
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
@@ -54,6 +56,20 @@ func TestFrozenSecurityGroupConservesRawBoundariesAndRelease(t *testing.T){
  }(),200<<20)
  if err!=nil||fitted.After!=v.After||len(fitted.Segments)!=len(v.Segments){t.Fatalf("ordinary group did not fit: %v",err)}
  if ok,err:=securityGroupFits(v,1);err!=nil||ok{t.Fatalf("undersized budget accepted: %v %v",ok,err)}
+ var ends []securitycapture.Cursor
+ cursor:=v.Before
+ for range v.Segments{_,next,ok,err:=store.ReadNext(cursor);if err!=nil||!ok{t.Fatal(err)};ends=append(ends,next);cursor=next}
+ var sizes []int
+ small,_,_,err:=admitSecurityCandidate(context.Background(),v,ends,true,func(_ context.Context,c capturedGroupStage,_ spool.ReplayGroup,fresh bool)([]spool.ReleasedBatch,error){
+  if !fresh{t.Fatal("fresh candidate changed mode")}
+  sizes=append(sizes,len(c.Segments))
+  if len(c.Segments)>5{return nil,ficustody.ErrWorkingCapacity}
+  return nil,nil
+ })
+ if err!=nil||len(sizes)!=3||sizes[0]!=20||sizes[1]!=10||sizes[2]!=5||small.After!=ends[4]||len(v.Segments)!=20{t.Fatal("candidate was not reduced exactly",sizes,err)}
+ callsFrozen:=0
+ _,_,_,err=admitSecurityCandidate(context.Background(),v,nil,false,func(_ context.Context,c capturedGroupStage,_ spool.ReplayGroup,_ bool)([]spool.ReleasedBatch,error){callsFrozen++;return nil,ficustody.ErrWorkingCapacity})
+ if err!=ficustody.ErrWorkingCapacity||callsFrozen!=1{t.Fatal("frozen group was repartitioned",err)}
  g,selected,err:=v.replay()
  if err!=nil||selected!=0||len(g.Records)!=1{t.Fatalf("group coverage count: %v %v",selected,err)}
  members,err:=spool.ReplayGroupMembership(g)

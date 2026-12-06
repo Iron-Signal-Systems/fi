@@ -40,6 +40,8 @@ type BoundedFreshSeedRoute struct{
 
 func BoundedFreshSeedRoutes(p BoundedFreshSourcePlacement,sources []volumecoverage.Source,governed []string)([]BoundedFreshSeedRoute,error){
  if len(sources)==0||len(sources)!=len(p.SourceGUIDs){return nil,ficustody.ErrAccountingAccess}
+ owner:=ficustody.GovernedProducer
+ for _,lane:=range p.Placement.Lanes{if lane.Producer.ID==ficustody.GovernedObservationProducer{owner=ficustody.GovernedObservationProducer;break}}
  var out []BoundedFreshSeedRoute
  seen:=map[string]bool{}
  seenScope:=map[string]bool{}
@@ -59,7 +61,7 @@ func BoundedFreshSeedRoutes(p BoundedFreshSourcePlacement,sources []volumecovera
    if len(root)<3||root[1:3]!=`:\`{return nil,ficustody.ErrAccountingAccess}
    if strings.EqualFold(root[:1],drive){r.GovernedRoots=append(r.GovernedRoots,root)}
   }
-  g,err:=p.Placement.Lane(drive,ficustody.GovernedProducer)
+  g,err:=p.Placement.Lane(drive,owner)
   if len(r.GovernedRoots)>0{
    if err!=nil{return nil,err}
    r.ObservationDir=filepath.Join(g.Producer.State,"observations",scope)

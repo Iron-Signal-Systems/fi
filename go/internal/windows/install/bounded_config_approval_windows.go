@@ -33,17 +33,19 @@ func renderApprovedBoundedStorage(w *strings.Builder,b config.BoundedStorageSett
  fmt.Fprintf(w,"\nstorage.working.rollover_multiplier = %d\n",b.WorkingMultiplier)
  if b.IndependentProducerCapacityConfigured(){
   if err:=b.ProducerCapacity.Validate();err!=nil{return err}
-  for _,v:=range []struct{name string;p ficustody.ProducerCapacityPolicy}{
+  policies:=[]struct{name string;p ficustody.ProducerCapacityPolicy}{
    {"collector",b.ProducerCapacity.Collector},{"governed",b.ProducerCapacity.Governed},{"usn",b.ProducerCapacity.USN},{"security",b.ProducerCapacity.Security},
-  }{
-   fmt.Fprintf(w,"storage.producer.%s.rollover_size = %d\nstorage.producer.%s.rollover_multiplier = %d\nstorage.producer.%s.transaction_headroom = %d\nstorage.producer.%s.processing_headroom = %d\n",v.name,v.p.RolloverBytes,v.name,v.p.WorkingMultiplier,v.name,v.p.TransactionHeadroomBytes,v.name,v.p.ProcessingHeadroomBytes)
+  }
+  if b.FiveProducerConfigured(){policies=append(policies,struct{name string;p ficustody.ProducerCapacityPolicy}{"governed_observation",b.ProducerCapacity.GovernedObservation})}
+  for _,v:=range policies{
+   fmt.Fprintf(w,"storage.producer.%s.rollover_size = %s\nstorage.producer.%s.rollover_multiplier = %d\n",v.name,config.FormatStorageSize(v.p.RolloverBytes),v.name,v.p.WorkingMultiplier)
   }
  }
  for _,v:=range b.Volumes{
   if len(v.Drive)!=1||v.Drive[0]<'A'||v.Drive[0]>'Z'||strings.ContainsAny(v.Root,"\r\n"){return errors.New("FI bounded volume contains invalid key or path")}
-  fmt.Fprintf(w,"storage.volume.%s.root = %s\nstorage.volume.%s.rollover_size = %d\nstorage.volume.%s.min_free = %d\n",v.Drive,v.Root,v.Drive,v.RolloverSize,v.Drive,v.MinFree)
+  fmt.Fprintf(w,"storage.volume.%s.root = %s\nstorage.volume.%s.rollover_size = %s\nstorage.volume.%s.min_free = %s\n",v.Drive,v.Root,v.Drive,config.FormatStorageSize(v.RolloverSize),v.Drive,config.FormatStorageSize(v.MinFree))
  }
- fmt.Fprintf(w,"sender.pool.path = %s\nsender.pool.mode = %s\nsender.pool.max_size = %d\nsender.delivery_workers = %d\n",b.PoolPath,b.PoolMode,b.PoolMaxSize,b.DeliveryWorkers)
+ fmt.Fprintf(w,"sender.pool.path = %s\nsender.pool.mode = %s\nsender.pool.max_size = %s\nsender.delivery_workers = %d\n",b.PoolPath,b.PoolMode,config.FormatStorageSize(b.PoolMaxSize),b.DeliveryWorkers)
  if b.PoolOutageWindow!=0{fmt.Fprintf(w,"sender.pool.outage_window = %s\n",b.PoolOutageWindow)}
  return nil
 }

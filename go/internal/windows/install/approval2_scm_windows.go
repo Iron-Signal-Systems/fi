@@ -577,6 +577,7 @@ func startApproval2CreatedServices(
         if identities.Security.Account!=""{
             if err:=start("FISecurityEngine");err!=nil{return err}
         }
+        if identities.GovernedObservation.Account!=""{if err:=start("FIGovernedObservationEngine");err!=nil{return err}}
     }
 	if err :=
 		start(
@@ -672,7 +673,11 @@ func approval2Server2016ServiceContracts(
  if identities.Independent&&identities.Security.Account!=""{
   contracts=append(contracts,approval2ServiceContract{Account:identities.Security.Account,Args:[]string{"-security-engine-service"},DisplayName:"FI Security Engine",Executable:`C:\Program Files\FI\fi-collector.exe`,Name:"FISecurityEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED,StartType:mgr.StartAutomatic})
  }
+ if identities.Independent&&identities.GovernedObservation.Account!=""{contracts=append(contracts,governedObservationServiceContract(identities.GovernedObservation))}
  return contracts
+}
+func governedObservationServiceContract(id DesiredFIIdentity)approval2ServiceContract{
+ return approval2ServiceContract{Account:id.Account,Args:[]string{"-governed-observation-service"},DisplayName:"FI Governed Observation Engine",Executable:`C:\Program Files\FI\fi-governed-observation-engine.exe`,Name:"FIGovernedObservationEngine",Path:`"C:\Program Files\FI\fi-governed-observation-engine.exe" -governed-observation-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED,StartType:mgr.StartAutomatic}
 }
 
 func approval2ServiceConfigMatches(

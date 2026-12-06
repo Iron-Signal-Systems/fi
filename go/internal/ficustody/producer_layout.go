@@ -14,6 +14,7 @@ type ProducerID string
 const (
  ServerProducer ProducerID = "collector"
  GovernedProducer ProducerID = "governed-collector"
+ GovernedObservationProducer ProducerID = "governed-observation"
  USNProducer ProducerID = "usn"
  SecurityProducer ProducerID = "security"
 )
@@ -33,6 +34,7 @@ type ProducerLayout struct {
 type IndependentLayout struct {
  root string
  fourProducers bool
+ fiveProducers bool
 }
 
 func NewIndependentWindowsLayout(root string)(IndependentLayout,error){
@@ -49,10 +51,21 @@ func NewFourProducerWindowsLayout(root string)(IndependentLayout,error){
  l.fourProducers=true
  return l,nil
 }
+// NewFiveProducerWindowsLayout is the structural planning contract for
+// the separated governed producer. It does not grant native ACL admission.
+// Runtime activation must switch the entire native service inventory together.
+func NewFiveProducerWindowsLayout(root string)(IndependentLayout,error){
+ l,err:=NewFourProducerWindowsLayout(root)
+ if err!=nil{return IndependentLayout{},err}
+ l.fiveProducers=true
+ return l,nil
+}
+func (l IndependentLayout) FiveProducers()bool{return l.fiveProducers}
 func (l IndependentLayout) ProducerIDs()[]ProducerID{
  ids:=ProducerIDs()
  out:=append([]ProducerID(nil),ids[:]...)
  if l.fourProducers{out=append(out,SecurityProducer)}
+ if l.fiveProducers{out=append(out,GovernedObservationProducer)}
  return out
 }
 func (l IndependentLayout) FourProducers()bool{return l.fourProducers}
@@ -65,6 +78,8 @@ func (l IndependentLayout) Producer(id ProducerID)(ProducerLayout,error){
  if l.root==""{return ProducerLayout{},errors.New("missing verified FI structural custody root")}
  switch id {
  case ServerProducer,GovernedProducer,USNProducer:
+ case GovernedObservationProducer:
+  if !l.fiveProducers{return ProducerLayout{},errors.New("governed observations require explicit five-producer custody")}
  case SecurityProducer:
   if !l.fourProducers{return ProducerLayout{},errors.New("Security producer requires explicit four-producer custody")}
  default:return ProducerLayout{},fmt.Errorf("unknown FI producer %q",id)

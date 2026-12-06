@@ -6,12 +6,14 @@
 package storagebroker
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "context"
  "errors"
  "fmt"
  "os"
  "strings"
  "sync"
+ "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "golang.org/x/sys/windows"
@@ -25,8 +27,22 @@ const AuthorityServiceName="FIStorageAuthority"
 // authority reports Running; this check is not an independent SCM lock.
 var storageWriterRoles=[...]string{"FICollector","FIGovernedRootCollector","FIUSNEngine","FISecurityEngine","FISender"}
 
+const observationWriterRole="FIGovernedObservationEngine"
+
+// Derive the authority's complete role inventory from admitted placement,
+// not a client-supplied name or a service that happens to exist.
+func writerRolesForPlacement(p ficustody.BoundedPlacement)[]string{
+ roles:=append([]string(nil),storageWriterRoles[:]...)
+ for _,lane:=range p.Lanes{
+  if lane.Producer.ID==ficustody.GovernedObservationProducer{return append(roles,observationWriterRole)}
+ }
+ return roles
+}
 func requireStoppedWriters(query func(string)(windows.SERVICE_STATUS_PROCESS,error))error{
- for _,role:=range storageWriterRoles{
+ return requireStoppedWriterRoles(query,storageWriterRoles[:])
+}
+func requireStoppedWriterRoles(query func(string)(windows.SERVICE_STATUS_PROCESS,error),roles []string)error{
+ for _,role:=range roles{
   status,err:=query(role)
   if err!=nil{return fmt.Errorf("FI storage authority cannot verify %s stopped: %w",role,err)}
   if status.CurrentState!=windows.SERVICE_STOPPED||status.ProcessId!=0{return fmt.Errorf("FI storage authority requires %s stopped with no process",role)}
@@ -38,6 +54,7 @@ func roleForProducer(id ficustody.ProducerID)string{
  switch id{
  case ficustody.ServerProducer:return storageWriterRoles[0]
  case ficustody.GovernedProducer:return storageWriterRoles[1]
+ case ficustody.GovernedObservationProducer:return observationWriterRole
  case ficustody.USNProducer:return storageWriterRoles[2]
  case ficustody.SecurityProducer:return storageWriterRoles[3]
  default:return ""
@@ -49,7 +66,8 @@ func roleForProducer(id ficustody.ProducerID)string{
 // All producers on a volume share its capacity ledger; ACLs continue to
 // govern evidence independently.
 func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootWitness,principals map[string]string)([]ficustody.AccountingGrant,error){
- if len(principals)!=len(storageWriterRoles){return nil,ficustody.ErrAccountingAccess}
+ roles:=writerRolesForPlacement(p)
+ if len(roles)!=len(storageWriterRoles)||len(principals)!=len(storageWriterRoles){return nil,ficustody.ErrAccountingAccess}
  byPath:=map[string]ficustody.BoundedRootWitness{}
  seenIDs:=map[string]bool{}
  for _,r:=range roots{
@@ -100,6 +118,7 @@ func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootW
 }
 
 type StartupConfig struct{
+ Retirement config.RetirementSettings
  StreamingTargetBatchBytes int64
  ProducerCapacity ficustody.ProducerCapacityPolicies
  SourceID string
@@ -119,9 +138,13 @@ type StartupConfig struct{
 // LocalSystem primary identity, and the service StartPending state.
 // No standalone CLI may construct a second independent ledger.
 func verifyAuthorityProcess()error{
+ return verifyAuthorityProcessState(windows.SERVICE_START_PENDING)
+}
+
+func verifyAuthorityProcessState(state uint32)error{
  status,err:=serviceStatus(AuthorityServiceName)
  if err!=nil{return err}
- if status.CurrentState!=windows.SERVICE_START_PENDING||status.ProcessId!=uint32(os.Getpid()){return ficustody.ErrAccountingAccess}
+ if status.CurrentState!=state||status.ProcessId!=uint32(os.Getpid()){return ficustody.ErrAccountingAccess}
  user,err:=windows.GetCurrentProcessToken().GetTokenUser()
  if err!=nil{return err}
  if user.User.Sid==nil||user.User.Sid.String()!="S-1-5-18"{return ficustody.ErrAccountingAccess}
@@ -142,9 +165,19 @@ func verifyAuthorityProcess()error{
 // publishes a ready listener or creates a fallback ledger.
 func Start(ctx context.Context,c StartupConfig,ready func())error{
  if ctx==nil||ready==nil||c.MaxInventoryNodes==0||strings.TrimSpace(c.SourceID)==""||strings.TrimSpace(c.SourceID)!=c.SourceID{return ficustody.ErrAccountingAccess}
+ started:=time.Now()
+ phase:=started
+ mark:=func(name string){
+  now:=time.Now()
+  _,_=fmt.Fprintf(os.Stderr,"FI_STORAGE_STARTUP phase=%s duration_ms=%d elapsed_ms=%d\n",name,now.Sub(phase).Milliseconds(),now.Sub(started).Milliseconds())
+  phase=now
+ }
+ roles:=writerRolesForPlacement(c.Placement)
+ if len(roles)>len(storageWriterRoles)&&!c.independentCapacity(){return ficustody.ErrAccountingAccess}
  if err:=verifyAuthorityProcess();err!=nil{return err}
- if err:=VerifyStorageSCMContracts();err!=nil{return err}
- if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ if err:=verifyInstalledStorageSCMRoles(roles);err!=nil{return err}
+ if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
+ mark("scm-admission")
  // Fresh installer readback is not appropriate for rotated spool ACLs.
  // Startup validates the stable root witnesses; runtime lane admission
  // and the native exclusion seed must separately admit rotated objects.
@@ -159,12 +192,14 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   if c.SourceGUIDs[lane.Drive]==""||!strings.EqualFold(c.SourceGUIDs[lane.Drive],sourceByDrive[lane.Drive]){return ficustody.ErrAccountingAccess}
  }
  if len(seen)!=len(c.SourceGUIDs){return ficustody.ErrAccountingAccess}
+ mark("native-root-admission")
  var inventory []ficustody.AccountedRoot
  if c.independentCapacity(){inventory,err=ficustody.MeasureIndependentProducerInventory(ctx,c.Placement,roots,c.ProducerCapacity,c.MaxInventoryNodes)}else{inventory,err=ficustody.MeasureBoundedRootInventory(ctx,roots,c.MaxInventoryNodes)}
  if err!=nil{return err}
+ mark("measured-inventory")
  // Recheck quiescence after potentially lengthy inventory. SCM
  // dependency enforcement is still required to close the start race.
- if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
  if !c.independentCapacity(){
   if err:=applyTransactionHeadroom(inventory,roots,c.TransactionHeadroom);err!=nil{return err}
   if err:=applySecurityProcessingHeadroom(inventory,roots,c.Placement.Anchor);err!=nil{return err}
@@ -172,7 +207,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  a,err:=ficustody.NewStorageAccounting(inventory,ficustody.NativeVolumeFreeBytes)
  if err!=nil{return err}
  principals:=map[string]string{}
- for _,role:=range storageWriterRoles{
+ for _,role:=range roles{
   sid,_,_,err:=windows.LookupSID("",`NT SERVICE\`+role)
   if err!=nil{return err}
   if sid==nil||!sid.IsValid(){return ficustody.ErrAccountingAccess}
@@ -184,8 +219,9 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  sessions,err:=ficustody.NewAccountingSessions(a,grants)
  if err!=nil{return err}
  if err:=verifyAuthorityProcess();err!=nil{return err}
- if err:=VerifyStorageSCMContracts();err!=nil{return err}
- if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ if err:=verifyInstalledStorageSCMRoles(roles);err!=nil{return err}
+ if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
+ mark("accounting-session-admission")
  // Root inventory verified the bounded pool ACL, and the current SCM
  // token contains the exact authority SID. The installed source identity
  // and sender SID are the only inputs to the native policy factory.
@@ -202,21 +238,30 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   if err:=t.recoverCommitted(ctx);err!=nil{return err}
   cleanup=append(cleanup,t)
  }
+ mark("usn-retirement-recovery")
  securityCleanup,err:=newSecurityWorkingCleanup(a,c,roots)
  if err!=nil{return err}
  if err:=securityCleanup.step(ctx,true);err!=nil{return err}
+ mark("security-cleanup-recovery")
  baselineCleanup,err:=newBaselineWorkingCleanup(a,c,roots)
  if err!=nil{return err}
- if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ for _,b:=range baselineCleanup{if err:=b.step(ctx,true);err!=nil{return err}}
+ if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
+ mark("baseline-cleanup-recovery")
  child,cancel:=context.WithCancel(ctx)
  var joined sync.WaitGroup
  defer func(){cancel();joined.Wait()}()
- err=serveWithReclamation(child,sessions,storageWriterRoles[:],func(){
+ err=serveWithReclamation(child,sessions,roles,func(){
+  mark("listener-ready")
   ready()
   joined.Add(1)
   go func(){defer joined.Done();securityCleanup.run(child)}()
   for _,b:=range baselineCleanup{joined.Add(1);go func(b *baselineWorkingCleanup){defer joined.Done();b.run(child)}(b)}
   for _,t:=range cleanup{joined.Add(1);go func(t *usnRetirementTransaction){defer joined.Done();t.run(child)}(t)}
+  if c.independentCapacity(){
+   joined.Add(1)
+   go func(){defer joined.Done();runAutomaticProducerRecovery(child,a,sessions,c,roots,inventory)}()
+  }
  },reclaim,workingReclaim)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
  return err

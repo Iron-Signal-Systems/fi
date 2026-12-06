@@ -55,7 +55,9 @@ func TestAccountingSessionDisconnectRetainsReservations(t *testing.T){
  if _,err:=c.Reserve("working",500);err!=nil{t.Fatal(err)}
  if err:=c.Close();!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatalf("dirty close: %v",err)}
  u,err:=a.Usage("working");if err!=nil||u.ReservedBytes!=500||!u.Poisoned{t.Fatalf("refund on disconnect: %+v %v",u,err)}
- if _,err:=sender.Reserve("pool",1);!errors.Is(err,ErrStorageAccountingPoisoned){t.Fatalf("same volume: %v",err)}
+ if _,err:=sender.Reserve("pool",501);!errors.Is(err,ErrVolumeReserve){t.Fatalf("lost physical reservation: %v",err)}
+ peer,err:=sender.Reserve("pool",1);if err!=nil{t.Fatalf("same volume peer blocked: %v",err)}
+ if err:=sender.Finish(peer,0);err!=nil{t.Fatal(err)}
  id,err:=other.Reserve("other",100);if err!=nil{t.Fatal(err)}
  if err:=other.Finish(id,100);err!=nil{t.Fatal(err)}
  if err:=other.Close();err!=nil{t.Fatal(err)}

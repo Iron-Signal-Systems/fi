@@ -277,8 +277,15 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
  poll:=time.Second
  if len(pollEvery)>0{poll=pollEvery[0]}
  if poll<=0{return false,errors.New("FI source publication poll interval must be positive")}
- publicationEvery,groupMaxBytes,tuningErr:=usnPublicationSettings(ctx,spool.AccountedGroupPublicationEnabled())
+ bounded:=spool.AccountedGroupPublicationEnabled()
+ publicationEvery,groupMaxBytes,tuningErr:=usnPublicationSettings(ctx,bounded)
  if tuningErr!=nil{return false,tuningErr}
+ var group usnPreparedGroup
+ if bounded{
+  limits,err:=spool.AccountedPublicationLimitsForSpool(spoolDir)
+  if err!=nil{return false,err}
+  group=usnPreparedGroup{limits:limits,payload:usnReservedRecords{maxBytes:groupMaxBytes,maxRecordBytes:limits.MaxRecordBytes}}
+ }
  window:=new(usncapture.PublicationWindow)
  var segments []usncapture.Segment
  var intervals []usncapture.PublicationInterval
@@ -311,8 +318,22 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
    prepared,err=usncapture.BuildPublicationIntervals(ctx,added,roots,workers)
   }
   if err!=nil{return false,err}
-  segments=append(segments,added...)
-  intervals=append(intervals,prepared...)
+  if bounded&&!recovering{
+   for _,interval:=range prepared{
+    accepted,ready,err:=group.admit(func(records *usnReservedRecords)error{
+     return appendCapturedUSNInterval(ctx,records,interval.Segment,interval.Projections)
+    })
+    if err!=nil{return false,err}
+    if accepted{
+     segments=append(segments,interval.Segment)
+     intervals=append(intervals,interval)
+    }
+    if ready{full=true;break}
+   }
+  }else{
+   segments=append(segments,added...)
+   intervals=append(intervals,prepared...)
+  }
   if recovering||full||!time.Now().Before(deadline){break}
   delay:=poll
   if remaining:=time.Until(deadline);remaining<delay{delay=remaining}
@@ -328,19 +349,13 @@ func processCapturedUSNGroup(ctx context.Context,store *usncapture.Store,
   // the entire exact group from retained unreleased finalized spool.
   batches,err=findPublishedUSNGroupBatches(ctx,spoolDir,segments)
   if err!=nil{return false,err}
- }else if spool.AccountedGroupPublicationEnabled(){
-  // Select only a never-frozen contiguous prefix under capacity pressure.
-  // Every retained interval stays in original custody until proven release.
+ }else if bounded{
+  // Each prepared interval has one exact serialized prefix boundary.
+  // Capacity retries select a smaller prefix without re-encoding payloads.
+  // A durable intent still freezes the complete original membership.
   for {
-   records:=&usnReservedRecords{maxBytes:groupMaxBytes}
-   var prepErr error
-   for _,interval:=range intervals{
-    if prepErr=appendCapturedUSNInterval(ctx,records,interval.Segment,interval.Projections);prepErr!=nil{break}
-   }
    attempted:=false
-   if prepErr==nil{
-    batches,attempted,err=spool.PublishReservedGroupForSpool(ctx,spoolDir,collector,records.records,func()error{return store.BeginPublicationGroup(segments)},groupMaxBytes)
-   }else{err=prepErr}
+   batches,attempted,err=spool.PublishReservedGroupForSpool(ctx,spoolDir,collector,group.prefix(len(intervals)),func()error{return store.BeginPublicationGroup(segments)},groupMaxBytes)
    if err==nil{break}
    if attempted||len(intervals)==1||(!ficustody.IsCapacityDenial(err)&&!errors.Is(err,spool.ErrReservedGroupTooLarge)){return false,err}
    n:=(len(intervals)+1)/2

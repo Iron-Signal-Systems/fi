@@ -15,6 +15,9 @@ import (
 // with all writers quiesced is required before accepting reservations.
 type AccountedRoot struct{
  ID,VolumeID string
+ // ProducerID identifies one host-wide budget across native volume lanes.
+ // Empty is an independently bounded pool or authority metadata root.
+ ProducerID ProducerID
  LimitBytes,MinFreeBytes,UsedBytes uint64
  // Reserved within the root limit for trusted sender rollover only.
  TransactionHeadroomBytes uint64
@@ -32,7 +35,32 @@ type accountedRoot struct{
  // Serialize only authority-owned reclamation transactions for this root.
  // Ordinary evidence writes and reservation bookkeeping do not take it.
  reclaimMu sync.Mutex
+ reconciling,poisoned bool
+ recoveryDirty bool
+ generation uint64
+ producerID ProducerID
  used,reserved,limit,headroom,processing uint64
+ budget *producerBudget
+}
+
+// One short accounting lock per producer, shared across volumes. The
+// lock order is budget then volume; neither is held during file I/O.
+// Native free-space sampling remains inside the reservation decision.
+type producerBudget struct{
+ mu sync.Mutex
+ used,reserved,limit,headroom,processing uint64
+}
+func(b *producerBudget) lock()func(){
+ if b==nil{return func(){}}
+ b.mu.Lock()
+ return b.mu.Unlock
+}
+func(b *producerBudget) admit(bytes uint64,transaction,processing bool)error{
+ if b==nil{return nil}
+ limit:=b.limit
+ if !transaction{limit-=b.headroom;if !processing{limit-=b.processing}}
+ if b.used>limit||b.reserved>limit-b.used||bytes>limit-b.used-b.reserved{return ErrWorkingCapacity}
+ return nil
 }
 
 // StorageAccounting is the core of a single trusted capacity authority.
@@ -59,6 +87,7 @@ func NewStorageAccounting(inventory []AccountedRoot,free func(string)(uint64,err
  if len(inventory)==0||free==nil{return nil,errors.New("FI storage accounting requires native inventory and free-space reader")}
  a:=&StorageAccounting{roots:map[string]*accountedVolume{},volumeIDs:map[string]string{},free:free}
  volumes:=map[string]*accountedVolume{}
+ budgets:=map[ProducerID]*producerBudget{}
  for _,r:=range inventory{
   if r.ID==""||r.VolumeID==""||r.LimitBytes==0||r.MinFreeBytes==0||r.TransactionHeadroomBytes>=r.LimitBytes||r.ProcessingHeadroomBytes>=r.LimitBytes-r.TransactionHeadroomBytes||a.roots[r.ID]!=nil{
    return nil,errors.New("FI storage accounting root identity or limits invalid")
@@ -66,10 +95,21 @@ func NewStorageAccounting(inventory []AccountedRoot,free func(string)(uint64,err
   v:=volumes[r.VolumeID]
   if v==nil{v=&accountedVolume{minFree:r.MinFreeBytes,roots:map[string]*accountedRoot{}};volumes[r.VolumeID]=v}
   if v.minFree!=r.MinFreeBytes{return nil,errors.New("FI physical volume reserve differs between accounting roots")}
-  v.roots[r.ID]=&accountedRoot{used:r.UsedBytes,limit:r.LimitBytes,headroom:r.TransactionHeadroomBytes,processing:r.ProcessingHeadroomBytes}
+  var budget *producerBudget
+  if r.ProducerID!=""{
+   if _,err:=(ProducerCapacityPolicies{}).For(r.ProducerID);err!=nil{return nil,err}
+   budget=budgets[r.ProducerID]
+   if budget==nil{budget=&producerBudget{limit:r.LimitBytes};budgets[r.ProducerID]=budget}
+   if budget.limit!=r.LimitBytes||r.UsedBytes>^uint64(0)-budget.used||r.TransactionHeadroomBytes>^uint64(0)-budget.headroom||r.ProcessingHeadroomBytes>^uint64(0)-budget.processing{return nil,ErrAccountingAccess}
+   budget.used+=r.UsedBytes
+   budget.headroom+=r.TransactionHeadroomBytes
+   budget.processing+=r.ProcessingHeadroomBytes
+  }
+  v.roots[r.ID]=&accountedRoot{generation:1,producerID:r.ProducerID,used:r.UsedBytes,limit:r.LimitBytes,headroom:r.TransactionHeadroomBytes,processing:r.ProcessingHeadroomBytes,budget:budget}
   a.roots[r.ID]=v
   a.volumeIDs[r.ID]=r.VolumeID
  }
+ for _,b:=range budgets{if b.headroom>=b.limit||b.processing>=b.limit-b.headroom{return nil,ErrAccountingAccess}}
  return a,nil
 }
 
@@ -77,6 +117,7 @@ type StorageReservation struct{
  v *accountedVolume
  root *accountedRoot
  bytes uint64
+ generation uint64
  // accessed only under v.mu
  finished bool
 }
@@ -97,18 +138,25 @@ func (a *StorageAccounting) reserveClass(rootID,volumeID string,bytes uint64,tra
  // Bind the supplied volume to the exact registered volume. A caller
  // cannot select a more spacious drive for its actual reservation.
  if a.volumeIDs[rootID]!=volumeID{return nil,errors.New("FI storage accounting root/volume identity mismatch")}
+ r:=v.roots[rootID]
+ unlock:=r.budget.lock();defer unlock()
  v.mu.Lock()
  defer v.mu.Unlock()
- if v.poisoned{return nil,ErrStorageAccountingPoisoned}
- r:=v.roots[rootID]
- free,err:=a.free(volumeID)
- if err!=nil{return nil,fmt.Errorf("read FI physical free space: %w",err)}
- limit:=r.limit
+ if v.poisoned||r.poisoned{return nil,ErrStorageAccountingPoisoned}
+ if r.reconciling{return nil,ErrWorkingCapacity}
  if processing&&(transaction||r.processing==0){return nil,ErrAccountingAccess}
+ if err:=r.budget.admit(bytes,transaction,processing);err!=nil{return nil,err}
+ limit:=r.limit
  if !transaction{
   limit-=r.headroom
   if !processing{limit-=r.processing}
  }
+ // Reject an impossible logical allocation before querying the physical
+ // volume. Every potentially admissible request still probes live free
+ // space under the original accounting locks; no cached free-space credit.
+ if r.used>limit||r.reserved>limit-r.used||bytes>limit-r.used-r.reserved{return nil,ErrWorkingCapacity}
+ free,err:=a.free(volumeID)
+ if err!=nil{return nil,fmt.Errorf("read FI physical free space: %w",err)}
  minFree:=v.minFree
  // Preserve still-unused protected working headroom on this physical
  // volume, including against ordinary shared pool allocations.
@@ -129,7 +177,8 @@ func (a *StorageAccounting) reserveClass(rootID,volumeID string,bytes uint64,tra
  if err:=admission.Check();err!=nil{return nil,err}
  r.reserved+=bytes
  v.reserved+=bytes
- return &StorageReservation{v:v,root:r,bytes:bytes},nil
+ if r.budget!=nil{r.budget.reserved+=bytes}
+ return &StorageReservation{v:v,root:r,bytes:bytes,generation:r.generation},nil
 }
 
 // ReserveRetirementMetadata admits a bounded authority-owned replacement
@@ -148,14 +197,21 @@ func(a *StorageAccounting) ReserveRetirementMetadata(rootID,volumeID string,byte
 func (r *StorageReservation) Finish(actualGrowth uint64)error{
  if r==nil||r.v==nil||r.root==nil{return errors.New("FI reservation identity missing")}
  v:=r.v
+ unlock:=r.root.budget.lock();defer unlock()
  v.mu.Lock()
  defer v.mu.Unlock()
  if r.finished{return errors.New("FI reservation already settled")}
+ if r.generation!=r.root.generation{return ErrAccountingStaleReservation}
+ if r.root.reconciling{
+  r.root.recoveryDirty=true
+  return ErrAccountingRecoveryBusy
+ }
  if actualGrowth>r.bytes||actualGrowth>^uint64(0)-r.root.used{
   v.poisoned=true
   return ErrStorageAccountingPoisoned
  }
  r.root.used+=actualGrowth
+ if b:=r.root.budget;b!=nil{b.used+=actualGrowth;b.reserved-=r.bytes}
  r.root.reserved-=r.bytes
  v.reserved-=r.bytes
  r.finished=true
@@ -168,11 +224,14 @@ func (r *StorageReservation) Finish(actualGrowth uint64)error{
 func (a *StorageAccounting) CreditVerifiedReclamation(rootID string,bytes uint64)error{
  v:=a.roots[rootID]
  if v==nil||bytes==0{return errors.New("FI reclamation accounting identity or size invalid")}
+ r:=v.roots[rootID]
+ unlock:=r.budget.lock();defer unlock()
  v.mu.Lock()
  defer v.mu.Unlock()
- r:=v.roots[rootID]
- if bytes>r.used{v.poisoned=true;return ErrStorageAccountingPoisoned}
+ if v.poisoned||r.poisoned{return ErrStorageAccountingPoisoned}
+ if bytes>r.used{r.poisoned=true;return ErrStorageAccountingPoisoned}
  r.used-=bytes
+ if r.budget!=nil{r.budget.used-=bytes}
  return nil
 }
 
@@ -183,17 +242,48 @@ func (a *StorageAccounting) Usage(rootID string)(StorageUsage,error){
  defer v.mu.Unlock()
  r:=v.roots[rootID]
  return StorageUsage{UsedBytes:r.used,ReservedBytes:r.reserved,LimitBytes:r.limit,
-  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,TransactionHeadroomBytes:r.headroom,ProcessingHeadroomBytes:r.processing,Poisoned:v.poisoned},nil
+  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,TransactionHeadroomBytes:r.headroom,ProcessingHeadroomBytes:r.processing,Poisoned:v.poisoned||r.poisoned},nil
 }
 
-// PoisonVolume prevents new allocations on the exact physical volume after
-// an interrupted or unmeasurable transaction. Do not reset the flag in
-// place; replace the accounting authority only after exclusive readback.
-func (a *StorageAccounting) PoisonVolume(rootID string)error{
+// PoisonRoot quarantines the exact admitted namespace after an uncertain
+// bounded transaction. Its outstanding reservations remain charged to both
+// the producer budget and physical volume. Peer roots retain normal free-space
+// and budget checks. Only an actual unreserved-write breach poisons the volume.
+func (a *StorageAccounting) PoisonRoot(rootID string)error{
  v:=a.roots[rootID]
  if v==nil{return errors.New("FI storage accounting root unknown")}
  v.mu.Lock()
  defer v.mu.Unlock()
- v.poisoned=true
+ r:=v.roots[rootID]
+ r.poisoned=true
+ if r.reconciling{r.recoveryDirty=true}
  return ErrStorageAccountingPoisoned
+}
+
+// ReconcileQuiescentMetadata is authority-internal, never an IPC credit.
+// The caller must exclude every writer to this exact metadata namespace
+// for the entire measurement. Reconciliation does not clear poison, admit
+// a payload budget, or mask unaccounted growth. Other roots remain active.
+func(a *StorageAccounting) ReconcileQuiescentMetadata(rootID string,measure func()(uint64,error))error{
+ if a==nil||measure==nil{return ErrReclamationProof}
+ v:=a.roots[rootID];if v==nil{return ErrAccountingAccess}
+ r:=v.roots[rootID]
+ r.reclaimMu.Lock();defer r.reclaimMu.Unlock()
+ v.mu.Lock()
+ if v.poisoned||r.poisoned{v.mu.Unlock();return ErrStorageAccountingPoisoned}
+ if r.budget!=nil||r.headroom!=0||r.processing!=0{v.mu.Unlock();return ErrAccountingAccess}
+ if r.reserved!=0||r.reconciling{v.mu.Unlock();return ErrWorkingCapacity}
+ before:=r.used
+ r.reconciling=true
+ v.mu.Unlock()
+ defer func(){v.mu.Lock();r.reconciling=false;v.mu.Unlock()}()
+ measured,err:=measure()
+ if err!=nil{return err}
+ v.mu.Lock();defer v.mu.Unlock()
+ if v.poisoned||r.poisoned||r.reserved!=0||r.used!=before||measured>before{
+  r.poisoned=true
+  return ErrStorageAccountingPoisoned
+ }
+ r.used=measured
+ return nil
 }

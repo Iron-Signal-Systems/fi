@@ -35,7 +35,7 @@ func TestCrashDiscardsOnlyUncommittedTaskStaging(t *testing.T){
  if err:=j.Close();err!=nil{t.Fatal(err)}
  j,err=Open(dir,"G:\\A","run","date")
  if err!=nil{t.Fatal(err)}
- info,err:=os.Stat(filepath.Join(dir,"tasks.jsonl"))
+ info,err:=os.Stat(filepath.Join(dir,taskSegmentName(0)))
  if err!=nil{t.Fatal(err)}
  if info.Size()!=j.Status().Tail{t.Fatal("uncommitted queue bytes not isolated")}
  _,next,ok,err:=j.Next()
@@ -51,7 +51,7 @@ func TestCheckpointRejectsTruncationAndFalseIdentity(t *testing.T){
  if err!=nil{t.Fatal(err)}
  _=j.Close()
  if _,err:=Open(dir,"G:\\B","run","date");err==nil{t.Fatal("cross-root reuse accepted")}
- if err:=os.Truncate(filepath.Join(dir,"tasks.jsonl"),0);err!=nil{t.Fatal(err)}
+ if err:=os.Truncate(filepath.Join(dir,taskSegmentName(0)),0);err!=nil{t.Fatal(err)}
  if _,err:=Open(dir,"G:\\A","run","date");err==nil{t.Fatal("missing durable queue accepted")}
 }
 func TestManifestCatalogIsAppendOnlyAndProgressDoesNotGrow(t *testing.T){

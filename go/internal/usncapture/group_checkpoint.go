@@ -112,6 +112,9 @@ func validateGroupReceipt(r groupReceipt,anchor Cursor)error{
 }
 
 func readExactGroupSegments(dir string,anchor,capture Cursor,intent groupIntent)([]Segment,error){
+ return readExactGroupSegmentsWithWitness(dir,anchor,capture,intent,nil)
+}
+func readExactGroupSegmentsWithWitness(dir string,anchor,capture Cursor,intent groupIntent,witness *groupSourceWitness)([]Segment,error){
  if err:=validateGroupIntent(intent,anchor);err!=nil{return nil,err}
  limit,_:=strconv.ParseUint(capture.NextUSN,10,64)
  total:=0
@@ -125,12 +128,19 @@ func readExactGroupSegments(dir string,anchor,capture Cursor,intent groupIntent)
   if err!=nil{return nil,err}
   if info.Size()>MaxPublicationGroupBytes-size{return nil,fmt.Errorf("%w: group source byte bound",ErrCorrupt)}
   size+=info.Size()
-  seg,err:=loadSegmentAt(dir,name,capture)
+  var file groupEnvelopeWitness
+  var target *groupEnvelopeWitness
+  if witness!=nil{target=&file}
+  seg,err:=loadSegmentAtWithWitness(dir,name,capture,target)
   if err!=nil{return nil,err}
   if publicationIdentity(seg)!=id{return nil,fmt.Errorf("%w: original group source changed",ErrCorrupt)}
   if len(seg.Batch.Records)>MaxPublicationGroupRecords-total{return nil,fmt.Errorf("%w: group source record bound",ErrCorrupt)}
   total+=len(seg.Batch.Records)
   out=append(out,seg)
+  if witness!=nil{
+   if file.bytes!=info.Size(){return nil,fmt.Errorf("%w: source size changed during intent verification",ErrCorrupt)}
+   witness.files=append(witness.files,file)
+  }
  }
  return out,nil
 }
@@ -212,7 +222,16 @@ func (s *Store) BeginPublicationGroup(segments []Segment)error{
  anchor,capture:=s.processed,s.capture
  s.mu.Unlock()
  intent:=groupIntent{Version:groupIntentVersion,Intervals:groupIDs(segments)}
- if _,err:=readExactGroupSegments(s.dir,anchor,capture,intent);err!=nil{return err}
+ witness:=&groupSourceWitness{anchor:anchor,intent:intent}
+ originals,err:=readExactGroupSegmentsWithWitness(s.dir,anchor,capture,intent,witness)
+ if err!=nil{return err}
+ // In addition to the retained batch digest, compare the actual exclusion
+ // receipt used by the caller. It is not covered by the retained batch hash.
+ for i,original:=range originals{
+  if !reflect.DeepEqual(original.Batch,segments[i].Batch)||!reflect.DeepEqual(original.Exclusion,segments[i].Exclusion){
+   return fmt.Errorf("%w: prepared group differs from verified source",ErrConflict)
+  }
+ }
  s.mu.Lock()
  defer s.mu.Unlock()
  if s.processed!=anchor{return fmt.Errorf("%w: group processing cursor changed",ErrConflict)}
@@ -221,7 +240,9 @@ func (s *Store) BeginPublicationGroup(segments []Segment)error{
  for _,seg:=range segments{
   if err:=s.blockUnresolvedPublicationLocked(seg);err!=nil{return err}
  }
- return writeExactGroupJSONWith(groupIntentPath(s.dir,anchor.NextUSN),intent,s.writeAccountedMetadata)
+ if err:=writeExactGroupJSONWith(groupIntentPath(s.dir,anchor.NextUSN),intent,s.writeAccountedMetadata);err!=nil{return err}
+ s.liveGroupWitness=witness
+ return nil
 }
 
 // CommitPublicationGroup persists the full verified membership, then moves
@@ -232,11 +253,18 @@ func (s *Store) CommitPublicationGroup(proof GroupPublicationProof)error{
  if s==nil||len(proof.intervals)==0{return errors.New("FI verified group proof missing")}
  s.mu.Lock()
  anchor,capture:=s.processed,s.capture
+ witness:=s.liveGroupWitness
  s.mu.Unlock()
  var intent groupIntent
  if err:=readGroupJSON(groupIntentPath(s.dir,anchor.NextUSN),&intent);err!=nil{return err}
  if !reflect.DeepEqual(intent.Intervals,proof.intervals){return fmt.Errorf("%w: proof differs from group intent",ErrConflict)}
- if _,err:=readExactGroupSegments(s.dir,anchor,capture,intent);err!=nil{return err}
+ if witness!=nil{
+  if err:=witness.verify(s.dir,anchor,capture,intent);err!=nil{return err}
+ }else{
+  // A restarted processor has no process-local witness: retain the
+  // complete independent source validation and recovery contract.
+  if _,err:=readExactGroupSegments(s.dir,anchor,capture,intent);err!=nil{return err}
+ }
  r:=groupReceipt{Version:groupReceiptVersion,Intent:intent,Members:proof.ReleaseMembers()}
  raw,err:=json.Marshal(r)
  if err!=nil{return err}
@@ -245,10 +273,10 @@ func (s *Store) CommitPublicationGroup(proof GroupPublicationProof)error{
  s.mu.Lock()
  defer s.mu.Unlock()
  if s.processed!=anchor{return fmt.Errorf("%w: group cursor changed before commit",ErrConflict)}
- if err:=writeExactGroupJSONWith(groupReceiptPath(s.dir,anchor.NextUSN),r,s.writeAccountedMetadata);err!=nil{return err}
  next:=anchor;next.NextUSN=intent.Intervals[len(intent.Intervals)-1].Next
- if err:=s.writeAccountedMetadata(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return err}
+ if err:=s.writeGroupCheckpoint(r,anchor,next);err!=nil{return err}
  s.processed=next
+ s.liveGroupWitness=nil
  return nil
 }
 

@@ -32,6 +32,11 @@ type AccountingGrant struct{
 // not a username, PID, or claim in a wire message. One session is owned
 // by one authenticated connection; its handles must never be transferable.
 type AccountingSessions struct{
+ // Protect connection admission and recovery fences only. Never held
+ // over a request, physical inventory, or native filesystem mutation.
+ mu sync.Mutex
+ active map[string]int
+ fenced map[string]bool
  accounting *StorageAccounting
  grants map[string]map[string]string
  transactions map[string]map[string]bool
@@ -40,7 +45,7 @@ type AccountingSessions struct{
 
 func NewAccountingSessions(a *StorageAccounting,grants []AccountingGrant)(*AccountingSessions,error){
  if a==nil||len(grants)==0{return nil,ErrAccountingAccess}
- b:=&AccountingSessions{accounting:a,grants:map[string]map[string]string{},transactions:map[string]map[string]bool{},processing:map[string]map[string]bool{}}
+ b:=&AccountingSessions{active:map[string]int{},fenced:map[string]bool{},accounting:a,grants:map[string]map[string]string{},transactions:map[string]map[string]bool{},processing:map[string]map[string]bool{}}
  for _,g:=range grants{
   if g.Principal==""||len(g.Roots)==0||b.grants[g.Principal]!=nil{return nil,ErrAccountingAccess}
   allowed:=map[string]string{}
@@ -73,6 +78,8 @@ type sessionAllocation struct{
 
 type AccountingSession struct{
  mu sync.Mutex
+ owner *AccountingSessions
+ principal string
  accounting *StorageAccounting
  allowed map[string]string
  transactions map[string]bool
@@ -86,7 +93,13 @@ type AccountingSession struct{
 // listener must establish the exact service identity before calling it.
 func(b *AccountingSessions) OpenAuthenticated(principal string)(*AccountingSession,error){
  if b==nil||b.grants[principal]==nil{return nil,ErrAccountingAccess}
- return &AccountingSession{accounting:b.accounting,allowed:b.grants[principal],transactions:b.transactions[principal],processing:b.processing[principal],
+ b.mu.Lock()
+ defer b.mu.Unlock()
+ for root:=range b.grants[principal]{
+  if b.fenced[root]{return nil,ErrAccountingRecoveryBusy}
+ }
+ b.active[principal]++
+ return &AccountingSession{owner:b,principal:principal,accounting:b.accounting,allowed:b.grants[principal],transactions:b.transactions[principal],processing:b.processing[principal],
   pending:map[string]sessionAllocation{},touched:map[string]bool{}},nil
 }
 
@@ -139,7 +152,7 @@ func(s *AccountingSession) Usage(root string)(StorageUsage,error){
  return s.accounting.Usage(root)
 }
 
-// Poison is scoped to an admitted physical volume. It does not refund
+// Poison is scoped to an admitted root. It does not refund
 // outstanding allocations or confer any ability to reset a ledger.
 func(s *AccountingSession) Poison(root string)error{
  s.mu.Lock()
@@ -147,7 +160,7 @@ func(s *AccountingSession) Poison(root string)error{
  if s.closed{return ErrAccountingSessionClosed}
  if s.allowed[root]==""{return ErrAccountingAccess}
  s.touched[root]=true
- return s.accounting.PoisonVolume(root)
+ return s.accounting.PoisonRoot(root)
 }
 
 // canWaitIdle distinguishes a settled persistent connection from a
@@ -161,7 +174,7 @@ func(s *AccountingSession) canWaitIdle()bool{
 
 // Close is permitted only after an explicit clean connection shutdown.
 // Outstanding reservations imply possible surviving bytes; leave them
-// charged and poison their volumes. Never refund based on disconnection.
+// charged and quarantine their roots. Never refund based on disconnection.
 func(s *AccountingSession) Close()error{return s.end(false)}
 
 // Abort is required on an unexpected disconnect, malformed exchange or
@@ -173,11 +186,14 @@ func(s *AccountingSession) end(abort bool)error{
  defer s.mu.Unlock()
  if s.closed{return nil}
  s.closed=true
+ // Detach only AFTER uncertain reservations have been quarantined.
+ // A concurrent recovery cannot observe a false quiescent interval.
+ defer func(){if s.owner!=nil{s.owner.detach(s.principal)}}()
  roots:=map[string]bool{}
  for _,p:=range s.pending{roots[p.root]=true}
  if abort{for root:=range s.touched{roots[root]=true}}
  var err error
- for root:=range roots{err=errors.Join(err,s.accounting.PoisonVolume(root))}
+ for root:=range roots{err=errors.Join(err,s.accounting.PoisonRoot(root))}
  // The core ledger retains all unsettled reservation charges. This
  // session cannot resume; a new authority requires exclusive readback.
  s.pending=nil

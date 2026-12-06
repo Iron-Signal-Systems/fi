@@ -115,3 +115,33 @@ func TestBoundedRolloverDrainsAdmittedClaimOnStop(t *testing.T){
  if err!=nil||len(works)!=1{t.Fatalf("admitted claim not closed: %v %v",works,err)}
  if _,err:=ExactPoolTransfer(pool,sourceID,works[0]);err!=nil{t.Fatal(err)}
 }
+
+func TestPoolRolloverCapacityRetriesWithoutWaitingForNextBoundary(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
+ defer cancel()
+ attempts,reports:=0,0
+ err:=retryIndependentPoolCapacity(ctx,time.Millisecond,func(err error){
+  reports++
+  if !onlyIndependentPoolCapacity(err){t.Fatal(err)}
+ },func()error{
+  attempts++
+  if attempts<3{return ErrIndependentPoolCapacity}
+  return nil
+ })
+ if err!=nil||attempts!=3||reports!=2{t.Fatalf("retry results: attempts=%d reports=%d err=%v",attempts,reports,err)}
+}
+
+func TestPoolRolloverDoesNotRetryAmbiguousCapacityFailure(t *testing.T){
+ fatal:=errors.Join(ErrIndependentPoolCapacity,errors.New("uncertain mutation"))
+ attempts:=0
+ err:=retryIndependentPoolCapacity(context.Background(),time.Millisecond,func(error){t.Fatal("ambiguous failure retried")},func()error{attempts++;return fatal})
+ if err!=fatal||attempts!=1{t.Fatalf("ambiguous outcome: attempts=%d err=%v",attempts,err)}
+}
+
+func TestPoolRolloverCapacityWaitStopsOnCancellation(t *testing.T){
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ attempts:=0
+ err:=retryIndependentPoolCapacity(ctx,time.Hour,func(error){cancel()},func()error{attempts++;return ErrIndependentPoolCapacity})
+ if err!=context.Canceled||attempts!=1{t.Fatalf("cancel outcome: attempts=%d err=%v",attempts,err)}
+}

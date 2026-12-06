@@ -90,3 +90,19 @@ func TestBoundedNativePoolReclamationMeasuresActiveAndDelivered(t *testing.T){
  if _,err:=MeasureBoundedPoolGeneration(ctx,w,"test",100);err==nil{t.Fatal("uncommitted stage ignored")}
  if _,err:=MeasureBoundedPoolGeneration(ctx,w,"../peer",100);err==nil{t.Fatal("unsafe object admitted")}
 }
+
+
+func TestStartupOccupancyOmitsOnlyUnusedNamespaceDigest(t *testing.T){
+ ctx:=context.Background()
+ w:=nativeAccountingFixture(t)
+ if err:=os.Mkdir(filepath.Join(w.Spec.Path,"child"),0700);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(filepath.Join(w.Spec.Path,"child","data"),[]byte("1234"),0600);err!=nil{t.Fatal(err)}
+ full,err:=measureAdmittedBoundedRoot(ctx,w,"",100)
+ if err!=nil||full.Bytes!=4||len(full.Identity)!=64{t.Fatalf("full footprint: %+v %v",full,err)}
+ occupancy,err:=measureAdmittedBoundedRootMode(ctx,w,"",100,false,false)
+ if err!=nil||occupancy.Bytes!=full.Bytes||occupancy.Identity!=""{t.Fatalf("occupancy: %+v %v",occupancy,err)}
+ if _,err:=measureAdmittedBoundedRootMode(ctx,w,"child",100,false,false);err==nil{t.Fatal("digest-free reclamation allowed")}
+ if _,err:=measureAdmittedBoundedRootMode(ctx,w,"",1,false,false);err==nil{t.Fatal("inventory node bound ignored")}
+ bad:=w;bad.Identity.FileIndex++
+ if _,err:=measureAdmittedBoundedRootMode(ctx,bad,"",100,false,false);err==nil{t.Fatal("changed root admitted")}
+}

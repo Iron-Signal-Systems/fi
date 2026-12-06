@@ -113,9 +113,10 @@ func BuildPlanWithInputs(
 		},
 	}
 
-	identities, identityErr := deriveInstallerIdentities(
+	identities, identityErr := deriveInstallerIdentitiesForInventory(
  report.Host.Computer,report.Join.Name,inputs.IndependentCustody||report.Config.StorageLayout=="independent-v1",
  inputs.ProducerResources.Configured()||report.Config.ProducerResources.Configured(),
+ inputs.ProducerResources.FiveProducerConfigured()||report.Config.ProducerResources.FiveProducerConfigured(),
  )
 	if identityErr == nil {
 		identities, identityErr = bindDesiredFIIdentitySIDs(
@@ -1724,6 +1725,10 @@ func planServices(
         expected=append(expected,struct{account,name,path,runtimeState,sidType,startType string}{
             account:identities.Security.Account,name:"FISecurityEngine",path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic",
         })
+    }
+    if identities.Independent&&identities.GovernedObservation.Account!=""{
+        c:=governedObservationServiceContract(identities.GovernedObservation)
+        expected=append(expected,struct{account,name,path,runtimeState,sidType,startType string}{account:c.Account,name:c.Name,path:c.Path,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic"})
     }
     if report.Config.BoundedStorage.Configured(){
         a:=boundedAuthorityContract()

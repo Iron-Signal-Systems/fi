@@ -55,6 +55,15 @@ func ReportRuntimeFailure(service,reason string)error{
  if err!=nil{return err}
  return errors.Join(log.Warning(7102,message(reason)),log.Close())
 }
+// 7103 records an advisory targeted recovery phase. Diagnostics never
+// grant recovery authority and logging failure never changes the result.
+func ReportRecovery(service,reason string)error{
+ if !Supported(service)||strings.TrimSpace(reason)==""{return errors.New("invalid FI recovery diagnostic")}
+ log,err:=eventlog.Open(service)
+ if err!=nil{return err}
+ bounded:=strings.TrimPrefix(message(reason),prefix)
+ return errors.Join(log.Info(7103,bounded),log.Close())
+}
 var api=syscall.NewLazyDLL("wevtapi.dll")
 var query=api.NewProc("EvtQuery")
 var next=api.NewProc("EvtNext")

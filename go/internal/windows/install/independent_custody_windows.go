@@ -265,7 +265,7 @@ func provisionFreshCustodyObjectsWithNativeSeeds(plan []ficustody.IndependentIns
 func verifyIndependentConfigCustody(c ConfigState)error{
  if c.StorageLayout!="independent-v1"{return errors.New("FI independent layout missing")}
  w:=c.IndependentWriters
- if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
+ if c.ProducerResources.FiveProducerConfigured(){if !c.BoundedStorage.Configured(){return ficustody.ErrAccountingAccess};if err:=w.ValidateFiveProducers();err!=nil{return err}}else if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
  if c.BoundedStorage.Configured(){
   // The approved bounded inventory is the sole authority; never attempt
   // to read back the absent legacy sender/stage or unassigned lanes.
@@ -281,7 +281,7 @@ func verifyIndependentConfigCustody(c ConfigState)error{
   }
   native,err:=usn.VerifyBoundedFreshSourcePlacement(installed)
   if err!=nil{return err}
-  return verifyBoundedConfigCustodyPlacement(native.Placement,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security},native.SourceGUIDs)
+  return verifyBoundedConfigCustodyPlacement(native.Placement,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security,GovernedObservation:w.GovernedObservation},native.SourceGUIDs)
  }
  var l ficustody.IndependentLayout
  var err error

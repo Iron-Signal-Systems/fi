@@ -17,6 +17,7 @@ import(
  "time"
  "fmt"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
  "golang.org/x/sys/windows"
@@ -37,6 +38,10 @@ type usnRetirementTransaction struct{
  scope,source,state string
  accountingID string
  verify usncapture.RetentionCustodyVerifier
+ original usncapture.Cursor
+ idleBoundary usncapture.Cursor
+ idleUntil time.Time
+ schedule config.RetirementSettings
 }
 func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness,drive string)(*usnRetirementTransaction,error){
  if a==nil||c.SourceScopes[drive]==""{return nil,ficustody.ErrAccountingAccess}
@@ -58,7 +63,9 @@ func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,
  verify,err:=newUSNRetentionCoverageForPolicy(c,roots,drive,sourceOnly)
  if err!=nil{return nil,err}
  if _,err:=ficustody.InspectBoundedRetirementState(working,c.Writers);err!=nil{return nil,err}
- return &usnRetirementTransaction{a:a,working:working,writers:c.Writers,scope:scope,source:source,state:state,accountingID:scopes[usncapture.RetentionSourceLane].workingRootID(),verify:verify},nil
+ schedule:=c.Retirement
+ if err:=schedule.Resolve();err!=nil{return nil,err}
+ return &usnRetirementTransaction{schedule:schedule,a:a,working:working,writers:c.Writers,scope:scope,source:source,state:state,accountingID:scopes[usncapture.RetentionSourceLane].workingRootID(),verify:verify,original:seed.Source},nil
 }
 func(t *usnRetirementTransaction)rootID()string{if t.accountingID!=""{return t.accountingID};return t.metadataRootID()}
 func(t *usnRetirementTransaction)metadataRootID()string{return strings.ToLower(t.working.Identity.FinalPath)}
@@ -91,7 +98,7 @@ func(t *usnRetirementTransaction)publishFloor(dir string,old []byte,r usncapture
  if err!=nil{return err}
  reservation,err:=t.a.ReserveRetirementMetadata(t.metadataRootID(),strings.ToLower(t.working.VolumeGUID),uint64(len(raw)))
  if err!=nil{return err}
- poison:=func(err error)error{return errors.Join(err,t.a.PoisonVolume(t.rootID()))}
+ poison:=func(err error)error{return errors.Join(err,t.a.PoisonRoot(t.rootID()))}
  stage:=filepath.Join(dir,usnRetirementStageName)
  path:=filepath.Join(dir,usnRetirementStateName)
  f,err:=os.OpenFile(stage,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
@@ -149,10 +156,27 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
  if t==nil||ctx==nil{return 0,false,ficustody.ErrAccountingAccess}
  t.mu.Lock()
  defer t.mu.Unlock()
+ // No cache of a custody or deletion proof. Skip only when the last
+ // successful guarded pass exhausted the committed source and its
+ // exact durable cursor has not moved. Periodically revalidate even
+ // unchanged state. Sender/observation backpressure is NOT idle.
+ if time.Now().Before(t.idleUntil){
+  caught,readErr:=usncapture.RetirementSourceCaughtUp(t.source,t.idleBoundary)
+  if readErr==nil&&caught{return 0,false,nil}
+ }
+ t.idleUntil=time.Time{}
+ t.idleBoundary=usncapture.Cursor{}
+ var idle usncapture.Cursor
  guard,err:=ficustody.TryBoundedCleanupGuard(t.working,t.writers,true)
  if errors.Is(err,ficustody.ErrCleanupBusy){return 0,false,nil}
  if err!=nil{return 0,false,err}
- defer func(){err=errors.Join(err,guard.Close())}()
+ defer func(){
+  err=errors.Join(err,guard.Close())
+  if err==nil&&idle!=(usncapture.Cursor{}){
+   t.idleBoundary=idle
+   t.idleUntil=time.Now().Add(t.schedule.IdlePollInterval)
+  }
+ }()
  err=ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
   prior,old,err:=t.readFloor(dir)
   if err!=nil{return err}
@@ -162,7 +186,15 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
    if err!=nil{return err}
   }
   next,ok,err:=usncapture.PrepareBoundedRetirement(ctx,t.source,t.state,prior,t.verify)
-  if err!=nil||!ok{return err}
+  if err!=nil{return err}
+  if !ok{
+   before:=t.original
+   if prior!=nil{before=prior.After()}
+   caught,err:=usncapture.RetirementSourceCaughtUp(t.source,before)
+   if err!=nil{return err}
+   if caught{idle=before}
+   return nil
+  }
   if err:=t.publishFloor(dir,old,next);err!=nil{return err}
   advanced=true
   n,err:=t.cleanup(ctx,next)
@@ -178,29 +210,38 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
 func(t *usnRetirementTransaction)recoverCommitted(ctx context.Context)error{
  guard,err:=ficustody.TryBoundedCleanupGuard(t.working,t.writers,true)
  if err!=nil{return err}
- err=ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
+ err=t.recoverCommittedGuarded(ctx)
+ return errors.Join(err,guard.Close())
+}
+
+// Caller owns the exclusive native cleanup guard.
+func(t *usnRetirementTransaction)recoverCommittedGuarded(ctx context.Context)error{
+ return ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
   prior,_,err:=t.readFloorWithHistory(dir,true)
   if err!=nil||prior==nil{return err}
   _,err=t.cleanup(ctx,*prior)
   return err
  })
- return errors.Join(err,guard.Close())
 }
 
-// One bounded group per scheduling turn, independently per volume. An
-// incomplete sender proof is ordinary backpressure, not a busy loop.
-// Errors are reported and retried at the same bounded cadence; an
-// uncertain deletion already poisons its exact physical volume.
+// Drain eligible groups without a fixed delay between groups. Each step
+// releases its native cleanup guard before the next group. The byte and
+// elapsed budgets are yield thresholds, not cancellation of a committed
+// deletion; one indivisible group may exceed either threshold.
 func(t *usnRetirementTransaction)run(ctx context.Context){
- ticker:=time.NewTicker(5*time.Second)
- defer ticker.Stop()
  lastWarning:=time.Time{}
- for{
-  select{case <-ctx.Done():return;case <-ticker.C:}
-  _,_,err:=t.step(ctx)
+ for ctx.Err()==nil{
+  worked,err:=drainRetirementTurn(ctx,t.schedule,t.step,time.Now)
   if err!=nil&&ctx.Err()==nil&&time.Since(lastWarning)>=30*time.Second{
    fmt.Fprintf(os.Stderr,"FI USN working cleanup %s: %v\n",t.scope,err)
    lastWarning=time.Now()
   }
+  if ctx.Err()!=nil{return}
+  // A successful bounded turn yields before resuming. Blocked or idle
+  // work waits on the configured cadence, avoiding a busy loop.
+  delay:=t.schedule.IdlePollInterval
+  if err==nil&&worked{delay=time.Millisecond}
+  timer:=time.NewTimer(delay)
+  select{case <-ctx.Done():timer.Stop();return;case <-timer.C:}
  }
 }

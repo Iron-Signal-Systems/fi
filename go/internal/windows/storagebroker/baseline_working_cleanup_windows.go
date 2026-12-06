@@ -8,8 +8,6 @@ package storagebroker
 import(
  "bytes"
  "context"
- "crypto/sha256"
- "encoding/hex"
  "encoding/json"
  "errors"
  "fmt"
@@ -22,9 +20,6 @@ import(
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
  "github.com/Iron-Signal-Systems/fi/go/internal/scopeidentity"
- "github.com/Iron-Signal-Systems/fi/go/internal/serverbaseline"
- "github.com/Iron-Signal-Systems/fi/go/internal/spool"
- "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
  "golang.org/x/sys/windows"
 )
 
@@ -32,6 +27,8 @@ type baselineWorkingCleanup struct{
  a *ficustody.StorageAccounting
  scope poolReclaimScope
  root,scopeID,state string
+ // Scheduling hints only. A hint never authorizes a floor or deletion.
+ quiet map[string]baselineCleanupHint
 }
 func newBaselineWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness)([]*baselineWorkingCleanup,error){
  var out []*baselineWorkingCleanup
@@ -49,204 +46,177 @@ func newBaselineWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,ro
  return out,nil
 }
 func(b *baselineWorkingCleanup)rootID()string{return b.scope.workingRootID()}
-func baselineReadJSON(path string,out any)error{
- i,err:=os.Lstat(path)
+
+// The committed traversal checkpoint is the durable successor to task
+// bytes; the manifest catalog and its evidence remain untouched. Sender
+// recovery uses that catalog, not the already processed traversal paths.
+func(b *baselineWorkingCleanup)progress(run string)(rooteval.Progress,error){
+ var p rooteval.Progress
+ raw,err:=ficustody.ReadBoundedBaselineProgress(b.scope.working,b.scope.writers,b.scope.lane.Producer.ID,b.scopeID,run)
+ if err!=nil{return p,err}
+ d:=json.NewDecoder(bytes.NewReader(raw));d.DisallowUnknownFields()
+ if err:=d.Decode(&p);err!=nil{return p,err}
+ if err:=d.Decode(new(any));err!=io.EOF{return p,ficustody.ErrReclamationProof}
+ if p.Version!=rooteval.Version||p.Root!=b.root||p.RunID!=run||p.StartedUTC==""||p.Head<0||p.Tail<=0||p.Head>p.Tail||p.ManifestTail<0||p.BatchCount<0{return p,ficustody.ErrReclamationProof}
+ return p,nil
+}
+
+func(b *baselineWorkingCleanup)publishFloor(path string,old []byte,r rooteval.TaskRetirement)error{
+ raw,err:=json.Marshal(r);if err!=nil{return err}
+ res,err:=b.a.ReserveRetirementMetadata(b.scope.metadataRootID(),strings.ToLower(b.scope.working.VolumeGUID),uint64(len(raw)))
  if err!=nil{return err}
- if !i.Mode().IsRegular()||i.Size()<=0||i.Size()>1<<20{return ficustody.ErrReclamationProof}
- f,err:=os.Open(path);if err!=nil{return err}
- defer f.Close()
- got,err:=f.Stat();if err!=nil||!os.SameFile(i,got){return ficustody.ErrReclamationProof}
- d:=json.NewDecoder(io.LimitReader(f,1<<20));d.DisallowUnknownFields()
- if err:=d.Decode(out);err!=nil{return err}
- if err:=d.Decode(new(any));err!=io.EOF{return ficustody.ErrReclamationProof}
+ poison:=func(e error)error{return errors.Join(e,b.a.PoisonRoot(b.rootID()))}
+ stage:=path+".stage"
+ f,err:=os.OpenFile(stage,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
+ if err!=nil{return poison(err)}
+ n,e:=f.Write(raw)
+ if err:=errors.Join(e,f.Sync(),f.Close());err!=nil{return poison(err)}
+ if n!=len(raw){return poison(io.ErrShortWrite)}
+ from,err:=windows.UTF16PtrFromString(stage);if err!=nil{return poison(err)}
+ to,err:=windows.UTF16PtrFromString(path);if err!=nil{return poison(err)}
+ flags:=uint32(windows.MOVEFILE_WRITE_THROUGH)
+ if len(old)>0{flags|=windows.MOVEFILE_REPLACE_EXISTING}
+ if err:=windows.MoveFileEx(from,to,flags);err!=nil{return poison(err)}
+ got,err:=os.ReadFile(path)
+ if err!=nil||!bytes.Equal(got,raw){return poison(errors.Join(err,ficustody.ErrReclamationProof))}
+ if err:=res.Finish(uint64(len(raw)));err!=nil{return poison(err)}
+ if len(old)>0{if err:=b.a.CreditVerifiedReclamation(b.scope.metadataRootID(),uint64(len(old)));err!=nil{return poison(err)}}
  return nil
 }
-type governedCleanupReceipt struct{
- Version string `json:"version"`
- RunID string `json:"run_id"`
- Root string `json:"root"`
- Scope string `json:"scope_id"`
- Started string `json:"started_utc"`
- Finished string `json:"finished_utc"`
- Outcome string `json:"outcome"`
- NotSnapshot bool `json:"not_point_in_time_snapshot"`
- Explicit bool `json:"explicit_reevaluation"`
- Files int64 `json:"file_observations"`
- Errors int64 `json:"collection_errors"`
- Incomplete int64 `json:"incomplete_observations"`
- HashErrors int64 `json:"hash_errors"`
- Batches int64 `json:"verified_batches"`
- CatalogPath string `json:"batch_catalog_path"`
- CatalogSHA string `json:"batch_catalog_sha256"`
- Tasks int64 `json:"tasks_processed"`
- Head int64 `json:"journal_task_head"`
- Tail int64 `json:"journal_task_tail"`
-}
-func(b *baselineWorkingCleanup)member(path,manifest,data string,count int)(spool.ReleasedBatch,error){
- var zero spool.ReleasedBatch
- if !filepath.IsAbs(path){return zero,ficustody.ErrReclamationProof}
- want,err:=os.Stat(b.scope.route.Spool);if err!=nil{return zero,err}
- got,err:=os.Stat(filepath.Dir(path));if err!=nil{return zero,err}
- if !want.IsDir()||!got.IsDir()||!os.SameFile(want,got){return zero,ficustody.ErrReclamationProof}
- return spool.ReleasedBatchReference(path,manifest,data,count)
-}
-var errBaselineCustodyPending=errors.New("baseline sender custody incomplete")
 
-// Read the existing sealed receipt and catalog. Verify sender coverage
-// in bounded groups; retain the exact receipt and catalog themselves.
-func(b *baselineWorkingCleanup)verify(ctx context.Context,run,dir string)(rooteval.Progress,string,string,error){
- var zero rooteval.Progress
- if err:=b.scope.verifyRetentionRoots();err!=nil{return zero,"","",err}
- receiptPath:=filepath.Join(b.state,"run-"+run+".json")
- var started,catalog string
- var server *serverbaseline.Receipt
- var governed *governedCleanupReceipt
- var publication *serverbaseline.PublicationProof
- if b.scope.lane.Producer.ID==ficustody.ServerProducer{
-  var r serverbaseline.Receipt
-  if err:=baselineReadJSON(receiptPath,&r);err!=nil{return zero,"","",err}
-  if r.Attempt.RunID!=run||r.Attempt.Source.CaptureScopeID!=b.scopeID||r.Attempt.Source.Root!=b.root||!strings.EqualFold(r.Attempt.Source.VolumeIdentity.VolumeGUID,b.scope.working.VolumeGUID){return zero,"","",ficustody.ErrReclamationProof}
-  verified,digest,err:=serverbaseline.VerifySealedReceipt(b.scope.lane.Producer.State,r.Attempt)
-  if err!=nil{return zero,"","",err}
-  var p serverbaseline.PublicationProof
-  if err:=baselineReadJSON(filepath.Join(b.state,"publication-"+run+".json"),&p);err!=nil{return zero,"","",err}
-  if p.Version!=serverbaseline.PublicationProofVersion||p.RunID!=run||p.ReceiptSHA256!=digest||p.Status!="LocallyPublishedAwaitingSoR"{return zero,"","",ficustody.ErrReclamationProof}
-  server=&verified
-  publication=&p
-  started,catalog=r.Attempt.StartedUTC,r.ManifestCatalogSHA256
- }else{
-  var r governedCleanupReceipt
-  if err:=baselineReadJSON(receiptPath,&r);err!=nil{return zero,"","",err}
-  if r.Version!="fi-root-evaluation/1"||r.RunID!=run||r.Root!=b.root||r.Scope!=b.scopeID||!r.NotSnapshot||r.Finished==""||r.CatalogPath!=filepath.Join(dir,"manifests.jsonl"){return zero,"","",ficustody.ErrReclamationProof}
-  governed=&r
-  started,catalog=r.Started,r.CatalogSHA
- }
- hash:=sha256.New()
- var members []spool.ReleasedBatch
- count:=0
- flush:=func()error{
-  if len(members)==0{return nil}
-  proof,err:=transportsender.VerifyPoolCheckpointCoverage(ctx,b.scope.route.Spool,b.scope.route.ClaimRoot,b.scope.pool.Spec.Path,b.scope.source,members)
-  if err!=nil{return err}
-  if !proof.Complete{return errBaselineCustodyPending}
-  if len(proof.ProofSHA256)!=64{return ficustody.ErrReclamationProof}
-  fmt.Fprintln(hash,proof.ProofSHA256)
-  count+=len(members)
-  members=members[:0]
-  return nil
- }
- p,actual,err:=rooteval.InspectCompleted(dir,b.root,run,started,func(v rooteval.Batch)error{
-  if err:=ctx.Err();err!=nil{return err}
-  m,err:=b.member(v.ManifestPath,v.ManifestSHA256,v.DataSHA256,v.RecordCount)
-  if err!=nil{return err}
-  members=append(members,m)
-  if len(members)==spool.MaxCheckpointReleaseMembers{return flush()}
-  return nil
- })
- if err!=nil{return zero,"","",err}
- if actual!=catalog{return zero,"","",ficustody.ErrReclamationProof}
- if server!=nil{
-  if p.Head!=server.JournalTaskHead||p.Tail!=server.JournalTaskTail{return zero,"","",ficustody.ErrReclamationProof}
-  m,err:=b.member(publication.ManifestPath,publication.ManifestSHA256,publication.DataSHA256,1)
-  if err!=nil{return zero,"","",err}
-  members=append(members,m)
- }else{
-  r:=governed
-  if p.Head!=r.Head||p.Tail!=r.Tail||p.Entries!=r.Tasks||p.FileObservations!=r.Files||p.CollectionErrors!=r.Errors||p.IncompleteObservations!=r.Incomplete||p.HashErrors!=r.HashErrors||p.BatchCount!=r.Batches||rooteval.TraversalOutcome(p)!=r.Outcome{return zero,"","",ficustody.ErrReclamationProof}
- }
- if err:=flush();err!=nil{return zero,"","",err}
- if count==0{return zero,"","",errBaselineCustodyPending}
- if err:=b.scope.verifyRetentionRoots();err!=nil{return zero,"","",err}
- return p,actual,hex.EncodeToString(hash.Sum(nil)),nil
-}
-func(b *baselineWorkingCleanup)publish(dir string,r rooteval.CompletedTaskCleanup)error{
- path,err:=rooteval.CompletedTaskCleanupPath(dir)
- if err!=nil{return err}
- raw,err:=json.Marshal(r);if err!=nil{return err}
- return ficustody.WithPinnedBoundedRetirementState(b.scope.working,b.scope.writers,func(state string)error{
-  if !strings.EqualFold(filepath.Dir(path),state){return ficustody.ErrReclamationProof}
-  if existing,err:=rooteval.ReadCompletedTaskCleanup(dir);err==nil{
-   if existing!=r{return ficustody.ErrReclamationProof}
-   return nil
-  }else if !errors.Is(err,os.ErrNotExist){return err}
-  res,err:=b.a.ReserveRetirementMetadata(b.scope.metadataRootID(),strings.ToLower(b.scope.working.VolumeGUID),uint64(len(raw)))
-  if err!=nil{return err}
-  poison:=func(e error)error{return errors.Join(e,b.a.PoisonVolume(b.rootID()))}
-  stage:=path+".stage"
-  f,err:=os.OpenFile(stage,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
-  if err!=nil{return poison(err)}
-  n,e:=f.Write(raw)
-  if err:=errors.Join(e,f.Sync(),f.Close());err!=nil{return poison(err)}
-  if n!=len(raw){return poison(io.ErrShortWrite)}
-  from,err:=windows.UTF16PtrFromString(stage);if err!=nil{return poison(err)}
-  to,err:=windows.UTF16PtrFromString(path);if err!=nil{return poison(err)}
-  if err:=windows.MoveFileEx(from,to,windows.MOVEFILE_WRITE_THROUGH);err!=nil{return poison(err)}
-  got,err:=os.ReadFile(path)
-  if err!=nil||!bytes.Equal(got,raw){return poison(errors.Join(err,ficustody.ErrReclamationProof))}
-  if err:=res.Finish(uint64(len(raw)));err!=nil{return poison(err)}
-  return nil
- })
-}
-func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string)error{
- // Only runs with a sealed receipt and existing temporary tasks qualify.
- if _,err:=os.Lstat(filepath.Join(b.state,"run-"+run+".json"));err!=nil{return err}
- p,catalog,proof,err:=b.verify(ctx,run,dir)
- if err!=nil{return err}
- task:=filepath.Join(dir,"tasks.jsonl")
- f,err:=os.Open(task)
- if err!=nil{return err}
- hash:=sha256.New()
- n,e:=io.Copy(hash,io.LimitReader(f,p.Tail+1))
- if err:=errors.Join(e,f.Close());err!=nil{return err}
- if n!=p.Tail{return ficustody.ErrReclamationProof}
- taskSHA:=hex.EncodeToString(hash.Sum(nil))
+func(b *baselineWorkingCleanup)remove(ctx context.Context,p rooteval.Progress,r rooteval.TaskRetirement)error{
+ if err:=r.Validate(p);err!=nil{return err}
+ name,size,err:=rooteval.TaskRetirementSegment(r.Floor);if err!=nil{return err}
  w,s,id:=b.scope.working,b.scope.writers,b.scope.lane.Producer.ID
- inspect:=func(ctx context.Context,root,key string)(ficustody.ReclamationFootprint,error){
-  if root!=b.rootID()||key!=run{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
-  return ficustody.MeasureBoundedBaselineTasks(ctx,w,s,id,b.scopeID,run,taskSHA,uint64(n))
- }
- // Pin and verify the real file before publishing the protected proof.
- // A still-open writable task file causes a normal retry, not deletion.
- footprint,err:=inspect(ctx,b.rootID(),run)
- if err!=nil||footprint.Identity==""{return errors.Join(err,ficustody.ErrReclamationProof)}
- r,err:=rooteval.NewCompletedTaskCleanup(p,catalog,taskSHA,proof)
- if err!=nil{return err}
- // A previously committed marker is authoritative even if sender custody
- // transitioned to ACK since its publication. Its exact proof is retained.
- if prior,e:=rooteval.ReadCompletedTaskCleanup(dir);e==nil{
-  if err:=prior.Validate(p,catalog);err!=nil||prior.TaskSHA256!=taskSHA{return errors.Join(err,ficustody.ErrReclamationProof)}
-  r=prior
- }else if !errors.Is(e,os.ErrNotExist){return e}
- if err:=b.publish(dir,r);err!=nil{return err}
- _,err=b.a.ReclaimVerifiedObject(ctx,b.rootID(),run,ficustody.VerifiedReclamation{
-  Inspect:inspect,
-  Reclaim:func(ctx context.Context,root,key string,before ficustody.ReclamationFootprint)error{
-   if root!=b.rootID()||key!=run||before!=footprint{return ficustody.ErrReclamationProof}
-   return ficustody.DeleteBoundedBaselineTasks(ctx,w,s,id,b.scopeID,run,taskSHA,uint64(n),before)
+ key:=p.RunID+"-"+name
+ _,err=b.a.ReclaimVerifiedObject(ctx,b.rootID(),key,ficustody.VerifiedReclamation{
+  Inspect:func(ctx context.Context,root,object string)(ficustody.ReclamationFootprint,error){
+   if root!=b.rootID()||object!=key{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+   return ficustody.MeasureBoundedBaselineTaskSegment(ctx,w,s,id,b.scopeID,p.RunID,name,r.SegmentSHA256,size,p.Head,p.Tail)
+  },
+  Reclaim:func(ctx context.Context,root,object string,before ficustody.ReclamationFootprint)error{
+   if root!=b.rootID()||object!=key{return ficustody.ErrAccountingAccess}
+   return ficustody.DeleteBoundedBaselineTaskSegment(ctx,w,s,id,b.scopeID,p.RunID,name,r.SegmentSHA256,size,p.Head,p.Tail,before)
   },
  })
  return err
 }
-func(b *baselineWorkingCleanup)step(ctx context.Context)error{
+
+// Serialize floor advance with startup recovery on the same volume.
+// Never skip an unremoved prior segment. Each turn retires at most eight
+// 16 MiB segments per run, so no single traversal owns the broker forever.
+func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string,recoveryOnly bool)(idle bool,retErr error){
+ guard,err:=ficustody.TryBoundedCleanupGuard(b.scope.working,b.scope.writers,true)
+ if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return false,nil}
+ if err!=nil{return false,err}
+ defer func(){retErr=errors.Join(retErr,guard.Close())}()
+ return b.cleanRunGuarded(ctx,run,dir,recoveryOnly)
+}
+
+// Caller owns the exclusive native cleanup guard.
+func(b *baselineWorkingCleanup)cleanRunGuarded(ctx context.Context,run,dir string,recoveryOnly bool)(idle bool,retErr error){
+ p,err:=b.progress(run)
+ if errors.Is(err,os.ErrNotExist){return false,nil}
+ if err!=nil{return false,err}
+ path,err:=rooteval.TaskRetirementPath(dir);if err!=nil{return false,err}
+ err=ficustody.WithPinnedBoundedRetirementState(b.scope.working,b.scope.writers,func(state string)error{
+  if !strings.EqualFold(filepath.Dir(path),state){return ficustody.ErrReclamationProof}
+  // A stage never authorizes retirement. Only exclusive startup can
+  // discard this authority-owned temporary file and credit its measured
+  // startup-inventory charge. First validate the last committed record.
+  var floor int64
+  var old []byte
+  prior,err:=rooteval.ReadTaskRetirement(dir,p)
+  hasPrior:=err==nil
+  if hasPrior{
+   floor=prior.Floor
+   old,err=json.Marshal(prior);if err!=nil{return err}
+  }else if !errors.Is(err,os.ErrNotExist){return err}
+  if recoveryOnly{
+   if err:=b.discardFloorStage(ctx,state,filepath.Base(path)+".stage");err!=nil{return err}
+  }else if _,err:=os.Lstat(path+".stage");!errors.Is(err,os.ErrNotExist){return errors.Join(err,ficustody.ErrReclamationProof)}
+  if hasPrior{if err:=b.remove(ctx,p,prior);err!=nil{return err}}
+  if recoveryOnly{return nil}
+  for i:=0;i<8;i++{
+   if err:=ctx.Err();err!=nil{return err}
+   next,ok,err:=rooteval.NextTaskRetirement(p,floor)
+   if err!=nil{return err}
+   if !ok{idle=true;return nil}
+   name,size,err:=rooteval.TaskRetirementSegment(next);if err!=nil{return err}
+   sha,footprint,err:=ficustody.HashBoundedBaselineTaskSegment(ctx,b.scope.working,b.scope.writers,b.scope.lane.Producer.ID,b.scopeID,run,name,size,p.Head,p.Tail)
+   // The final short segment may still have the producer's writable
+   // handle until it closes the completed journal. Retry next turn.
+   if errors.Is(err,windows.ERROR_SHARING_VIOLATION){return nil}
+   if err!=nil||footprint.Identity==""||footprint.Bytes!=size{return errors.Join(err,ficustody.ErrReclamationProof)}
+   r,err:=rooteval.NewTaskRetirement(p,next,sha);if err!=nil{return err}
+   if err:=b.publishFloor(path,old,r);err!=nil{return err}
+   if err:=b.remove(ctx,p,r);err!=nil{return err}
+   old,err=json.Marshal(r);if err!=nil{return err}
+   floor=next
+  }
+  return nil
+ })
+ return idle,err
+}
+func(b *baselineWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
+ return b.stepWithGuard(ctx,recoveryOnly,false)
+}
+
+// alreadyGuarded is reserved for the targeted native recovery owner.
+func(b *baselineWorkingCleanup)stepWithGuard(ctx context.Context,recoveryOnly,alreadyGuarded bool)error{
+ if alreadyGuarded&&!recoveryOnly{return ficustody.ErrAccountingAccess}
  entries,err:=os.ReadDir(filepath.Join(b.state,"runs"))
  if errors.Is(err,os.ErrNotExist){return nil}
  if err!=nil{return err}
+ var errs []error
+ // Bound the hint map to this pass's currently present run directories.
+ // Do not persist it or reuse startup recovery results.
+ var nextQuiet map[string]baselineCleanupHint
+ if !recoveryOnly{nextQuiet=make(map[string]baselineCleanupHint)}
  for _,e:=range entries{
   if err:=ctx.Err();err!=nil{return err}
   if !e.IsDir()||!filepath.IsLocal(e.Name()){continue}
   dir:=filepath.Join(b.state,"runs",e.Name())
-  if _,err:=os.Lstat(filepath.Join(dir,"tasks.jsonl"));errors.Is(err,os.ErrNotExist){continue}else if err!=nil{return err}
-  if _,err:=os.Lstat(filepath.Join(b.state,"run-"+e.Name()+".json"));errors.Is(err,os.ErrNotExist){continue}else if err!=nil{return err}
-  err:=b.cleanRun(ctx,e.Name(),dir)
-  if errors.Is(err,errBaselineCustodyPending)||errors.Is(err,os.ErrNotExist){continue}
-  return err
+  var info os.FileInfo
+  now:=time.Now()
+  if !recoveryOnly{
+   // A cheap metadata observation only suppresses redundant work. Any
+   // uncertainty, changed checkpoint or periodic expiry triggers the
+   // original independently pinned retirement proof.
+   info,_=os.Lstat(filepath.Join(dir,"progress.json"))
+   if hint,ok:=b.quiet[e.Name()];ok&&hint.matches(info,now){
+    if len(nextQuiet)<maxBaselineCleanupHints{nextQuiet[e.Name()]=hint}
+    continue
+   }
+  }
+  clean:=b.cleanRun
+  if alreadyGuarded{clean=b.cleanRunGuarded}
+  idle,err:=clean(ctx,e.Name(),dir,recoveryOnly)
+  if err!=nil&&!errors.Is(err,os.ErrNotExist){errs=append(errs,err)}
+  // Only a successful, fully guarded pass that has no next eligible
+  // segment may sleep. Busy guards, missing progress, errors, sharing
+  // violations and exhausted work quotas retain the normal retry cadence.
+  if !recoveryOnly&&idle&&err==nil&&len(nextQuiet)<maxBaselineCleanupHints{
+   if hint,ok:=newBaselineCleanupHint(info,now);ok{nextQuiet[e.Name()]=hint}
+  }
  }
- return nil
+ b.quiet=nextQuiet
+ return errors.Join(errs...)
 }
 func(b *baselineWorkingCleanup)run(ctx context.Context){
- ticker:=time.NewTicker(30*time.Second);defer ticker.Stop()
+ ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
  for{
   select{case <-ctx.Done():return;case <-ticker.C:}
-  if err:=b.step(ctx);err!=nil&&ctx.Err()==nil{fmt.Fprintf(os.Stderr,"FI baseline working cleanup %s: %v\n",b.scopeID,err)}
+  if err:=b.step(ctx,false);err!=nil&&ctx.Err()==nil{fmt.Fprintf(os.Stderr,"FI baseline working cleanup %s: %v\n",b.scopeID,err)}
  }
+}
+
+// Startup inventory includes any surviving stage, even a zero-byte file.
+// Verify native identity and unlink the handle, then credit only measured
+// bytes. No live worker is allowed to invoke this recovery operation.
+func(b *baselineWorkingCleanup)discardFloorStage(ctx context.Context,state,name string)error{
+ n,err:=ficustody.DiscardBoundedBaselineFloorStage(ctx,b.scope.working,b.scope.writers,state,name)
+ if err!=nil{return err}
+ if n!=0{return b.a.CreditVerifiedReclamation(b.scope.metadataRootID(),n)}
+ return nil
 }

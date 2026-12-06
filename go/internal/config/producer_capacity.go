@@ -21,6 +21,7 @@ func assignProducerCapacitySetting(p *ficustody.ProducerCapacityPolicies,key,raw
 	switch parts[2]{
 	case "collector":owner=&p.Collector
 	case "governed":owner=&p.Governed
+	case "governed_observation":owner=&p.GovernedObservation
 	case "usn":owner=&p.USN
 	case "security":owner=&p.Security
 	default:return true,fmt.Errorf("unknown FI producer capacity owner %q",parts[2])
@@ -28,27 +29,27 @@ func assignProducerCapacitySetting(p *ficustody.ProducerCapacityPolicies,key,raw
 	var n uint64
 	var err error
 	switch parts[3]{
-	case "rollover_size","transaction_headroom":
+	case "rollover_size":
 		n,err=parsePositiveUint64(key,raw)
 	case "rollover_multiplier":
 		n,err=strconv.ParseUint(raw,10,64)
 		if err==nil&&(n<3||n>16){err=errors.New("multiplier must be 3 through 16")}
-	case "processing_headroom":
-		if raw!="0"{n,err=parsePositiveUint64(key,raw)}
 	default:return true,fmt.Errorf("unknown FI producer capacity field %q",parts[3])
 	}
 	if err!=nil{return true,fmt.Errorf("%s: %w",key,err)}
 	switch parts[3]{
 	case "rollover_size":owner.RolloverBytes=n
 	case "rollover_multiplier":owner.WorkingMultiplier=n
-	case "transaction_headroom":owner.TransactionHeadroomBytes=n
-	case "processing_headroom":owner.ProcessingHeadroomBytes=n
 	}
 	return true,nil
 }
 
 func (b BoundedStorageSettings) IndependentProducerCapacityConfigured()bool{
 	return b.ProducerCapacity!=(ficustody.ProducerCapacityPolicies{})
+}
+
+func (b BoundedStorageSettings) FiveProducerConfigured()bool{
+ return b.ProducerCapacity.GovernedObservation!=(ficustody.ProducerCapacityPolicy{})
 }
 
 // Resolve exact independent allocations from the approved policies and

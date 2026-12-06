@@ -23,6 +23,7 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
 )
 
@@ -210,7 +211,7 @@ func seal(stateRoot string,attempt Attempt,journal *rooteval.Journal,a *capturec
     progress:=journal.Status()
     if progress.Root!=attempt.Source.Root||progress.RunID!=attempt.RunID||
         progress.StartedUTC!=attempt.StartedUTC||
-        progress.Head!=progress.Tail||progress.Entries==0{
+        progress.Head!=progress.Tail||progress.OpenBatch!=(spool.OpenBatchPrefix{})||progress.Entries==0{
         return Receipt{},errors.New("server baseline work incomplete or identity mismatch")
     }
     // A catalog hash without validating the committed manifest count is NOT

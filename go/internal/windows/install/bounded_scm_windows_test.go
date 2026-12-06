@@ -51,3 +51,26 @@ func TestBoundedSCMRuntimeImageContractsAgree(t *testing.T) {
  if _,ok:=expectedFIServiceExecutablePath("FIUnknown");ok{t.Fatal("unknown service accepted")}
  if _,err:=fiServiceBinaryPathForExecutable("FIUnknown",contracts[0].Executable);err==nil{t.Fatal("unknown dispatch accepted")}
 }
+
+func TestFiveProducerInstallerSCMIdentityInventory(t *testing.T){
+ ids,err:=deriveInstallerIdentitiesForInventory("ISS-FS-22B","ISS",true,true,true)
+ if err!=nil{t.Fatal(err)}
+ if len(desiredFIIdentityList(ids))!=9||len(ids.additionalIndependentIdentities())!=5{t.Fatal("observation identity omitted")}
+ contracts,err:=approval2ConfiguredServiceContracts(ids,true,true)
+ if err!=nil||len(contracts)!=11{t.Fatal("five producer service inventory",err)}
+ writers,observations:=0,0
+ for _,c:=range contracts{
+  if boundedWriterService(c.Name){
+   writers++
+   if !sameSCMDependencies(c.Dependencies,[]string{boundedAuthorityName})||c.SIDType!=windows.SERVICE_SID_TYPE_UNRESTRICTED{t.Fatal(c.Name)}
+  }
+  if c.Name=="FIGovernedObservationEngine"{
+   observations++
+   if c.Account!=ids.GovernedObservation.Account||c.Account==ids.Governed.Account||c.Executable!=finalFIServiceImage[c.Name]{t.Fatal("wrong observation service contract")}
+  }
+ }
+ if writers!=6||observations!=1{t.Fatal("wrong writer inventory")}
+ if len(requiredConfiguredFIServiceStabilityOrder(true,true,true,true))!=11{t.Fatal("observation omitted from acceptance")}
+ if _,err:=approval2ConfiguredServiceContracts(ids,false,true);err==nil{t.Fatal("unbounded observation admitted")}
+ if independentRoleGroupMembership(ids.GovernedObservation,"Administrators")||independentRoleGroupMembership(ids.GovernedObservation,"Backup Operators"){t.Fatal("unnecessary privilege")}
+}

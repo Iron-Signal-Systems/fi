@@ -212,3 +212,25 @@ func(s *Store)RecoverBoundedSource(expected BoundedSourceSeed)(json.RawMessage,s
  if expected.WitnessSHA256!=s.boundedOriginal.WitnessSHA256{return nil,"",ErrConflict}
  return s.RecoverCustodySnapshot()
 }
+
+
+// TakeBoundedStartupSnapshot transfers the exact ancestry already verified
+// by OpenBoundedAccountedAtRetirement. Only the startup owner, before
+// starting capture/processing workers and while holding the native cleanup
+// read guard, may use this handoff. It is not a general revalidation API.
+// A changed source, a second consumer or live capture fails closed.
+func(s *Store)TakeBoundedStartupSnapshot(expected BoundedSourceSeed)(json.RawMessage,string,Cursor,error){
+ if s==nil{return nil,"",Cursor{},ErrConflict}
+ if err:=ValidateBoundedSourceSeed(expected);err!=nil{return nil,"",Cursor{},err}
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ if s.boundedOriginal==nil||s.capacity==nil||s.capacityFailed||!s.nativeChainReady||
+  expected.WitnessSHA256!=s.boundedOriginal.WitnessSHA256||expected.WitnessSHA256!=s.nativeWitnessSHA256||
+  len(s.startupNativeSnapshot)==0||s.startupNativeCursor!=s.capture{
+  return nil,"",Cursor{},ErrConflict
+ }
+ state,cursor:=s.startupNativeSnapshot,s.startupNativeCursor
+ s.startupNativeSnapshot=nil
+ s.startupNativeCursor=Cursor{}
+ return state,s.nativeWitnessSHA256,cursor,nil
+}

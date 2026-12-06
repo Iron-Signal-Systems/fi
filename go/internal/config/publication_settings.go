@@ -13,6 +13,7 @@ import (
 // The installer emits the resolved values and runtime reads the approved config.
 type PublicationSettings struct {
 	StreamingTargetBatchBytes int64
+	BatchMaxAge time.Duration
 	BaselineCheckpointEvery   time.Duration
 	BaselineCheckpointEntries int
 	USNPublicationEvery       time.Duration
@@ -35,12 +36,14 @@ func assignPublicationSetting(p *PublicationSettings, key, raw string) (bool, er
 		} else {
 			p.USNGroupMaxBytes = int64(n)
 		}
-	case "baseline.checkpoint_every", "usn.publication_every":
+	case "baseline.checkpoint_every", "usn.publication_every", "spool.batch_max_age":
 		d, err := parsePositiveDuration(key, raw)
 		if err != nil {
 			return true, err
 		}
-		if key == "baseline.checkpoint_every" {
+		if key == "spool.batch_max_age" {
+			p.BatchMaxAge = d
+		} else if key == "baseline.checkpoint_every" {
 			p.BaselineCheckpointEvery = d
 		} else {
 			p.USNPublicationEvery = d
@@ -66,7 +69,7 @@ func ResolvePublicationSettings(c *Config) error {
 	}
 	p := &c.ProducerResources.Publication
 	if !c.BoundedStorage.Configured() {
-		if *p != (PublicationSettings{}) {
+		if *p != (PublicationSettings{}) || c.ProducerResources.Retirement != (RetirementSettings{}) {
 			return errors.New("FI publication tuning requires bounded storage")
 		}
 		return nil
@@ -74,12 +77,14 @@ func ResolvePublicationSettings(c *Config) error {
 	if !c.ProducerResources.Configured() || c.Spool.TargetBatchBytes <= 0 || c.Spool.MaxRecordBytes <= 0 {
 		return errors.New("FI bounded publication requires explicit producer resources and spool limits")
 	}
+	if err:=c.ProducerResources.Retirement.Resolve();err!=nil{return err}
 	if p.StreamingTargetBatchBytes == 0 {
 		p.StreamingTargetBatchBytes = 32 << 20
 		if p.StreamingTargetBatchBytes > c.Spool.TargetBatchBytes {
 			p.StreamingTargetBatchBytes = c.Spool.TargetBatchBytes
 		}
 	}
+	if p.BatchMaxAge == 0 { p.BatchMaxAge = 5*time.Minute }
 	if p.BaselineCheckpointEvery == 0 {
 		p.BaselineCheckpointEvery = 30 * time.Second
 	}
@@ -95,7 +100,7 @@ func ResolvePublicationSettings(c *Config) error {
 	if p.StreamingTargetBatchBytes <= 0 || p.StreamingTargetBatchBytes > c.Spool.TargetBatchBytes {
 		return errors.New("spool.streaming_target_batch_bytes exceeds configured spool target or is nonpositive")
 	}
-	if p.BaselineCheckpointEvery <= 0 || p.BaselineCheckpointEntries <= 0 || p.USNPublicationEvery <= 0 {
+	if p.BatchMaxAge <= 0 || p.BaselineCheckpointEvery <= 0 || p.BaselineCheckpointEntries <= 0 || p.USNPublicationEvery <= 0 {
 		return errors.New("FI publication checkpoint intervals and entry limit must be positive")
 	}
 	if p.USNGroupMaxBytes < c.Spool.MaxRecordBytes || p.USNGroupMaxBytes > MaxPublicationGroupDataBytes {

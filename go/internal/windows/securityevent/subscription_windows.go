@@ -120,19 +120,35 @@ func (s *SecuritySubscription) Close() {
 }
 
 func (s *SecuritySubscription) CaptureBatch(ctx context.Context,persist func(CapturedSecurityBatch)error)(int,error){
+ return s.captureBatchUntil(ctx,time.Time{},persist)
+}
+
+// A bounded accumulator supplies its pending segment deadline. An idle
+// deadline returns without consuming another native event or poisoning
+// the subscription. The caller commits the accumulated segment before
+// another read; cancellation still resumes from the durable store cursor.
+func (s *SecuritySubscription) captureBatchUntil(ctx context.Context,deadline time.Time,persist func(CapturedSecurityBatch)error)(int,error){
 	if s==nil||s.handle==0||s.failed||ctx==nil||persist==nil{
 		return 0,errors.New("Security subscription is not available for durable capture")
 	}
 	for {
 		if err:=ctx.Err();err!=nil{return 0,err}
+		if !deadline.IsZero()&&!time.Now().Before(deadline){return 0,nil}
 		if !s.draining{
-			wait,_,callErr:=procSubscriptionWait.Call(s.signal,250)
+			waitMS:=uintptr(250)
+			if !deadline.IsZero(){
+				remaining:=time.Until(deadline)
+				if remaining<=0{return 0,nil}
+				waitMS=uintptr(min(int64(waitMS),int64((remaining+time.Millisecond-1)/time.Millisecond)))
+			}
+			wait,_,callErr:=procSubscriptionWait.Call(s.signal,waitMS)
 			switch wait {
 			case 0:s.draining=true
 			case subscriptionWaitTimeout:continue
 			default:s.failed=true;return 0,windowsCallError("WaitForSingleObject(Security subscription)",callErr)
 			}
 		}
+		if !deadline.IsZero()&&!time.Now().Before(deadline){return 0,nil}
 		n,err:=s.captureAvailable(ctx,persist)
 		if err!=nil{s.failed=true;return 0,err}
 		if n>0{return n,nil}

@@ -31,11 +31,11 @@ func runIndependentGovernedEvaluationQueueWithExclusions(ctx context.Context,roo
     configuredWorkers ...int)(rooteval.Progress,error){
     workers,err:=validatedBaselineWorkers(ctx,root,scope,j,gate,configuredWorkers)
     if err!=nil{return rooteval.Progress{},err}
-    writer,commit,err:=openBaselineCheckpoint(ctx,j,gate)
+    writer,err:=openBaselinePublication(ctx,j,gate)
     if err!=nil{return j.Status(),err}
     finished:=false
     defer func(){if !finished{_ =writer.Abandon()}}()
-    observationContext:=ntfs.WithBackgroundIOGate(ctx,gate)
+    observationContext:=ntfs.WithBackgroundIOGate(writer.Context(ctx),gate)
     err=streamBaselineJournal(observationContext,j,workers,
         func()(baselineTaskObserver,error){
             return ntfs.OpenBaselineObserver(observationContext,scope,root,ntfs.DefaultBaselineSACLReader)
@@ -83,7 +83,7 @@ func runIndependentGovernedEvaluationQueueWithExclusions(ctx context.Context,roo
             }
             return counts,nil
         },
-        commit,baselineDirectoryDiscovery(j,minFreeBytes))
+        writer.Commit,baselineDirectoryDiscovery(j,minFreeBytes))
     if err!=nil{return j.Status(),err}
     if err:=writer.Close();err!=nil{return j.Status(),err}
     finished=true

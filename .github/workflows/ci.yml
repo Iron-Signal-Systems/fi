@@ -165,6 +165,7 @@ jobs:
           $images = @(
             'fi-collector.exe',
             'fi-governed-root-collector.exe',
+            'fi-governed-observation-engine.exe',
             'fi-server-baseline.exe',
             'fi-root-config-updater.exe',
             'fi-volume-inventory.exe',
@@ -232,6 +233,10 @@ jobs:
           ./internal/transporttrust ./internal/transportsender
           ./internal/transportwire ./internal/releaselab ./internal/releasecms
           ./internal/securitycapture ./internal/capturecapacity ./internal/spool
+      - name: Exercise disposable native SCM targeted recovery
+        env:
+          FI_TEST_NATIVE_SCM: '1'
+        run: go test -count=1 -timeout=5m ./internal/windows/storagebroker -run '^TestNativeTargetedSCMRecovery$'
       - name: Measure native governed traversal paths (synthetic, no performance gate)
         shell: pwsh
         run: go test ./internal/windows/ntfs -run '^$' -bench '^BenchmarkGovernedBaselineNativeTraversal$' -benchtime=1x -count=3 -benchmem

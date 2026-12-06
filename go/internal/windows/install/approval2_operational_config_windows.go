@@ -415,7 +415,7 @@ func createApproval2OperationalConfig(
         if !plan.Identities.Independent{return nil,errors.New("FI independent config lacks approved role accounts")}
         i:=plan.Identities
         independent,err=BindIndependentFIIdentitySIDs(IndependentFIIdentities{
-            Server:i.CollectorSender,Governed:i.Governed,Source:i.Source,Sender:i.Sender,Security:i.Security,
+            Server:i.CollectorSender,Governed:i.Governed,Source:i.Source,Sender:i.Sender,Security:i.Security,GovernedObservation:i.GovernedObservation,
             USNReader:i.USNReader,ObjReader:i.ObjReader,CRLRefresher:i.CRLRefresher,
         },func(id DesiredFIIdentity)(string,error){
             sid,err:=authoritativeDesiredFIIdentitySID(id)
@@ -425,7 +425,7 @@ func createApproval2OperationalConfig(
         if err!=nil{return nil,err}
         value.Storage.IndependentWriters=config.IndependentWriterSettings{
             Server:independent.Server.SID,Governed:independent.Governed.SID,
-            USN:independent.Source.SID,Sender:independent.Sender.SID,Security:independent.Security.SID,
+            USN:independent.Source.SID,Sender:independent.Sender.SID,Security:independent.Security.SID,GovernedObservation:independent.GovernedObservation.SID,
         }
     }
     if value.Storage.Layout==config.IndependentStorageLayout{
@@ -939,18 +939,18 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
 	)
     if value.Collector.USNMode=="volume-source-v1"{
         fmt.Fprintf(&builder,
-            "collector.usn_mode = %s\ncollector.usn_capture_every = %s\ncollector.usn_processing_every = %s\ncollector.usn_capture_max_bytes = %d\ncollector.usn_capture_min_free_bytes = %d\ncollector.usn_observation_every = %s\ncollector.usn_observation_max_objects_per_segment = %d\n",
+            "collector.usn_mode = %s\ncollector.usn_capture_every = %s\ncollector.usn_processing_every = %s\ncollector.usn_capture_max_bytes = %s\ncollector.usn_capture_min_free_bytes = %s\ncollector.usn_observation_every = %s\ncollector.usn_observation_max_objects_per_segment = %d\n",
             value.Collector.USNMode,value.Collector.USNCaptureEvery,
-            value.Collector.USNProcessingEvery,value.Collector.USNCaptureMaxBytes,
-            value.Collector.USNCaptureMinFreeBytes,
+            value.Collector.USNProcessingEvery,config.FormatStorageSize(value.Collector.USNCaptureMaxBytes),
+            config.FormatStorageSize(value.Collector.USNCaptureMinFreeBytes),
             value.Collector.USNObservationEvery,
             value.Collector.USNObservationMaxObjectsPerSegment)
     }
 	fmt.Fprintf(
 		&builder,
-		"\nspool.target_batch_bytes = %d\nspool.max_record_bytes = %d\nspool.max_batch_records = %d\n",
-		value.Spool.TargetBatchBytes,
-		value.Spool.MaxRecordBytes,
+		"\nspool.target_batch_bytes = %s\nspool.max_record_bytes = %s\nspool.max_batch_records = %d\n",
+		config.FormatStorageSize(uint64(value.Spool.TargetBatchBytes)),
+		config.FormatStorageSize(uint64(value.Spool.MaxRecordBytes)),
 		value.Spool.MaxBatchRecords,
 	)
 	fmt.Fprintf(
@@ -974,8 +974,10 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
     if value.ProducerResources.Configured(){
         p:=value.ProducerResources
         if value.BoundedStorage.Configured(){
+            r:=p.Retirement
+            fmt.Fprintf(&builder,"storage_authority.retirement.idle_poll_interval = %s\nstorage_authority.retirement.max_groups_per_turn = %d\nstorage_authority.retirement.max_bytes_per_turn = %s\nstorage_authority.retirement.max_time_per_turn = %s\n",r.IdlePollInterval,r.MaxGroupsPerTurn,config.FormatStorageSize(r.MaxBytesPerTurn),r.MaxTimePerTurn)
             t:=p.Publication
-            fmt.Fprintf(&builder,"spool.streaming_target_batch_bytes = %d\nbaseline.checkpoint_every = %s\nbaseline.checkpoint_entries = %d\nusn.publication_every = %s\nusn.publication_group_max_bytes = %d\n",t.StreamingTargetBatchBytes,t.BaselineCheckpointEvery,t.BaselineCheckpointEntries,t.USNPublicationEvery,t.USNGroupMaxBytes)
+            fmt.Fprintf(&builder,"spool.streaming_target_batch_bytes = %s\nspool.batch_max_age = %s\nbaseline.checkpoint_every = %s\nbaseline.checkpoint_entries = %d\nusn.publication_every = %s\nusn.publication_group_max_bytes = %s\n",config.FormatStorageSize(uint64(t.StreamingTargetBatchBytes)),t.BatchMaxAge,t.BaselineCheckpointEvery,t.BaselineCheckpointEntries,t.USNPublicationEvery,config.FormatStorageSize(uint64(t.USNGroupMaxBytes)))
         }
         for _,item:=range []struct{prefix string;min,max,cpu int}{
             {"collector",p.Collector.MinWorkers,p.Collector.MaxWorkers,p.Collector.MaxCPUPercent},
@@ -986,6 +988,13 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
             fmt.Fprintf(&builder,"%s.workers_min = %d\n%s.workers_max = %d\n%s.max_cpu_percent = %d\n",item.prefix,item.min,item.prefix,item.max,item.prefix,item.cpu)
         }
         if !deployment{fmt.Fprintf(&builder,"storage.security_writer_sid = %s\n",value.Storage.IndependentWriters.Security)}
+        if p.FiveProducerConfigured(){
+            if err:=renderApprovedObservationResources(&builder,p);err!=nil{return nil,err}
+            if !deployment{
+                if err:=value.Storage.IndependentWriters.ValidateFiveProducers();err!=nil{return nil,err}
+                fmt.Fprintf(&builder,"storage.governed_observation_writer_sid = %s\n",value.Storage.IndependentWriters.GovernedObservation)
+            }
+        }
     }
     if value.Storage.CustodyRoot!=""{
         fmt.Fprintf(&builder,"storage.custody_root = %s\n",value.Storage.CustodyRoot)
@@ -996,13 +1005,13 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
 	fmt.Fprintf(&builder, "\nsource.id = %s\n", value.Source.ID)
 	fmt.Fprintf(
 		&builder,
-		"\nsender.poll_interval = %s\nsender.retry_backoff = %s\nsender.generation_interval = %s\nsender.generation_max_encoded_bytes = %d\nsender.generation_transfer_timeout = %s\nsender.recovery_threshold_bytes = %d\nsender.recovery_timeout = %s\n",
+		"\nsender.poll_interval = %s\nsender.retry_backoff = %s\nsender.generation_interval = %s\nsender.generation_max_encoded_bytes = %s\nsender.generation_transfer_timeout = %s\nsender.recovery_threshold_bytes = %s\nsender.recovery_timeout = %s\n",
 		value.Sender.PollInterval,
 		value.Sender.RetryBackoff,
 		value.Sender.GenerationInterval,
-		value.Sender.GenerationMaxEncodedBytes,
+		config.FormatStorageSize(value.Sender.GenerationMaxEncodedBytes),
 		value.Sender.GenerationTransferTimeout,
-		value.Sender.RecoveryThresholdBytes,
+		config.FormatStorageSize(value.Sender.RecoveryThresholdBytes),
 		value.Sender.RecoveryTimeout,
 	)
 	fmt.Fprintf(
@@ -1153,4 +1162,12 @@ func sealFreshApprovedAuditDirectory(path,writerSID string,created []string)(fun
  now,err:=os.Lstat(path)
  if err!=nil||!os.SameFile(info,now){return nil,errors.Join(err,restore(),errors.New("FI fresh helper audit identity changed during ACL seal"))}
  return restore,nil
+}
+
+func renderApprovedObservationResources(w *strings.Builder,p config.ProducerResourceSettings)error{
+ if w==nil||!p.FiveProducerConfigured(){return errors.New("FI independent observation resources missing")}
+ if err:=p.ResolveFiveProducerResources();err!=nil{return err}
+ s:=p.GovernedObservation
+ fmt.Fprintf(w,"governed_observation.workers_min = %d\ngoverned_observation.workers_max = %d\ngoverned_observation.max_cpu_percent = %d\n",s.MinWorkers,s.MaxWorkers,s.MaxCPUPercent)
+ return nil
 }

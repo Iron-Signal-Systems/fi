@@ -22,7 +22,7 @@ func provisionApprovedBoundedCustody(report Report,value config.Config,ids Indep
  // do not silently install the superseded shared-volume capacity design.
  if !value.BoundedStorage.IndependentProducerCapacityConfigured(){return nil,errors.New("FI fresh bounded installation requires explicit independent producer storage policies")}
  w:=ids.Writers()
- if value.Storage.IndependentWriters!=(config.IndependentWriterSettings{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}){return nil,errors.New("FI bounded custody identity differs from approved configuration")}
+ if value.Storage.IndependentWriters!=(config.IndependentWriterSettings{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security,GovernedObservation:w.GovernedObservation}){return nil,errors.New("FI bounded custody identity differs from approved configuration")}
  native,err:=usn.VerifyBoundedFreshSourcePlacement(value)
  if err!=nil{return nil,err}
  seed,err:=freshSupportingSIDSeed(report,ids)

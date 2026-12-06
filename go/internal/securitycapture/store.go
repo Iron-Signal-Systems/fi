@@ -23,7 +23,8 @@ import (
 
 const (
 	version = "fi-security-capture/1"
-	MaxEvents = 32
+	// Raw segment bound, independent of the native 32-handle read.
+	MaxEvents = 512
 	MaxEventBytes = 1024 * 1024
 	// JSON escaping can expand source XML. Bound both the raw record and
 	// the serialized object independently before accepting custody.
@@ -76,6 +77,7 @@ type Store struct {
 	dir string
 	anchor Anchor
 	maxBytes uint64
+	bounded bool
 	cursor Cursor
 	initial Cursor
 	poisoned bool
@@ -280,7 +282,7 @@ func openWithWorkingCleanup(dir string,anchor Anchor,maxBytes uint64,allowBootst
 		if floorBytes>^uint64(0)-retained{return nil,ErrCapacity}
 		retained+=floorBytes
 	}
-	if retained>maxBytes{return nil,ErrCapacity}
+	if !bounded&&retained>maxBytes{return nil,ErrCapacity}
 	entries,err:=os.ReadDir(dir)
 	if err!=nil{return nil,err}
 	for _,e:=range entries{
@@ -290,7 +292,7 @@ func openWithWorkingCleanup(dir string,anchor Anchor,maxBytes uint64,allowBootst
 		if strings.HasPrefix(e.Name(),".security-capture-")&&strings.HasSuffix(e.Name(),".tmp"){
 			info,err:=e.Info()
 			if err!=nil||!info.Mode().IsRegular(){return nil,ErrCorrupt}
-			if info.Size()<0||uint64(info.Size())>maxBytes-retained{return nil,ErrCapacity}
+			if info.Size()<0||uint64(info.Size())>^uint64(0)-retained||!bounded&&uint64(info.Size())>maxBytes-retained{return nil,ErrCapacity}
 			retained+=uint64(info.Size())
 			continue
 		}
@@ -298,7 +300,7 @@ func openWithWorkingCleanup(dir string,anchor Anchor,maxBytes uint64,allowBootst
 		if e.Name()!=expected&&e.Name()!=expected+".gz"{return nil,fmt.Errorf("%w: unexpected capture object %q",ErrCorrupt,e.Name())}
 		raw,stored,err:=readStoredSegment(dir,c.Sequence+1)
 		if err!=nil{return nil,err}
-		if stored>maxBytes-retained{return nil,ErrCapacity}
+		if stored>^uint64(0)-retained||!bounded&&stored>maxBytes-retained{return nil,ErrCapacity}
 		retained+=stored
 		var seg Segment
 		if err:=strictJSON(raw,&seg);err!=nil{return nil,fmt.Errorf("%w: %v",ErrCorrupt,err)}
@@ -306,8 +308,8 @@ func openWithWorkingCleanup(dir string,anchor Anchor,maxBytes uint64,allowBootst
 		if err!=nil{return nil,err}
 		c=next
 	}
-	if retained>maxBytes{return nil,ErrCapacity}
-	s:=&Store{dir:dir,anchor:anchor,maxBytes:maxBytes,cursor:c,initial:initial,compress:compress,retainedBytes:retained,floor:floor,floorBytes:floorBytes}
+	if !bounded&&retained>maxBytes{return nil,ErrCapacity}
+	s:=&Store{dir:dir,anchor:anchor,maxBytes:maxBytes,bounded:bounded,cursor:c,initial:initial,compress:compress,retainedBytes:retained,floor:floor,floorBytes:floorBytes}
 	if cleanup!=nil{s.cleanupBytes=cleanup.RemovedBytes;s.cleanupSHA=cleanup.SHA256}
 	return s,nil
 }
@@ -320,6 +322,12 @@ func advance(c Cursor, s Segment, size uint64)(Cursor,error){
 	if err!=nil||want!=s.SHA256{return Cursor{},fmt.Errorf("%w: Security segment digest",ErrCorrupt)}
 	id,err:=validateBatch(s.Batch,c.RecordID)
 	if err!=nil{return Cursor{},fmt.Errorf("%w: %v",ErrCorrupt,err)}
+	return advanceValidated(c,s,size,id)
+}
+
+// Shared arithmetic after the raw chain and exact event identities have
+// already been established, either by construction or by read verification.
+func advanceValidated(c Cursor,s Segment,size,id uint64)(Cursor,error){
 	if size>^uint64(0)-c.Bytes||uint64(len(s.Batch.Events))>^uint64(0)-c.Records{return Cursor{},ErrCorrupt}
 	return Cursor{s.Sequence,s.Batch.BookmarkXML,id,s.SHA256,c.Bytes+size,c.Records+uint64(len(s.Batch.Events))},nil
 }
@@ -347,17 +355,17 @@ type preparedAppend struct{
 
 func (s *Store) prepareAppendLocked(batch Batch)(preparedAppend,error){
 	if s.poisoned{return preparedAppend{},errors.New("Security capture requires restart after ambiguous commit")}
-	if _,err:=validateBatch(batch,s.cursor.RecordID);err!=nil{return preparedAppend{},err}
+	id,err:=validateBatch(batch,s.cursor.RecordID)
+	if err!=nil{return preparedAppend{},err}
 	if s.cursor.Sequence==^uint64(0){return preparedAppend{},ErrCapacity}
 	seg:=Segment{Version:version,Sequence:s.cursor.Sequence+1,PreviousSHA256:s.cursor.SHA256,Batch:batch}
-	var err error
 	seg.SHA256,err=segmentDigest(seg)
 	if err!=nil{return preparedAppend{},err}
 	raw,err:=json.Marshal(seg)
 	if err!=nil{return preparedAppend{},err}
 	size:=uint64(len(raw))
 	if size>MaxSegmentBytes{return preparedAppend{},ErrCapacity}
-	next,err:=advance(s.cursor,seg,size)
+	next,err:=advanceValidated(s.cursor,seg,size,id)
 	if err!=nil{return preparedAppend{},err}
 	name,stored,err:=encodeStoredSegment(seg.Sequence,raw,s.compress)
 	if err!=nil{return preparedAppend{},err}
@@ -392,7 +400,13 @@ func (s *Store) commitAppendLocked(p preparedAppend)error{
  if s.poisoned{return errors.New("Security capture requires restart after ambiguous commit")}
  if s.cursor!=p.before{return errors.New("Security prepared capture cursor changed")}
 	charge:=uint64(len(p.stored))
-	if charge>s.maxBytes-s.retainedBytes{return ErrCapacity}
+	// In installed bounded mode the authenticated broker owns the only
+	// working capacity decision. Local occupancy is diagnostic and can
+	// lag verified broker retirement. It must not veto a valid reservation
+	// or prevent opening a full queue for read-only processing.
+	if s.bounded&&s.capacity==nil{return capturecapacity.ErrAuthority}
+	if charge>^uint64(0)-s.retainedBytes{return ErrCorrupt}
+	if !s.bounded&&(s.retainedBytes>s.maxBytes||charge>s.maxBytes-s.retainedBytes){return ErrCapacity}
 	var finish func(uint64)error
 	var err error
 	if s.capacity!=nil{
@@ -437,6 +451,13 @@ func (s *Store) InitialCursor() Cursor {
 // cursor. Capture holds its mutex only for the snapshot; immutable segment
 // reads, decoding and validation do not hold the capture lock.
 func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
+	return s.readNext(previous,false)
+}
+
+// verifiedPrevious is private to an ordered reader which obtained the
+// exact cursor from this store on its immediately preceding successful
+// read. Arbitrary caller-supplied cursors always use full verification.
+func (s *Store) readNext(previous Cursor,verifiedPrevious bool) (Segment, Cursor, bool, error) {
 	s.mu.Lock()
 	high,floor:=s.cursor,s.floor
 	s.mu.Unlock()
@@ -450,7 +471,7 @@ func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
 		if previous!=floor.After{return Segment{},previous,false,fmt.Errorf("%w: Security retention boundary differs",ErrCorrupt)}
 	} else if previous.Sequence==0 {
 		if previous!=s.initial{return Segment{},previous,false,fmt.Errorf("%w: processing anchor differs",ErrCorrupt)}
-	} else {
+	} else if !verifiedPrevious {
 		raw,_,err:=readStoredSegment(s.dir,previous.Sequence)
 		if err!=nil{return Segment{},previous,false,err}
 		var p Segment
@@ -462,7 +483,10 @@ func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
 			return Segment{},previous,false,fmt.Errorf("%w: processing cursor identity differs",ErrCorrupt)
 		}
 	}
-	if previous.Sequence==high.Sequence{return Segment{},previous,false,nil}
+	if previous.Sequence==high.Sequence{
+		if previous!=high{return Segment{},previous,false,fmt.Errorf("%w: processing cursor differs from capture head",ErrCorrupt)}
+		return Segment{},previous,false,nil
+	}
 	raw,_,err:=readStoredSegment(s.dir,previous.Sequence+1)
 	if err!=nil{return Segment{},previous,false,err}
 	var segment Segment

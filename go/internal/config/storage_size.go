@@ -50,3 +50,15 @@ func WorkingStorageLimit(rolloverBytes,windows uint64)(uint64,error){
  }
  return rolloverBytes*windows,nil
 }
+
+// FormatStorageSize emits the largest exact binary integer unit. Nonaligned
+// values remain exact bytes rather than rounding the approved allocation.
+// Zero is emitted as 0 for settings that explicitly permit zero.
+func FormatStorageSize(n uint64) string {
+ for _,u:=range []struct{suffix string;bytes uint64}{
+  {"t",1<<40},{"g",1<<30},{"m",1<<20},{"k",1<<10},
+ }{
+  if n!=0&&n%u.bytes==0{return strconv.FormatUint(n/u.bytes,10)+u.suffix}
+ }
+ return strconv.FormatUint(n,10)
+}

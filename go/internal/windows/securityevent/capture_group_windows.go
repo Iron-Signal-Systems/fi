@@ -22,8 +22,10 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
-const maxCapturedGroupSegments=96
-const maxCapturedGroupEvents=3072
+// Independent safety ceilings for raw source membership. Normal closure
+// follows the configured spool limits and age, not the native read size.
+const maxCapturedGroupSegments=8192
+const maxCapturedGroupEvents=spool.MaxReplayGroupRecords-1
 const maxCapturedGroupRawBytes=64<<20
 const capturedGroupDelay=2*time.Second
 const capturedGroupVersion="fi-security-captured-group/1"
@@ -87,8 +89,9 @@ func(v capturedGroupStage)replay()(spool.ReplayGroup,int,error){
 // source-matching counts. No derived observation can extend the checkpoint.
 func(p *CaptureProcessor)verifyGroupSource(v capturedGroupStage)error{
  cursor:=v.Before
+ reader:=p.store.NewOrderedReader(cursor)
  for _,prepared:=range v.Segments{
-  seg,next,ok,err:=p.store.ReadNext(cursor)
+  seg,next,ok,err:=reader.Next()
   if err!=nil{return err}
   if !ok||seg.Sequence!=prepared.Sequence||seg.SHA256!=prepared.RawSHA256||
    seg.Batch.BookmarkXML!=prepared.BookmarkXML||len(seg.Batch.Events)!=prepared.SourceMatchingEvents{
@@ -151,26 +154,33 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  limits,err:=p.replayLimits()
  if err!=nil{return false,err}
  v,err:=p.loadGroupStage()
- if errors.Is(err,os.ErrNotExist){
+ fresh:=errors.Is(err,os.ErrNotExist)
+ var ends []securitycapture.Cursor
+ if fresh{
   v=capturedGroupStage{Version:capturedGroupVersion,Before:p.current.Cursor,After:p.current.Cursor,
    ScopeID:scope,Collector:collector,Limits:limits}
   var deadline time.Time
-  var ends []securitycapture.Cursor
+  groupRecords,groupBytes:=p.groupLimits(limits)
   total:=0
-  for len(v.Segments)<maxCapturedGroupSegments&&total<maxCapturedGroupEvents{
+  reader:=p.store.NewOrderedReader(v.After)
+  for len(v.Segments)<maxCapturedGroupSegments&&total<groupRecords{
    if err:=ctx.Err();err!=nil{return false,err}
-   seg,next,ok,err:=p.store.ReadNext(v.After)
+   seg,next,ok,err:=reader.Next()
    if err!=nil{return false,err}
    if !ok{
     if len(v.Segments)==0{return false,nil}
-    if !time.Now().Before(deadline){break}
+    if p.publicationAge>0||!time.Now().Before(deadline){break}
     timer:=time.NewTimer(100*time.Millisecond)
     select{case <-ctx.Done():timer.Stop();return false,ctx.Err();case <-timer.C:}
     continue
    }
-   if len(v.Segments)>0&&(next.Bytes-v.Before.Bytes>maxCapturedGroupRawBytes||
-    total+len(seg.Batch.Events)>maxCapturedGroupEvents){break}
-   if deadline.IsZero(){deadline=time.Now().Add(capturedGroupDelay)}
+   if len(v.Segments)>0&&(next.Bytes-v.Before.Bytes>groupBytes||
+    total+len(seg.Batch.Events)>groupRecords){break}
+   if deadline.IsZero(){
+    delay:=capturedGroupDelay
+    if p.publicationAge>0{delay=p.publicationAge}
+    deadline=time.Now().Add(delay)
+   }
    prepared,err:=PrepareCapturedSecuritySegment(ctx,controller,sample,seg,scopes)
    if err!=nil{return false,err}
    v.Segments=append(v.Segments,prepared)
@@ -191,21 +201,24 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
    if _,err:=spool.ReplayGroupMembership(g);err!=nil{return false,err}
   }
   if err:=ctx.Err();err!=nil{return false,err}
-  if err:=p.writeProcessing(p.groupStagePath(),v,capturedStageLimit);err!=nil{return false,err}
  }else if err!=nil{return false,err}
  if v.Before!=p.current.Cursor||v.ScopeID!=scope||v.Collector!=collector||v.Limits!=limits{
   return false,errors.New("Security group frozen source or publication policy differs")
  }
- if err:=p.verifyGroupSource(v);err!=nil{return false,err}
- g,selected,err:=v.replay()
- if err!=nil{return false,err}
- members,err:=p.publishReplay(ctx,g)
+ // The fresh candidate was just read through a verified ordered chain.
+ // A previously frozen candidate requires an independent source check.
+ // Both paths still perform the durable pending recovery verification
+ // before advancing the processing checkpoint or releasing evidence.
+ if !fresh{if err:=p.verifyGroupSource(v);err!=nil{return false,err}}
+ v,members,selected,err:=admitSecurityCandidate(ctx,v,ends,fresh,p.publishFrozenGroup)
  if err!=nil{return false,err}
  if err:=ctx.Err();err!=nil{return false,err}
  t:=captureProcessingTransaction{Version:captureProcessingVersion,Before:p.current,
   After:captureProcessingCheckpoint{captureProcessingVersion,p.current.AnchorSHA256,v.After},
   Members:members,Selected:selected,GroupSegments:len(v.Segments)}
- if err:=p.validateTransaction(t);err!=nil{return false,err}
+ // Source verification is performed once from the durable frozen group
+ // during recover(), before checkpoint advancement or release.
+ if err:=p.validateTransactionMembership(t);err!=nil{return false,err}
  if err:=p.writeProcessing(p.pending(),t,captureProcessingLimit);err!=nil{return false,err}
  if err:=p.recover();err!=nil{return false,err}
  if err:=p.clearCompletedGroup();err!=nil{return false,err}
@@ -239,6 +252,47 @@ func fitSecurityProcessingGroup(v capturedGroupStage,ends []securitycapture.Curs
   if err!=nil{return v,err}
   if ok{return v,nil}
   if len(v.Segments)==1{return v,errSecurityProcessingBudget}
+  n:=(len(v.Segments)+1)/2
+  v.Segments=v.Segments[:n]
+  v.After=ends[n-1]
+ }
+}
+
+// Reserve the entire missing working payload before freezing a new group.
+// The lease is settled before the processing checkpoint and release become
+// visible to the sender, so no reclaim can race uncommitted accounting.
+func(p *CaptureProcessor) publishFrozenGroup(ctx context.Context,v capturedGroupStage,g spool.ReplayGroup,fresh bool)(members []spool.ReleasedBatch,retErr error){
+ if p.capacity==nil||p.lane==nil{
+  if fresh{if err:=p.writeProcessing(p.groupStagePath(),v,capturedStageLimit);err!=nil{return nil,err}}
+  return p.publishReplay(ctx,g)
+ }
+ peak,err:=p.lane.ReplayOutstandingPeak(g)
+ if err!=nil{return nil,p.capacity.Fail(err)}
+ if fresh{
+  raw,err:=json.Marshal(v);if err!=nil{return nil,err}
+  if len(raw)==0||len(raw)>capturedStageLimit||uint64(len(raw))>^uint64(0)-peak{return nil,errors.New("Security group peak exceeds bound")}
+  peak+=uint64(len(raw))
+ }
+ lease,err:=p.capacity.BeginGroup(peak);if err!=nil{return nil,err}
+ defer func(){retErr=errors.Join(retErr,lease.Close())}()
+ a:=lease.Authority()
+ if fresh{
+  if err:=p.writeProcessingWith(p.groupStagePath(),v,capturedStageLimit,&a);err!=nil{return nil,err}
+ }
+ return p.lane.PublishReplayReserved(ctx,g,spool.BatchCapacityAuthority{Reserve:a.Reserve,Poison:a.Poison})
+}
+
+// Reduce only a never-frozen group whose complete initial reservation
+// was explicitly denied. Recovery of a durable group is immutable.
+func admitSecurityCandidate(ctx context.Context,v capturedGroupStage,ends []securitycapture.Cursor,fresh bool,attempt func(context.Context,capturedGroupStage,spool.ReplayGroup,bool)([]spool.ReleasedBatch,error))(capturedGroupStage,[]spool.ReleasedBatch,int,error){
+ if ctx==nil||attempt==nil||len(v.Segments)==0||fresh&&len(ends)<len(v.Segments){return v,nil,0,ficustody.ErrAccountingAccess}
+ for{
+  if err:=ctx.Err();err!=nil{return v,nil,0,err}
+  g,selected,err:=v.replay()
+  if err!=nil{return v,nil,0,err}
+  members,err:=attempt(ctx,v,g,fresh)
+  if err==nil{return v,members,selected,nil}
+  if !fresh||!ficustody.IsCapacityDenial(err)||len(v.Segments)==1{return v,nil,0,err}
   n:=(len(v.Segments)+1)/2
   v.Segments=v.Segments[:n]
   v.After=ends[n-1]

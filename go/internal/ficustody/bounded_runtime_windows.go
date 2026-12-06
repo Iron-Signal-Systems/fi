@@ -50,7 +50,9 @@ func admitBoundedRuntimeLane(p BoundedPlacement,s IndependentWriterSIDs,drive st
  if err!=nil{return out,fmt.Errorf("inspect native working root %s: %w",spec.Path,err)}
  if root.Spec!=spec||!strings.EqualFold(root.VolumeGUID,sourceGUID)||root.Identity.FileIndex==0||len(root.Identity.ACLSHA256)!=64||!strings.HasPrefix(strings.ToLower(root.Identity.FinalPath),strings.ToLower(root.VolumeGUID)){return out,ErrAccountingAccess}
  l,err:=NewFourProducerWindowsLayout(spec.Path)
+ if s.GovernedObservation!=""{l,err=NewFiveProducerWindowsLayout(spec.Path)}
  if err!=nil{return out,err}
+ if err:=s.validateForLayout(l);err!=nil{return out,err}
  out=BoundedRuntimeLaneWitness{Lane:lane,Root:root}
  seen:=map[uint64]bool{root.Identity.FileIndex:true}
  accept:=func(w IndependentObjectWitness,err error)error{
@@ -87,7 +89,9 @@ func AdmitBoundedSenderState(p BoundedPlacement,s IndependentWriterSIDs,anchorGU
  root,err:=AdmitBoundedAccountingRoot(spec,s,anchorGUID)
  if err!=nil{return zero,err}
  l,err:=NewFourProducerWindowsLayout(spec.Path)
+ if s.GovernedObservation!=""{l,err=NewFiveProducerWindowsLayout(spec.Path)}
  if err!=nil{return zero,err}
+ if err:=s.validateForLayout(l);err!=nil{return zero,err}
  seen:=map[uint64]bool{root.Identity.FileIndex:true}
  for _,role:=range []IndependentParentRole{ACLSenderParent,ACLSenderState}{
   w,err:=InspectIndependentParent(l,s,"",role)

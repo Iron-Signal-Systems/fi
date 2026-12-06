@@ -20,12 +20,12 @@ func(c StartupConfig) laneCapacity(lane ficustody.BoundedProducerLane)(ficustody
  return ficustody.ProducerLaneCapacity{},ficustody.ErrAccountingAccess
 }
 
-// A producer gets only its admitted lane IDs. Sender receives transaction
-// authority over each independent lane and ordinary authority over the
-// single pool and anchor metadata. Non-anchor authority metadata is not
-// exposed to any client. OS ACLs still independently govern evidence.
+// A producer gets only its admitted lane IDs. Sender receives its lane
+// capability for verified reclamation and metadata authority on each native
+// volume plus the single pool. OS ACLs independently govern evidence.
 func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWitness,principals map[string]string)([]ficustody.AccountingGrant,error){
- if !c.independentCapacity()||len(principals)!=len(storageWriterRoles)||len(roots)!=len(c.Placement.Working)+1{return nil,ficustody.ErrAccountingAccess}
+ roles:=writerRolesForPlacement(c.Placement)
+ if !c.independentCapacity()||len(principals)!=len(roles)||len(roots)!=len(c.Placement.Working)+1{return nil,ficustody.ErrAccountingAccess}
  plan,err:=ficustody.PlanProducerCapacity(c.Placement,c.ProducerCapacity)
  if err!=nil{return nil,err}
  byPath:=map[string]ficustody.BoundedRootWitness{}
@@ -37,7 +37,7 @@ func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWit
  }
  grants:=map[string]*ficustody.AccountingGrant{}
  seenSID:=map[string]bool{}
- for _,role:=range storageWriterRoles{
+ for _,role:=range roles{
   sid:=principals[role]
   if sid==""||seenSID[sid]{return nil,ficustody.ErrAccountingAccess}
   seenSID[sid]=true;grants[role]=&ficustody.AccountingGrant{Principal:sid}
@@ -46,7 +46,9 @@ func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWit
  for _,spec:=range c.Placement.Working{
   w:=byPath[strings.ToLower(spec.Path)]
   if w.Spec!=spec{return nil,ficustody.ErrAccountingAccess}
-  if strings.EqualFold(spec.Path,c.Placement.Anchor){sender.Roots=append(sender.Roots,strings.ToLower(w.Identity.FinalPath))}
+  // Direct sender receipts are charged to the exact volume metadata
+  // domain, not to the producer payload budget. No producer gets this grant.
+  sender.Roots=append(sender.Roots,strings.ToLower(w.Identity.FinalPath))
  }
  pool:=byPath[strings.ToLower(c.Placement.SenderPool.Path)]
  if pool.Spec!=c.Placement.SenderPool{return nil,ficustody.ErrAccountingAccess}
@@ -61,12 +63,16 @@ func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWit
   if g==nil||seenNative[id]{return nil,ficustody.ErrAccountingAccess}
   seenNative[id]=true
   g.Roots=append(g.Roots,id)
+  if lane.Producer.ID==ficustody.SecurityProducer{
+   stateID,err:=ficustody.SecurityContinuityRootID(w.Identity.FinalPath);if err!=nil||seenNative[stateID]{return nil,ficustody.ErrAccountingAccess}
+   seenNative[stateID]=true
+   g.Roots=append(g.Roots,stateID)
+  }
   if entry.ProcessingHeadroomBytes!=0{g.ProcessingRoots=append(g.ProcessingRoots,id)}
   sender.Roots=append(sender.Roots,id)
-  sender.TransactionRoots=append(sender.TransactionRoots,id)
  }
  var out []ficustody.AccountingGrant
- for _,role:=range storageWriterRoles{
+ for _,role:=range roles{
   g:=grants[role];if len(g.Roots)==0{return nil,ficustody.ErrAccountingAccess}
   out=append(out,*g)
  }

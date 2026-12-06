@@ -20,7 +20,9 @@ import (
 // RootCapacity is shared with raw capture on the same working root.
 type ProducerRuntimeLane struct{
  Witness ficustody.BoundedRuntimeLaneWitness
+ Writers ficustody.IndependentWriterSIDs
  Capacity *RootCapacity
+ Continuity *RootCapacity
  Spool *spool.AccountedLane
 }
 type ProducerRuntime struct{
@@ -50,16 +52,23 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
  for _,w:=range witnesses{
   cap,err:=session.bindAdmittedLane(c,w)
   if err!=nil{return fail(fmt.Errorf("bind storage accounting root %s: %w",w.Root.Spec.Path,err))}
-  if cap.headroom==0||!c.independentCapacity()&&cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
+  if c.independentCapacity(){
+   if cap.headroom!=0{return fail(ficustody.ErrAccountingAccess)}
+  }else if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
   paths:=w.Lane.Producer
   reserve:=cap.Reserve
+  continuity:=cap
   if id==ficustody.SecurityProducer{
+   if c.independentCapacity(){continuity,err=session.bindSecurityContinuity(w);if err!=nil{return fail(err)}}
    if cap.processing==0{return fail(ficustody.ErrAccountingAccess)}
    reserve=cap.ReserveProcessing
   }
   lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:reserve,Poison:cap.Poison},c.StreamingTargetBatchBytes)
   if err!=nil{return fail(fmt.Errorf("construct accounted lane spool %s: %w",paths.Spool,err))}
-  out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Capacity:cap,Spool:lane}
+  if continuity!=cap{
+   if err:=lane.BindReleaseCapacity(spool.BatchCapacityAuthority{Reserve:continuity.Reserve,Poison:continuity.Poison});err!=nil{return fail(err)}
+  }
+  out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Writers:c.Writers,Capacity:cap,Continuity:continuity,Spool:lane}
   out.ordered=append(out.ordered,w.Lane.Drive)
  }
  return out,nil
