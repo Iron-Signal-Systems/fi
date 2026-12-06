@@ -4,7 +4,10 @@
 
 package ntfs
 
-import "github.com/Iron-Signal-Systems/fi/go/internal/records"
+import (
+    "time"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
+)
 
 // ValidateObservation checks the shared record representation immediately
 // before a successful NTFS observation leaves this package.
@@ -23,6 +26,18 @@ func ValidateObservation(observation Observation) error {
 type ValidatedDescriptors struct {
     DACL []byte
     SACL []byte
+    // ContentPrefix is nil for non-present/absent observations; a present
+    // zero-length sample is a non-nil empty slice.
+    ContentPrefix []byte
+    ContentPrefixValidated bool
+    RootPaths,FilePaths records.ValidatedPathBytes
+    StreamNames []records.ValidatedStreamNames
+    PathsAndStreamsValidated bool
+    Metadata records.ValidatedMetadataValues
+    ObservedAt time.Time
+    MetadataValidated bool
+    HashBytes uint64
+    HashCountValidated bool
 }
 
 func ValidateObservationWithDescriptors(observation Observation)(ValidatedDescriptors,error){
@@ -32,9 +47,8 @@ func ValidateObservationWithDescriptors(observation Observation)(ValidatedDescri
 }
 
 func validateObservation(observation Observation, descriptors *ValidatedDescriptors) error {
-	if err := records.ValidateGovernedRootIdentity(observation.GovernedRoot); err != nil {
-		return err
-	}
+    rootPaths,err:=records.ValidateGovernedRootIdentityRaw(observation.GovernedRoot)
+    if err!=nil{return err}
 	if err := records.ValidatePathContainment(observation.Containment); err != nil {
 		return err
 	}
@@ -50,15 +64,17 @@ func validateObservation(observation Observation, descriptors *ValidatedDescript
 	if err := records.ValidateSubjectKind(observation.SubjectKind); err != nil {
 		return err
 	}
-	if err := records.ValidatePathBinding(observation.PathBinding); err != nil {
-		return err
-	}
-	if err := records.ValidateObservedAt(observation.ObservedAt); err != nil {
-		return err
-	}
-	if err := records.ValidateMetadataObservation(observation.Metadata); err != nil {
-		return err
-	}
+    filePaths,err:=records.ValidatePathBindingRaw(observation.PathBinding)
+    if err!=nil{return err}
+    observedAt,err:=records.ValidateObservedAtValue(observation.ObservedAt)
+    if err!=nil{return err}
+    metadata,err:=records.ValidateMetadataObservationValues(observation.Metadata)
+    if err!=nil{return err}
+    if descriptors!=nil{
+        descriptors.Metadata=metadata
+        descriptors.ObservedAt=observedAt
+        descriptors.MetadataValidated=true
+    }
 	dacl,err:=records.ValidateSecurityObservationRaw(observation.Security)
 	if err!=nil{return err}
 	sacl,err:=records.ValidateSACLObservationRaw(observation.SACL)
@@ -70,21 +86,32 @@ func validateObservation(observation Observation, descriptors *ValidatedDescript
 	if err := records.ValidateReparseObservation(observation.Reparse); err != nil {
 		return err
 	}
-	if err := records.ValidateStreamInventory(observation.StreamInventory); err != nil {
-		return err
-	}
+    if descriptors!=nil{
+        streams,err:=records.ValidateStreamInventoryRaw(observation.StreamInventory)
+        if err!=nil{return err}
+        descriptors.RootPaths=rootPaths
+        descriptors.FilePaths=filePaths
+        descriptors.StreamNames=streams
+        descriptors.PathsAndStreamsValidated=true
+    }else if err:=records.ValidateStreamInventory(observation.StreamInventory);err!=nil{return err}
 	if (observation.ContentHashes == nil) != (observation.ContentPrefix == nil) {
 		return &records.ValidationError{Code: "Conflict", Field: "content_observation"}
 	}
-	if observation.ContentHashes != nil {
-		if err := records.ValidateContentHashObservation(*observation.ContentHashes); err != nil {
-			return err
-		}
-	}
+    if observation.ContentHashes!=nil{
+        count,err:=records.ValidateContentHashObservationValues(*observation.ContentHashes)
+        if err!=nil{return err}
+        if descriptors!=nil{
+            descriptors.HashBytes=count
+            descriptors.HashCountValidated=true
+        }
+    }
 	if observation.ContentPrefix != nil {
-		if err := records.ValidateContentPrefixObservation(*observation.ContentPrefix); err != nil {
-			return err
-		}
+        raw,err:=records.ValidateContentPrefixObservationRaw(*observation.ContentPrefix)
+        if err!=nil{return err}
+        if descriptors!=nil{
+            descriptors.ContentPrefix=raw
+            descriptors.ContentPrefixValidated=true
+        }
 	}
 	switch observation.CollectionEntryMethod {
 	case CollectionEntryPath, CollectionEntryNTFSFileID:

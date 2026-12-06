@@ -64,6 +64,16 @@ func privateP6ValidatedNTFSRecord(
     return record,nil
 }
 
+// writeFamily has already selected the process-owned canonical live profile.
+// Do not replace it with the historical clone profile: that disables the
+// streaming child writer and halves its child/ACE row envelope.
+func privateP6NTFSBulkContext(ctx context.Context)(context.Context,error){
+    if ctx!=nil&&fileBulkLimitsFromContext(ctx).Name==c1LiveFileBulkProfile{
+        return ctx,nil
+    }
+    return withFixedFileBulkProfile(ctx,"F3")
+}
+
 // Every successful validated record must flow into the actual optimized
 // fileObservationBulkState. Its original bulk writer alone records
 // FileBulkValidationReused when it consumes validatedSource. The second
@@ -77,7 +87,7 @@ func (w *privateP6SQLCoordinator) ntfs(ctx context.Context,
     if !ok || counters==nil {
         return errors.New("FI P6 NTFS: existing source/reuse validation counters missing")
     }
-    ctx,err:=withFixedFileBulkProfile(ctx,"F3")
+    ctx,err:=privateP6NTFSBulkContext(ctx)
     if err!=nil{return err}
     pending:=newFileObservationBulkState()
     ctx=context.WithValue(ctx,fileObservationBulkContextKey{},pending)

@@ -253,6 +253,69 @@ RETURNING source_record_id
         t.Fatalf("B rejected successful selective bulk evidence: %v",err)
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_observed_bulk");err!=nil{t.Fatal(err)}
+    // Exercise two distinct signed observation rows in the new set-based
+    // canonical projector, including nested File evidence and duplicate
+    // trigger values that must be counted separately for each observation.
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_group");err!=nil{t.Fatal(err)}
+    // A distinct governed scope can independently observe the same original
+    // File-ID/USN; B correctly rejects duplicate interval/root/scope/File-ID.
+    secondPrepared:=prepared[1]
+    secondPrepared.value.GovernedScopeID=payload.GovernedScopeID+"-second"
+    secondPrepared.value.RootIdentity=payload.FileIdentity
+    if err:=validateUSNSelectiveObservation(secondPrepared.value.GovernedScopeID,secondPrepared.value);err!=nil{t.Fatal(err)}
+    var secondObservationID int64
+    if err:=tx.QueryRow(ctx,`
+INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,
+ written_at,record_bytes,record_sha256,ingest_version)
+VALUES ($1,2,$2,'USNSelectiveObservation',$3,$4,512,$5,$6)
+RETURNING source_record_id
+`,batchID,SpoolRecordVersion,secondPrepared.value.GovernedScopeID,time.Now().UTC(),digest[:],IngestVersion).Scan(&secondObservationID);err!=nil{t.Fatal(err)}
+    groupCtx:=context.WithValue(ctx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
+    groupCtx=context.WithValue(groupCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
+    canonical:=privateProjectionTx{Tx:tx,schema:"fi",canonicalDirect:true}
+    group:=[]c1SelectiveBulkItem{
+        {id:observedRecordID,scope:observed.GovernedScopeID,prepared:prepared[0],bytes:4096},
+        {id:secondObservationID,scope:secondPrepared.value.GovernedScopeID,prepared:secondPrepared,bytes:512},
+    }
+    groupNested:=newFileObservationBulkState()
+    if err:=c1ProjectSelectiveBulk(groupCtx,canonical,sourceID,group,groupNested);err!=nil{t.Fatalf("group projector: %v",err)}
+    if err:=groupNested.flush(groupCtx,canonical);err!=nil{t.Fatalf("group nested file: %v",err)}
+    var groupParents,groupTriggers,groupFiles int64
+    checkGroup:=func(){
+        t.Helper()
+        if err:=tx.QueryRow(ctx,`SELECT
+          (SELECT count(*) FROM fi.usn_selective_observation WHERE source_record_id=ANY($1::bigint[])),
+          (SELECT count(*) FROM fi.usn_selective_observation_trigger WHERE source_record_id=ANY($1::bigint[])),
+          (SELECT count(*) FROM fi.file_observation WHERE source_record_id=ANY($1::bigint[]))
+        `,[]int64{observedRecordID,secondObservationID}).Scan(&groupParents,&groupTriggers,&groupFiles);err!=nil{t.Fatal(err)}
+    }
+    checkGroup()
+    if groupParents!=2||groupTriggers!=4||groupFiles!=1{
+        t.Fatalf("group projection changed exact evidence: %d %d %d",groupParents,groupTriggers,groupFiles)
+    }
+    if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err!=nil{t.Fatalf("B rejected group: %v",err)}
+    // Roll back the complete fixture, recreate its second ledger row, and
+    // verify that one excessive trigger multiplicity blocks the whole group.
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_group");err!=nil{t.Fatal(err)}
+    if err:=tx.QueryRow(ctx,`
+INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,
+ written_at,record_bytes,record_sha256,ingest_version)
+VALUES ($1,2,$2,'USNSelectiveObservation',$3,$4,512,$5,$6)
+RETURNING source_record_id
+`,batchID,SpoolRecordVersion,secondPrepared.value.GovernedScopeID,time.Now().UTC(),digest[:],IngestVersion).Scan(&secondObservationID);err!=nil{t.Fatal(err)}
+    groupCtx=context.WithValue(ctx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
+    groupCtx=context.WithValue(groupCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
+    group[1].id=secondObservationID
+    group[1].prepared.value.TriggerUSNs=[]string{payload.TriggerUSNs[0],payload.TriggerUSNs[0],payload.TriggerUSNs[0]}
+    groupNested=newFileObservationBulkState()
+    if err:=c1ProjectSelectiveBulk(groupCtx,canonical,sourceID,group,groupNested);err==nil{
+        t.Fatal("group accepted unproven trigger multiplicity")
+    }
+    checkGroup()
+    if groupParents!=0||groupTriggers!=0||groupFiles!=0||len(groupNested.records)!=0{
+        t.Fatal("failed group inserted partial observation evidence")
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_group");err!=nil{t.Fatal(err)}
     if err:=projectUSNSelectiveObservation(ctx,tx,sourceID,
         observedRecordID,payload.GovernedScopeID,payload);err!=nil{
         t.Fatalf("real postgres18 source-bound selective outcome rejected: %v",err)

@@ -8,6 +8,7 @@ import (
     "context"
     "strings"
     "sync"
+    "sync/atomic"
     "testing"
     "time"
 )
@@ -36,9 +37,7 @@ func TestC1SharedP5BoundsConcurrentStreamsAndPreservesOrder(t *testing.T){
     defer b.Close()
     defer unblock()
     for i:=0;i<3;i++{select{case <-started:case <-ctx.Done():t.Fatal("pool did not adapt to ready demand")}}
-    pool.shared.mu.Lock()
-    live,peak:=pool.shared.live,pool.shared.peakBusy
-    pool.shared.mu.Unlock()
+    live,peak:=pool.shared.live.Load(),pool.shared.peakBusy.Load()
     if live!=3||peak!=3{t.Fatalf("unexpected shared worker capacity live=%d peak=%d",live,peak)}
     unblock()
     for _,stream:=range []*privateParallelPreparedStream{a,b}{
@@ -48,10 +47,8 @@ func TestC1SharedP5BoundsConcurrentStreamsAndPreservesOrder(t *testing.T){
         }
         if _,ok:=stream.Next();ok{t.Fatal("duplicate or extra prepared record")}
     }
-    pool.shared.mu.Lock()
-    defer pool.shared.mu.Unlock()
-    if pool.shared.peakBusy>3||pool.shared.outstanding!=0||pool.shared.processed!=48{
-        t.Fatalf("shared work did not converge: peak=%d outstanding=%d processed=%d",pool.shared.peakBusy,pool.shared.outstanding,pool.shared.processed)
+    if pool.shared.peakBusy.Load()>3||pool.shared.outstanding.Load()!=0||pool.shared.processed.Load()!=48{
+        t.Fatalf("shared work did not converge: peak=%d outstanding=%d processed=%d",pool.shared.peakBusy.Load(),pool.shared.outstanding.Load(),pool.shared.processed.Load())
     }
 }
 
@@ -68,7 +65,84 @@ func TestC1SharedP5CanceledStreamDrains(t *testing.T){
         })
     if err!=nil{t.Fatal(err)}
     stream.Close()
-    pool.shared.mu.Lock()
-    defer pool.shared.mu.Unlock()
-    if pool.shared.outstanding!=0||pool.shared.busy!=0{t.Fatal("canceled generation stranded shared work")}
+    if pool.shared.outstanding.Load()!=0||pool.shared.busy.Load()!=0{t.Fatal("canceled generation stranded shared work")}
+}
+
+func TestC1P5ConcurrentPeakAccounting(t *testing.T){
+    var peak atomic.Int64
+    var wg sync.WaitGroup
+    for i:=int64(1);i<=32;i++{
+        wg.Add(1)
+        go func(v int64){
+            defer wg.Done()
+            for j:=0;j<128;j++{c1P5RaisePeak(&peak,v)}
+        }(i)
+    }
+    wg.Wait()
+    if got:=peak.Load();got!=32{t.Fatalf("lost peak: %d",got)}
+    c1P5RaisePeak(&peak,1)
+    if peak.Load()!=32{t.Fatal("peak decreased")}
+}
+
+func TestC1P5SessionFamilyCountersRemainExact(t *testing.T){
+    s:=&privateP5Session{}
+    var wg sync.WaitGroup
+    entered:=make(chan struct{},32)
+    release:=make(chan struct{})
+    for i:=0;i<32;i++{
+        wg.Add(1)
+        go func(){
+            defer wg.Done()
+            s.onAssign(spoolDispatchUSN,true,7)
+            entered<-struct{}{}
+            <-release
+            s.onFinished(spoolDispatchUSN)
+        }()
+    }
+    for i:=0;i<32;i++{<-entered}
+    if s.active[spoolDispatchUSN].Load()!=32||s.active[spoolDispatchFile].Load()!=0{
+        t.Error("family activity count changed")
+    }
+    close(release)
+    wg.Wait()
+    if s.active[spoolDispatchUSN].Load()!=0||s.peakBusy[spoolDispatchUSN].Load()!=32||
+        s.peakPending[spoolDispatchUSN].Load()!=7||s.scaleUps[spoolDispatchUSN].Load()!=32{
+        t.Fatal("family counters did not converge")
+    }
+}
+
+func TestC1P5TaskWrapperReuseDoesNotMutateDeliveredEvidence(t *testing.T){
+    executor:=&c1SharedP5Executor{}
+    session:=&privateP5Session{}
+    raw:=[]byte("original signed evidence")
+    task:=executor.acquireTask(privateParallelLine{
+        ordinal:1,raw:raw,source:SourceRecord{RawRecordBytes:raw,RecordBytes:len(raw)},
+    },session)
+    // Model the value transfer to the result channel before recycling.
+    delivered:=task.line
+    executor.releaseTask(task)
+    if task.stream!=nil||task.line.raw!=nil||task.line.source.RawRecordBytes!=nil{
+        t.Fatal("idle wrapper retained generation evidence")
+    }
+    next:=executor.acquireTask(privateParallelLine{ordinal:2,raw:[]byte("new record")},session)
+    if delivered.ordinal!=1||string(delivered.raw)!="original signed evidence"||
+        string(delivered.source.RawRecordBytes)!="original signed evidence"{
+        t.Fatal("wrapper reuse modified previously delivered evidence")
+    }
+    if next.line.ordinal!=2||next.line.source.RawRecordBytes!=nil{
+        t.Fatal("reused wrapper carried old prepared state")
+    }
+    executor.releaseTask(next)
+}
+
+func BenchmarkC1P5TaskWrapperReuse(b *testing.B){
+    executor:=&c1SharedP5Executor{}
+    session:=&privateP5Session{}
+    line:=privateParallelLine{ordinal:1,raw:[]byte("signed evidence")}
+    b.ReportAllocs()
+    b.ResetTimer()
+    for i:=0;i<b.N;i++{
+        task:=executor.acquireTask(line,session)
+        executor.releaseTask(task)
+    }
 }

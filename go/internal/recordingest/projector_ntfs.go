@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+    "strconv"
 	"math/big"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -17,22 +18,24 @@ import (
 )
 
 func ensureGovernedRoot(ctx context.Context, tx pgx.Tx, sourceID string, value records.GovernedRootIdentity) (int64, error) {
-	volumeID, err := ensureNTFSVolume(ctx, tx, sourceID, value.VolumeIdentity)
-	if err != nil {
-		return 0, err
-	}
-	objectID, err := ensureNTFSObject(ctx, tx, volumeID, value.ObjectIdentity)
-	if err != nil {
-		return 0, err
-	}
-	requested, err := decodeBase64URL(value.RequestedPathUTF16LEBase64URL, true, "governed_root.requested_path")
-	if err != nil {
-		return 0, err
-	}
-	resolved, err := decodeBase64URL(value.ResolvedPathUTF16LEBase64URL, true, "governed_root.resolved_path")
-	if err != nil {
-		return 0, err
-	}
+    volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,value.VolumeIdentity)
+    if err!=nil{return 0,err}
+    objectID,err:=ensureNTFSObject(ctx,tx,volumeID,value.ObjectIdentity)
+    if err!=nil{return 0,err}
+    requested,err:=decodeBase64URL(value.RequestedPathUTF16LEBase64URL,true,"governed_root.requested_path")
+    if err!=nil{return 0,err}
+    resolved,err:=decodeBase64URL(value.ResolvedPathUTF16LEBase64URL,true,"governed_root.resolved_path")
+    if err!=nil{return 0,err}
+    return ensureGovernedRootResolved(ctx,tx,sourceID,value,volumeID,objectID,requested,resolved)
+}
+
+// The caller already resolved volume/root object and decoded exact path
+// evidence; keep the same relational key, method check and conflict policy.
+func ensureGovernedRootResolved(ctx context.Context,tx pgx.Tx,sourceID string,value records.GovernedRootIdentity,
+    volumeID,objectID int64,requested,resolved []byte)(int64,error){
+    if volumeID<=0||objectID<=0||len(requested)==0||len(resolved)==0{
+        return 0,errors.New("FI governed root: incomplete resolved identity")
+    }
 
 	cache, _ := ctx.Value(ntfsScopeIdentityCacheContextKey{}).(*ntfsScopeIdentityCache)
 	if cachedID, found, cacheErr := cache.lookupRoot(sourceID, volumeID, objectID, value, requested, resolved); found || cacheErr != nil {
@@ -40,7 +43,7 @@ func ensureGovernedRoot(ctx context.Context, tx pgx.Tx, sourceID string, value r
 	}
 
 	var id int64
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 INSERT INTO fi.governed_root (
     source_id, scope_id, containment_method_version,
     ntfs_volume_id, ntfs_object_id,
@@ -174,6 +177,9 @@ WHERE source_id=$1 AND volume_guid=$2 AND volume_serial=$3::text::numeric
 }
 
 func projectContentHashes(ctx context.Context, tx pgx.Tx, sourceRecordID int64, value records.ContentHashObservation) error {
+    return projectContentHashesWithProof(ctx,tx,sourceRecordID,value,nil)
+}
+func projectContentHashesWithProof(ctx context.Context,tx pgx.Tx,sourceRecordID int64,value records.ContentHashObservation,proof *ntfs.ValidatedDescriptors)error{
 	var bytesHashed any
 	var md5, sha1, sha256 []byte
 	var err error
@@ -192,12 +198,14 @@ func projectContentHashes(ctx context.Context, tx pgx.Tx, sourceRecordID int64, 
 	if state, ok := ctx.Value(contentHashCopyContextKey{}).(*contentHashCopyState); ok && state != nil {
 		var numeric any
 		if bytesHashed != nil {
-			decimal := fmt.Sprint(bytesHashed)
-			number, valid := new(big.Int).SetString(decimal, 10)
-			if !valid {
-				return fmt.Errorf("invalid FI bytes_hashed numeric value %q", decimal)
-			}
-			numeric = pgtype.Numeric{Int: number, Exp: 0, Valid: true}
+            if proof!=nil&&proof.HashCountValidated{
+                numeric=fileBulkNumericUint(proof.HashBytes)
+            }else{
+                decimal:=value.BytesHashed
+                number,valid:=new(big.Int).SetString(decimal,10)
+                if !valid{return fmt.Errorf("invalid FI bytes_hashed numeric value %q",decimal)}
+                numeric=pgtype.Numeric{Int:number,Exp:0,Valid:true}
+            }
 		}
 
 		return state.add(ctx, tx, []any{
@@ -217,52 +225,23 @@ INSERT INTO fi.content_hash_observation (
 	return nil
 }
 
-func prepareContentPrefixProjection(
-	value records.ContentPrefixObservation,
-) (
-	any,
-	[]byte,
-	error,
-) {
-	if err := records.ValidateContentPrefixObservation(value); err != nil {
-		return nil, nil, err
-	}
+func prepareContentPrefixProjection(value records.ContentPrefixObservation)(any,[]byte,error){
+    prefix,err:=records.ValidateContentPrefixObservationRaw(value)
+    if err!=nil{return nil,nil,err}
+    return prepareValidatedContentPrefixProjection(value,prefix)
+}
 
-	if value.State != records.ContentPrefixPresent {
-		return nil, nil, nil
-	}
-
-	parsed, err := parseUint(
-		value.BytesObserved,
-		8,
-		"content_prefix.bytes_observed",
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	prefix, err := decodeBase64URL(
-		value.PrefixBase64URL,
-		false,
-		"content_prefix.prefix",
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if uint64(len(prefix)) != parsed {
-		return nil, nil, fmt.Errorf(
-			"content_prefix.prefix byte count %d does not match content_prefix.bytes_observed %d",
-			len(prefix),
-			parsed,
-		)
-	}
-
-	if prefix == nil {
-		prefix = []byte{}
-	}
-
-	return int16(parsed), prefix, nil
+// The complete validator already proved length, canonical encoding and
+// state. Keep the SQL distinction between NULL and an observed empty sample.
+func prepareValidatedContentPrefixProjection(value records.ContentPrefixObservation,prefix []byte)(any,[]byte,error){
+    if value.State!=records.ContentPrefixPresent{
+        if prefix!=nil{return nil,nil,fmt.Errorf("FI content prefix: nonpresent observation has bytes")}
+        return nil,nil,nil
+    }
+    if prefix==nil||len(prefix)>records.ContentPrefixMaxBytes||value.BytesObserved!=strconv.Itoa(len(prefix)){
+        return nil,nil,fmt.Errorf("FI content prefix: invalid validated byte count")
+    }
+    return int16(len(prefix)),prefix,nil
 }
 
 func projectContentPrefix(

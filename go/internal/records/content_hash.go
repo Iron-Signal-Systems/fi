@@ -6,7 +6,6 @@ package records
 
 import (
 	"fmt"
-	"strings"
 )
 
 // ContentHashState records whether FI collected hashes of the base file's
@@ -35,46 +34,55 @@ type ContentHashObservation struct {
 	Detail      string           `json:"detail,omitempty"`
 }
 
-func ValidateContentHashObservation(value ContentHashObservation) error {
+func ValidateContentHashObservation(value ContentHashObservation)error{
+    _,err:=ValidateContentHashObservationValues(value)
+    return err
+}
+
+// The original canonical count is retained for numeric SQL encoding.
+// Digest text is still checked here; binary decoding is done once at COPY.
+func ValidateContentHashObservationValues(value ContentHashObservation)(uint64,error){
 	switch value.State {
 	case ContentHashNotApplicable:
 		if value.BytesHashed != "" || value.MD5 != "" || value.SHA1 != "" ||
 			value.SHA256 != "" || value.ReasonCode != "" || value.Detail != "" {
-			return invalid("Conflict", "content_hashes")
+			return 0,invalid("Conflict", "content_hashes")
 		}
-		return nil
+		return 0,nil
 
 	case ContentHashError:
 		if err := require(value.ReasonCode, "content_hashes.reason_code"); err != nil {
-			return err
+			return 0,err
 		}
 		if value.BytesHashed != "" || value.MD5 != "" || value.SHA1 != "" || value.SHA256 != "" {
-			return invalid("Conflict", "content_hashes")
+			return 0,invalid("Conflict", "content_hashes")
 		}
-		return nil
+		return 0,nil
 
 	case ContentHashPresent:
 		if value.ReasonCode != "" || value.Detail != "" {
-			return invalid("Conflict", "content_hashes")
+			return 0,invalid("Conflict", "content_hashes")
 		}
-		if _, err := canonicalUnsigned(value.BytesHashed); err != nil {
-			return invalid("InvalidDecimal", "content_hashes.bytes_hashed")
+		count,err:=canonicalUnsigned(value.BytesHashed)
+        if err!=nil{
+			return 0,invalid("InvalidDecimal", "content_hashes.bytes_hashed")
 		}
 		if err := validateLowerHexHash(value.MD5, 32, "content_hashes.md5"); err != nil {
-			return err
+			return 0,err
 		}
 		if err := validateLowerHexHash(value.SHA1, 40, "content_hashes.sha1"); err != nil {
-			return err
+			return 0,err
 		}
-		return validateLowerHexHash(value.SHA256, 64, "content_hashes.sha256")
+		if err:=validateLowerHexHash(value.SHA256,64,"content_hashes.sha256");err!=nil{return 0,err}
+        return count,nil
 
 	default:
-		return invalid("UnsupportedValue", "content_hashes.state")
+		return 0,invalid("UnsupportedValue", "content_hashes.state")
 	}
 }
 
 func validateLowerHexHash(value string, length int, field string) error {
-	if len(value) != length || value != strings.ToLower(value) {
+	if len(value) != length {
 		return invalid("InvalidHash", field)
 	}
 	for _, r := range value {

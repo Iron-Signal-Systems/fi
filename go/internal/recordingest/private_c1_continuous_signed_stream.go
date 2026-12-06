@@ -189,8 +189,8 @@ func privateC1ConsumeContinuousSigned(ctx context.Context,pool *privateP5Pool,
     incoming:=make(chan privateParallelLine,1)
     readerDone:=make(chan struct{})
     go func(){
-        defer close(incoming)
         defer close(readerDone)
+        defer close(incoming)
         for{
             line,ok:=stream.Next()
             if !ok{return}
@@ -202,8 +202,10 @@ func privateC1ConsumeContinuousSigned(ctx context.Context,pool *privateP5Pool,
     }()
     defer func(){
         cancelConsumer()
-        stream.Close()
+        // Next owns stream counters and reorder state. Join it before
+        // Close prints final telemetry; cancel first to unblock producers.
         <-readerDone
+        stream.Close()
         _ =source.Close()
     }()
     ticker:=time.NewTicker(privateC1FamilyIdlePollInterval)
@@ -256,7 +258,7 @@ func privateC1ConsumeContinuousSigned(ctx context.Context,pool *privateP5Pool,
         if err=buffers.Add(ctx,privateP6Record{
             signedBatchIndex:b.Index,sourceBatchID:b.SourceBatchID,ordinal:localOrdinal,
             prepared:line.source,selectedSinglePass:line.selected,
-            singlePassSecurity:line.security,
+            singlePassSecurity:privateP6SecurityProof(&line),
         });err!=nil{return nil,nil,err}
         localBytes+=int64(len(line.raw))
         rows[b.Window]++

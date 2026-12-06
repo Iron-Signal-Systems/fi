@@ -90,6 +90,12 @@ WHERE source_batch_id=$1 AND record_ordinal BETWEEN $2 AND $3 ORDER BY record_or
         if i != len(ids) { return nil, errors.New("FI bulk source: missing single-batch identities") }
         return ids, nil
     }
+    // A contiguous handoff spanning signed batches need not transmit
+    // one requested key per record. Each range is exact; sparse or
+    // reordered input retains the existing keyed lookup.
+    if ranges:=bulkSourceContiguousRanges(batchIDs,ordinals);len(ranges)>0{
+        return lookupBulkSourceRangeIDs(ctx,tx,batchIDs,ordinals,ids,ranges)
+    }
     rows, err := tx.Query(ctx, `WITH wanted AS (
   SELECT batch_id, ordinal, seq
   FROM unnest($1::bigint[], $2::bigint[]) WITH ORDINALITY AS w(batch_id, ordinal, seq)
@@ -115,6 +121,63 @@ ORDER BY w.seq`, batchIDs, ordinals)
     if err != nil { return nil, err }
     if i != len(ids) { return nil, errors.New("FI bulk source: incomplete cross-batch IDs") }
     return ids, nil
+}
+
+type bulkSourceRange struct{batch,first,last int64}
+
+// Select the range path only when every consecutive batch segment has
+// contiguous ordinals and the three range vectors contain fewer elements
+// than the two exact-key vectors. Never widen a range across a gap.
+func bulkSourceContiguousRanges(batches,ordinals []int64)[]bulkSourceRange{
+    if len(batches)<2||len(batches)!=len(ordinals){return nil}
+    count:=1
+    for i:=1;i<len(batches);i++{
+        if batches[i]!=batches[i-1]{
+            count++
+        }else if ordinals[i]<=ordinals[i-1]||ordinals[i]-ordinals[i-1]!=1{
+            return nil
+        }
+    }
+    if count<2||count>=(len(batches)*2+2)/3{return nil}
+    ranges:=make([]bulkSourceRange,0,count)
+    start:=0
+    for i:=1;i<=len(batches);i++{
+        if i==len(batches)||batches[i]!=batches[start]{
+            ranges=append(ranges,bulkSourceRange{batches[start],ordinals[start],ordinals[i-1]})
+            start=i
+        }
+    }
+    return ranges
+}
+
+func lookupBulkSourceRangeIDs(ctx context.Context,tx pgx.Tx,batchIDs,ordinals,ids []int64,ranges []bulkSourceRange)([]int64,error){
+    batches,first,last:=make([]int64,len(ranges)),make([]int64,len(ranges)),make([]int64,len(ranges))
+    for i,r:=range ranges{batches[i],first[i],last[i]=r.batch,r.first,r.last}
+    rows,err:=tx.Query(ctx,`WITH wanted AS (
+ SELECT batch_id, first_ordinal, last_ordinal, seq
+ FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) WITH ORDINALITY
+ AS w(batch_id, first_ordinal, last_ordinal, seq)
+)
+SELECT sr.source_batch_id, sr.record_ordinal, sr.source_record_id
+FROM wanted w JOIN fi.source_record sr
+ ON sr.source_batch_id=w.batch_id
+ AND sr.record_ordinal BETWEEN w.first_ordinal AND w.last_ordinal
+ORDER BY w.seq, sr.record_ordinal`,batches,first,last)
+    if err!=nil{return nil,err}
+    defer rows.Close()
+    i:=0
+    for rows.Next(){
+        var batch,ordinal,id int64
+        if err:=rows.Scan(&batch,&ordinal,&id);err!=nil{return nil,err}
+        if i>=len(ids)||batch!=batchIDs[i]||ordinal!=ordinals[i]||id<=0{
+            return nil,errors.New("FI bulk source: contiguous cross-batch identity mismatch")
+        }
+        ids[i]=id
+        i++
+    }
+    if err:=rows.Err();err!=nil{return nil,err}
+    if i!=len(ids){return nil,errors.New("FI bulk source: incomplete contiguous cross-batch identities")}
+    return ids,nil
 }
 
 // h16FamilyDrainAtBoundary preserves the existing atomic W128 transaction

@@ -44,20 +44,63 @@ func(w *privateP6SQLCoordinator) prepareSelectiveUSN(ctx context.Context,rows []
 func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     rows []privateP6Record,ids []int64)error{
     if len(rows)!=len(ids){return errors.New("FI P6 USN: source IDs mismatch")}
+    // Live SQL reports the complete module interval, including buffer
+    // drains and identity prefetch. Preserve historical clone timings.
+    liveTiming:=w.tx.canonicalDirect&&w.tx.schema=="fi"
+    if liveTiming{
+        started:=time.Now()
+        defer func(){
+            elapsed:=time.Since(started)
+            w.profile.Projection+=elapsed
+            w.profile.OtherProjection+=elapsed
+        }()
+    }
     // Volume changes need no per-event NTFS identity UPSERT or prior header
     // visibility. Accumulate validated exact signed rows in bounded COPY,
     // within this SAME USN transaction and before its SQL commit acknowledgment.
     copyState:=&usnVolumeChangeCopyState{}
+    // Every row belongs to the same SQL transaction and COPY owner.
+    // Bind that immutable context association once per handoff rather
+    // than allocating a new context for each raw USN event.
+    ctx=context.WithValue(ctx,usnVolumeChangeCopyContextKey{},copyState)
     // A selective observation's nested file is the same relational shape
     // as FileObservation, but keeps its original USN source-record FK.
     // Use a transaction-local bulk state, never a cross-generation queue.
     nested:=newFileObservationBulkState()
-    startedPrepare:=time.Now()
+    var startedPrepare time.Time
+    if !liveTiming{startedPrepare=time.Now()}
     prepared,err:=w.prepareSelectiveUSN(ctx,rows,ids)
-    elapsedPrepare:=time.Since(startedPrepare)
-    w.profile.Projection+=elapsedPrepare
-    w.profile.OtherProjection+=elapsedPrepare
+    if !liveTiming{
+        elapsedPrepare:=time.Since(startedPrepare)
+        w.profile.Projection+=elapsedPrepare
+        w.profile.OtherProjection+=elapsedPrepare
+    }
     if err!=nil{return err}
+    // Preserve the historical clone and noncanonical projector paths.
+    bulkEnabled:=w.tx.canonicalDirect&&w.tx.schema=="fi"
+    var limits c1SelectiveBulkLimits
+    if bulkEnabled{
+        limits,err=c1SelectiveLimits()
+        if err!=nil{return err}
+    }
+    var pending []c1SelectiveBulkItem
+    pendingBytes,pendingTriggers:=0,0
+    var bulkCalls,bulkRows int
+    var bulkWall time.Duration
+    flushSelective:=func()error{
+        if len(pending)==0{return nil}
+        started:=time.Now()
+        if err:=c1ProjectSelectiveBulkWithLimits(ctx,w.tx,w.sourceID,pending,nested,limits);err!=nil{return err}
+        elapsed:=time.Since(started)
+        bulkWall+=elapsed
+        if !liveTiming{w.profile.Projection+=elapsed;w.profile.OtherProjection+=elapsed}
+        bulkCalls++
+        bulkRows+=len(pending)
+        clear(pending)
+        pending=pending[:0]
+        pendingBytes,pendingTriggers=0,0
+        return nil
+    }
     for i,r:=range rows{
         if ids[i]<=0{return errors.New("FI P6 USN: missing signed source FK")}
         if r.prepared.Record.RecordKind!="USNReadBoundary" &&
@@ -70,6 +113,26 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             r.prepared.Record.RecordKind!="USNContinuityGap"{
             return errors.New("FI P6 USN: unreviewed dependent kind")
         }
+        if bulkEnabled&&r.prepared.Record.RecordKind=="USNSelectiveObservation"&&
+            r.prepared.RecordBytes<=limits.signedBytes{
+            p,ok:=prepared[i]
+            if !ok{return errors.New("FI P6 USN: missing prepared selective observation")}
+            if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+            // Size independently by observations, signed bytes, and
+            // trigger cardinality. Encoded SQL parameters are checked
+            // separately before executing the group.
+            if limits.full(len(pending),pendingBytes,pendingTriggers,r.prepared.RecordBytes,len(p.value.TriggerUSNs)){
+                if err:=flushSelective();err!=nil{return err}
+            }
+            pending=append(pending,c1SelectiveBulkItem{id:ids[i],scope:r.prepared.Record.ScopeID,
+                prepared:p,bytes:r.prepared.RecordBytes})
+            pendingBytes+=r.prepared.RecordBytes
+            pendingTriggers+=len(p.value.TriggerUSNs)
+            continue
+        }
+        // A different kind or oversized singleton retains the original
+        // transaction-visible ordering and projector behavior.
+        if err:=flushSelective();err!=nil{return err}
         rowCtx:=ctx
         if r.prepared.Record.RecordKind=="USNSelectiveObservation"{
             rowCtx=context.WithValue(rowCtx,fileObservationBulkContextKey{},nested)
@@ -90,8 +153,8 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             r.prepared.Record.RecordKind!="USNCustodyExclusion" {
             if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
         }
-        started:=time.Now()
-        rowCtx=context.WithValue(rowCtx,usnVolumeChangeCopyContextKey{},copyState)
+        var started time.Time
+        if !liveTiming{started=time.Now()}
         var err error
         if r.prepared.Record.RecordKind=="USNSelectiveObservation"{
             p,ok:=prepared[i]
@@ -106,13 +169,20 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
         }else{
             err=ProjectSourceRecord(rowCtx,w.tx,w.sourceID,ids[i],r.prepared)
         }
-        elapsed:=time.Since(started)
-        w.profile.Projection+=elapsed
-        w.profile.OtherProjection+=elapsed
+        if !liveTiming{
+            elapsed:=time.Since(started)
+            w.profile.Projection+=elapsed
+            w.profile.OtherProjection+=elapsed
+        }
         if err!=nil{return err}
     }
     if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+    if err:=flushSelective();err!=nil{return err}
     if err:=nested.flush(ctx,w.tx);err!=nil{return err}
+    if bulkCalls>0{
+        fmt.Printf("FI C1 USN SELECTIVE BULK rows=%d groups=%d wall=%s max_rows=%d max_signed_bytes=%d max_parameter_bytes=%d max_triggers=%d exact_header_and_multiplicity=true same_sql_transaction=true\n",
+            bulkRows,bulkCalls,bulkWall,limits.rows,limits.signedBytes,limits.parameterBytes,limits.triggers)
+    }
     if copyState.committed>0 {
         fmt.Printf("FI C1 USN VOLUME CHANGE COPY rows=%d calls=%d wall=%s source_parent_preserved=true same_sql_transaction=true\n",
             copyState.committed,copyState.calls,copyState.wall)

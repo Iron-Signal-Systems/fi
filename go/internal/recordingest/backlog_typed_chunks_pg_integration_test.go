@@ -97,6 +97,21 @@ func TestBacklogTypedChunksPostgres(t *testing.T) {
                 storedBatch,storedOrdinal,p.sourceBatchID,p.ordinal)
         }
     }
+    // Multi-batch contiguous ranges resolve actual noncontiguous identity
+    // sequence values, in requested batch-segment order.
+    for _,tc:=range []struct{batches,ordinals,want []int64}{
+        {[]int64{11,11,12,12},[]int64{1,2,1,2},[]int64{101,108,115,122}},
+        {[]int64{12,12,11,11},[]int64{1,2,1,2},[]int64{115,122,101,108}},
+        {[]int64{11,12,11},[]int64{2,1,1},[]int64{108,115,101}},
+    }{
+        ids,err:=lookupBulkSourceRecordIDs(ctx,tx,tc.batches,tc.ordinals)
+        if err!=nil{t.Fatal(err)}
+        for i,id:=range ids{if id!=tc.want[i]{t.Fatalf("lookup ID[%d]=%d want %d",i,id,tc.want[i])}}
+    }
+    if _,err:=lookupBulkSourceRecordIDs(ctx,tx,[]int64{11,11,11,12,12},[]int64{1,2,3,1,2});err==nil{
+        t.Fatal("contiguous range accepted missing source ordinal")
+    }
+
     // Lookup must fail closed when one requested batch+ordinal pair is absent.
     if _,err:=lookupBulkSourceRecordIDs(ctx,tx,[]int64{11,12},
         []int64{1,999});err==nil {t.Fatal("accepted missing parent mapping")}

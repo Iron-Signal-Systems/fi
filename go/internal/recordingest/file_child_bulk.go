@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -122,7 +123,9 @@ func copyFileObservationBulkChildren(ctx context.Context, tx pgx.Tx, pending []f
 		record := p.record
 		if record.hashes != nil {
 			started := time.Now()
-			if err := projectContentHashes(ctx, tx, record.sourceRecordID, *record.hashes); err != nil {
+            var proof *ntfs.ValidatedDescriptors
+            if record.validatedSource!=nil{proof=record.validatedSource.descriptors}
+            if err:=projectContentHashesWithProof(ctx,tx,record.sourceRecordID,*record.hashes,proof);err!=nil{
 				return fmt.Errorf("FI file child hash source record %d: %w", record.sourceRecordID, err)
 			}
 			if counters != nil {
@@ -130,14 +133,14 @@ func copyFileObservationBulkChildren(ctx context.Context, tx pgx.Tx, pending []f
 			}
 		}
 		started := time.Now()
-		if err := projectSecurityACEs(ctx, tx, "fi.security_ace", record.sourceRecordID, record.value.Security.DACL.ACEs); err != nil {
+		if err := projectFileBulkValidatedACEs(ctx,tx,"fi.security_ace",record,record.value.Security.DACL.ACEs,"DACL"); err != nil {
 			return fmt.Errorf("FI file child DACL source record %d: %w", record.sourceRecordID, err)
 		}
 		if counters != nil {
 			counters.Security += time.Since(started)
 		}
 		started = time.Now()
-		if err := projectSecurityACEs(ctx, tx, "fi.sacl_ace", record.sourceRecordID, record.value.SACL.ACL.ACEs); err != nil {
+		if err := projectFileBulkValidatedACEs(ctx,tx,"fi.sacl_ace",record,record.value.SACL.ACL.ACEs,"SACL"); err != nil {
 			return fmt.Errorf("FI file child SACL source record %d: %w", record.sourceRecordID, err)
 		}
 		if counters != nil {
@@ -184,7 +187,14 @@ func visitFileChildRows(p fileObservationBulkRecord,stage int,emit func([]any)er
     switch stage{
     case 0:
 	if v.ContentPrefix != nil {
-		observed, prefix, err := prepareContentPrefixProjection(*v.ContentPrefix)
+        var observed any
+        var prefix []byte
+        var err error
+        if p.validatedSource!=nil&&p.validatedSource.descriptors!=nil&&p.validatedSource.descriptors.ContentPrefixValidated{
+            observed,prefix,err=prepareValidatedContentPrefixProjection(*v.ContentPrefix,p.validatedSource.descriptors.ContentPrefix)
+        }else{
+            observed,prefix,err=prepareContentPrefixProjection(*v.ContentPrefix)
+        }
 		if err != nil {
 			return err
 		}
@@ -229,15 +239,23 @@ func visitFileChildRows(p fileObservationBulkRecord,stage int,emit func([]any)er
 	if err:=emit([]any{id, string(v.StreamInventory.State),
 		nullString(v.StreamInventory.ReasonCode)});err!=nil{return err}
     case 3:
+    var validatedNames []records.ValidatedStreamNames
+    reuseNames:=p.validatedSource!=nil&&p.validatedSource.descriptors!=nil&&p.validatedSource.descriptors.PathsAndStreamsValidated
+    if reuseNames{
+        validatedNames=p.validatedSource.descriptors.StreamNames
+        if len(validatedNames)!=len(v.StreamInventory.Streams){return fmt.Errorf("FI validated stream inventory count changed")}
+    }
 	for i, stream := range v.StreamInventory.Streams {
-		name, err := decodeBase64URL(stream.Identity.NameUTF16LEBase64URL, false, "stream.name")
-		if err != nil {
-			return err
-		}
-		rawName, err := decodeBase64URL(stream.Identity.RawNameUTF16LEBase64URL, true, "stream.raw_name")
-		if err != nil {
-			return err
-		}
+        var name,rawName []byte
+        if reuseNames{
+            name,rawName=validatedNames[i].Name,validatedNames[i].RawName
+        }else{
+            var err error
+            name,err=decodeBase64URL(stream.Identity.NameUTF16LEBase64URL,false,"stream.name")
+            if err!=nil{return err}
+            rawName,err=decodeBase64URL(stream.Identity.RawNameUTF16LEBase64URL,true,"stream.raw_name")
+            if err!=nil{return err}
+        }
 		logical, err := fileBulkNumeric(stream.LogicalSize)
 		if err != nil {
 			return fmt.Errorf("stream.logical_size: %w", err)
@@ -282,7 +300,12 @@ func copyC1LiveFileChildTables(ctx context.Context,tx pgx.Tx,pending []fileObser
         started:=time.Now()
         bytes:=0
         flush:=func()error{
-            if err:=table.copy(ctx,tx);err!=nil{return err}
+            // emit already enforced both live bounds. Do not rescan
+            // every value to recompute the exact same COPY partition.
+            if len(table.rows)==0{return nil}
+            copied,err:=tx.CopyFrom(ctx,pgx.Identifier{"fi",table.name},table.columns,pgx.CopyFromRows(table.rows))
+            if err!=nil{return fmt.Errorf("FI %s bounded child COPY: %w",table.name,err)}
+            if copied!=int64(len(table.rows)){return fmt.Errorf("FI %s bounded child COPY wrote %d of %d",table.name,copied,len(table.rows))}
             clear(table.rows)
             table.rows=table.rows[:0]
             bytes=0
@@ -394,4 +417,19 @@ func fileChildCopyRowBytes(row []any)int{
         }
     }
     return size
+}
+
+// Only complete validated-source proofs may supply descriptor slices.
+// Standalone and historical nonproof callers retain the generic projector.
+func projectFileBulkValidatedACEs(ctx context.Context,tx pgx.Tx,table string,record fileObservationBulkRecord,
+    aces []records.ACEObservation,descriptorKind string)error{
+    state,_:=ctx.Value(aceCopyContextKey{}).(*aceCopyState)
+    if state!=nil&&record.validatedSource!=nil&&record.validatedSource.descriptors!=nil{
+        proof:=record.validatedSource.descriptors
+        switch descriptorKind{
+        case "DACL":return state.addValidatedACL(ctx,tx,table,record.sourceRecordID,aces,proof.DACL)
+        case "SACL":return state.addValidatedACL(ctx,tx,table,record.sourceRecordID,aces,proof.SACL)
+        }
+    }
+    return projectSecurityACEs(ctx,tx,table,record.sourceRecordID,aces)
 }

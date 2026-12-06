@@ -35,41 +35,49 @@ type ContentPrefixObservation struct {
 
 // ValidateContentPrefixObservation validates the bounded source-byte sample.
 func ValidateContentPrefixObservation(value ContentPrefixObservation) error {
+    _,err:=ValidateContentPrefixObservationRaw(value)
+    return err
+}
+
+// ValidateContentPrefixObservationRaw returns the exact decoded bytes from
+// the original validation; nil denotes a non-present observation.
+func ValidateContentPrefixObservationRaw(value ContentPrefixObservation)([]byte,error) {
 	switch value.State {
 	case ContentPrefixNotApplicable:
 		if value.BytesObserved != "" || value.PrefixBase64URL != "" ||
 			value.ReasonCode != "" || value.Detail != "" {
-			return invalid("Conflict", "content_prefix")
+			return nil,invalid("Conflict", "content_prefix")
 		}
-		return nil
+		return nil,nil
 
 	case ContentPrefixError:
 		if err := require(value.ReasonCode, "content_prefix.reason_code"); err != nil {
-			return err
+			return nil,err
 		}
 		if value.BytesObserved != "" || value.PrefixBase64URL != "" {
-			return invalid("Conflict", "content_prefix")
+			return nil,invalid("Conflict", "content_prefix")
 		}
-		return nil
+		return nil,nil
 
 	case ContentPrefixPresent:
 		if value.ReasonCode != "" || value.Detail != "" {
-			return invalid("Conflict", "content_prefix")
+			return nil,invalid("Conflict", "content_prefix")
 		}
 		count, err := canonicalUnsigned(value.BytesObserved)
 		if err != nil || count > ContentPrefixMaxBytes {
-			return invalid("InvalidDecimal", "content_prefix.bytes_observed")
+			return nil,invalid("InvalidDecimal", "content_prefix.bytes_observed")
 		}
 		decoded, err := decodeBase64URL(value.PrefixBase64URL, "content_prefix.prefix_base64url")
 		if err != nil {
-			return err
+			return nil,err
 		}
 		if uint64(len(decoded)) != count {
-			return invalid("Conflict", "content_prefix")
+			return nil,invalid("Conflict", "content_prefix")
 		}
-		return nil
+        if decoded==nil{decoded=[]byte{}}
+        return decoded,nil
 
 	default:
-		return invalid("UnsupportedValue", "content_prefix.state")
+		return nil,invalid("UnsupportedValue", "content_prefix.state")
 	}
 }

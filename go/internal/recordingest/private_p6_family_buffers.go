@@ -61,9 +61,18 @@ type privateP6Record struct{
     ordinal int64
     prepared SourceRecord
     selectedSinglePass bool
-    singlePassSecurity securityBulkRecord
+    singlePassSecurity *securityBulkRecord // allocated only for a selected Security event
 }
-func (r privateP6Record) valid()bool{
+// Copy the selected typed payload into its own immutable lifetime, not
+// the pooled P5 task or the full prepared-line wrapper. All other families
+// carry only a nil pointer instead of an embedded Security event.
+func privateP6SecurityProof(line *privateParallelLine)*securityBulkRecord{
+    if line==nil||!line.selected{return nil}
+    proof:=line.security
+    return &proof
+}
+
+func (r *privateP6Record) valid()bool{
     return r.signedBatchIndex>=0 && r.sourceBatchID>0 && r.ordinal>0 &&
         r.prepared.RecordBytes>0 &&
         r.prepared.RecordBytes==len(r.prepared.RawRecordBytes) &&
