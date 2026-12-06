@@ -4,7 +4,7 @@
 // Use of this source code is governed by the File Intelligence (FI)
 // Source Review License, Version 1.0, found in the repository root LICENSE file.
 //
-// Clone-only C1: independent P6 COMMIT-readiness accounting. Group boundaries
+// C1: independent P6 COMMIT-readiness accounting. Group boundaries
 // are NOT P5/P6 flush or restart boundaries. An original receiver-verified
 // group becomes eligible for read-only verification after all of its cached
 // batch boundaries pass count/byte/LF checks, every source-parent SQL
@@ -96,38 +96,50 @@ func(t *privateC1CommitReady) committed(rows []privateP6Record,parent bool)error
     if t==nil||len(rows)==0{
         return errors.New("FI C1 committed readiness: empty durable SQL receipt")
     }
-    // Count outside the mutex to avoid adding per-record lock contention.
-    counts:=make([]int64,len(t.groups))
+    // A handoff normally contains consecutive records in one or a few
+    // signed groups. Cache the current group range and count only touched
+    // groups. Out-of-order rows still resolve against exact signed bounds.
+    counts:=make(map[int]int64)
+    var touched []int
+    idx:=-1
     for _,row:=range rows{
-        idx:=sort.Search(len(t.groups),func(i int)bool{
-            return row.signedBatchIndex<t.groups[i].endBatch
-        })
-        if idx>=len(t.groups)||
-            row.signedBatchIndex<t.groups[idx].firstBatch||
-            row.signedBatchIndex>=t.groups[idx].endBatch{
-            return fmt.Errorf("FI C1 committed readiness: committed batch %d outside signed groups",
-                row.signedBatchIndex)
+        batch:=row.signedBatchIndex
+        if idx<0||batch<t.groups[idx].firstBatch||batch>=t.groups[idx].endBatch{
+            idx=sort.Search(len(t.groups),func(i int)bool{
+                return batch<t.groups[i].endBatch
+            })
+            if idx>=len(t.groups)||batch<t.groups[idx].firstBatch||batch>=t.groups[idx].endBatch{
+                return fmt.Errorf("FI C1 committed readiness: committed batch %d outside signed groups",batch)
+            }
         }
+        if counts[idx]==0{touched=append(touched,idx)}
         counts[idx]++
     }
+    // Preserve deterministic signed-order notification within a transaction.
+    sort.Ints(touched)
     t.mu.Lock()
     defer t.mu.Unlock()
     if t.failed!=nil{return t.failed}
     if t.finished{return errors.New("FI C1 committed readiness: SQL commit after completion")}
-    for idx,n:=range counts{
-        if n==0{continue}
+    // Validate every delta before changing any group. A failed transaction
+    // receipt cannot partially advance accounting or release a READY.
+    for _,idx:=range touched{
+        n:=counts[idx]
         g:=&t.groups[idx]
-        if parent{g.source+=n}else{g.typed+=n}
-        if g.source>g.expected||g.typed>g.expected{
-            t.failed=fmt.Errorf("FI C1 committed readiness: group %d overcommitted source=%d typed=%d expected=%d",
-                idx+t.start,g.source,g.typed,g.expected)
+        current:=g.typed
+        if parent{current=g.source}
+        if current>g.expected||n>g.expected-current{
+            t.failed=fmt.Errorf("FI C1 committed readiness: group %d overcommitted source=%d typed=%d incoming=%d parent=%t expected=%d",
+                idx+t.start,g.source,g.typed,n,parent,g.expected)
             return t.failed
         }
     }
-    for idx,n:=range counts{
-        if n>0{
-            if err:=t.readyLocked(idx+t.start);err!=nil{return err}
-        }
+    for _,idx:=range touched{
+        g:=&t.groups[idx]
+        if parent{g.source+=counts[idx]}else{g.typed+=counts[idx]}
+    }
+    for _,idx:=range touched{
+        if err:=t.readyLocked(idx+t.start);err!=nil{return err}
     }
     return nil
 }
