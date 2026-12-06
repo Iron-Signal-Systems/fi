@@ -25,3 +25,25 @@ Retry the same rollover snapshot on an explicit pool capacity denial using the c
 ### Transitional Security conversion protection
 
 The independent producer policy no longer accepts or renders `processing_headroom`. Until durable per-segment conversion admission replaces the legacy protected reservation class, Security derives that internal allowance from one configured rollover, **within** its existing working allocation, never in addition to it. Other producers have zero processing allowance. This is an intermediate safety constraint, not completion of the no-fixed-headroom architecture gate.
+
+
+## Runtime recovery and efficiency corrections
+
+The December 6 lab recovery preserved the original governed baseline run, resumed the installed producers and cleared earlier sender generations. This was an operator-controlled stop/reconcile/resume, not proof of automatic lane recovery or sustained acceptance.
+
+Implemented on the development branch:
+- Bounded Windows replacement retry for the same synced governed/server checkpoint temporary file; persistent denial remains fail-closed.
+- Explicit elevated `fi-collector.exe -recover-storage`: verify installed independent custody and SCM contracts, serialize recovery commands, stop sender/governed/server/USN/Security, prove all writers stopped with no process, restart storage authority and wait for reconciliation readiness, then resume server/USN/Security/governed/sender. No force stop, checkpoint reset, fresh install or direct custody deletion. Stop on a failed phase; report the failure. This is not autonomous recovery.
+- Reuse the verified ACK status from sender discovery in the same lane's serial delivery loop. Exact transfer identity and reclamation verification remain mandatory.
+- Retire in-memory finalized baseline history only after durable catalog commit and release, avoiding cumulative history copying at every checkpoint.
+
+### Remaining implementation requirements (not delivered by these corrections)
+
+1. One common configurable transport batch policy for all four producers: up to 250,000 records, 128 MiB uncompressed, or five minutes of age (first limit reached), with a final partial batch at completion or controlled rollover. These size and age values are initial proposed settings; no empty batches. Preserve record size and allocation ceilings. Native read/processing group limits are not publication thresholds.
+2. Baseline durable open-batch progress: a checkpoint may advance only after corresponding evidence bytes and task discovery are durable. Persist recoverable open-batch identity, committed byte/record boundary and exact source membership; reconstruct or truncate only uncommitted suffixes on restart. Finalize/release only at common publication boundaries. Test interruption before/after every sync, checkpoint, publication and release. Do not simply enlarge the 1,024-entry checkpoint or remove writer Flush until the replacement durability protocol is proven.
+3. Security durable capture segmentation: separate native 32-event reads from raw segment persistence, bounded bytes/time/count, bookmark advancement only after durable capture. Separate conversion group limits from transport publication. Review repeated recovery, source reads, replay construction and storage reservation calls; remove duplicates only with exact crash/tamper proof retained.
+4. USN: preserve native journal retention, ordering and consumer ownership, separate bounded source capture and processing groups from publication; consolidate overlapping configuration without expanding unsafe in-memory bounds.
+5. Storage authority: routine clean restart from verified durable accounting state versus exceptional measured reconciliation; design exclusive affected-root repair, retain charges for uncertain operations, and resume only the affected lane. No producer may self-clear a poisoned ledger. Automatic repair must not bypass the authority, stop healthy lanes unnecessarily, or silently lose continuity.
+6. Measure startup phases and native CPU, I/O, reservation, enumeration, hash and verification counts. Replace repeated work and idle scans with owner-driven notifications where safe; validate worker contention across lanes. Preserve least privilege and exact provenance.
+7. Tests: full Windows CI and existing security gates, native 22B checkpoint contention and recovery fault injection, sustained live workload, 20-million-file baseline, concurrent capture and outage/ACK reclamation. Compare actual record count, byte size, age/closure reason, batches, CPU and disk I/O against the installed candidate. No deployment or release until acceptance passes.
+
