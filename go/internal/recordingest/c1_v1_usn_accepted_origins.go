@@ -21,7 +21,8 @@ func verifyC1V1AcceptedOrigins(ctx context.Context,tx pgx.Tx,generationID int64)
  var id int64
  err:=tx.QueryRow(ctx,`
 WITH observations AS MATERIALIZED (
- SELECT o.* FROM fi.usn_selective_observation o
+ SELECT o.source_record_id,o.original_capture_source_record_id,o.file_ntfs_object_id
+ FROM fi.usn_selective_observation o
  JOIN fi.source_record sr USING(source_record_id)
  JOIN fi.source_batch sb USING(source_batch_id)
  WHERE sb.recorded_generation_id=$1
@@ -33,23 +34,39 @@ WITH observations AS MATERIALIZED (
 ), wanted AS (
  SELECT DISTINCT o.original_capture_source_record_id,o.file_ntfs_object_id,t.usn
  FROM claimed t JOIN observations o USING(source_record_id)
-), matching_events AS MATERIALIZED (
- SELECT h.source_record_id AS header_id,obj.ntfs_object_id,c.usn,
-        cb.recorded_generation_id
+), resolved_wanted AS MATERIALIZED (
+ SELECT h.source_record_id AS header_id,obj.ntfs_object_id,w.usn,
+        h.source_id,h.capture_scope_id,h.journal_id,h.start_usn,h.next_usn,
+        h.source_batch_sha256,h.source_record_count,
+        obj.identity_method_version,obj.file_reference_number,
+        CASE WHEN obj.sequence_number BETWEEN 0 AND 2147483647
+             THEN obj.sequence_number::integer END AS file_sequence_number
  FROM wanted w
  JOIN fi.usn_volume_header h ON h.source_record_id=w.original_capture_source_record_id
  JOIN fi.ntfs_object obj ON obj.ntfs_object_id=w.file_ntfs_object_id
- JOIN fi.usn_volume_change c
-   ON c.source_id=h.source_id AND c.capture_scope_id=h.capture_scope_id
-  AND c.journal_id=h.journal_id AND c.start_usn=h.start_usn AND c.next_usn=h.next_usn
-  AND c.source_batch_sha256=h.source_batch_sha256 AND c.source_record_count=h.source_record_count
-  AND c.file_identity_method=obj.identity_method_version AND c.file_reference_number=obj.file_reference_number
-  AND c.file_sequence_number=obj.sequence_number AND c.usn=w.usn
+ WHERE obj.ntfs_volume_id=h.ntfs_volume_id
+), matching_events AS MATERIALIZED (
+ SELECT w.header_id,w.ntfs_object_id,c.usn,cb.recorded_generation_id
+ FROM resolved_wanted w
+ -- Keep the raw lookup parameterized by the already resolved complete key.
+ -- OFFSET 0 prevents flattening into a catastrophically reordered interval join.
+ -- The guarded cast matches the raw integer index without narrowing valid facts.
+ CROSS JOIN LATERAL (
+   SELECT c.source_record_id,c.usn
+   FROM fi.usn_volume_change c
+   WHERE c.source_id=w.source_id AND c.capture_scope_id=w.capture_scope_id
+     AND c.file_reference_number=w.file_reference_number
+     AND c.file_sequence_number=w.file_sequence_number AND c.usn=w.usn
+     AND c.journal_id=w.journal_id AND c.start_usn=w.start_usn AND c.next_usn=w.next_usn
+     AND c.source_batch_sha256=w.source_batch_sha256 AND c.source_record_count=w.source_record_count
+     AND c.file_identity_method=w.identity_method_version
+   OFFSET 0
+ ) c
  JOIN fi.source_record cs ON cs.source_record_id=c.source_record_id
  JOIN fi.source_batch cb ON cb.source_batch_id=cs.source_batch_id
  JOIN fi.recorded_generation cg ON cg.recorded_generation_id=cb.recorded_generation_id
- WHERE obj.ntfs_volume_id=h.ntfs_volume_id AND cg.source_id=h.source_id
-   AND cs.record_kind='USNVolumeChange' AND cs.scope_id=h.capture_scope_id
+ WHERE cg.source_id=w.source_id
+   AND cs.record_kind='USNVolumeChange' AND cs.scope_id=w.capture_scope_id
 ), headers AS MATERIALIZED (
  SELECT o.source_record_id,hb.recorded_generation_id
  FROM observations o

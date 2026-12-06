@@ -336,6 +336,20 @@ RETURNING source_record_id
     );err!=nil{
         t.Fatalf("real direct C1 source-bound USN acceptance gate rejected valid evidence: %v",err)
     }
+    // A wider SQL object sequence cannot match an integer raw sequence.
+    // The guarded indexed lookup must reject rather than overflow or round.
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_wide_sequence");err!=nil{t.Fatal(err)}
+    if _,err:=tx.Exec(ctx,`
+UPDATE fi.ntfs_object SET sequence_number=2147483648
+WHERE ntfs_object_id=(SELECT file_ntfs_object_id FROM fi.usn_selective_observation WHERE source_record_id=$1)
+`,observedRecordID);err!=nil{t.Fatal(err)}
+    if err:=verifyC1V1AcceptedOrigins(ctx,tx,observationGenerationID);err==nil{
+        t.Fatal("B accepted an unrepresentable original sequence")
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_wide_sequence");err!=nil{t.Fatal(err)}
+    if err:=verifyC1V1AcceptedOrigins(ctx,tx,observationGenerationID);err!=nil{
+        t.Fatalf("B rejected restored exact sequence: %v",err)
+    }
     if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_unaccepted_origin");err!=nil{t.Fatal(err)}
     if _,err:=tx.Exec(ctx,"DELETE FROM fi.ingest_journal WHERE source_id=$1 AND generation_id='ci-disposable-usn-volume-origin'",sourceID);err!=nil{t.Fatal(err)}
     if err:=c1VerifyDirectCanonicalUSNInSnapshot(ctx,tx,sourceID,"ci-disposable-usn-later-observation");err==nil{
