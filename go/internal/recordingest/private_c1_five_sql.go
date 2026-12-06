@@ -16,6 +16,7 @@ import (
     "errors"
     "fmt"
     "os"
+    "reflect"
     "strconv"
     "strings"
     "sync"
@@ -1040,7 +1041,15 @@ func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,ro
     if len(lane.outstanding)>=w.familyHandoffLimit(f){
         started:=time.Now()
         lane.backpressureWaits++
-        err:=w.waitNextFamily(ctx,f)
+        var err error
+        if f==privateP6USN && w.sharedExecutor!=nil {
+            // The dispatcher owns the actual USN dependency fences. A
+            // reader credit is not a signed-order dependency: reclaim any
+            // completed job rather than waiting behind an unrelated slow one.
+            err=w.waitAnyUSNFamily(ctx)
+        }else{
+            err=w.waitNextFamily(ctx,f)
+        }
         waited:=time.Since(started)
         lane.backpressureWaitWall+=waited
         if waited>=300*time.Millisecond{
@@ -1207,6 +1216,54 @@ func(w *privateC1FiveSQL) waitNextFamily(ctx context.Context,f privateP6Family)e
         }
         return nil
     }
+}
+
+// Only the signed reader owns these one-shot acknowledgments. USN's
+// dependency dispatcher retains its separate broadcast commit fences;
+// reclaiming a completed reader credit out of order cannot release one.
+// Keep the bounded envelope and propagate every failed or missing ACK.
+func(w *privateC1FiveSQL) waitAnyUSNFamily(ctx context.Context)error{
+    if w==nil||ctx==nil||w.ctx==nil||w.lanes[privateP6USN]==nil{
+        return errors.New("FI C1: invalid USN family acknowledgment")
+    }
+    lane:=w.lanes[privateP6USN]
+    if len(lane.outstanding)==0{return nil}
+    retire:=func(i int,err error,ok bool)error{
+        copy(lane.outstanding[i:],lane.outstanding[i+1:])
+        last:=len(lane.outstanding)-1
+        lane.outstanding[last]=nil
+        lane.outstanding=lane.outstanding[:last]
+        if !ok&&err==nil{err=errors.New("missing SQL writer acknowledgment")}
+        if err!=nil{
+            w.failed=fmt.Errorf("FI C1: family %s SQL commit: %w",privateP6FamilyNames[privateP6USN],err)
+            return w.failed
+        }
+        return nil
+    }
+    if err:=ctx.Err();err!=nil{return err}
+    if err:=w.ctx.Err();err!=nil{return err}
+    // Usually an existing commit is already available; no allocation or
+    // dynamic select is needed on that path.
+    for i,ack:=range lane.outstanding{
+        select{
+        case err,ok:=<-ack:return retire(i,err,ok)
+        default:
+        }
+    }
+    // No job has finished. Sleep until any exact ACK or cancellation.
+    // The select is bounded by the existing USN family credit limit.
+    cases:=make([]reflect.SelectCase,0,len(lane.outstanding)+2)
+    cases=append(cases,reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(ctx.Done())},
+        reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(w.ctx.Done())})
+    for _,ack:=range lane.outstanding{
+        cases=append(cases,reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(ack)})
+    }
+    i,v,ok:=reflect.Select(cases)
+    if i==0{return ctx.Err()}
+    if i==1{return w.ctx.Err()}
+    var err error
+    if ok&&!v.IsNil(){err=v.Interface().(error)}
+    return retire(i-2,err,ok)
 }
 
 func(w *privateC1FiveSQL) WaitFamily(ctx context.Context,f privateP6Family)error{
