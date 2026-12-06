@@ -295,6 +295,17 @@ func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,l
  if err!=nil{return zero,err}
  defer windows.CloseHandle(ch)
  if !nativePathMatch(cw,root.Identity,expected){return zero,ErrReclamationProof}
+ entries,err:=os.ReadDir(path)
+ if err!=nil{return zero,err}
+ for _,entry:=range entries{
+  switch entry.Name(){
+  case "intent.json","pool-handoff.json","pool-source-retired.json":
+   if !entry.Type().IsRegular(){return zero,ErrReclamationProof}
+  case "retired-source","snapshot","sealed":
+   if !entry.IsDir()||entry.Type()&os.ModeSymlink!=0{return zero,ErrReclamationProof}
+  default:return zero,ErrReclamationProof
+  }
+ }
  receipts:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
  fmt.Fprintf(receipts.digest,"claim:%d\n",cw.FileIndex)
  for _,name:=range []string{"intent.json","pool-handoff.json","pool-source-retired.json"}{

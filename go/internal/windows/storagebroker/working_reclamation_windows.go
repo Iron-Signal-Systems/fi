@@ -39,7 +39,11 @@ func workingCopyFootprint(w ficustody.BoundedWorkingClaimFootprint)(ficustody.Re
 // The shared pool and immutable receipts are read for proof but never
 // included in the credit. Independent sender rollover owns the claim
 // exclusively until the authority returns; no delivery is admitted yet.
-func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+type workingReclaimWitness struct{
+ claim ficustody.BoundedWorkingClaimFootprint
+ pool ficustody.BoundedPoolGenerationFootprint
+}
+func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string,w *workingReclaimWitness)(ficustody.ReclamationFootprint,error){
  var zero ficustody.ReclamationFootprint
  if root!=s.workingRootID(){return zero,ficustody.ErrAccountingAccess}
  before,err:=ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
@@ -57,7 +61,23 @@ func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string)(ficu
   proof.RetiredSource!=(after.RetiredSource.Identity!="")||
   proof.Snapshot!=(after.Snapshot.Identity!="")||
   proof.Sealed!=(after.Sealed.Identity!=""){return zero,ficustody.ErrReclamationProof}
+ *w=workingReclaimWitness{claim:after,pool:poolAfter}
  return workingCopyFootprint(after)
+}
+
+// The sender owns this active claim exclusively until the request returns.
+// Reopen native identities without rereading the immutable payload. The
+// transport deletion operation still independently validates exact content.
+func(s poolReclaimScope) checkWorkingWitness(ctx context.Context,root,id string,w workingReclaimWitness,absent bool)error{
+ if root!=s.workingRootID(){return ficustody.ErrAccountingAccess}
+ claim,err:=ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
+ if err!=nil{return err}
+ pool,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
+ if err!=nil{return err}
+ want:=w.claim
+ if absent{want=ficustody.BoundedWorkingClaimFootprint{Receipts:w.claim.Receipts}}
+ if claim!=want||pool!=w.pool{return ficustody.ErrReclamationProof}
+ return nil
 }
 
 // Server-owned policy. Do not enable it through IPC until the bounded
@@ -66,13 +86,16 @@ func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string)(ficu
 func reclaimTransferredWorking(ctx context.Context,a *ficustody.StorageAccounting,s poolReclaimScope,id string)(uint64,error){
  if ctx==nil||a==nil||s.route.ID==""{return 0,ficustody.ErrAccountingAccess}
  root:=s.workingRootID()
+ var witness workingReclaimWitness
  return a.ReclaimVerifiedObject(ctx,root,id,ficustody.VerifiedReclamation{
-  Inspect:s.inspectWorking,
+  Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){return s.inspectWorking(ctx,root,id,&witness)},
   Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
-   current,err:=s.inspectWorking(ctx,root,id)
-   if err!=nil||current!=before{return errors.Join(err,ficustody.ErrReclamationProof)}
+   measured,err:=workingCopyFootprint(witness.claim)
+   if err!=nil||measured!=before{return errors.Join(err,ficustody.ErrReclamationProof)}
+   if err:=s.checkWorkingWitness(ctx,root,id,witness,false);err!=nil{return err}
    return transportsender.ReclaimTransferredWorkingCopies(ctx,s.pool.Spec.Path,s.source,s.route,id)
   },
+  VerifyAbsent:func(ctx context.Context,root,id string)error{return s.checkWorkingWitness(ctx,root,id,witness,true)},
  })
 }
 

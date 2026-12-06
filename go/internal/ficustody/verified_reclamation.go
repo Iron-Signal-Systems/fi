@@ -28,6 +28,11 @@ type ReclamationFootprint struct{
 type VerifiedReclamation struct{
  Inspect func(context.Context,string,string)(ReclamationFootprint,error)
  Reclaim func(context.Context,string,string,ReclamationFootprint)error
+ // VerifyAbsent is an optional authority-owned native postcondition.
+ // It must prove all eligible names/aliases absent and protected witnesses
+ // unchanged; it need not repeat content validation of an already deleted
+ // object. Other policies retain the original full Inspect fallback.
+ VerifyAbsent func(context.Context,string,string)error
 }
 
 func validReclamationObjectID(id string)bool{
@@ -76,9 +81,15 @@ func(a *StorageAccounting) ReclaimVerifiedObject(ctx context.Context,rootID,obje
   // A cancelled or failed removal may already have changed the namespace.
   return 0,errors.Join(err,a.PoisonRoot(rootID))
  }
- after,err:=policy.Inspect(ctx,rootID,objectID)
- if err!=nil||after!=(ReclamationFootprint{}){
-  return 0,errors.Join(err,ErrReclamationProof,a.PoisonRoot(rootID))
+ if policy.VerifyAbsent!=nil{
+  if err:=policy.VerifyAbsent(ctx,rootID,objectID);err!=nil{
+   return 0,errors.Join(err,ErrReclamationProof,a.PoisonRoot(rootID))
+  }
+ }else{
+  after,err:=policy.Inspect(ctx,rootID,objectID)
+  if err!=nil||after!=(ReclamationFootprint{}){
+   return 0,errors.Join(err,ErrReclamationProof,a.PoisonRoot(rootID))
+  }
  }
  // Do not credit a poisoned ledger, even when an unrelated concurrent
  // transaction poisoned it while the object was being removed.

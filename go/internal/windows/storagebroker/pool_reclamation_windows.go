@@ -65,7 +65,11 @@ func(s poolReclaimScope) metadataRootID()string{return strings.ToLower(s.working
 // inspect verifies both the durable ACK's native receipt and the exact
 // pool artifacts before and after content validation. The caller must
 // exclude competing operations on this generation, not on other lanes.
-func(s poolReclaimScope) inspect(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+type poolReclaimWitness struct{
+ receipt ficustody.ReclamationFootprint
+ generation ficustody.BoundedPoolGenerationFootprint
+}
+func(s poolReclaimScope) inspect(ctx context.Context,root,id string,w *poolReclaimWitness)(ficustody.ReclamationFootprint,error){
  var zero ficustody.ReclamationFootprint
  if root!=strings.ToLower(s.pool.Identity.FinalPath){return zero,ficustody.ErrAccountingAccess}
  receiptBefore,err:=ficustody.MeasureBoundedClosedPoolReceipt(ctx,s.working,s.lane,s.writers,id,s.maxNodes)
@@ -81,9 +85,22 @@ func(s poolReclaimScope) inspect(ctx context.Context,root,id string)(ficustody.R
  if receiptBefore!=receiptAfter||before!=after||proof.Active!=(after.Active.Identity!="")||proof.Delivered!=(after.Delivered.Identity!=""){
   return zero,ficustody.ErrReclamationProof
  }
+ *w=poolReclaimWitness{receipt:receiptAfter,generation:after}
  if proof.Active{return after.Active,nil}
  if proof.Delivered{return after.Delivered,nil}
  return zero,nil
+}
+
+func(s poolReclaimScope) checkPoolWitness(ctx context.Context,root,id string,w poolReclaimWitness,absent bool)error{
+ if root!=strings.ToLower(s.pool.Identity.FinalPath){return ficustody.ErrAccountingAccess}
+ receipt,err:=ficustody.MeasureBoundedClosedPoolReceipt(ctx,s.working,s.lane,s.writers,id,s.maxNodes)
+ if err!=nil{return err}
+ generation,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
+ if err!=nil{return err}
+ want:=w.generation
+ if absent{want=ficustody.BoundedPoolGenerationFootprint{}}
+ if receipt!=w.receipt||generation!=want{return ficustody.ErrReclamationProof}
+ return nil
 }
 
 // reclaimAcknowledgedPool is a server-side policy entry point only.
@@ -95,13 +112,15 @@ func(s poolReclaimScope) inspect(ctx context.Context,root,id string)(ficustody.R
 func reclaimAcknowledgedPool(ctx context.Context,a *ficustody.StorageAccounting,s poolReclaimScope,id string)(uint64,error){
  if a==nil||ctx==nil||s.route.ID==""{return 0,ficustody.ErrAccountingAccess}
  root:=strings.ToLower(s.pool.Identity.FinalPath)
+ var witness poolReclaimWitness
  return a.ReclaimVerifiedObject(ctx,root,id,ficustody.VerifiedReclamation{
-  Inspect:s.inspect,
+  Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){return s.inspect(ctx,root,id,&witness)},
   Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
-   current,err:=s.inspect(ctx,root,id)
-   if err!=nil||current!=before{return errors.Join(err,ficustody.ErrReclamationProof)}
+   if before!=witness.generation.Active&&before!=witness.generation.Delivered{return ficustody.ErrReclamationProof}
+   if err:=s.checkPoolWitness(ctx,root,id,witness,false);err!=nil{return err}
    return transportsender.ReclaimClosedPoolGeneration(ctx,s.pool.Spec.Path,s.source,transportsender.IndependentPoolWork{ClaimRoot:s.route.ClaimRoot,GenerationID:id})
   },
+  VerifyAbsent:func(ctx context.Context,root,id string)error{return s.checkPoolWitness(ctx,root,id,witness,true)},
  })
 }
 

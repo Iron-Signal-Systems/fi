@@ -110,3 +110,32 @@ func TestVerifiedReclamationEmptyTombstoneIsNotAbsence(t *testing.T){
  u,err:=a.Usage("working")
  if err!=nil||u.UsedBytes!=500||u.Poisoned||removals!=1{t.Fatalf("empty object credited or replayed: %+v %d %v",u,removals,err)}
 }
+
+func TestVerifiedReclamationNativePostconditionAvoidsRepeatedContentInspection(t *testing.T){
+ for _,fail:=range []bool{false,true}{
+  a:=reclaimFixture(t)
+  inspections,postchecks,removals:=0,0,0
+  witness:=ReclamationFootprint{strings.Repeat("f",64),100}
+  present:=true
+  policy:=VerifiedReclamation{
+   Inspect:func(context.Context,string,string)(ReclamationFootprint,error){inspections++;return witness,nil},
+   Reclaim:func(_ context.Context,root,id string,before ReclamationFootprint)error{
+    if before!=witness{t.Fatal("incorrect initial witness")}
+    removals++
+    if !fail{present=false}
+    return nil
+   },
+   VerifyAbsent:func(_ context.Context,root,id string)error{
+    postchecks++
+    if root!="working"||id!="batch-native"||present{return ErrReclamationProof}
+    return nil
+   },
+  }
+  n,err:=a.ReclaimVerifiedObject(context.Background(),"working","batch-native",policy)
+  u,_:=a.Usage("working")
+  if inspections!=1||postchecks!=1||removals!=1{t.Fatal("content inspection repeated")}
+  if fail{
+   if n!=0||!errors.Is(err,ErrStorageAccountingPoisoned)||u.UsedBytes!=500||!u.Poisoned{t.Fatalf("failed postcondition credited: %d %v %+v",n,err,u)}
+  }else if n!=100||err!=nil||u.UsedBytes!=400||u.Poisoned{t.Fatalf("valid postcondition rejected: %d %v %+v",n,err,u)}
+ }
+}
