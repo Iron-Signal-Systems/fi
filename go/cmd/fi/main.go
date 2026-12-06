@@ -38,16 +38,18 @@ type walkOutput struct {
 func main() {
     // Observation is an exclusive SCM image. Dispatch before any common
     // collector startup journaling or flag handling.
-    image,err:=os.Executable()
-    if err!=nil{fmt.Fprintln(os.Stderr,"ERROR: resolve FI executable:",err);os.Exit(1)}
-    selected,err:=governedObservationInvocation(image,os.Args[1:])
-    if err!=nil{fmt.Fprintln(os.Stderr,"ERROR:",err);os.Exit(2)}
-    if selected{
-        if err:=runInstalledGovernedObservationEngineService();err!=nil{
-            fmt.Fprintln(os.Stderr,"ERROR: FI governed observation engine:",err)
-            os.Exit(1)
+    {
+        image,err:=os.Executable()
+        if err!=nil{fmt.Fprintln(os.Stderr,"ERROR: resolve FI executable:",err);os.Exit(1)}
+        selected,err:=governedObservationInvocation(image,os.Args[1:])
+        if err!=nil{fmt.Fprintln(os.Stderr,"ERROR:",err);os.Exit(2)}
+        if selected{
+            if err:=runInstalledGovernedObservationEngineService();err!=nil{
+                fmt.Fprintln(os.Stderr,"ERROR: FI governed observation engine:",err)
+                os.Exit(1)
+            }
+            return
         }
-        return
     }
     // Explicit administrator recovery; never acquire a producer writer or journal a new baseline.
     if len(os.Args)>1&&os.Args[1]=="-recover-storage"{
