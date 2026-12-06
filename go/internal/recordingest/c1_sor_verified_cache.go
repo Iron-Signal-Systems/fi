@@ -15,6 +15,7 @@ import (
     "context"
     "crypto/sha256"
     "encoding/hex"
+    "encoding/json"
     "errors"
     "fmt"
     "hash"
@@ -131,8 +132,12 @@ func c1SoRVerifiedCacheGeneration(ctx context.Context,source,generation string,
     }
     fmt.Fprintf(os.Stderr,"FI C1 SOR VERIFIED CACHE INPUT PASS batches=%d records=%d data_bytes=%d original_custody_present=true independent_b_required=true cache_mode=%s\n",
         len(batches),totalRows,totalBytes,mode)
-    return &PreparedGeneration{Batches:batches,Receipt:receipt,ReceiptSHA256:receiptSHA,
-        ReceiptBytes:len(raw),ReceiptRawBytes:raw},nil
+    prepared:=&PreparedGeneration{Batches:batches,Receipt:receipt,ReceiptSHA256:receiptSHA,
+        ReceiptBytes:len(raw),ReceiptRawBytes:raw}
+    if mode=="receiver"{
+        prepared.receiverUSNKindIndex=c1LoadReceiverUSNKindIndex(dir,prepared)
+    }
+    return prepared,nil
 }
 
 // The isolated benchmark-cache B below remains available ONLY to clone
@@ -244,4 +249,21 @@ func c1NativeBVerifyReceiverCommitReadyGroups(ctx context.Context,
         if err:=onGroup(i+1,true);err!=nil{return err}
     }
     return nil
+}
+
+// Missing, malformed or mismatched metadata is never negative evidence.
+// Fall back to the original complete admission scan in all such cases.
+func c1LoadReceiverUSNKindIndex(dir string,g *PreparedGeneration)[]generationrecorder.ReceiverUSNBatchKinds{
+    raw,err:=c1ReadReceiverVerifiedCacheFile(filepath.Join(dir,generationrecorder.ReceiverUSNKindIndexName),8<<20)
+    if err!=nil{return nil}
+    var index generationrecorder.ReceiverUSNKindIndex
+    if json.Unmarshal(raw,&index)!=nil||index.Version!=generationrecorder.ReceiverUSNKindIndexVersion||
+        index.ReceiptSHA256!=g.ReceiptSHA256||index.TransferSHA256!=g.Receipt.TransferSHA256||
+        len(index.Batches)!=len(g.Batches){return nil}
+    for i,entry:=range index.Batches{
+        m:=g.Batches[i].Manifest
+        if entry.Records!=uint64(m.RecordCount)||entry.Bytes!=uint64(m.DataBytes)||
+            !entry.Valid(){return nil}
+    }
+    return index.Batches
 }

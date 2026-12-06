@@ -24,6 +24,7 @@ type receiverVerifiedBatchWriter struct {
 	index uint64
 	lastDataID string
 	shared bool
+    kindIndex []ReceiverUSNBatchKinds
 }
 type receiverVerifiedBatchMarker struct {
 	ReceiptSHA256 string `json:"receipt_sha256"`
@@ -90,7 +91,12 @@ func(w *receiverVerifiedBatchWriter)Consume(name string,reader io.Reader,
 	if w.shared { perm=0640 }
 	file,err:=os.OpenFile(path,os.O_WRONLY|os.O_CREATE|os.O_EXCL,perm)
 	if err!=nil{return err}
-	validateErr:=validate(name,io.TeeReader(reader,file))
+    var inventory receiverUSNKindScanner
+    var output io.Writer=file
+    if kind==artifactKindData{
+        output=io.MultiWriter(file,&inventory)
+    }
+	validateErr:=validate(name,io.TeeReader(reader,output))
 	// The receiver service may run with umask 077. Explicitly restore only
 	// the approved shared-group readability before the durable sync; never
 	// grant any group or world write access to authenticated batch artifacts.
@@ -102,6 +108,9 @@ func(w *receiverVerifiedBatchWriter)Consume(name string,reader io.Reader,
 	if err:=errors.Join(validateErr,chmodErr,syncErr,closeErr);err!=nil{return err}
 	if kind==artifactKindData{
 		w.lastDataID=batchID
+        if w.index<ReceiverUSNKindIndexMaxBatches{
+            w.kindIndex=append(w.kindIndex,inventory.finish())
+        }
 	}else{
 		w.lastDataID=""
 		w.index++
@@ -143,6 +152,16 @@ func(w *receiverVerifiedBatchWriter)Publish(result DurableResult)error{
 		w.Discard()
 		return nil
 	}else if !errors.Is(err,os.ErrNotExist){return err}
+    // This optional accelerator is created inside the same provisional
+    // directory, after the complete transport and durable receipt passed.
+    // Old published checkpoints remain usable without the index.
+    if uint64(len(w.kindIndex))==w.index{
+        index:=ReceiverUSNKindIndex{
+            Version:ReceiverUSNKindIndexVersion,ReceiptSHA256:marker.ReceiptSHA256,
+            TransferSHA256:marker.TransferSHA256,Batches:w.kindIndex,
+        }
+        if err:=w.writeKindIndex(index);err!=nil{return err}
+    }
 	raw,err:=json.Marshal(marker)
 	if err!=nil{return err}
 	perm:=os.FileMode(0600)
@@ -171,3 +190,16 @@ func syncReceiverVerifiedDirectory(dir string)error{
 
 // A cache marker merely binds previously verified data to the immutable
 // recorded receipt. It does not authorize SQL publication by itself.
+
+func(w *receiverVerifiedBatchWriter)writeKindIndex(index ReceiverUSNKindIndex)error{
+    raw,err:=json.Marshal(index)
+    if err!=nil{return err}
+    perm:=os.FileMode(0600)
+    if w.shared{perm=0640}
+    file,err:=os.OpenFile(filepath.Join(w.pending,ReceiverUSNKindIndexName),os.O_WRONLY|os.O_CREATE|os.O_EXCL,perm)
+    if err!=nil{return err}
+    _,writeErr:=file.Write(raw)
+    if writeErr==nil&&w.shared{writeErr=file.Chmod(0640)}
+    if writeErr==nil{writeErr=file.Sync()}
+    return errors.Join(writeErr,file.Close())
+}

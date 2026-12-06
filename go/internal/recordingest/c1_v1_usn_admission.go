@@ -15,6 +15,7 @@ import (
     "os"
     "sort"
 
+    "github.com/Iron-Signal-Systems/fi/go/internal/generationrecorder"
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/jackc/pgx/v5"
@@ -74,9 +75,18 @@ func c1V1ScanBatch(ctx context.Context,b PreparedBatch,fn func([]byte,string)err
 func c1V1ScanAdmission(ctx context.Context,g *PreparedGeneration)(*c1V1Plan,error){
     p:=&c1V1Plan{local:make(map[c1V1Interval]*c1V1Proof)}
     var rawBatches []int
-    // One cheap header scan per authenticated generation. Decode only
-    // selective outcomes; raw-only and unrelated generations keep no index.
+    // A complete receiver-side kind inventory can prove a batch has no
+    // selective outcomes without opening its data again. Unknown, old and
+    // noncanonical batches retain the original full scan and SHA check.
     for i,b:=range g.Batches{
+        if len(g.receiverUSNKindIndex)==len(g.Batches){
+            entry:=g.receiverUSNKindIndex[i]
+            if entry.Valid()&&entry.Flags&generationrecorder.ReceiverUSNKindUnknown==0&&
+                entry.Flags&generationrecorder.ReceiverUSNKindSelective==0{
+                if entry.Flags&generationrecorder.ReceiverUSNKindRaw!=0{rawBatches=append(rawBatches,i)}
+                continue
+            }
+        }
         hasRaw:=false
         err:=c1V1ScanBatch(ctx,b,func(raw []byte,kind string)error{
             if kind=="USNVolumeHeader"||kind=="USNVolumeChange"{hasRaw=true}
