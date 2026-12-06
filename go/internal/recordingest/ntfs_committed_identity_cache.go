@@ -19,6 +19,9 @@ type ntfsCommittedIdentityCache struct{
     objects *ntfsObjectCache
     scopes *ntfsScopeIdentityCache
     hits atomic.Int64
+    objectHits,objectMisses atomic.Int64
+    volumeHits,volumeMisses atomic.Int64
+    rootHits,rootMisses atomic.Int64
     failed bool
 }
 func newNTFSCommittedIdentityCache()*ntfsCommittedIdentityCache{
@@ -33,7 +36,7 @@ func(c *ntfsCommittedIdentityCache)lookupObject(k ntfsObjectCacheKey)(ntfsObject
     defer c.mu.RUnlock()
     if c.failed{return ntfsObjectCacheEntry{},false}
     v,ok:=c.objects.objects[k]
-    if ok{c.hits.Add(1)}
+    if ok{c.hits.Add(1);c.objectHits.Add(1)}else{c.objectMisses.Add(1)}
     return v,ok
 }
 func(c *ntfsCommittedIdentityCache)lookupVolume(k ntfsVolumeIdentityKey)(ntfsScopeIdentityEntry,bool){
@@ -41,7 +44,7 @@ func(c *ntfsCommittedIdentityCache)lookupVolume(k ntfsVolumeIdentityKey)(ntfsSco
     defer c.mu.RUnlock()
     if c.failed{return ntfsScopeIdentityEntry{},false}
     v,ok:=c.scopes.volumes[k]
-    if ok{c.hits.Add(1)}
+    if ok{c.hits.Add(1);c.volumeHits.Add(1)}else{c.volumeMisses.Add(1)}
     return v,ok
 }
 func(c *ntfsCommittedIdentityCache)lookupRoot(k ntfsRootIdentityKey)(ntfsScopeIdentityEntry,bool){
@@ -49,7 +52,7 @@ func(c *ntfsCommittedIdentityCache)lookupRoot(k ntfsRootIdentityKey)(ntfsScopeId
     defer c.mu.RUnlock()
     if c.failed{return ntfsScopeIdentityEntry{},false}
     v,ok:=c.scopes.roots[k]
-    if ok{c.hits.Add(1)}
+    if ok{c.hits.Add(1);c.rootHits.Add(1)}else{c.rootMisses.Add(1)}
     return v,ok
 }
 
@@ -81,7 +84,12 @@ func(c *ntfsCommittedIdentityCache)promoteConfirmed(ctx context.Context)error{
     for k,v:=range scopes.roots{
         if old,ok:=c.scopes.roots[k];v.id<=0||ok&&old!=v{return fail()}
     }
-    for k,v:=range local.objects{
+    // Publish in the local FIFO's actual insertion order, not the
+    // randomized map iteration order. Retain the newest committed keys
+    // when a large handoff causes eviction.
+    for i:=range local.order{
+        k:=local.order[(local.nextEviction+i)%len(local.order)]
+        v:=local.objects[k]
         if _,ok:=c.objects.objects[k];!ok{c.objects.rememberKey(k,v)}
     }
     for k,v:=range scopes.volumes{
@@ -96,4 +104,15 @@ func(c *ntfsCommittedIdentityCache)snapshot()(objects,volumes,roots,hits,evictio
     c.mu.RLock()
     defer c.mu.RUnlock()
     return int64(len(c.objects.objects)),int64(len(c.scopes.volumes)),int64(len(c.scopes.roots)),c.hits.Load(),int64(c.objects.evictions)
+}
+
+func(c *ntfsCommittedIdentityCache)lookupCounts()map[string]int64{
+    return map[string]int64{
+        "ntfs_committed_object_hits":c.objectHits.Load(),
+        "ntfs_committed_object_misses":c.objectMisses.Load(),
+        "ntfs_committed_volume_hits":c.volumeHits.Load(),
+        "ntfs_committed_volume_misses":c.volumeMisses.Load(),
+        "ntfs_committed_root_hits":c.rootHits.Load(),
+        "ntfs_committed_root_misses":c.rootMisses.Load(),
+    }
 }
