@@ -42,7 +42,9 @@ func TestC1SourceGateDoesNotAdmitBlockedOrFailedParents(t *testing.T){
         if admitted.owner!=w||admitted.source!=parent||admitted.reservedBytes!=100||admitted.committed!=job.committed{
             t.Fatal("source gate changed job identity or reservation")
         }
+        if got:=w.sqlPoolSnapshot()["sql_ready_jobs_current"];got!=1{t.Fatalf("dequeued job lost demand: %d",got)}
         executor.readyByteBudget.release(admitted.reservedBytes)
+        executor.releaseReadyDemand()
         w.submittedWG.Done()
     case <-ctx.Done():t.Fatal("committed parent never admitted")
     }
@@ -59,4 +61,5 @@ func TestC1SourceGateDoesNotAdmitBlockedOrFailedParents(t *testing.T){
     if err:=privateC1AwaitSource(ctx,bad.committed);!errors.Is(err,parentErr){t.Fatal("commit fence falsely successful")}
     if len(executor.jobs)!=0{t.Fatal("failed parent reached SQL")}
     if used,_,_:=executor.readyByteBudget.snapshot();used!=0{t.Fatal("failed parent leaked byte budget")}
+    if got:=w.sqlPoolSnapshot()["sql_ready_jobs_current"];got!=0{t.Fatalf("failed parent leaked demand: %d",got)}
 }
