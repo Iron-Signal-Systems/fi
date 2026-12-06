@@ -208,7 +208,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             err=projectValidatedUSNVolumeHeader(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
         }else if p:=r.prepared.privateC1ValidatedUSNChange;p!=nil{
             if r.prepared.Record.RecordKind!="USNVolumeChange"{return errors.New("FI P6 USN: prepared event kind mismatch")}
-            err=projectValidatedUSNVolumeChange(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
+            err=projectNativeUSNVolumeChange(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
         }else{
             err=ProjectSourceRecord(rowCtx,w.tx,w.sourceID,ids[i],r.prepared)
         }

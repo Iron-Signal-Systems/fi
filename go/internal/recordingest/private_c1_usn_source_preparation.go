@@ -51,7 +51,9 @@ func privateC1PrepareUSNOnce(raw []byte,kind string)(SourceRecord,error){
         source,value,err:=c1DecodeTypedUSN[usnVolumeChangePayload](raw,c1USNChangeEnvelopePrefix,kind)
         if err!=nil{return SourceRecord{},err}
         if err=validateUSNVolumeChange(source.Record.ScopeID,value);err!=nil{return SourceRecord{},projectionValidationError(kind,err)}
-        source.privateC1ValidatedUSNChange=&value
+        native,err:=prepareUSNVolumeNative(value)
+        if err!=nil{return SourceRecord{},projectionValidationError(kind,err)}
+        source.privateC1ValidatedUSNChange=&native
         return source,nil
     case "USNSelectiveObservation":
         source,value,err:=c1DecodeTypedUSN[usnSelectiveObservationPayload](raw,c1USNSelectiveEnvelopePrefix,kind)

@@ -34,6 +34,8 @@ type usnVolumeChangeCopyCandidate struct {
     fileID, fileSequence, parentID, parentSequence uint64
     minor, reason, sourceInfo, securityID, attributes, usn uint64
     observedAt time.Time
+    journal,start,next uint64
+    nativeInterval bool
 }
 
 type usnVolumeChangeCopyState struct {
@@ -72,9 +74,13 @@ func(s *usnVolumeChangeCopyState) add(ctx context.Context,tx pgx.Tx,c usnVolumeC
     if c.fileSequence>math.MaxInt32||c.parentSequence>math.MaxInt32{
         return errors.New("FI USN volume COPY: NTFS sequence exceeds SQL integer bounds")
     }
-    journal,err:=strictScopedDecimal(c.payload.JournalID);if err!=nil{return err}
-    start,err:=strictScopedDecimal(c.payload.StartUSN);if err!=nil{return err}
-    next,err:=strictScopedDecimal(c.payload.NextUSN);if err!=nil{return err}
+    journal,start,next:=c.journal,c.start,c.next
+    var err error
+    if !c.nativeInterval{
+        journal,err=strictScopedDecimal(c.payload.JournalID);if err!=nil{return err}
+        start,err=strictScopedDecimal(c.payload.StartUSN);if err!=nil{return err}
+        next,err=strictScopedDecimal(c.payload.NextUSN);if err!=nil{return err}
+    }
     // Conservative retained-value accounting includes interface slots,
     // numeric objects, fixed fields and variable text/byte values. Keep
     // the SQL COPY buffer bounded independently of the signed P6 lane.

@@ -55,7 +55,10 @@ func TestC1USNSinglePassPreparation(t *testing.T){
             case "USNVolumeHeader":
                 if source.privateC1ValidatedUSNHeader==nil||!reflect.DeepEqual(*source.privateC1ValidatedUSNHeader,header){t.Fatal("header changed")}
             case "USNVolumeChange":
-                if source.privateC1ValidatedUSNChange==nil||!reflect.DeepEqual(*source.privateC1ValidatedUSNChange,change){t.Fatal("event changed")}
+                expected,err:=prepareUSNVolumeNative(change)
+                if err!=nil{t.Fatal(err)}
+                if source.privateC1ValidatedUSNChange==nil||!reflect.DeepEqual(*source.privateC1ValidatedUSNChange,expected){t.Fatal("native event changed")}
+                if !source.privateC1ValidatedUSNChange.nativeInterval||source.privateC1ValidatedUSNChange.sourceRecordID!=0||source.privateC1ValidatedUSNChange.sourceID!=""{t.Fatal("CPU preparation fabricated SQL authority")}
             case "USNSelectiveObservation":
                 if source.privateC1ValidatedUSNSelective==nil{t.Fatal("missing prepared selective outcome")}
                 p,err:=c1SelectivePayloadForProjection(source)

@@ -134,41 +134,54 @@ func projectUSNVolumeChange(ctx context.Context,tx pgx.Tx,sourceID string,
  if err:=validateUSNVolumeChange(scope,p);err!=nil{return err}
  return projectValidatedUSNVolumeChange(ctx,tx,sourceID,sourceRecordID,scope,p)
 }
+// Convert validated source fields into native SQL values in a CPU worker.
+// SQL projection only binds the owning signed source FK and copies values.
+func prepareUSNVolumeNative(p usnVolumeChangePayload)(usnVolumeChangeCopyCandidate,error){
+ var empty usnVolumeChangeCopyCandidate
+ digest,err:=hex.DecodeString(p.SourceBatchSHA256)
+ if err!=nil{return empty,err}
+ fileName,err:=base64.RawURLEncoding.DecodeString(p.Change.FileNameUTF16LEBase64URL)
+ if err!=nil{return empty,err}
+ fileID,err:=strictScopedDecimal(p.Change.FileIdentity.FileReferenceNumber);if err!=nil{return empty,err}
+ fileSeq,err:=strictScopedDecimal(p.Change.FileIdentity.SequenceNumber);if err!=nil{return empty,err}
+ parentID,err:=strictScopedDecimal(p.Change.ParentIdentity.FileReferenceNumber);if err!=nil{return empty,err}
+ parentSeq,err:=strictScopedDecimal(p.Change.ParentIdentity.SequenceNumber);if err!=nil{return empty,err}
+ minor,err:=strictScopedDecimal(p.Change.MinorVersion);if err!=nil||minor>32767{return empty,errors.New("invalid source USN minor version")}
+ reason,err:=strictScopedDecimal(p.Change.ReasonRaw);if err!=nil||reason>4294967295{return empty,errors.New("invalid original USN reason")}
+ source,err:=strictScopedDecimal(p.Change.SourceInfoRaw);if err!=nil||source>4294967295{return empty,errors.New("invalid original USN source info")}
+ sec,err:=strictScopedDecimal(p.Change.SecurityID);if err!=nil||sec>4294967295{return empty,errors.New("invalid original USN security id")}
+ attrs,err:=strictScopedDecimal(p.Change.FileAttributesRaw);if err!=nil||attrs>4294967295{return empty,errors.New("invalid original USN attributes")}
+ at,err:=time.Parse(time.RFC3339Nano,p.Change.Timestamp);if err!=nil{return empty,err}
+ usn,err:=strconv.ParseUint(p.Change.USN,10,64);if err!=nil{return empty,err}
+ journal,err:=strictScopedDecimal(p.JournalID);if err!=nil{return empty,err}
+ start,err:=strictScopedDecimal(p.StartUSN);if err!=nil{return empty,err}
+ next,err:=strictScopedDecimal(p.NextUSN);if err!=nil{return empty,err}
+ return usnVolumeChangeCopyCandidate{
+  scope:p.CaptureScopeID,payload:p,digest:digest,fileName:fileName,
+  fileID:fileID,fileSequence:fileSeq,parentID:parentID,parentSequence:parentSeq,
+  minor:minor,reason:reason,sourceInfo:source,securityID:sec,attributes:attrs,usn:usn,
+  observedAt:at,journal:journal,start:start,next:next,nativeInterval:true,
+ },nil
+}
 func projectValidatedUSNVolumeChange(ctx context.Context,tx pgx.Tx,sourceID string,
  sourceRecordID int64,scope string,p usnVolumeChangePayload)error{
- if sourceRecordID<=0||sourceID==""||scope==""||p.CaptureScopeID!=scope{return errors.New("FI USN: prepared event identity mismatch")}
- // Changes are independent signed records. The earlier source header may
- // be committed in a DIFFERENT generation. Never require a private C1
- // transaction to see an unavailable canonical header; a relational view
- // reports interval coverage only after original ordinals are complete.
- digest,err:=hex.DecodeString(p.SourceBatchSHA256)
+ c,err:=prepareUSNVolumeNative(p)
  if err!=nil{return err}
- fileName,err:=base64.RawURLEncoding.DecodeString(p.Change.FileNameUTF16LEBase64URL)
- if err!=nil{return err}
- fileID,err:=strictScopedDecimal(p.Change.FileIdentity.FileReferenceNumber);if err!=nil{return err}
- fileSeq,err:=strictScopedDecimal(p.Change.FileIdentity.SequenceNumber);if err!=nil{return err}
- parentID,err:=strictScopedDecimal(p.Change.ParentIdentity.FileReferenceNumber);if err!=nil{return err}
- parentSeq,err:=strictScopedDecimal(p.Change.ParentIdentity.SequenceNumber);if err!=nil{return err}
- minor,err:=strictScopedDecimal(p.Change.MinorVersion);if err!=nil||minor>32767{return errors.New("invalid source USN minor version")}
- reason,err:=strictScopedDecimal(p.Change.ReasonRaw);if err!=nil||reason>4294967295{return errors.New("invalid original USN reason")}
- source,err:=strictScopedDecimal(p.Change.SourceInfoRaw);if err!=nil||source>4294967295{return errors.New("invalid original USN source info")}
- sec,err:=strictScopedDecimal(p.Change.SecurityID);if err!=nil||sec>4294967295{return errors.New("invalid original USN security id")}
- attrs,err:=strictScopedDecimal(p.Change.FileAttributesRaw);if err!=nil||attrs>4294967295{return errors.New("invalid original USN attributes")}
- at,err:=time.Parse(time.RFC3339Nano,p.Change.Timestamp);if err!=nil{return err}
- usn,err:=strconv.ParseUint(p.Change.USN,10,64);if err!=nil{return err}
- // The C1 P6 transaction may buffer exact, already-validated volume changes
- // for a bounded PostgreSQL COPY. Other callers retain their original INSERT.
- // Each COPY row keeps its original committed source-record FK and signed facts.
- if state,ok:=ctx.Value(usnVolumeChangeCopyContextKey{}).(*usnVolumeChangeCopyState);ok&&state!=nil{
-  return state.add(ctx,tx,usnVolumeChangeCopyCandidate{
-   sourceRecordID:sourceRecordID,sourceID:sourceID,scope:scope,
-   payload:p,digest:digest,fileName:fileName,
-   fileID:fileID,fileSequence:fileSeq,parentID:parentID,parentSequence:parentSeq,
-   minor:minor,reason:reason,sourceInfo:source,securityID:sec,attributes:attrs,usn:usn,
-   observedAt:at,
-  })
+ return projectNativeUSNVolumeChange(ctx,tx,sourceID,sourceRecordID,scope,c)
+}
+func projectNativeUSNVolumeChange(ctx context.Context,tx pgx.Tx,sourceID string,
+ sourceRecordID int64,scope string,c usnVolumeChangeCopyCandidate)error{
+ if ctx==nil||tx==nil||sourceRecordID<=0||sourceID==""||scope==""||
+    c.scope!=scope||c.payload.CaptureScopeID!=scope||!c.nativeInterval{
+  return errors.New("FI USN: prepared event identity mismatch")
  }
- _,err=tx.Exec(ctx,`
+ c.sourceRecordID,c.sourceID=sourceRecordID,sourceID
+ // Raw changes remain independent of earlier or later signed headers.
+ if state,ok:=ctx.Value(usnVolumeChangeCopyContextKey{}).(*usnVolumeChangeCopyState);ok&&state!=nil{
+  return state.add(ctx,tx,c)
+ }
+ p:=c.payload
+ _,err:=tx.Exec(ctx,`
 INSERT INTO fi.usn_volume_change
  (source_record_id,source_id,capture_scope_id,journal_id,start_usn,next_usn,
   source_batch_sha256,source_record_count,change_ordinal,
@@ -180,10 +193,10 @@ VALUES ($1,$2,$3,$4::numeric,$5::numeric,$6::numeric,$7,$8,$9,
         $10,$11::numeric,$12,$13,$14::numeric,$15,
         $16::numeric,$17,$18,$19,$20,$21,$22,$23,$24)
 `,sourceRecordID,sourceID,scope,p.JournalID,p.StartUSN,p.NextUSN,
-  digest,p.SourceRecordCount,p.RecordOrdinal,
-  p.Change.FileIdentity.MethodVersion,fileID,fileSeq,
-  p.Change.ParentIdentity.MethodVersion,parentID,parentSeq,usn,at,
-  2,minor,reason,source,sec,attrs,fileName)
+  c.digest,p.SourceRecordCount,p.RecordOrdinal,
+  p.Change.FileIdentity.MethodVersion,c.fileID,c.fileSequence,
+  p.Change.ParentIdentity.MethodVersion,c.parentID,c.parentSequence,c.usn,c.observedAt,
+  2,c.minor,c.reason,c.sourceInfo,c.securityID,c.attributes,c.fileName)
  if err!=nil{return fmt.Errorf("insert exact original FI USN event %d: %w",p.RecordOrdinal,err)}
  return nil
 }
