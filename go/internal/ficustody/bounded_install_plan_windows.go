@@ -24,13 +24,16 @@ type BoundedInstallObject struct{
 
 func validateBoundedPlacement(p BoundedPlacement)error{
  var sources,governed []string
+ five:=false
  for _,lane:=range p.Lanes{
   switch lane.Producer.ID{
   case ServerProducer:sources=append(sources,lane.Drive)
   case GovernedProducer:governed=append(governed,lane.Drive)
+  case GovernedObservationProducer:five=true
   }
  }
  exact,err:=PlanBoundedPlacement(p.Anchor,p.Working,p.SenderPool,sources,governed)
+ if five{exact,err=PlanFiveProducerBoundedPlacement(p.Anchor,p.Working,p.SenderPool,sources,governed)}
  if err!=nil{return err}
  if !reflect.DeepEqual(exact,p){return errors.New("FI bounded placement differs from canonical producer inventory")}
  return nil
@@ -42,6 +45,9 @@ func validateBoundedPlacement(p BoundedPlacement)error{
 // state, work, spool, release, frozen namespace and publication lock.
 func BoundedInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]BoundedInstallObject,error){
  if err:=validateBoundedPlacement(p);err!=nil{return nil,err}
+ five:=false
+ for _,lane:=range p.Lanes{if lane.Producer.ID==GovernedObservationProducer{five=true}}
+ if five!=(s.GovernedObservation!=""){return nil,ErrAccountingAccess}
  roots,err:=BoundedRootInstallPlan(p.Working,p.SenderPool,s)
  if err!=nil{return nil,err}
  var out []BoundedInstallObject
@@ -65,7 +71,10 @@ func BoundedInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]BoundedIns
    if err:=add(root,IndependentInstallObject{Path:root.Path,Directory:true,SDDL:r.SDDL,Producer:ServerProducer,LeafRole:ACLSenderStage});err!=nil{return nil,err}
    continue
   }
-  l,err:=NewFourProducerWindowsLayout(root.Path);if err!=nil{return nil,err}
+  l,err:=NewFourProducerWindowsLayout(root.Path)
+  if five{l,err=NewFiveProducerWindowsLayout(root.Path)}
+  if err!=nil{return nil,err}
+  if err:=s.validateForLayout(l);err!=nil{return nil,err}
   if err:=parent(root,l,"",ACLAnchorParent);err!=nil{return nil,err}
   retirementSDDL,err:=BoundedRetirementStateSDDL(s)
   if err!=nil{return nil,err}

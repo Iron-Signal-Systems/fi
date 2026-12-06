@@ -34,6 +34,7 @@ func BoundedRetirementStateACL(s IndependentWriterSIDs)(CustodyACLWitness,error)
   {s.USN,producerReadMask},{s.Governed,producerReadMask},{s.Security,producerReadMask},{s.Server,producerReadMask},
   {rotatingOwnerRightsSID,producerOwnerRightsMask},{StorageAuthorityServiceSID,producerModifyMask},
  }{w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:producerInheritFlags,Mask:v.mask,SID:v.sid})}
+ if s.GovernedObservation!=""{w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:producerInheritFlags,Mask:producerReadMask,SID:s.GovernedObservation})}
  return w,nil
 }
 func BoundedRetirementStateSDDL(s IndependentWriterSIDs)(string,error){

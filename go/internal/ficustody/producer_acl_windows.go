@@ -18,13 +18,18 @@ import (
 // Privileged raw journal and object helpers are not custody writers.
 type IndependentWriterSIDs struct {
  Server, Governed, USN, Sender string
- Security string // Required only for the explicit four-producer inventory.
+ Security string // Required for bounded custody.
+ GovernedObservation string // Dedicated fifth producer account.
 }
 
 func (s IndependentWriterSIDs) validate()error{
  seen:=map[string]bool{localAdminSID:true,localSystemSID:true,rotatingOwnerRightsSID:true}
  writers:=[]string{s.Server,s.Governed,s.USN,s.Sender}
  if s.Security!=""{writers=append(writers,s.Security)}
+ if s.GovernedObservation!=""{
+  if s.Security==""{return errors.New("FI observation identity requires bounded Security identity")}
+  writers=append(writers,s.GovernedObservation)
+ }
  for _,v:=range writers{
   sid,err:=windows.StringToSid(v)
   // Per-host domain gMSAs have domain account SIDs, not well-known
@@ -39,6 +44,7 @@ func (s IndependentWriterSIDs) validate()error{
 
 func (s IndependentWriterSIDs) validateForLayout(l IndependentLayout)error{
  if err:=s.validate();err!=nil{return err}
+ if l.FiveProducers()!=(s.GovernedObservation!=""){return errors.New("FI custody layout and governed observation identity must match")}
  if l.FourProducers()!=(s.Security!=""){
   return errors.New("FI custody layout and Security writer identity must select the same producer inventory")
  }
@@ -50,12 +56,23 @@ func (s IndependentWriterSIDs) forProducer(id ProducerID)(string,error){
  switch id{
  case ServerProducer:return s.Server,nil
  case GovernedProducer:return s.Governed,nil
+ case GovernedObservationProducer:
+  if s.GovernedObservation!=""{return s.GovernedObservation,nil}
+  return "",errors.New("FI governed observation writer SID missing")
  case USNProducer:return s.USN,nil
  case SecurityProducer:
   if s.Security!=""{return s.Security,nil}
   return "",errors.New("FI independent Security writer SID missing")
  default:return "",fmt.Errorf("unknown FI producer %q",id)
  }
+}
+
+// During staged development the old inventory is still separately
+// admitted. On the five-producer inventory ONLY the observation account
+// reads source capture; the governed baseline has no such access.
+func(s IndependentWriterSIDs) observationReader()string{
+ if s.GovernedObservation!=""{return s.GovernedObservation}
+ return s.Governed
 }
 
 type IndependentACLRole string
@@ -105,7 +122,7 @@ func IndependentLeafACL(s IndependentWriterSIDs,id ProducerID,role IndependentAC
   // Only the governed observation reader may inspect retained USN
   // source bytes. No governed, collector or sender ACE is added to
   // Security raw capture; the USN exclusion metadata contract remains.
-  if id==USNProducer{add(s.Governed,producerReadMask)}
+  if id==USNProducer{add(s.observationReader(),producerReadMask)}
  case ACLProducerRelease:
   add(writer,producerModifyMask)
   add(s.Sender,producerReadMask)

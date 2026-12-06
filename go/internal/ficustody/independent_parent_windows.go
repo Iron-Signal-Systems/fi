@@ -62,6 +62,7 @@ func IndependentParentACL(s IndependentWriterSIDs,id ProducerID,role Independent
 		if id!=""{return CustodyACLWitness{},errors.New("anchor role does not accept producer ID")}
 		for _,sid:=range []string{s.Server,s.Governed,s.USN,s.Sender}{add(sid,producerReadMask)}
 		if s.Security!=""{add(s.Security,producerReadMask)}
+		if s.GovernedObservation!=""{add(s.GovernedObservation,producerReadMask)}
 	case ACLProducerParent:
 		writer,err:=s.forProducer(id)
 		if err!=nil{return CustodyACLWitness{},err}
@@ -70,7 +71,7 @@ func IndependentParentACL(s IndependentWriterSIDs,id ProducerID,role Independent
 		add(s.Sender,producerReadMask)
 		if id==USNProducer{
 			// Non-inheriting access to reach the original capture leaf.
-			add(s.Governed,producerReadMask)
+			add(s.observationReader(),producerReadMask)
 		}
 	case ACLSenderParent,ACLSenderStageParent:
 		if id!=""{return CustodyACLWitness{},errors.New("sender parent does not accept producer ID")}

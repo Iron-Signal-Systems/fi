@@ -42,3 +42,27 @@ func TestBoundedInstallPlanExactVolumeRoles(t *testing.T){
  p.Lanes[0].Producer.Spool=p.Lanes[1].Producer.Spool
  if _,err:=BoundedInstallPlan(p,s);err==nil{t.Fatal("tampered producer layout admitted")}
 }
+
+func TestFiveProducerBoundedInstallPlanRequiresExactIdentity(t *testing.T){
+ working,pool:=placementFixture()
+ p,err:=PlanFiveProducerBoundedPlacement(`C:\FI\custody`,working,pool,[]string{"C","G"},[]string{"G"})
+ if err!=nil{t.Fatal(err)}
+ s:=independentACLFixture()
+ s.Security="S-1-5-21-111111111-222222222-333333333-1005"
+ if _,err:=BoundedInstallPlan(p,s);err==nil{t.Fatal("five-lane plan accepted without observation identity")}
+ s.GovernedObservation="S-1-5-21-111111111-222222222-333333333-1006"
+ objects,err:=BoundedInstallPlan(p,s);if err!=nil{t.Fatal(err)}
+ found:=0
+ for _,entry:=range objects{
+  o:=entry.Object
+  if _,err:=windows.SecurityDescriptorFromString(o.SDDL);err!=nil{t.Fatal(err)}
+  if o.Producer!=GovernedObservationProducer{continue}
+  found++
+  if entry.Root.Drive!="G"||o.LeafRole==ACLProducerCapture{t.Fatal("invalid observation placement")}
+ }
+ if found!=7{t.Fatalf("expected parent and six leaves, got %d",found)}
+ old,err:=PlanBoundedPlacement(p.Anchor,working,pool,[]string{"C","G"},[]string{"G"});if err!=nil{t.Fatal(err)}
+ if _,err:=BoundedInstallPlan(old,s);err==nil{t.Fatal("unused observation identity accepted")}
+ s.GovernedObservation=s.Governed
+ if _,err:=BoundedInstallPlan(p,s);err==nil{t.Fatal("shared governed identity accepted")}
+}
