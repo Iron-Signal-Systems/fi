@@ -68,7 +68,7 @@ CREATE TABLE fi_ci_usn_normalized.scoped_origin (
  FOREIGN KEY(interval_id,ordinal) REFERENCES fi_ci_usn_normalized.event(interval_id,ordinal)
 );
 CREATE TEMP TABLE fi_ci_usn_stage (
- source_record_id bigint NOT NULL, origin text NOT NULL,
+ source_record_id bigint NOT NULL, origin text NOT NULL CHECK(origin IN ('raw','scoped')),
  source_id text NOT NULL,capture_scope_id text NOT NULL,
  journal_id numeric(20,0) NOT NULL,start_usn numeric(20,0) NOT NULL,next_usn numeric(20,0) NOT NULL,
  digest bytea NOT NULL,record_count integer NOT NULL,ordinal integer NOT NULL,
@@ -115,9 +115,10 @@ const ciNormalizedStageIntervalJoin = `
  (s.source_id,s.capture_scope_id,s.journal_id,s.start_usn,s.next_usn,s.digest)
 `
 
-// No per-event statements and no conflict UPDATE. Every input is compared
-// with the persisted native fields before an origin link may be written.
-// The caller must roll back its transaction on any error.
+// Three set-based SQL round trips per stage, with no mutable durable
+// facts. The final statement sees concurrent ON CONFLICT winners from
+// the preceding statement under READ COMMITTED. Both origin writes are
+// gated by the complete native field comparison in that same statement.
 func ciNormalizedUSNFlush(ctx context.Context,tx pgx.Tx)error{
     if _,err:=tx.Exec(ctx,`
 INSERT INTO fi_ci_usn_normalized.interval(source_id,capture_scope_id,journal_id,start_usn,next_usn,digest,record_count)
@@ -125,36 +126,67 @@ SELECT DISTINCT source_id,capture_scope_id,journal_id,start_usn,next_usn,digest,
 FROM pg_temp.fi_ci_usn_stage
 ORDER BY source_id,capture_scope_id,journal_id,start_usn,next_usn,digest,record_count
 ON CONFLICT DO NOTHING`);err!=nil{return err}
-    var bad bool
-    if err:=tx.QueryRow(ctx,`SELECT EXISTS(SELECT 1`+ciNormalizedStageIntervalJoin+`
- WHERE i.record_count<>s.record_count OR s.ordinal<0 OR s.ordinal>=i.record_count
- OR s.usn<i.start_usn OR s.usn>=i.next_usn)`).Scan(&bad);err!=nil{return err}
-    if bad{return errors.New("normalized USN interval or ordinal conflict")}
+    // Skip existing facts before the sort/insert. The conflict target
+    // remains a final race fence, not an instruction to ignore a mismatch.
     if _,err:=tx.Exec(ctx,`
 INSERT INTO fi_ci_usn_normalized.event
 SELECT DISTINCT i.id,s.ordinal,s.file_method,s.file_number,s.file_sequence,
  s.parent_method,s.parent_number,s.parent_sequence,s.usn,s.event_timestamp,
  s.major_version,s.minor_version,s.reason_raw,s.source_info_raw,s.security_id,s.attributes,s.filename
 `+ciNormalizedStageIntervalJoin+`
+WHERE i.record_count=s.record_count AND s.ordinal>=0 AND s.ordinal<i.record_count
+ AND s.usn>=i.start_usn AND s.usn<i.next_usn
+ AND NOT EXISTS(SELECT 1 FROM fi_ci_usn_normalized.event e WHERE e.interval_id=i.id AND e.ordinal=s.ordinal)
 ORDER BY 1,2
 ON CONFLICT DO NOTHING`);err!=nil{return err}
-    if err:=tx.QueryRow(ctx,`SELECT EXISTS(SELECT 1`+ciNormalizedStageIntervalJoin+`
- LEFT JOIN fi_ci_usn_normalized.event e ON e.interval_id=i.id AND e.ordinal=s.ordinal
- WHERE e.interval_id IS NULL OR
+    var intervalBad,factBad bool
+    var expectedRaw,expectedScoped,raw,scoped int64
+    if err:=tx.QueryRow(ctx,`
+WITH resolved AS MATERIALIZED (
+ SELECT s.*,i.id AS interval_id,i.record_count AS stored_count
+ FROM pg_temp.fi_ci_usn_stage s
+ LEFT JOIN fi_ci_usn_normalized.interval i ON
+ (i.source_id,i.capture_scope_id,i.journal_id,i.start_usn,i.next_usn,i.digest)=
+ (s.source_id,s.capture_scope_id,s.journal_id,s.start_usn,s.next_usn,s.digest)
+), checked AS MATERIALIZED (
+ SELECT s.source_record_id,s.origin,s.interval_id,s.ordinal,s.scope_class,s.scope_reason,
+ (s.interval_id IS NULL OR s.record_count<>s.stored_count OR s.ordinal<0 OR s.ordinal>=s.stored_count
+  OR s.usn<s.start_usn OR s.usn>=s.next_usn) AS interval_bad,
+ (e.interval_id IS NULL OR
  ROW(e.file_method,e.file_number,e.file_sequence,e.parent_method,e.parent_number,e.parent_sequence,
  e.usn,e.event_timestamp,e.major_version,e.minor_version,e.reason_raw,e.source_info_raw,
  e.security_id,e.attributes,e.filename)
  IS DISTINCT FROM
  ROW(s.file_method,s.file_number,s.file_sequence,s.parent_method,s.parent_number,s.parent_sequence,
  s.usn,s.event_timestamp,s.major_version,s.minor_version,s.reason_raw,s.source_info_raw,
- s.security_id,s.attributes,s.filename))`).Scan(&bad);err!=nil{return err}
-    if bad{return errors.New("normalized USN fact conflict")}
-    if _,err:=tx.Exec(ctx,`INSERT INTO fi_ci_usn_normalized.raw_origin
- SELECT s.source_record_id,i.id,s.ordinal`+ciNormalizedStageIntervalJoin+`
- WHERE s.origin='raw'`);err!=nil{return err}
-    if _,err:=tx.Exec(ctx,`INSERT INTO fi_ci_usn_normalized.scoped_origin
- SELECT s.source_record_id,i.id,s.ordinal,s.scope_class,s.scope_reason`+ciNormalizedStageIntervalJoin+`
- WHERE s.origin='scoped'`);err!=nil{return err}
+ s.security_id,s.attributes,s.filename)) AS fact_bad
+ FROM resolved s
+ LEFT JOIN fi_ci_usn_normalized.event e ON e.interval_id=s.interval_id AND e.ordinal=s.ordinal
+), gate AS MATERIALIZED (
+ SELECT coalesce(bool_or(interval_bad),false) AS interval_bad,
+        coalesce(bool_or(fact_bad),false) AS fact_bad,
+        count(*) FILTER(WHERE origin='raw') AS raw_expected,
+        count(*) FILTER(WHERE origin='scoped') AS scoped_expected
+ FROM checked
+), raw_insert AS (
+ INSERT INTO fi_ci_usn_normalized.raw_origin
+ SELECT c.source_record_id,c.interval_id,c.ordinal FROM checked c CROSS JOIN gate g
+ WHERE c.origin='raw' AND NOT g.interval_bad AND NOT g.fact_bad
+ ORDER BY c.interval_id,c.ordinal
+ RETURNING source_record_id
+), scoped_insert AS (
+ INSERT INTO fi_ci_usn_normalized.scoped_origin
+ SELECT c.source_record_id,c.interval_id,c.ordinal,c.scope_class,c.scope_reason FROM checked c CROSS JOIN gate g
+ WHERE c.origin='scoped' AND NOT g.interval_bad AND NOT g.fact_bad
+ ORDER BY c.source_record_id,c.ordinal
+ RETURNING source_record_id
+)
+SELECT interval_bad,fact_bad,raw_expected,scoped_expected,
+ (SELECT count(*) FROM raw_insert),(SELECT count(*) FROM scoped_insert)
+FROM gate`).Scan(&intervalBad,&factBad,&expectedRaw,&expectedScoped,&raw,&scoped);err!=nil{return err}
+    if intervalBad{return errors.New("normalized USN interval or ordinal conflict")}
+    if factBad{return errors.New("normalized USN fact conflict")}
+    if raw!=expectedRaw||scoped!=expectedScoped{return errors.New("normalized USN origin cardinality mismatch")}
     _,err:=tx.Exec(ctx,"TRUNCATE pg_temp.fi_ci_usn_stage")
     return err
 }
@@ -196,6 +228,12 @@ func proveNormalizedUSNArrivalOrders(t *testing.T,ctx context.Context,tx pgx.Tx,
         exec("ROLLBACK TO SAVEPOINT normalized_conflict")
         exec("RELEASE SAVEPOINT normalized_conflict")
         if rawFirst{counts(2,0)}else{counts(0,2)}
+        exec("SAVEPOINT normalized_count_conflict")
+        if rawFirst{exec(ciNormalizedScopedStage,[]int64{scopedID})}else{exec(ciNormalizedRawStage,rawIDs)}
+        exec("UPDATE pg_temp.fi_ci_usn_stage SET record_count=record_count+1")
+        if err:=ciNormalizedUSNFlush(ctx,tx);err==nil||err.Error()!="normalized USN interval or ordinal conflict"{t.Fatalf("conflicting interval count not rejected: %v",err)}
+        exec("ROLLBACK TO SAVEPOINT normalized_count_conflict")
+        exec("RELEASE SAVEPOINT normalized_count_conflict")
         load(!rawFirst)
         counts(2,2)
         // Both distinct source events share a numeric USN. Their original
