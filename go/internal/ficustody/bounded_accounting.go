@@ -140,15 +140,19 @@ func (a *StorageAccounting) reserveClass(rootID,volumeID string,bytes uint64,tra
  defer v.mu.Unlock()
  if v.poisoned||r.poisoned{return nil,ErrStorageAccountingPoisoned}
  if r.reconciling{return nil,ErrWorkingCapacity}
- if err:=r.budget.admit(bytes,transaction,processing);err!=nil{return nil,err}
- free,err:=a.free(volumeID)
- if err!=nil{return nil,fmt.Errorf("read FI physical free space: %w",err)}
- limit:=r.limit
  if processing&&(transaction||r.processing==0){return nil,ErrAccountingAccess}
+ if err:=r.budget.admit(bytes,transaction,processing);err!=nil{return nil,err}
+ limit:=r.limit
  if !transaction{
   limit-=r.headroom
   if !processing{limit-=r.processing}
  }
+ // Reject an impossible logical allocation before querying the physical
+ // volume. Every potentially admissible request still probes live free
+ // space under the original accounting locks; no cached free-space credit.
+ if r.used>limit||r.reserved>limit-r.used||bytes>limit-r.used-r.reserved{return nil,ErrWorkingCapacity}
+ free,err:=a.free(volumeID)
+ if err!=nil{return nil,fmt.Errorf("read FI physical free space: %w",err)}
  minFree:=v.minFree
  // Preserve still-unused protected working headroom on this physical
  // volume, including against ordinary shared pool allocations.

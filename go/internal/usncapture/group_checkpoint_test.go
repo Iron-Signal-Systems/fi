@@ -98,8 +98,11 @@ func TestAccountedUSNGroupAndRecoveryReserveBeforeMetadata(t *testing.T){
  deny=true
  if err:=store.CommitPublicationGroup(proof);!errors.Is(err,denied){t.Fatalf("receipt denial: %v",err)}
  if store.ProcessingCursor()!=anchor{t.Fatal("denied receipt advanced cursor")}
+ if _,err:=os.Stat(groupReceiptPath(dir,anchor.NextUSN));!errors.Is(err,os.ErrNotExist){t.Fatal("denied group created receipt")}
  deny=false
+ before:=calls
  if err:=store.CommitPublicationGroup(proof);err!=nil{t.Fatal(err)}
+ if calls-before!=1{t.Fatalf("receipt and cursor required %d outer reservations",calls-before)}
  if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(anchor));err!=nil{t.Fatal(err)}
  deny=true
  if _,err:=OpenAccounted(dir,DefaultMaxPendingBytes,a);!errors.Is(err,denied){t.Fatalf("recovery denial: %v",err)}
@@ -107,7 +110,7 @@ func TestAccountedUSNGroupAndRecoveryReserveBeforeMetadata(t *testing.T){
  if err!=nil||disk!=anchor{t.Fatal("denied recovery mutated cursor")}
  deny=false
  reopened,err:=OpenAccounted(dir,DefaultMaxPendingBytes,a);if err!=nil{t.Fatal(err)}
- if reopened.ProcessingCursor()!=store.ProcessingCursor()||calls!=7{t.Fatalf("recovery mismatch or duplicate reservation: %d",calls)}
+ if reopened.ProcessingCursor()!=store.ProcessingCursor()||calls!=6{t.Fatalf("recovery mismatch or duplicate reservation: %d",calls)}
 }
 
 

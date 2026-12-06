@@ -103,3 +103,24 @@ func TestBoundedRootQuarantinePreservesPeerAdmissionAndCharges(t *testing.T){
  u,_:=a.Usage("G-usn");p,_:=a.Usage("G-governed")
  if !u.Poisoned||u.ReservedBytes!=500||p.Poisoned||p.VolumeReservedBytes!=500{t.Fatal(u,p)}
 }
+
+
+func TestLogicalDenialDoesNotProbePhysicalFreeSpace(t *testing.T){
+ probes:=0
+ a,err:=NewStorageAccounting([]AccountedRoot{
+  {ID:"work",VolumeID:"native",LimitBytes:100,UsedBytes:90,MinFreeBytes:10},
+ },func(string)(uint64,error){probes++;return 100,nil})
+ if err!=nil{t.Fatal(err)}
+ for i:=0;i<100;i++{
+  if _,err:=a.Reserve("work","native",11);!errors.Is(err,ErrWorkingCapacity){t.Fatal(err)}
+ }
+ if probes!=0{t.Fatalf("impossible requests probed physical volume %d times",probes)}
+ r,err:=a.Reserve("work","native",10)
+ if err!=nil{t.Fatal(err)}
+ if probes!=1{t.Fatal("admission skipped live physical check")}
+ if err:=r.Finish(0);err!=nil{t.Fatal(err)}
+ r,err=a.Reserve("work","native",10)
+ if err!=nil{t.Fatal(err)}
+ if probes!=2{t.Fatal("free-space result reused")}
+ if err:=r.Finish(10);err!=nil{t.Fatal(err)}
+}

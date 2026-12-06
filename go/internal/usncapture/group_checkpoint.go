@@ -273,9 +273,8 @@ func (s *Store) CommitPublicationGroup(proof GroupPublicationProof)error{
  s.mu.Lock()
  defer s.mu.Unlock()
  if s.processed!=anchor{return fmt.Errorf("%w: group cursor changed before commit",ErrConflict)}
- if err:=writeExactGroupJSONWith(groupReceiptPath(s.dir,anchor.NextUSN),r,s.writeAccountedMetadata);err!=nil{return err}
  next:=anchor;next.NextUSN=intent.Intervals[len(intent.Intervals)-1].Next
- if err:=s.writeAccountedMetadata(filepath.Join(s.dir,processedName),mustJSON(next));err!=nil{return err}
+ if err:=s.writeGroupCheckpoint(r,anchor,next);err!=nil{return err}
  s.processed=next
  s.liveGroupWitness=nil
  return nil
