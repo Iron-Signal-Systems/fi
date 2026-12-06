@@ -134,6 +134,8 @@ type privateC1FiveSQL struct {
     scaleMu sync.Mutex // serialize admission-driven connection growth across reader and dispatcher
     workerCount int
     busyWorkers int
+    readyDemand int // shared: reserved, queued and executing SQL jobs
+    peakReadyDemand int
     activeSecuritySQL int
     peakSecuritySQL int
     completedJobs int64
@@ -365,6 +367,11 @@ func (w *privateC1FiveSQL) growWorkersFor(ctx context.Context,incoming int)error
     for {
         w.mu.Lock()
         needed:=len(w.jobs)+incoming-(w.workerCount-w.busyWorkers)
+        if w.readyByteBudget!=nil{
+            // Reservations precede scaling and survive channel dequeue.
+            // Do not double-count incoming: it already owns a reservation.
+            needed=w.readyDemand-w.workerCount
+        }
         room:=w.workerCount<w.maxWorkers
         w.mu.Unlock()
         if !room||needed<=0{return nil}
@@ -444,6 +451,7 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
                 w.mu.Lock()
                 w.busyWorkers--
                 w.completedJobs++
+                w.releaseReadyDemandLocked()
                 w.mu.Unlock()
             }
             if job.reservedBytes>0{
@@ -460,7 +468,7 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
             timer.Reset(idleRetire)
         case <-timer.C:
             w.mu.Lock()
-            if w.workerCount>1&&len(w.jobs)==0{
+            if w.workerCount>1&&len(w.jobs)==0&&w.readyDemand==0{
                 w.workerCount--
                 w.scaleDowns++
                 retired=true
@@ -1151,6 +1159,24 @@ func(w *privateC1FiveSQL) runSourceGate(){
     }
 }
 
+// Exact demand includes each source-ready, byte-admitted job once, from
+// before scaling until SQL completion or failed submission. Dependency
+// blocked work never reaches this reservation.
+func(w *privateC1FiveSQL) reserveReadyDemand(){
+    w.mu.Lock()
+    defer w.mu.Unlock()
+    w.readyDemand++
+    if w.readyDemand>w.peakReadyDemand{w.peakReadyDemand=w.readyDemand}
+}
+func(w *privateC1FiveSQL) releaseReadyDemandLocked(){
+    if w.readyDemand<=0{panic("FI C1: unmatched shared SQL demand release")}
+    w.readyDemand--
+}
+func(w *privateC1FiveSQL) releaseReadyDemand(){
+    w.mu.Lock()
+    defer w.mu.Unlock()
+    w.releaseReadyDemandLocked()
+}
 func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQLJob)error{
     shared:=w.sharedExecutor!=nil
     if shared{
@@ -1163,8 +1189,10 @@ func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQL
             if err=budget.acquire(ctx,w.ctx,bytes);err!=nil{return err}
             job.reservedBytes=bytes
         }
+        w.sharedExecutor.reserveReadyDemand()
         if w.sourceGatedJobs!=nil{
             if err:=w.growWorkersFor(ctx,1);err!=nil{
+                w.sharedExecutor.releaseReadyDemand()
                 if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
                 return err
             }
@@ -1178,6 +1206,7 @@ func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQL
     case w.jobs<-job:return nil
     }
     if shared{
+        w.sharedExecutor.releaseReadyDemand()
         if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
         w.submittedWG.Done()
     }
