@@ -47,8 +47,8 @@ func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,
  if a==nil||c.SourceScopes[drive]==""{return nil,ficustody.ErrAccountingAccess}
  usn,err:=c.Placement.Lane(drive,ficustody.USNProducer)
  if err!=nil{return nil,err}
- governed,err:=c.Placement.Lane(drive,ficustody.GovernedProducer)
- sourceOnly:=err!=nil
+ governed,sourceOnly,err:=usnRetirementObservationLane(c,drive)
+ if err!=nil{return nil,err}
  scopes,err:=usnRetentionCoverageScopesForPolicy(c,roots,drive,sourceOnly)
  if err!=nil{return nil,err}
  working:=scopes[usncapture.RetentionSourceLane].working

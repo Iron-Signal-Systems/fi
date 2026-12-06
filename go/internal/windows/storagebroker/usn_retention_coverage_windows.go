@@ -20,19 +20,33 @@ import (
 // spool to establish its independent observation obligation.
 // Volumes without an installed governed lane require a separate verified
 // no-observation policy; do not fabricate a peer route.
+// Resolve observation ownership from installed identity and placement together.
+ // A missing or inconsistent fifth lane must never waive an observation dependency.
+func usnRetirementObservationLane(c StartupConfig,drive string)(ficustody.BoundedProducerLane,bool,error){
+ baseline,baselineErr:=c.Placement.Lane(drive,ficustody.GovernedProducer)
+ observation,observationErr:=c.Placement.Lane(drive,ficustody.GovernedObservationProducer)
+ five:=c.Writers.GovernedObservation!=""
+ if !five{
+  if observationErr==nil{return ficustody.BoundedProducerLane{},false,ficustody.ErrAccountingAccess}
+  return baseline,baselineErr!=nil,nil
+ }
+ if (baselineErr==nil)!=(observationErr==nil){return ficustody.BoundedProducerLane{},false,ficustody.ErrAccountingAccess}
+ return observation,observationErr!=nil,nil
+}
+
 func usnRetentionCoverageScopes(c StartupConfig,roots []ficustody.BoundedRootWitness,drive string)(map[usncapture.RetentionEvidenceLane]poolReclaimScope,error){
  return usnRetentionCoverageScopesForPolicy(c,roots,drive,false)
 }
 func usnRetentionCoverageScopesForPolicy(c StartupConfig,roots []ficustody.BoundedRootWitness,drive string,sourceOnly bool)(map[usncapture.RetentionEvidenceLane]poolReclaimScope,error){
  if len(drive)!=1||c.SourceID==""||c.SourceGUIDs[drive]==""{return nil,ficustody.ErrAccountingAccess}
  scopes:=map[usncapture.RetentionEvidenceLane]poolReclaimScope{}
- _,governedErr:=c.Placement.Lane(drive,ficustody.GovernedProducer)
- if sourceOnly!=(governedErr!=nil){return nil,ficustody.ErrAccountingAccess}
+ observation,only,err:=usnRetirementObservationLane(c,drive)
+ if err!=nil||sourceOnly!=only{return nil,ficustody.ErrAccountingAccess}
  for _,role:=range []struct{lane usncapture.RetentionEvidenceLane;producer ficustody.ProducerID}{
   {usncapture.RetentionSourceLane,ficustody.USNProducer},
-  {usncapture.RetentionObservationLane,ficustody.GovernedProducer},
+  {usncapture.RetentionObservationLane,observation.Producer.ID},
  }{
-  if role.producer==ficustody.GovernedProducer&&governedErr!=nil{continue}
+  if role.lane==usncapture.RetentionObservationLane&&sourceOnly{continue}
   s,err:=newPoolReclaimScope(c,roots,c.SourceID,drive+"-"+string(role.producer))
   if err!=nil{return nil,err}
   if s.lane.Producer.ID!=role.producer||s.lane.Drive!=drive||!strings.EqualFold(s.working.VolumeGUID,c.SourceGUIDs[drive]){return nil,ficustody.ErrAccountingAccess}
@@ -53,6 +67,7 @@ func(s poolReclaimScope) verifyRetentionRoots()error{
  if err!=nil{return err}
  if !sameCoverageRoot(working,s.working)||!sameCoverageRoot(pool,s.pool){return ficustody.ErrReclamationProof}
  layout,err:=ficustody.NewFourProducerWindowsLayout(s.lane.WorkingRoot)
+ if s.writers.GovernedObservation!=""{layout,err=ficustody.NewFiveProducerWindowsLayout(s.lane.WorkingRoot)}
  if err!=nil{return err}
  frozen,err:=ficustody.InspectBoundedLeaf(layout,s.writers,s.lane.Producer.ID,ficustody.ACLSenderFrozen)
  if err!=nil{return err}

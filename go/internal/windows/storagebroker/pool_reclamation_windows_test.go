@@ -71,3 +71,33 @@ func TestNativePoolHandlerRejectsUninstalledScopesBeforeFilesystemAccess(t *test
  u,err:=a.Usage("pool")
  if err!=nil||u.Poisoned||u.UsedBytes!=0{t.Fatalf("denied request mutated ledger: %+v %v",u,err)}
 }
+
+func TestFiveProducerUSNRetirementUsesIndependentObservationCustody(t *testing.T){
+ working:=[]ficustody.BoundedRootSpec{
+  {Role:ficustody.BoundedWorkingRoot,Drive:"C",Path:`C:\FI-Work`,MaxBytes:100,MinFreeBytes:1},
+  {Role:ficustody.BoundedWorkingRoot,Drive:"G",Path:`G:\FI-Work`,MaxBytes:100,MinFreeBytes:1},
+ }
+ pool:=ficustody.BoundedRootSpec{Role:ficustody.BoundedSenderPool,Drive:"G",Path:`G:\FI-Pool`,MaxBytes:1000,MinFreeBytes:1}
+ p,err:=ficustody.PlanFiveProducerBoundedPlacement(working[0].Path,working,pool,[]string{"C","G"},[]string{"G"})
+ if err!=nil{t.Fatal(err)}
+ c:=StartupConfig{Placement:p,SourceID:"source",SourceGUIDs:map[string]string{"C":"native-c","G":"native-g"},MaxInventoryNodes:100,Writers:ficustody.IndependentWriterSIDs{GovernedObservation:"S-1-5-21-1-2-3-4"}}
+ roots:=[]ficustody.BoundedRootWitness{
+  {Spec:working[0],VolumeGUID:"native-c",Identity:ficustody.IndependentObjectWitness{FileIndex:1}},
+  {Spec:working[1],VolumeGUID:"native-g",Identity:ficustody.IndependentObjectWitness{FileIndex:2}},
+  {Spec:pool,VolumeGUID:"native-g",Identity:ficustody.IndependentObjectWitness{FileIndex:3}},
+ }
+ scopes,err:=usnRetentionCoverageScopes(c,roots,"G")
+ if err!=nil||len(scopes)!=2{t.Fatal("missing independent observation custody",err)}
+ obs:=scopes[usncapture.RetentionObservationLane]
+ if obs.lane.Producer.ID!=ficustody.GovernedObservationProducer||obs.route.ID!="G-governed-observation"{t.Fatal("retirement still depends on baseline")}
+ if _,err:=usnRetentionCoverageScopesForPolicy(c,roots,"G",true);err==nil{t.Fatal("governed volume waived observation")}
+ only,err:=usnRetentionCoverageScopesForPolicy(c,roots,"C",true)
+ if err!=nil||len(only)!=1||only[usncapture.RetentionSourceLane].lane.Producer.ID!=ficustody.USNProducer{t.Fatal("source-only volume rejected",err)}
+ c.Writers.GovernedObservation=""
+ if _,err:=usnRetentionCoverageScopes(c,roots,"G");err==nil{t.Fatal("fifth lane without identity accepted")}
+ c.Writers.GovernedObservation="S-1-5-21-1-2-3-4"
+ c.Placement.Lanes=nil
+ for _,lane:=range p.Lanes{if lane.Producer.ID!=ficustody.GovernedObservationProducer{c.Placement.Lanes=append(c.Placement.Lanes,lane)}}
+ if _,err:=usnRetentionCoverageScopes(c,roots,"G");err==nil{t.Fatal("missing fifth lane fell back to baseline")}
+ if _,err:=usnRetentionCoverageScopesForPolicy(c,roots,"G",true);err==nil{t.Fatal("missing fifth lane waived observation")}
+}

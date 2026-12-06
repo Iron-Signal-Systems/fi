@@ -23,6 +23,7 @@ func ReadUSNRetirementForStartup(w ficustody.BoundedRootWitness,s ficustody.Inde
  if err:=usncapture.ValidateBoundedSourceSeed(seed);err!=nil{return nil,err}
  if !strings.EqualFold(seed.Source.VolumeIdentity.VolumeGUID,w.VolumeGUID){return nil,ficustody.ErrAccountingAccess}
  layout,err:=ficustody.NewFourProducerWindowsLayout(w.Spec.Path)
+ if s.GovernedObservation!=""{layout,err=ficustody.NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return nil,err}
  lane,err:=layout.Producer(ficustody.USNProducer)
  if err!=nil{return nil,err}
@@ -76,6 +77,7 @@ func(r *USNWorkingCleanupReader)Poll(apply func(usncapture.BoundedRetirementReco
   if r.last!=nil&&os.SameFile(r.last,info)&&r.last.Size()==info.Size()&&r.last.ModTime()==info.ModTime(){return nil}
   if !strings.EqualFold(r.Seed.Source.VolumeIdentity.VolumeGUID,r.Root.VolumeGUID){return ficustody.ErrAccountingAccess}
   layout,err:=ficustody.NewFourProducerWindowsLayout(r.Root.Spec.Path)
+  if r.Writers.GovernedObservation!=""{layout,err=ficustody.NewFiveProducerWindowsLayout(r.Root.Spec.Path)}
   if err!=nil{return err}
   lane,err:=layout.Producer(ficustody.USNProducer)
   if err!=nil{return err}

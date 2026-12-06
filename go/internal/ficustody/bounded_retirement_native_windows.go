@@ -106,6 +106,7 @@ func withPinnedUSNQueue(w BoundedRootWitness,s IndependentWriterSIDs,scope strin
  root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
  if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity){return errors.Join(err,ErrReclamationProof)}
  l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if s.GovernedObservation!=""{l,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return err}
  p,err:=l.Producer(USNProducer)
  if err!=nil{return err}
@@ -238,6 +239,7 @@ func withPinnedSecurityCapture(w BoundedRootWitness,s IndependentWriterSIDs,fn f
  root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
  if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity)||w.Spec.Role!=BoundedWorkingRoot{return errors.Join(err,ErrReclamationProof)}
  l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if s.GovernedObservation!=""{l,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return err}
  p,err:=l.Producer(SecurityProducer)
  if err!=nil{return err}
@@ -286,6 +288,7 @@ func withPinnedBaselineRun(w BoundedRootWitness,s IndependentWriterSIDs,id Produ
  root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
  if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity)||w.Spec.Role!=BoundedWorkingRoot{return errors.Join(err,ErrReclamationProof)}
  l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if s.GovernedObservation!=""{l,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return err}
  p,err:=l.Producer(id)
  if err!=nil{return err}
@@ -357,6 +360,7 @@ func withPinnedSecurityMetadataLeaf(w BoundedRootWitness,s IndependentWriterSIDs
  root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
  if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity)||w.Spec.Role!=BoundedWorkingRoot{return errors.Join(err,ErrReclamationProof)}
  l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if s.GovernedObservation!=""{l,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return err}
  p,err:=l.Producer(SecurityProducer)
  if err!=nil{return err}
