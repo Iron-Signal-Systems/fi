@@ -48,6 +48,10 @@ func (state *usnChangeCopyState) add(
 	row []any,
 	reasonNames []string,
 ) error {
+    changeLimit,reasonLimit,byteLimit:=usnCopyChangeLimit,usnCopyReasonLimit,usnCopyByteLimit
+    if limits:=fileBulkLimitsFromContext(ctx);limits.Name==c1LiveFileBulkProfile{
+        changeLimit,reasonLimit,byteLimit=limits.ChildMaxRows,limits.ChildMaxRows,limits.HashMaxBytes
+    }
 	if len(row) != 13 {
 		return fmt.Errorf("FI USN COPY expected 13 change columns")
 	}
@@ -68,13 +72,13 @@ func (state *usnChangeCopyState) add(
 	}
 
 	size := 192 + len(usn) + len(filename)
-	if size > usnCopyByteLimit {
+	if size > byteLimit {
 		return fmt.Errorf("FI USN COPY change exceeds byte limit")
 	}
 
 	if len(state.changes.rows) > 0 &&
-		(len(state.changes.rows) >= usnCopyChangeLimit ||
-			state.changes.bytes+size > usnCopyByteLimit) {
+		(len(state.changes.rows) >= changeLimit ||
+			state.changes.bytes+size > byteLimit) {
 		if err := state.flushAll(ctx, tx); err != nil {
 			return err
 		}
@@ -92,13 +96,13 @@ func (state *usnChangeCopyState) add(
 
 	for i, reason := range reasonNames {
 		reasonSize := 64 + len(reason)
-		if reasonSize > usnCopyByteLimit {
+		if reasonSize > byteLimit {
 			return fmt.Errorf("FI USN COPY reason exceeds byte limit")
 		}
 
 		if len(state.reasons.rows) > 0 &&
-			(len(state.reasons.rows) >= usnCopyReasonLimit ||
-				state.reasons.bytes+reasonSize > usnCopyByteLimit) {
+			(len(state.reasons.rows) >= reasonLimit ||
+				state.reasons.bytes+reasonSize > byteLimit) {
 			if err := state.flushAll(ctx, tx); err != nil {
 				return err
 			}
@@ -110,8 +114,8 @@ func (state *usnChangeCopyState) add(
 		state.reasons.bytes += reasonSize
 	}
 
-	if len(state.changes.rows) >= usnCopyChangeLimit ||
-		len(state.reasons.rows) >= usnCopyReasonLimit {
+	if len(state.changes.rows) >= changeLimit ||
+		len(state.reasons.rows) >= reasonLimit {
 		return state.flushAll(ctx, tx)
 	}
 
@@ -176,7 +180,8 @@ func (state *usnChangeCopyState) flushChanges(
 
 	state.changeRows += count
 	state.changeCalls++
-	state.changes.rows = nil
+	clear(state.changes.rows)
+    state.changes.rows = state.changes.rows[:0]
 	state.changes.bytes = 0
 
 	return nil
@@ -219,7 +224,8 @@ func (state *usnChangeCopyState) flushReasons(
 
 	state.reasonRows += count
 	state.reasonCalls++
-	state.reasons.rows = nil
+	clear(state.reasons.rows)
+    state.reasons.rows = state.reasons.rows[:0]
 	state.reasons.bytes = 0
 
 	return nil

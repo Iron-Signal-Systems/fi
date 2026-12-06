@@ -40,7 +40,7 @@ type aceCopyState struct {
 // original per-ACE size bound and all other profiles.
 func aceCopyLimits(ctx context.Context)(int,int){
     limits:=fileBulkLimitsFromContext(ctx)
-    if limits.Name=="F3"{
+    if limits.Name=="F3"||limits.Name==c1LiveFileBulkProfile{
         return limits.ChildMaxRows,limits.HashMaxBytes
     }
     return aceCopyMaxRecords,aceCopyMaxBytes
@@ -241,7 +241,8 @@ func (state *aceCopyState) flush(
 	}
 
 	state.calls++
-	buffer.rows = nil
+	clear(buffer.rows)
+    buffer.rows = buffer.rows[:0]
 	buffer.bytes = 0
 
 	return nil

@@ -749,6 +749,7 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
     writeCtx,hashCopy,aceCopy,usnCopy:=privateC1BoundedProjectorContext(ctx)
     var committed *ntfsCommittedIdentityCache
     if w.sharedExecutor!=nil&&w.projectionSchema=="fi"&&!w.cloneOnly{
+        writeCtx=withC1LiveFileBulkLimits(writeCtx)
         committed=w.sharedExecutor.committedNTFS
         if committed!=nil{committed.attach(writeCtx)}
     }

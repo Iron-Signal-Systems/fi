@@ -33,12 +33,13 @@ func (t *fileChildBulkTable) copy(ctx context.Context, tx pgx.Tx) error {
 	if ctx == nil || tx == nil {
 		return fmt.Errorf("FI %s child COPY requires transaction and context", t.name)
 	}
-	maxRows := fileBulkLimitsFromContext(ctx).ChildMaxRows
-	for offset := 0; offset < len(t.rows); offset += maxRows {
-		end := offset + maxRows
-		if end > len(t.rows) {
-			end = len(t.rows)
-		}
+    limits:=fileBulkLimitsFromContext(ctx)
+    for offset:=0;offset<len(t.rows);{
+        end:=offset+limits.ChildMaxRows
+        if end>len(t.rows){end=len(t.rows)}
+        if limits.Name==c1LiveFileBulkProfile{
+            end=c1FileChildCopyEnd(t.rows,offset,limits.ChildMaxRows,limits.HashMaxBytes)
+        }
 		rows := t.rows[offset:end]
 		count, err := tx.CopyFrom(ctx, pgx.Identifier{"fi", t.name}, t.columns, pgx.CopyFromRows(rows))
 		if err != nil {
@@ -47,6 +48,7 @@ func (t *fileChildBulkTable) copy(ctx context.Context, tx pgx.Tx) error {
 		if count != int64(len(rows)) {
 			return fmt.Errorf("FI %s child COPY rows %d-%d: copied %d of %d", t.name, offset+1, end, count, len(rows))
 		}
+        offset=end
 	}
 	return nil
 }
@@ -318,4 +320,24 @@ func prepareFileChildSACLRowFromRaw(id int64,value records.SACLObservation,raw [
 	}
 	return []any{id, string(value.State), string(value.DataFormat), raw, revision, control,
 		nullString(string(value.ACL.State)), aclRevision, aclSize, nullString(value.ReasonCode)}, nil
+}
+
+// Estimate retained COPY row bytes (not PostgreSQL wire bytes or RSS).
+// Oversized signed child rows are isolated, never split or truncated.
+func c1FileChildCopyEnd(rows [][]any,offset,maxRows,maxBytes int)int{
+    end,used:=offset,0
+    for end<len(rows)&&end-offset<maxRows{
+        size:=64+len(rows[end])*32
+        for _,v:=range rows[end]{
+            switch x:=v.(type){
+            case []byte:size+=len(x)
+            case string:size+=len(x)
+            }
+        }
+        if end>offset&&size>maxBytes-used{break}
+        used+=size
+        end++
+        if used>=maxBytes{break}
+    }
+    return end
 }

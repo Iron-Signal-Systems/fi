@@ -128,7 +128,8 @@ func (s *contentHashCopyState) flush(
 		return err
 	}
 
-	s.rows = nil
+	clear(s.rows)
+    s.rows = s.rows[:0]
 	s.bytes = 0
 	return nil
 }

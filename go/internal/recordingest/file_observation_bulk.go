@@ -89,7 +89,8 @@ func (s *fileObservationBulkState) flush(ctx context.Context, tx pgx.Tx) error {
 	if err := copyFileObservationBulk(ctx, tx, s.records); err != nil {
 		return err
 	}
-	s.records = nil
+	clear(s.records)
+    s.records = s.records[:0]
 	s.bytes = 0
 	return nil
 }

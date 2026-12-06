@@ -68,3 +68,16 @@ func fileBulkLimitsFromContext(ctx context.Context) fileBulkLimits {
 	}
 	return defaultFileBulkLimits()
 }
+
+// Live canonical READY transactions use the shared C1 handoff envelope.
+// Standalone and explicit benchmark profiles retain their reference limits.
+const c1LiveFileBulkProfile = "C1-live"
+
+func withC1LiveFileBulkLimits(ctx context.Context)context.Context{
+    return context.WithValue(ctx,fileBulkProfileContextKey{},fileBulkLimits{
+        Name:c1LiveFileBulkProfile,
+        SourceMaxRecords:8192,SourceMaxBytes:32<<20,
+        ObserveMaxRecords:8192,ObserveMaxBytes:32<<20,
+        HashMaxRows:8192,HashMaxBytes:8<<20,ChildMaxRows:8192,
+    })
+}
