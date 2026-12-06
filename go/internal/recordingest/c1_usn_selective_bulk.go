@@ -10,6 +10,8 @@ import (
     "encoding/json"
     "errors"
     "fmt"
+    "os"
+    "strconv"
     "time"
 
     "github.com/jackc/pgx/v5"
@@ -17,8 +19,32 @@ import (
 
 // Bounds are per statement, not per generation. An already validated
 // oversized single observation retains the existing singleton path.
-const c1SelectiveBulkRows=128
-const c1SelectiveBulkBytes=4<<20
+const c1SelectiveBulkRows=8192
+const c1SelectiveBulkBytes=32<<20
+const c1SelectiveBulkTriggers=262144
+
+type c1SelectiveBulkLimits struct{ rows,signedBytes,parameterBytes,triggers int }
+
+func c1SelectiveLimits() (c1SelectiveBulkLimits,error){
+    l:=c1SelectiveBulkLimits{c1SelectiveBulkRows,c1SelectiveBulkBytes,c1SelectiveBulkBytes,c1SelectiveBulkTriggers}
+    for _,p:=range []struct{name string; value *int; min,max int}{
+        {"FI_C1_SELECTIVE_MAX_ROWS",&l.rows,1,c1SelectiveBulkRows},
+        {"FI_C1_SELECTIVE_MAX_SIGNED_BYTES",&l.signedBytes,1,c1SelectiveBulkBytes},
+        {"FI_C1_SELECTIVE_MAX_PARAMETER_BYTES",&l.parameterBytes,1,c1SelectiveBulkBytes},
+        {"FI_C1_SELECTIVE_MAX_TRIGGERS",&l.triggers,65536,c1SelectiveBulkTriggers},
+    }{
+        if raw:=os.Getenv(p.name);raw!=""{
+            n,err:=strconv.Atoi(raw)
+            if err!=nil||n<p.min||n>p.max{return l,fmt.Errorf("FI C1 selective bulk: invalid %s (range %d..%d)",p.name,p.min,p.max)}
+            *p.value=n
+        }
+    }
+    return l,nil
+}
+
+func(l c1SelectiveBulkLimits) full(rows,bytes,triggers,nextBytes,nextTriggers int)bool{
+    return rows>=l.rows||nextBytes>l.signedBytes-bytes||nextTriggers>l.triggers-triggers
+}
 
 type c1SelectiveBulkInput struct{
     ID int64 `json:"id"`
@@ -138,7 +164,14 @@ SELECT (SELECT ok FROM guard),(SELECT count(*) FROM inserted_observation),
 
 func c1ProjectSelectiveBulk(ctx context.Context,tx pgx.Tx,sourceID string,
     items []c1SelectiveBulkItem,nested *fileObservationBulkState)error{
-    if ctx==nil||tx==nil||sourceID==""||nested==nil||len(items)==0||len(items)>c1SelectiveBulkRows{
+    limits,err:=c1SelectiveLimits()
+    if err!=nil{return err}
+    return c1ProjectSelectiveBulkWithLimits(ctx,tx,sourceID,items,nested,limits)
+}
+
+func c1ProjectSelectiveBulkWithLimits(ctx context.Context,tx pgx.Tx,sourceID string,
+    items []c1SelectiveBulkItem,nested *fileObservationBulkState,limits c1SelectiveBulkLimits)error{
+    if ctx==nil||tx==nil||sourceID==""||nested==nil||len(items)==0||len(items)>limits.rows{
         return errors.New("FI C1 selective bulk: invalid bounded input")
     }
     input:=make([]c1SelectiveBulkInput,0,len(items))
@@ -153,7 +186,9 @@ func c1ProjectSelectiveBulk(ctx context.Context,tx pgx.Tx,sourceID string,
         }
         seen[item.id]=true
         bytes+=int64(item.bytes)
-        if bytes>c1SelectiveBulkBytes{return errors.New("FI C1 selective bulk: byte bound exceeded")}
+        if bytes>int64(limits.signedBytes){return errors.New("FI C1 selective bulk: byte bound exceeded")}
+        expected+=int64(len(v.TriggerUSNs))
+        if expected>int64(limits.triggers){return errors.New("FI C1 selective bulk: trigger bound exceeded")}
         volume,err:=ensureNTFSVolume(ctx,tx,sourceID,v.VolumeIdentity)
         if err!=nil{return err}
         root,err:=ensureNTFSObject(ctx,tx,volume,v.RootIdentity)
@@ -166,13 +201,12 @@ func c1ProjectSelectiveBulk(ctx context.Context,tx pgx.Tx,sourceID string,
             Volume:volume,Root:root,Object:object,Journal:v.JournalID,Start:v.StartUSN,End:v.NextUSN,
             Digest:v.SourceBatchSHA256,At:at,Status:v.Status,Reason:v.ReasonCode,Error:v.Error,
             HasNTFS:v.NTFS!=nil,HasHashes:v.ContentHashes!=nil,Triggers:v.TriggerUSNs})
-        expected+=int64(len(v.TriggerUSNs))
     }
     encoded,err:=json.Marshal(input)
     if err!=nil{return err}
     // Projected parameters can be larger than very small source fixtures.
     // Bound the actual SQL input separately from original signed bytes.
-    if len(encoded)>c1SelectiveBulkBytes{
+    if len(encoded)>limits.parameterBytes{
         // Encoding expansion must not reject otherwise valid evidence.
         // No observation has been inserted yet. Split into smaller groups;
         // the original singleton path handles the final oversized item.
@@ -184,8 +218,8 @@ func c1ProjectSelectiveBulk(ctx context.Context,tx pgx.Tx,sourceID string,
                 item.prepared.value,item.prepared.proof)
         }
         mid:=len(items)/2
-        if err:=c1ProjectSelectiveBulk(ctx,tx,sourceID,items[:mid],nested);err!=nil{return err}
-        return c1ProjectSelectiveBulk(ctx,tx,sourceID,items[mid:],nested)
+        if err:=c1ProjectSelectiveBulkWithLimits(ctx,tx,sourceID,items[:mid],nested,limits);err!=nil{return err}
+        return c1ProjectSelectiveBulkWithLimits(ctx,tx,sourceID,items[mid:],nested,limits)
     }
     var proven bool
     var parents,triggers int64
