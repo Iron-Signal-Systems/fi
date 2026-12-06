@@ -106,7 +106,7 @@ JOIN fi.recorded_generation g USING(recorded_generation_id)
 JOIN fi.usn_scoped_change ch USING(source_record_id)
 JOIN fi.ntfs_object f ON f.ntfs_object_id=ch.file_ntfs_object_id AND f.ntfs_volume_id=c.ntfs_volume_id
 JOIN fi.ntfs_object p ON p.ntfs_object_id=ch.parent_ntfs_object_id AND p.ntfs_volume_id=c.ntfs_volume_id
-WHERE c.source_record_id=$1
+WHERE c.source_record_id=ANY($1::bigint[])
 `
 const ciNormalizedStageIntervalJoin = `
  FROM pg_temp.fi_ci_usn_stage s
@@ -180,7 +180,7 @@ func proveNormalizedUSNArrivalOrders(t *testing.T,ctx context.Context,tx pgx.Tx,
     }
     load:=func(raw bool){
         t.Helper()
-        if raw{exec(ciNormalizedRawStage,rawIDs)}else{exec(ciNormalizedScopedStage,scopedID)}
+        if raw{exec(ciNormalizedRawStage,rawIDs)}else{exec(ciNormalizedScopedStage,[]int64{scopedID})}
         if err:=ciNormalizedUSNFlush(ctx,tx);err!=nil{t.Fatal(err)}
     }
     for _,rawFirst:=range []bool{true,false}{
@@ -190,7 +190,7 @@ func proveNormalizedUSNArrivalOrders(t *testing.T,ctx context.Context,tx pgx.Tx,
         // A later origin with the same ordinal but altered native content
         // cannot replace the already stored fact or gain a provenance link.
         exec("SAVEPOINT normalized_conflict")
-        if rawFirst{exec(ciNormalizedScopedStage,scopedID)}else{exec(ciNormalizedRawStage,rawIDs)}
+        if rawFirst{exec(ciNormalizedScopedStage,[]int64{scopedID})}else{exec(ciNormalizedRawStage,rawIDs)}
         exec("UPDATE pg_temp.fi_ci_usn_stage SET source_info_raw=7 WHERE ordinal=1")
         if err:=ciNormalizedUSNFlush(ctx,tx);err==nil||err.Error()!="normalized USN fact conflict"{t.Fatalf("conflicting facts not rejected: %v",err)}
         exec("ROLLBACK TO SAVEPOINT normalized_conflict")

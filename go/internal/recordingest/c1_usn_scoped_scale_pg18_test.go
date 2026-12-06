@@ -193,5 +193,6 @@ WHERE c.source_record_id=ANY($1::bigint[])`,ids).Scan(&count,&digest)
         t.Fatalf("scoped scale SQL shape regression baseline=%+v candidate=%+v",baseline,candidate)
     }
     t.Logf("FI SCOPED SQL SCALE captures=%d events=%d baseline_wall=%s candidate_wall=%s baseline_identity_single=%d candidate_identity_single=%d candidate_identity_batches=%d baseline_child_copy=%d candidate_child_copy=%d exact_facts=true scoped_module_only=true",capturesN,eventsN,oldWall,newWall,baseline.singles,candidate.singles,candidate.batches,baseline.childCopies,candidate.childCopies)
+    proveNormalizedUSNScale(t,ctx,tx,source,batch,fixtures)
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT ci_scoped_scale");err!=nil{t.Fatal(err)}
 }
