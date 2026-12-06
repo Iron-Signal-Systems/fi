@@ -154,6 +154,7 @@ SELECT count(*) FROM (
  (SELECT * FROM normalized EXCEPT ALL SELECT * FROM original)
 ) d`,scopedIDs).Scan(&mismatches);err!=nil||mismatches!=0{t.Fatalf("normalized scoped readback mismatch=%d err=%v",mismatches,err)}
     t.Logf("FI NORMALIZED USN SCALE intervals=%d facts=%d raw_links=%d scoped_links=%d legacy_bytes=%d normalized_bytes=%d legacy_raw_sql_wall=%s normalized_raw_conversion_wall=%s normalized_scoped_conversion_wall=%s exact_facts=true conversion_only=true provisional_indexes=true",intervals,facts,raw,scoped,legacyBytes,normalizedBytes,legacyRawWall,rawWall,scopedWall)
+    proveCompactNormalizedUSNScale(t,ctx,tx,source,batch,fixtures,expected)
     exec("ROLLBACK TO SAVEPOINT ci_normalized_scale")
     exec("RELEASE SAVEPOINT ci_normalized_scale")
 }
