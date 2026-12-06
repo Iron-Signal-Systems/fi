@@ -74,29 +74,19 @@ LIMIT 2
     // large NTFS batches must remain bounded by SQL set operations.
     when,err:=time.Parse(time.RFC3339Nano,value.ObservedAt)
     if err!=nil{return err}
-    _,err=tx.Exec(ctx,`
-INSERT INTO fi.usn_selective_observation(
- source_record_id,original_capture_source_record_id,capture_scope_id,governed_scope_id,
- ntfs_volume_id,root_ntfs_object_id,file_ntfs_object_id,
- journal_id,start_usn,next_usn,source_batch_sha256,observed_at,
- observation_status,reason_code,error_text,has_ntfs_observation,has_content_hashes,trigger_count)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::numeric,$10::numeric,$11,$12,$13,$14,$15,$16,$17,$18)
-`,sourceRecordID,captureRecordID,value.CaptureScopeID,scopeID,
-        volumeID,rootID,objectID,value.JournalID,value.StartUSN,value.NextUSN,
-        digest,when,value.Status,value.ReasonCode,value.Error,
-        value.NTFS!=nil,value.ContentHashes!=nil,len(value.TriggerUSNs))
-    if err!=nil{return fmt.Errorf("insert independently observed original USN source: %w",err)}
     // Windows preserves original journal-event multiplicity, including
     // repeated numeric USNs. The source has an independently stored child
     // ordinal for each event; one original event must not justify two
     // purported observation triggers. Admit the entire ordered vector only
     // when EVERY claimed (File-ID,USN) multiplicity is present in custody.
-    // One SQL statement/round trip is bounded by the verified 65,536 limit.
+    // Insert the observation and its proven ordered triggers in one SQL
+    // statement. No observation row is written if any multiplicity fails.
+    // The request is bounded by the verified 65,536-trigger limit.
     inserted,err:=tx.Exec(ctx,`
 WITH requested AS (
  SELECT source_usn.usn::numeric AS usn,
         source_usn.ordinality::integer AS ordinal
- FROM unnest($4::text[]) WITH ORDINALITY AS source_usn(usn,ordinality)
+ FROM unnest($19::text[]) WITH ORDINALITY AS source_usn(usn,ordinality)
 ),
 requested_counts AS (
  SELECT usn,count(*) AS claimed FROM requested GROUP BY usn
@@ -104,7 +94,7 @@ requested_counts AS (
 original_counts AS (
  SELECT original.usn,count(*) AS available
  FROM fi.usn_volume_header h
- JOIN fi.ntfs_object obj ON obj.ntfs_object_id=$3
+ JOIN fi.ntfs_object obj ON obj.ntfs_object_id=$7
  JOIN fi.usn_volume_change original
    ON original.source_id=h.source_id
   AND original.capture_scope_id=h.capture_scope_id
@@ -128,13 +118,24 @@ original_counts AS (
 all_proven AS (
  SELECT bool_and(COALESCE(o.available,0)>=r.claimed) AS ok
  FROM requested_counts r LEFT JOIN original_counts o USING (usn)
+), inserted_observation AS (
+ INSERT INTO fi.usn_selective_observation(
+ source_record_id,original_capture_source_record_id,capture_scope_id,governed_scope_id,
+ ntfs_volume_id,root_ntfs_object_id,file_ntfs_object_id,
+ journal_id,start_usn,next_usn,source_batch_sha256,observed_at,
+ observation_status,reason_code,error_text,has_ntfs_observation,has_content_hashes,trigger_count)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::numeric,$10::numeric,$11,$12,$13,$14,$15,$16,$17,$18
+ WHERE (SELECT ok FROM all_proven)
+ RETURNING source_record_id
 )
 INSERT INTO fi.usn_selective_observation_trigger(
  source_record_id,trigger_ordinal,usn)
-SELECT $1, requested.ordinal, requested.usn
-FROM requested
-WHERE (SELECT ok FROM all_proven)
-`,sourceRecordID,captureRecordID,objectID,value.TriggerUSNs)
+SELECT o.source_record_id, requested.ordinal, requested.usn
+FROM requested CROSS JOIN inserted_observation o
+`,sourceRecordID,captureRecordID,value.CaptureScopeID,scopeID,
+        volumeID,rootID,objectID,value.JournalID,value.StartUSN,value.NextUSN,
+        digest,when,value.Status,value.ReasonCode,value.Error,
+        value.NTFS!=nil,value.ContentHashes!=nil,len(value.TriggerUSNs),value.TriggerUSNs)
     if err!=nil{
         return fmt.Errorf("insert original source-bound USN triggers: %w",err)
     }
