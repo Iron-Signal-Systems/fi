@@ -27,7 +27,7 @@ func(p *c1USNVolumeLaneProbe) Source(_ context.Context,rows []privateP6Record)er
 }
 func(p *c1USNVolumeLaneProbe) Family(_ context.Context,f privateP6Family,rows []privateP6Record)error{
     if f!=privateP6USN{return errors.New("wrong family")}
-    limit:=512
+    limit:=privateP6StatefulUSNMaxRows
     if privateC1IndependentVolumeChangeJob(privateC1SQLJob{family:f,rows:rows}){
         limit=usnVolumeChangeCopyMaxRows
     }

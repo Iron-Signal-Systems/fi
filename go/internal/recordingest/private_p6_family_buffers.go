@@ -79,6 +79,11 @@ type privateP6SQLHandoff interface{
     Family(ctx context.Context, family privateP6Family, rows []privateP6Record)error
 }
 
+const (
+    privateP6StatefulUSNMaxRows = 4096
+    privateP6StatefulUSNMaxBytes = 16 << 20
+)
+
 type privateP6Limits struct{
     rows int
     bytes int64
@@ -178,10 +183,10 @@ func newPrivateP6Buffers(window int,sink privateP6SQLHandoff)(*privateP6Buffers,
         b.lanes[privateP6Security].limit=privateP6Limits{rows:8192,bytes:32<<20}
     }
     b.lanes[privateP6File].limit=privateP6Limits{rows:8192,bytes:32<<20}
-    b.lanes[privateP6Coverage].limit=privateP6Limits{rows:512,bytes:8<<20}
-    b.lanes[privateP6USN].limit=privateP6Limits{rows:512,bytes:8<<20}
+    b.lanes[privateP6Coverage].limit=privateP6Limits{rows:securityCoverageBulkMaxRecords,bytes:securityCoverageBulkMaxBytes}
+    b.lanes[privateP6USN].limit=privateP6Limits{rows:privateP6StatefulUSNMaxRows,bytes:privateP6StatefulUSNMaxBytes}
     b.usnVolume.limit=privateP6Limits{rows:usnVolumeChangeCopyMaxRows,bytes:usnVolumeChangeCopyMaxBytes}
-    b.lanes[privateP6Other].limit=privateP6Limits{rows:512,bytes:8<<20}
+    b.lanes[privateP6Other].limit=privateP6Limits{rows:serverBaselineCopyMaxRows,bytes:serverBaselineCopyMaxBytes}
     return b,nil
 }
 

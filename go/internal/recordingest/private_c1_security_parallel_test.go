@@ -18,11 +18,11 @@ func TestC1NativeSecurityHandoffSplitsPreservingSignedParents(t *testing.T) {
             jobs:make(chan privateC1SQLJob,8),sourceLast:source}
         lane:=&privateC1SQLLane{family:privateP6Security}
         w.lanes[privateP6Security]=lane
-        rows:=make([]privateP6Record,8192)
+        rows:=make([]privateP6Record,2*privateC1NativeSecurityJobRows)
         for i:=range rows{rows[i]=testC1P6USNRow(int64(i+1),"WindowsSecurityEvent")}
         if err:=w.Family(ctx,privateP6Security,rows);err!=nil{t.Fatal(err)}
-        jobs,size:=4,2048
-        if clone{jobs,size=1,8192}
+        jobs,size:=2,privateC1NativeSecurityJobRows
+        if clone{jobs,size=1,len(rows)}
         if len(w.jobs)!=jobs||len(lane.outstanding)!=jobs{t.Fatalf("clone=%t jobs=%d pending=%d",clone,len(w.jobs),len(lane.outstanding))}
         seen:=make(map[*privateC1SourceAck]bool)
         for i:=0;i<jobs;i++{

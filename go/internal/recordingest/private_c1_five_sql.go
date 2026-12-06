@@ -948,10 +948,10 @@ func(w *privateC1FiveSQL) WaitSource(ctx context.Context)error{
 // Every fragment depends on the SAME original source fence and receives
 // its own commit acknowledgement. No extra workers, source flush or new
 // family is introduced. Historical isolated clone profiles remain intact.
-const privateC1NativeFileJobRows = 4096
-const privateC1NativeFileJobBytes = 16 << 20
-const privateC1NativeSecurityJobRows = 2048
-const privateC1NativeSecurityJobBytes = 8 << 20
+const privateC1NativeFileJobRows = 8192
+const privateC1NativeFileJobBytes = 32 << 20
+const privateC1NativeSecurityJobRows = 8192
+const privateC1NativeSecurityJobBytes = 32 << 20
 
 func privateC1NativeFileJobEnd(rows []privateP6Record) int {
     return privateC1NativeJobEnd(rows,privateC1NativeFileJobRows,privateC1NativeFileJobBytes)

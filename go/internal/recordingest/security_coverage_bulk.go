@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	securityCoverageBulkMaxBytes   = 8 << 20
-	securityCoverageBulkMaxRecords = 512
+	securityCoverageBulkMaxBytes   = 16 << 20
+	securityCoverageBulkMaxRecords = 8192
 )
 
 // securityCoverageBulkProfile reports projection work across source batches.

@@ -163,7 +163,33 @@ func TestC1RawVolumeLaneUsesBoundedLargerHandoffs(t *testing.T){
     if buffers.usnVolume.limit.rows!=8192||buffers.usnVolume.limit.bytes!=8<<20{
         t.Fatalf("raw volume lane regressed: %+v",buffers.usnVolume.limit)
     }
-    if buffers.lanes[privateP6USN].limit.rows!=512{
-        t.Fatal("stateful USN dependency lane unexpectedly changed")
+    if buffers.lanes[privateP6USN].limit!=(privateP6Limits{rows:4096,bytes:16<<20}){
+        t.Fatal("stateful USN bound differs from approved development envelope")
+    }
+    if buffers.lanes[privateP6Coverage].limit!=(privateP6Limits{rows:8192,bytes:16<<20}){
+        t.Fatal("coverage bound differs from approved development envelope")
+    }
+    if buffers.lanes[privateP6Other].limit!=(privateP6Limits{rows:8192,bytes:32<<20}){
+        t.Fatal("Other bound differs from approved development envelope")
+    }
+}
+
+func TestC1NativeFullFamilyHandoffDoesNotFragment(t *testing.T){
+    ctx:=context.Background()
+    for _,f:=range []privateP6Family{privateP6File,privateP6Security,privateP6Coverage,privateP6Other}{
+        w:=&privateC1FiveSQL{ctx:ctx,maxWorkers:32,workerCount:32,
+            jobs:make(chan privateC1SQLJob,8),sourceLast:&privateC1SourceAck{done:make(chan struct{})}}
+        w.lanes[f]=&privateC1SQLLane{family:f}
+        rows:=make([]privateP6Record,8192)
+        kind:=map[privateP6Family]string{privateP6File:"FileObservation",privateP6Security:"WindowsSecurityEvent",privateP6Coverage:"WindowsSecurityCoverage",privateP6Other:"ServerBaselineObservation"}[f]
+        for i:=range rows{rows[i]=testC1P6USNRow(int64(i+1),kind)}
+        if err:=w.Family(ctx,f,rows);err!=nil{t.Fatal(err)}
+        if len(w.jobs)!=1||len(w.lanes[f].outstanding)!=1{
+            t.Fatalf("full %s handoff fragmented: jobs=%d",privateP6FamilyNames[f],len(w.jobs))
+        }
+        job:=<-w.jobs
+        if len(job.rows)!=len(rows)||job.source!=w.sourceLast||job.committed==nil||w.lanes[f].committed!=0{
+            t.Fatal("full handoff lost signed rows, source fence or commit gate")
+        }
     }
 }

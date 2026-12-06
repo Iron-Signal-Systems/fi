@@ -18,8 +18,8 @@ import (
 type serverBaselineObservationCopyKey struct{}
 
 const (
-	serverBaselineCopyMaxRows = 512
-	serverBaselineCopyMaxBytes = 8 << 20
+	serverBaselineCopyMaxRows = 8192
+	serverBaselineCopyMaxBytes = 32 << 20
 )
 
 var serverBaselineCopyColumns = []string{
