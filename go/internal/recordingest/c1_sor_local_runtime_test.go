@@ -141,3 +141,18 @@ func TestC1SoRLocalPrecheckedREADYIdentityCannotChange(t *testing.T){
         }
     }
 }
+
+func TestC1ReadyInterleavePreservesSourceChronology(t *testing.T){
+    a1:=&c1ReadyTicket{done:make(chan struct{})}
+    a2:=&c1ReadyTicket{done:make(chan struct{}),previous:a1}
+    b1:=&c1ReadyTicket{done:make(chan struct{})}
+    work:=c1ReadyInterleave([][]c1ReadyWork{
+        {{source:"a",marker:"a1",ticket:a1},{source:"a",marker:"a2",ticket:a2}},
+        {},
+        {{source:"b",marker:"b1",ticket:b1}},
+    })
+    if len(work)!=3||work[0].marker!="a1"||work[1].marker!="b1"||work[2].marker!="a2"||
+        work[2].ticket.previous!=work[0].ticket||work[1].ticket.previous!=nil{
+        t.Fatal("READY interleave changed per-source chronology or added cross-source dependency")
+    }
+}

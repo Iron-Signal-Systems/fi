@@ -37,7 +37,7 @@ func main() {
     sources:=f.String("sources","","ordered, comma-separated registered senders for one bounded READY processor")
     gen:=f.String("generation-id","","one original signed generation")
     ready:=f.String("ready-root","","original receiver READY queue (single finite pass)")
-    batch:=f.Uint64("ready-batch-size",16,"max READY markers per pass")
+    batch:=f.Uint64("ready-batch-size",16,"max READY retirements per process-wide pass")
     continuous:=f.Bool("continuous",false,"run governed READY passes until interrupted; disabled by default")
     poll:=f.Duration("poll-interval",5*time.Second,"interval between finite READY passes; only with continuous")
     custody:=f.String("custody-root","","receiver original generation custody mounted read-only in fi-sor")
@@ -232,15 +232,10 @@ func main() {
         ctx=sharedCtx
         for {
             if ctx.Err()!=nil{return}
-            retired:=0
-            for _,originalSource:=range orderedSources{
-                config.SourceID=originalSource
-                accepted,e:=recordingest.RunC1SoRLocalReadyPass(ctx,config,*ready,*batch)
-                if e!=nil{fatal(e)}
-                retired+=accepted
-                fmt.Printf("FI C1 SOR LOCAL READY PASS source=%s accepted=%d original_custody_preserved=true continuous=%t\n",
-                    originalSource,accepted,*continuous)
-            }
+            retired,e:=recordingest.RunC1SoRLocalReadySourcesPass(ctx,config,orderedSources,*ready,*batch)
+            if e!=nil{fatal(e)}
+            fmt.Printf("FI C1 SOR LOCAL READY PASS source=%s accepted=%d original_custody_preserved=true continuous=%t\n",
+                strings.Join(orderedSources,","),retired,*continuous)
             if !*continuous{return}
             // A bounded pass limits inventory, not throughput. Recheck every
             // registered source immediately while retirement makes progress.
