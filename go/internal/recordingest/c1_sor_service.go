@@ -31,6 +31,7 @@ type C1SoRService struct {
     NativeBCustody c1NativeBCustodyConfig
     AllowC1Replay bool
     localReceiverPlan *PreparedGeneration // local READY only; not supplied by a remote START
+    stagedReceiverPlan *PreparedGeneration // original roster after successful ledger COMMIT
     replayMode bool
     replayRead *pgx.Conn
     pendingSession *pgx.Conn // exclusive legacy/explicit session or process-owned READY lock

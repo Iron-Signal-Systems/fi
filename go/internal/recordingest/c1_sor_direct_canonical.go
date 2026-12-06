@@ -101,7 +101,9 @@ func(s *C1SoRService)bootstrapDirectCanonical(ctx context.Context,
     }
     ids,err:=s.stageOriginalCanonicalLedger(ctx,start)
     if err!=nil{s.failed=err;return nil,fmt.Errorf("C1 direct: original signed canonical ledger: %w",err)}
-    counts,err:=s.loadSignedBatchRecordCounts(ctx,ids)
+    staged:=s.stagedReceiverPlan
+    s.stagedReceiverPlan=nil
+    counts,err:=c1CommittedRosterCounts(start,ids,staged)
     if err!=nil{s.failed=err;return nil,err}
     pool,err:=newC1SoRSQLPool(ctx,s.DSN,start.SourceID,start.GenerationID,s.MaxSQLWorkers,true)
     if err!=nil{s.failed=err;return nil,err}
@@ -113,7 +115,7 @@ func(s *C1SoRService)bootstrapDirectCanonical(ctx context.Context,
         if e!=nil{pool.Close();s.failed=e;return nil,e}
         handler.sharedRAM=ram
     }
-    tracker,verifier,err:=startC1SoRParallelB(ctx,s.DSN,start,ids,pool,s.NativeBCustody)
+    tracker,verifier,err:=startC1SoRParallelBFromRoster(ctx,s.DSN,start,ids,pool,s.NativeBCustody,staged)
     if err!=nil{pool.Close();s.failed=err;return nil,err}
     s.pool=pool
     s.session=handler
@@ -251,6 +253,9 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
         if owner!=nil{owner.failed=err}
         return nil,err
     }
+    // The signed ledger transaction committed the exact roster in order.
+    // Retain it for A counts and B's parent plan, not another SQL round trip.
+    s.stagedReceiverPlan=original
     if owner!=nil{
         owner.active[key]=start.ReceiptSHA256
         if len(owner.active)>owner.peakActive{owner.peakActive=len(owner.active)}

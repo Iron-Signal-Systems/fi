@@ -133,17 +133,69 @@ func startC1SoRParallelB(ctx context.Context,dsn string,
     rows.Close()
     if err!=nil{return closeOnError(err)}
     if count!=len(ids){return closeOnError(errors.New("C1 verifier: incomplete source manifest proof"))}
+    if err=conn.Close(context.Background());err!=nil{return nil,nil,err}
+    return startC1SoRParallelBPlan(ctx,dsn,frame,ids,pool,custody,batches,hex.EncodeToString(transfer),schema,pid)
+}
+
+// Construct the B parent plan directly from the authenticated roster that
+// just committed. B's own OS process still independently checks the SQL
+// ledger and receiver cache before it can produce any group/final proof.
+func startC1SoRParallelBFromRoster(ctx context.Context,dsn string,
+    frame c1handoff.Frame,ids []int64,pool *privateC1FiveSQL,
+    custody c1NativeBCustodyConfig,roster *PreparedGeneration,
+)(*privateC1CommitReady,*c1SoRNativeB,error){
+    if ctx==nil||pool==nil||pool.projectionSchema!="fi"{
+        return nil,nil,errors.New("C1 verifier: canonical roster path requires direct SQL pool")
+    }
+    if _,err:=c1CommittedRosterCounts(frame,ids,roster);err!=nil{return nil,nil,err}
+    batches:=make([]PreparedBatch,len(roster.Batches))
+    for i,b:=range roster.Batches{
+        batches[i]=PreparedBatch{BatchID:b.BatchID,ManifestSHA256:b.ManifestSHA256,
+            Manifest:spool.Manifest{BatchID:b.BatchID,RecordCount:b.Manifest.RecordCount,
+                DataBytes:b.Manifest.DataBytes,DataSHA256:b.Manifest.DataSHA256}}
+    }
+    return startC1SoRParallelBPlan(ctx,dsn,frame,ids,pool,custody,batches,roster.Receipt.TransferSHA256,"fi",0)
+}
+
+func c1CommittedRosterCounts(frame c1handoff.Frame,ids []int64,roster *PreparedGeneration)([]int64,error){
+    if roster==nil||len(ids)==0||len(ids)!=len(frame.BatchIDs)||len(ids)!=len(roster.Batches)||
+        roster.Receipt.Descriptor.SourceID!=frame.SourceID||roster.Receipt.Descriptor.GenerationID!=frame.GenerationID||
+        roster.ReceiptSHA256!=frame.ReceiptSHA256||!canonicalDigest(roster.Receipt.TransferSHA256){
+        return nil,errors.New("C1 direct: committed receiver roster identity mismatch")
+    }
+    counts:=make([]int64,len(ids))
+    seen:=make(map[int64]bool,len(ids))
+    var total int64
+    for i,id:=range ids{
+        b:=roster.Batches[i]
+        n:=int64(b.Manifest.RecordCount)
+        if id<=0||seen[id]||b.BatchID!=frame.BatchIDs[i]||n<=0||n>frame.ExpectedRecords-total||
+            b.Manifest.DataBytes<=0||!canonicalDigest(b.ManifestSHA256)||!canonicalDigest(b.Manifest.DataSHA256){
+            return nil,errors.New("C1 direct: committed signed batch roster invalid")
+        }
+        seen[id]=true
+        counts[i]=n
+        total+=n
+    }
+    if total!=frame.ExpectedRecords{return nil,errors.New("C1 direct: committed signed roster count mismatch")}
+    return counts,nil
+}
+
+func startC1SoRParallelBPlan(ctx context.Context,dsn string,frame c1handoff.Frame,
+    ids []int64,pool *privateC1FiveSQL,custody c1NativeBCustodyConfig,
+    batches []PreparedBatch,transferSHA,schema string,pid int64,
+)(*privateC1CommitReady,*c1SoRNativeB,error){
     groups,err:=c1SoRGroupPlan(batches,int(frame.StartBatchIndex))
-    if err!=nil{return closeOnError(err)}
+    if err!=nil{return nil,nil,err}
     var expected int64
     for _,g:=range groups{expected+=g.count}
     if expected!=frame.ExpectedRecords{
-        return closeOnError(errors.New("C1 verifier: signed manifest group totals disagree with SoR Start"))
+        return nil,nil,errors.New("C1 verifier: signed manifest group totals disagree with SoR Start")
     }
     tracker,err:=c1SoRCommitTracker(groups)
-    if err!=nil{return closeOnError(err)}
+    if err!=nil{return nil,nil,err}
     g:=&PreparedGeneration{Batches:batches,ReceiptSHA256:frame.ReceiptSHA256}
-    g.Receipt.TransferSHA256=hex.EncodeToString(transfer)
+    g.Receipt.TransferSHA256=transferSHA
     g.Receipt.Descriptor.SourceID=frame.SourceID
     g.Receipt.Descriptor.GenerationID=frame.GenerationID
     ds:=make([]BacklogCheckpointDescriptor,len(groups)+1)
@@ -166,11 +218,10 @@ func startC1SoRParallelB(ctx context.Context,dsn string,
         }
     }
     if endRecord!=uint64(frame.ExpectedRecords){
-        return closeOnError(errors.New("C1 verifier: cumulative signed group record chain differs from Start"))
+        return nil,nil,errors.New("C1 verifier: cumulative signed group record chain differs from Start")
     }
-    // The planner only reads signed metadata; B independently verifies
-    // it from its own connection in a different fi-sor OS process.
-    if err=conn.Close(context.Background());err!=nil{return nil,nil,err}
+    // B independently verifies the plan against its own connection and
+    // receiver custody in a different fi-sor OS process.
     plan:=c1NativeBPlan{Start:frame,SQLIDs:append([]int64(nil),ids...),
         Batches:batches,Descriptors:ds,Transfer:g.Receipt.TransferSHA256,
         SQLSchema:schema}
