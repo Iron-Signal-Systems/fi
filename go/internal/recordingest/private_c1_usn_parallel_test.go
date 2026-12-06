@@ -27,7 +27,11 @@ func(p *c1USNVolumeLaneProbe) Source(_ context.Context,rows []privateP6Record)er
 }
 func(p *c1USNVolumeLaneProbe) Family(_ context.Context,f privateP6Family,rows []privateP6Record)error{
     if f!=privateP6USN{return errors.New("wrong family")}
-    if len(rows)==0||len(rows)>512{return errors.New("unbounded USN handoff")}
+    limit:=512
+    if privateC1IndependentVolumeChangeJob(privateC1SQLJob{family:f,rows:rows}){
+        limit=usnVolumeChangeCopyMaxRows
+    }
+    if len(rows)==0||len(rows)>limit{return errors.New("unbounded USN handoff")}
     if p.rejectVolume&&rows[0].prepared.Record.RecordKind=="USNVolumeChange"{
         return errors.New("injected USN volume SQL failure")
     }
@@ -54,10 +58,11 @@ func TestC1P6VolumeUSNSplitPreservesFiveFamiliesAndExactSignedSource(t *testing.
     sink:=&c1USNVolumeLaneProbe{}
     b,err:=newPrivateP6Buffers(1,sink)
     if err!=nil{t.Fatal(err)}
-    // 1,100 independently sourced volume changes interleave stateful
-    // observations. Capacity flushes must contain only volume changes.
+    // Exercise two full raw handoffs plus a remainder, with stateful
+    // observations interleaved. Capacity flushes must contain only raw rows.
+    volumeCount:=int64(2*usnVolumeChangeCopyMaxRows+76)
     total:=0
-    for i:=int64(1);i<=1103;i++{
+    for i:=int64(1);i<=volumeCount+3;i++{
         kind:="USNVolumeChange"
         if i==201{kind="USNVolumeHeader"}
         if i==506{kind="USNCustodyExclusion"}
@@ -67,7 +72,7 @@ func TestC1P6VolumeUSNSplitPreservesFiveFamiliesAndExactSignedSource(t *testing.
     }
     if err:=b.Finish(ctx);err!=nil{t.Fatal(err)}
     if sink.sourceCount!=total||sink.waitCalls!=1||b.total!=int64(total)||
-        b.usnVolume.records!=1100||b.lanes[privateP6USN].records!=3 {
+        b.usnVolume.records!=volumeCount||b.lanes[privateP6USN].records!=3 {
         t.Fatalf("source/typed accounting: source=%d waits=%d total=%d volume=%d stateful=%d",
             sink.sourceCount,sink.waitCalls,b.total,b.usnVolume.records,b.lanes[privateP6USN].records)
     }
@@ -96,13 +101,13 @@ func TestC1P6VolumeUSNFailureRetainsPendingSourceAndForbidsFinish(t *testing.T){
     sink:=&c1USNVolumeLaneProbe{rejectVolume:true}
     b,err:=newPrivateP6Buffers(1,sink)
     if err!=nil{t.Fatal(err)}
-    for i:=int64(1);i<512;i++{
+    for i:=int64(1);i<int64(usnVolumeChangeCopyMaxRows);i++{
         if err:=b.Add(ctx,testC1P6USNRow(i,"USNVolumeChange"));err!=nil{t.Fatal(err)}
     }
-    if err:=b.Add(ctx,testC1P6USNRow(512,"USNVolumeChange"));err==nil{
+    if err:=b.Add(ctx,testC1P6USNRow(int64(usnVolumeChangeCopyMaxRows),"USNVolumeChange"));err==nil{
         t.Fatal("failed capacity SQL admitted as a committed typed handoff")
     }
-    if len(b.usnVolume.pending)!=512||b.usnVolume.records!=0||sink.waitCalls!=0{
+    if len(b.usnVolume.pending)!=usnVolumeChangeCopyMaxRows||b.usnVolume.records!=0||sink.waitCalls!=0{
         t.Fatalf("failed volume handoff discarded evidence or advanced completion: pending=%d committed=%d waits=%d",
             len(b.usnVolume.pending),b.usnVolume.records,sink.waitCalls)
     }
@@ -194,14 +199,14 @@ func TestC1VolumeFlushDoesNotFragmentIndependentFileBuffer(t *testing.T){
     b,err:=newPrivateP6Buffers(1,probe)
     if err!=nil{t.Fatal(err)}
     if err=b.Add(ctx,testC1P6USNRow(1,"FileObservation"));err!=nil{t.Fatal(err)}
-    for i:=int64(2);i<=513;i++{
+    for i:=int64(2);i<=int64(usnVolumeChangeCopyMaxRows)+1;i++{
         if err=b.Add(ctx,testC1P6USNRow(i,"USNVolumeChange"));err!=nil{t.Fatal(err)}
     }
     if len(probe.families)!=1||probe.families[0]!=privateP6USN||
         len(b.lanes[privateP6File].pending)!=1||probe.waits!=0{
         t.Fatalf("volume handoff drained unrelated File work: families=%v pending=%d waits=%d",probe.families,len(b.lanes[privateP6File].pending),probe.waits)
     }
-    if err=b.Add(ctx,testC1P6USNRow(514,"USNObjectObservation"));err!=nil{t.Fatal(err)}
+    if err=b.Add(ctx,testC1P6USNRow(int64(usnVolumeChangeCopyMaxRows)+2,"USNObjectObservation"));err!=nil{t.Fatal(err)}
     if err=b.flushFamily(ctx,privateP6USN,"capacity");err!=nil{t.Fatal(err)}
     if len(probe.families)!=3||probe.families[1]!=privateP6File||
         probe.families[2]!=privateP6USN||probe.waits!=1{
