@@ -36,6 +36,15 @@ type walkOutput struct {
 }
 
 func main() {
+    // Explicit administrator recovery; never acquire a producer writer or journal a new baseline.
+    if len(os.Args)>1&&os.Args[1]=="-recover-storage"{
+        if len(os.Args)!=2{os.Exit(2)}
+        if err:=runInstalledStorageRecovery();err!=nil{
+            fmt.Fprintln(os.Stderr,"ERROR: FI storage recovery:",err)
+            os.Exit(1)
+        }
+        return
+    }
     // Dedicated privileged control-plane service must never execute the
     // collector's startup journaling or acquire a producer writer path.
     if len(os.Args)>1&&os.Args[1]=="-storage-authority-service"{
@@ -653,6 +662,7 @@ func pathUTF16LEBase64URL(path string) (string, error) {
 func printUsage() {
     fmt.Println("  fi-security-engine.exe -security-engine-service # SCM only; independent Security producer")
 	fmt.Println("usage:")
+    fmt.Println(`  fi-collector.exe -recover-storage # elevated; controlled custody reconciliation and resume`)
 	fmt.Println(`  fi-collector.exe -run`)
     fmt.Println(`  fi-governed-root-collector.exe -governed-root-service # SCM only; independent governed collector`)
 	fmt.Println(`  fi-collector.exe -service -service-collection-every <duration> -service-supporting-refresh-every <duration>`)

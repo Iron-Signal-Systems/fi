@@ -75,6 +75,6 @@ func writeProgressFile(dir string,data []byte,exclusive bool)error{
  if count,err:=file.Write(data);err!=nil||count!=len(data){return errors.Join(err,io.ErrShortWrite)}
  if err:=file.Sync();err!=nil{return err}
  if err:=file.Close();err!=nil{return err}
- if !exclusive{if err:=os.Rename(name,path);err!=nil{return fmt.Errorf("root-evaluation atomic checkpoint replace failed: %w",err)}}
+ if !exclusive{if err:=replaceProgressFile(name,path);err!=nil{return fmt.Errorf("root-evaluation atomic checkpoint replace failed: %w",err)}}
  return nil
 }
