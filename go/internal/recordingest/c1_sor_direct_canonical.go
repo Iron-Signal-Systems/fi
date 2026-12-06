@@ -305,13 +305,10 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     fmt.Printf("FI C1 PUBLISHER USN TIMING source=%s generation=%s elapsed_seconds=%.3f independent_b_only=%t\n",f.SourceID,f.GenerationID,time.Since(verifyStarted).Seconds(),fenced)
     journalStarted:=time.Now()
     if err==nil{
-        // Existing all-table SHARE locks are retained. Stop admitting
-        // write transactions only for this compact publication, avoiding
-        // a lock-order conflict with another generation's in-flight COPY.
-        if owner:=s.readyOwner;owner!=nil{
-            owner.writes.Lock()
-            err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
-            owner.writes.Unlock()
+        // The exclusive source fence is held through this transaction.
+        // Serialize only acceptance journal writers, not unrelated COPY.
+        if fenced{
+            err=c1DirectWriteAcceptedWithScope(ctx,publisher,f,expected,batches,proof,plan,true)
         }else{
             err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
         }
@@ -385,6 +382,15 @@ WHERE source_id=$1 AND generation_id=$2
 func c1DirectWriteAccepted(ctx context.Context,dsn string,
     f c1handoff.Frame,expected int64,batches int,independentB string,
     plan c1NativeBPlan)error{
+    return c1DirectWriteAcceptedWithScope(ctx,dsn,f,expected,batches,independentB,plan,false)
+}
+
+// sourceFenced is internal: only FinalProof after acquiring the exclusive
+// READY source fence may select the journal-only lock scope. Explicit
+// recovery retains the original full-table locking contract.
+func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
+    f c1handoff.Frame,expected int64,batches int,independentB string,
+    plan c1NativeBPlan,sourceFenced bool)error{
     if ctx==nil||f.Kind!=c1handoff.Drain||expected<=0||batches<=0||
         !canonicalDigest(independentB)||!canonicalDigest(f.ReceiptSHA256)||
         plan.SQLSchema!="fi"||plan.Start.Kind!=c1handoff.Start||
@@ -395,16 +401,20 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
         len(plan.SQLIDs)!=batches {
         return errors.New("C1 direct: exact independent B plan, receipt, SQL counts and commitment required")
     }
-    if err:=c1ValidateNativeBPlan(plan);err!=nil{return err}
+    expectedProof,err:=c1NativeBExpectedCommitReadyGroupProof(plan)
+    if err!=nil{return err}
+    if expectedProof!=independentB{
+        return errors.New("C1 direct: B's independent committed-group proof differs from signed batch plan")
+    }
     conn,err:=openC1SoRLocalPublisherSQL(ctx,dsn)
     if err!=nil{return err}
     defer conn.Close(context.Background())
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
-    // The publisher's MAINTAIN grant is intentionally separate from the
-    // canonical insert-only SQL worker. Lock all root tables, including the
-    // journal. Unexpected privilege or blocking aborts, never bypasses.
+    // Preserve the exact canonical relation allowlist. The normal fenced
+    // path locks the journal alone, excluding competing acceptance INSERTs.
+    // Explicit recovery still locks every canonical root table.
     rows,err:=tx.Query(ctx,`SELECT c.relname FROM pg_class c JOIN pg_namespace n
       ON n.oid=c.relnamespace
       WHERE n.nspname='fi' AND c.relkind IN ('r','p') AND NOT c.relispartition
@@ -430,9 +440,13 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
     if len(names)!=len(allowed){
         return errors.New("C1 direct: canonical relation set changed")
     }
-    if _,err=tx.Exec(ctx,"LOCK TABLE "+strings.Join(names,",")+" IN SHARE MODE");err!=nil{return err}
+    if sourceFenced{
+        if _,err=tx.Exec(ctx,"LOCK TABLE fi.ingest_journal IN SHARE ROW EXCLUSIVE MODE");err!=nil{return err}
+    }else{
+        if _,err=tx.Exec(ctx,"LOCK TABLE "+strings.Join(names,",")+" IN SHARE MODE");err!=nil{return err}
+    }
 
-    var id,count,batchCount,persisted,accepted int64
+    var id,count,batchCount,accepted int64
     var receipt,transfer []byte
     err=tx.QueryRow(ctx,`SELECT recorded_generation_id,record_count,batch_count,
        receipt_sha256,transfer_sha256 FROM fi.recorded_generation
@@ -444,14 +458,8 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
         hex.EncodeToString(transfer)!=plan.Transfer {
         return errors.New("C1 direct: signed canonical identity changed after B proof")
     }
-    err=tx.QueryRow(ctx,`SELECT count(*) FROM fi.source_batch
-       WHERE recorded_generation_id=$1`,id).Scan(&persisted)
-    if err!=nil{return err}
-    if persisted!=batchCount{return errors.New("C1 direct: canonical signed batch count mismatch")}
-    // Compare the entire signed per-batch ledger under the SAME table locks
-    // as the source-row hash and Accepted journal. B's plan binds each SHA,
-    // count and SQL identity; a changed source_batch must never survive
-    // publication merely because its parent rows were unchanged.
+    // The single exact ledger traversal proves both coverage and count.
+    // No separate COUNT(*) or source-row rehash is necessary.
     index:=make(map[int64]int,len(plan.SQLIDs))
     for i,signedID:=range plan.SQLIDs{
         if signedID<=0{return errors.New("C1 direct: nonpositive signed SQL batch ID")}
@@ -493,16 +501,8 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
         f.SourceID,f.GenerationID).Scan(&accepted)
     if err!=nil{return err}
     if accepted!=0{return errors.New("C1 direct: duplicate canonical Accepted journal rejected")}
-    // B is the SAME tested independent commit-ready relational verifier.
-    // Its completed proof binds all durable groups and receiver-signed
-    // batch metadata. The canonical tables are SHARE-locked and the
-    // entire batch ledger was compared above. A second 15M-row ordered
-    // source hash here would be an untested serial verification stage.
-    expectedProof,err:=c1NativeBExpectedCommitReadyGroupProof(plan)
-    if err!=nil{return err}
-    if expectedProof!=independentB{
-        return errors.New("C1 direct: B's independent committed-group proof differs from locked original signed batch ledger")
-    }
+    // B's completed proof has already been checked against the exact
+    // signed plan; the persisted ledger above matches that same plan.
 
     var attempt [16]byte
     if _,err=rand.Read(attempt[:]);err!=nil{return err}

@@ -17,6 +17,7 @@ import (
     "path/filepath"
     "strings"
     "testing"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
     "github.com/jackc/pgx/v5"
@@ -274,9 +275,24 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
         strings.Repeat("0",64),plan);err==nil{
         t.Fatal("C1 direct: fabricated B digest accepted without locked signed row proof")
     }
-    if err=c1DirectWriteAccepted(ctx,publisherDSN,drain,1,1,proof,plan);err!=nil{
-        t.Fatalf("C1 direct: B-gated locked canonical journal-only Accepted: %v",err)
-    }
+    // Exercise the normal READY publisher while a different transaction
+    // holds the same table lock mode as an in-flight SourceParent INSERT.
+    // No unrelated data writes should be blocked by journal publication.
+    func(){
+        other,err:=admin.Begin(ctx)
+        if err!=nil{t.Fatal(err)}
+        defer other.Rollback(context.Background())
+        if _,err=other.Exec(ctx,"LOCK TABLE fi.source_record IN ROW EXCLUSIVE MODE");err!=nil{t.Fatal(err)}
+        owner:=&c1ReadyOwner{}
+        fence:=owner.sourceFence(source)
+        fence.Lock()
+        defer fence.Unlock()
+        bounded,cancel:=context.WithTimeout(ctx,5*time.Second)
+        defer cancel()
+        if err=c1DirectWriteAcceptedWithScope(bounded,publisherDSN,drain,1,1,proof,plan,true);err!=nil{
+            t.Fatalf("C1 direct: journal-only publication blocked by unrelated SQL write: %v",err)
+        }
+    }()
     if err=c1DirectWriteAccepted(ctx,publisherDSN,drain,1,1,proof,plan);err==nil{
         t.Fatal("C1 direct: duplicate Accepted journal was written")
     }
