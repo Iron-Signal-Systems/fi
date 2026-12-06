@@ -174,6 +174,57 @@ RETURNING source_record_id
         t.Fatal("v1 A accepted selective observation without exact volume digest")
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_wrong_digest");err!=nil{t.Fatal(err)}
+    // Use the common production-shaped File fixture and bind its current
+    // snapshot to the exact original USN volume/root/File-ID. Exercise the
+    // native bulk path before restoring the original unavailable fixture.
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_observed_bulk");err!=nil{t.Fatal(err)}
+    file,err:=backlogFileObservation(1,payload.ObservedAt)
+    if err!=nil{t.Fatal(err)}
+    file.NTFS.VolumeIdentity=payload.VolumeIdentity
+    file.NTFS.ObjectIdentity=payload.FileIdentity
+    file.NTFS.GovernedRoot.ScopeID=payload.GovernedScopeID
+    file.NTFS.GovernedRoot.VolumeIdentity=payload.VolumeIdentity
+    file.NTFS.GovernedRoot.ObjectIdentity=payload.RootIdentity
+    file.NTFS.ParentBinding.ObjectIdentity=&file.NTFS.GovernedRoot.ObjectIdentity
+    observed:=payload
+    observed.Status="Observed"
+    observed.ReasonCode=""
+    observed.NTFS=&file.NTFS
+    observed.ContentHashes=&file.ContentHashes
+    bulk:=newFileObservationBulkState()
+    bulkCtx:=context.WithValue(ctx,fileObservationBulkContextKey{},bulk)
+    bulkCtx=context.WithValue(bulkCtx,fileObservationBulkBytesContextKey{},4096)
+    bulkCtx=context.WithValue(bulkCtx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
+    bulkCtx=context.WithValue(bulkCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
+    if err:=projectUSNSelectiveObservation(bulkCtx,tx,sourceID,observedRecordID,observed.GovernedScopeID,observed);err!=nil{
+        t.Fatalf("valid observed selective source rejected: %v",err)
+    }
+    if len(bulk.records)!=1||bulk.records[0].sourceRecordID!=observedRecordID||
+        bulk.records[0].validatedSource==nil||bulk.records[0].validatedSource.descriptors==nil{
+        t.Fatal("selective bulk lost signed source identity or original descriptor proof")
+    }
+    var fileRows int64
+    if err:=tx.QueryRow(ctx,"SELECT count(*) FROM fi.file_observation WHERE source_record_id=$1",observedRecordID).Scan(&fileRows);err!=nil||fileRows!=0{
+        t.Fatalf("nested file not deferred to bulk: count=%d err=%v",fileRows,err)
+    }
+    if err:=bulk.flush(bulkCtx,tx);err!=nil{t.Fatalf("selective nested bulk flush: %v",err)}
+    var metadata,security,sacl,streams int64
+    if err:=tx.QueryRow(ctx,`SELECT
+        (SELECT count(*) FROM fi.file_observation WHERE source_record_id=$1),
+        (SELECT count(*) FROM fi.file_metadata_observation WHERE source_record_id=$1),
+        (SELECT count(*) FROM fi.security_observation WHERE source_record_id=$1),
+        (SELECT count(*) FROM fi.sacl_observation WHERE source_record_id=$1),
+        (SELECT count(*) FROM fi.stream_observation WHERE source_record_id=$1)
+    `,observedRecordID).Scan(&fileRows,&metadata,&security,&sacl,&streams);err!=nil{
+        t.Fatal(err)
+    }
+    if fileRows!=1||metadata!=1||security!=1||sacl!=1||streams!=1{
+        t.Fatalf("selective bulk child coverage incomplete: %d %d %d %d %d",fileRows,metadata,security,sacl,streams)
+    }
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err!=nil{
+        t.Fatalf("B rejected successful selective bulk evidence: %v",err)
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_observed_bulk");err!=nil{t.Fatal(err)}
     if err:=projectUSNSelectiveObservation(ctx,tx,sourceID,
         observedRecordID,payload.GovernedScopeID,payload);err!=nil{
         t.Fatalf("real postgres18 source-bound selective outcome rejected: %v",err)
