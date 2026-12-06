@@ -27,6 +27,9 @@ fi
 FI_C1_SQL_CPU_TARGET_PERCENT=${fi_c1_sor_live_cpu_target_percent:-85}
 FI_C1_NTFS_COMMITTED_CACHE_BUDGET=${fi_c1_sor_live_identity_cache_budget:-256m}
 export FI_C1_SQL_CPU_TARGET_PERCENT FI_C1_NTFS_COMMITTED_CACHE_BUDGET
+FI_C1_SECURITY_FIELD_COPY_ROWS=${fi_c1_sor_live_security_field_copy_rows:-65536}
+FI_C1_SECURITY_FIELD_COPY_MIB=${fi_c1_sor_live_security_field_copy_mib:-16}
+export FI_C1_SECURITY_FIELD_COPY_ROWS FI_C1_SECURITY_FIELD_COPY_MIB
 set -- -sources "$fi_c1_sor_live_sources" \
     -ready-root "$fi_c1_sor_live_ready_root" -ready-batch-size 16 \
     -custody-root "$fi_c1_sor_custody_root" \

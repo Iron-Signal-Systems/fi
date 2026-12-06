@@ -58,6 +58,7 @@ func validateC1SoRLocalConfig(c C1SoRLocalConfig) error {
     }
     if _,err:=ntfsCommittedCacheLimit(os.Getenv("FI_C1_NTFS_COMMITTED_CACHE_BUDGET"));err!=nil{return err}
     if _,err:=c1SQLCPUTarget(os.Getenv("FI_C1_SQL_CPU_TARGET_PERCENT"));err!=nil{return err}
+    if _,err:=parseSecurityLiveFieldLimits(os.Getenv("FI_C1_SECURITY_FIELD_COPY_ROWS"),os.Getenv("FI_C1_SECURITY_FIELD_COPY_MIB"));err!=nil{return err}
     if _,err:=c1SoRLocalConnectionConfig(c.WorkerDSN);err!=nil{return err}
     return nil
 }
