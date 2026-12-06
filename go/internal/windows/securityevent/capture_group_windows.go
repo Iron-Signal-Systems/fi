@@ -22,8 +22,10 @@ import (
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
-const maxCapturedGroupSegments=96
-const maxCapturedGroupEvents=3072
+// Independent safety ceilings for raw source membership. Normal closure
+// follows the configured spool limits and age, not the native read size.
+const maxCapturedGroupSegments=8192
+const maxCapturedGroupEvents=spool.MaxReplayGroupRecords-1
 const maxCapturedGroupRawBytes=64<<20
 const capturedGroupDelay=2*time.Second
 const capturedGroupVersion="fi-security-captured-group/1"
@@ -158,22 +160,27 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
   v=capturedGroupStage{Version:capturedGroupVersion,Before:p.current.Cursor,After:p.current.Cursor,
    ScopeID:scope,Collector:collector,Limits:limits}
   var deadline time.Time
+  groupRecords,groupBytes:=p.groupLimits(limits)
   total:=0
   reader:=p.store.NewOrderedReader(v.After)
-  for len(v.Segments)<maxCapturedGroupSegments&&total<maxCapturedGroupEvents{
+  for len(v.Segments)<maxCapturedGroupSegments&&total<groupRecords{
    if err:=ctx.Err();err!=nil{return false,err}
    seg,next,ok,err:=reader.Next()
    if err!=nil{return false,err}
    if !ok{
     if len(v.Segments)==0{return false,nil}
-    if !time.Now().Before(deadline){break}
+    if p.publicationAge>0||!time.Now().Before(deadline){break}
     timer:=time.NewTimer(100*time.Millisecond)
     select{case <-ctx.Done():timer.Stop();return false,ctx.Err();case <-timer.C:}
     continue
    }
-   if len(v.Segments)>0&&(next.Bytes-v.Before.Bytes>maxCapturedGroupRawBytes||
-    total+len(seg.Batch.Events)>maxCapturedGroupEvents){break}
-   if deadline.IsZero(){deadline=time.Now().Add(capturedGroupDelay)}
+   if len(v.Segments)>0&&(next.Bytes-v.Before.Bytes>groupBytes||
+    total+len(seg.Batch.Events)>groupRecords){break}
+   if deadline.IsZero(){
+    delay:=capturedGroupDelay
+    if p.publicationAge>0{delay=p.publicationAge}
+    deadline=time.Now().Add(delay)
+   }
    prepared,err:=PrepareCapturedSecuritySegment(ctx,controller,sample,seg,scopes)
    if err!=nil{return false,err}
    v.Segments=append(v.Segments,prepared)

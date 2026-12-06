@@ -104,6 +104,7 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
  if lane.Continuity!=lane.Capacity{continuity=capturecapacity.Authority{Reserve:lane.Continuity.Reserve,Poison:lane.Continuity.Poison}}
  processor,err:=securityevent.OpenSplitBudgetedCaptureProcessor(store,filepath.Join(paths.State,"security-processing.json"),store.Cursor().Sequence==0,lane.Spool,processing,continuity,lane.Capacity.ProcessingBudget())
  if err!=nil{return err}
+ if err:=processor.ConfigurePublicationAge(base.ProducerResources.Publication.BatchMaxAge);err!=nil{return err}
  if err:=guard.Close();err!=nil{guard=nil;return err};guard=nil
  if err:=ctx.Err();err!=nil{return err}
  if err:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"BoundedSecurityStarted",ObservedAt:serviceNow(),Outcome:serviceOutcomeComplete});err!=nil{return err}

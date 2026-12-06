@@ -59,17 +59,19 @@ type replayBatch struct {
 // Security groups are bounded independently of arbitrary spool policy. These
 // limits constrain this new API, not the existing baseline or USN writers.
 const maxReplayGroupBytes = 128 << 20
-const maxReplayGroupRecords = 4096
-var ErrReplayGroupTooLarge=errors.New("FI replay group exceeds byte bound")
+// Count and encoded-byte ceilings independently bound an in-memory plan.
+const MaxReplayGroupRecords = 250000
+var ErrReplayGroupTooLarge=errors.New("FI replay group exceeds record, byte or membership bound")
 
 func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 	l := g.Limits
 	if !validSHA256(g.Key) || g.Collector.ExecutablePath == "" ||
 		!validSHA256(g.Collector.ExecutableSHA256) ||
 		l.MaxBatchRecords < 1 || l.MaxRecordBytes < 1 || l.TargetBatchBytes < 1 ||
-		len(g.Records) < 1 || len(g.Records) > maxReplayGroupRecords {
+		len(g.Records) < 1 {
 		return nil, errors.New("invalid bounded FI replay group")
 	}
+	if len(g.Records)>MaxReplayGroupRecords{return nil,ErrReplayGroupTooLarge}
 	at,err:=time.Parse(time.RFC3339Nano,g.WrittenAt)
 	if err!=nil || at.IsZero() || at.UTC().Format("2006-01-02T15:04:05.000000000Z")!=g.WrittenAt {
 		return nil,errors.New("invalid canonical FI replay timestamp")
@@ -99,6 +101,7 @@ func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 		if n>l.MaxRecordBytes{return nil,ErrRecordTooLarge}
 		if len(line)>maxReplayGroupBytes-total{return nil,ErrReplayGroupTooLarge}
 		if boundary.BeforeAppend(count,int64(len(data)),n)!=BatchRemainOpen{flush()}
+		if len(batches)>=MaxCheckpointReleaseMembers{return nil,ErrReplayGroupTooLarge}
 		data=append(data,line...)
 		count++
 		total+=len(line)

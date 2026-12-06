@@ -189,3 +189,16 @@ func TestReplayRecoveryReservesOnlyMissingFootprint(t *testing.T){
  if err:=os.WriteFile(filepath.Join(dir,manifest+".fi-publish-open"),raw,0600);err!=nil{t.Fatal(err)}
  if _,err:=replayOutstandingPeak(dir,g);!errors.Is(err,ErrBatchCapacityAuthority){t.Fatal("conflicting publication copies accepted",err)}
 }
+
+
+func TestReplayGroupSupportsLargerTransportMembership(t *testing.T){
+ g:=replayFixture()
+ g.Limits.MaxBatchRecords=250000
+ g.Limits.TargetBatchBytes=128<<20
+ g.Records=make([]ReplayRecord,10000)
+ for i:=range g.Records{g.Records[i]=ReplayRecord{Kind:"Fixture",ScopeID:"scope",Payload:json.RawMessage(`{"id":1}`)}}
+ members,err:=ReplayGroupMembership(g)
+ if err!=nil||len(members)!=1||members[0].RecordCount!=10000{t.Fatalf("large group: %v %v",members,err)}
+ g.Limits.MaxBatchRecords=1
+ if _,err:=ReplayGroupMembership(g);!errors.Is(err,ErrReplayGroupTooLarge){t.Fatalf("excessive release membership: %v",err)}
+}

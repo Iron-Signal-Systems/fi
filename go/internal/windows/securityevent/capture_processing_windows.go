@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
 	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
@@ -54,6 +55,8 @@ type CaptureProcessor struct {
 	capacity *capturecapacity.Authority
  continuity *capturecapacity.Authority
  processingBudget uint64
+ publicationAge time.Duration
+ publicationWindow securitycapture.PublicationWindow
 }
 
 // OpenCaptureProcessor requires explicit bootstrap authority if the processing
