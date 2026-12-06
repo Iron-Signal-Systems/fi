@@ -73,7 +73,7 @@ func RunC1SoRLocalReadySourcesPass(ctx context.Context,c C1SoRLocalConfig,
         config:=c
         config.SourceID=source
         if err:=validateC1SoRLocalConfig(config);err!=nil{return 0,err}
-        markers,err:=generationready.ReadReceiptNamesForSource(readyRoot,source,maxReadyInventory-total+1)
+        markers,err:=generationready.ReadReceiptNamesForSource(readyRoot,source,uint64(maxReadyInventory-total+1))
         if err!=nil{return 0,err}
         total+=len(markers)
         if total>maxReadyInventory{return 0,errors.New("FI C1 READY: global queue exceeds bounded inventory")}
