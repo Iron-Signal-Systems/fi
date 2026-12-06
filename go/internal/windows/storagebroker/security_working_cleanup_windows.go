@@ -34,6 +34,7 @@ type securityWorkingCleanup struct{
  source,state string
  continuityRoot string
  anchor securitycapture.Anchor
+ continuitySchedule securityContinuitySchedule
 }
 func newSecurityWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness)(*securityWorkingCleanup,error){
  if a==nil{return nil,ficustody.ErrAccountingAccess}
@@ -128,7 +129,7 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
   // The exclusive cleanup guard also excludes all continuity writers.
   // Reconcile accumulated replacement shrink before admitting more metadata.
   if t.continuityRoot!=t.rootID(){
-   if err:=t.a.ReconcileQuiescentMetadata(t.continuityRoot,func()(uint64,error){return ficustody.MeasureSecurityContinuityBytes(ctx,t.scope.working,t.scope.writers,storageInventoryNodeLimit)});err!=nil{return err}
+   if err:=t.reconcileContinuity(ctx);err!=nil{return err}
   }
   initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
   if err!=nil{return err}
@@ -172,27 +173,50 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
  })
  return errors.Join(err,guard.Close())
 }
+// This scheduler is used only under the existing exclusive cleanup
+// guard. It never trusts a client-supplied byte count or credits a cached
+// measurement. The next actual measurement still uses native proof.
+func(t *securityWorkingCleanup)reconcileContinuity(ctx context.Context)error{
+ usage,err:=t.a.Usage(t.continuityRoot)
+ if err!=nil{return err}
+ now:=time.Now()
+ due,err:=t.continuitySchedule.due(now,usage)
+ if err!=nil{return err}
+ if !due{return nil}
+ if err:=t.a.ReconcileQuiescentMetadata(t.continuityRoot,func()(uint64,error){
+  return ficustody.MeasureSecurityContinuityBytes(ctx,t.scope.working,t.scope.writers,storageInventoryNodeLimit)
+ });err!=nil{return err}
+ t.continuitySchedule.last=time.Now()
+ return nil
+}
+
 func(t *securityWorkingCleanup)run(ctx context.Context){
  // Completed transient metadata is a processing admission fence.
- // Poll that narrow condition promptly rather than limiting the producer
- // to a single group per five-second raw-retirement interval.
- ticker:=time.NewTicker(250*time.Millisecond)
- defer ticker.Stop()
+ // Back off only when no artifact exists. As soon as one is observed,
+ // restore the prompt 250ms cadence, including guard contention/errors.
+ timer:=time.NewTimer(securityCleanupActivePoll)
+ defer timer.Stop()
  last,nextRaw:=time.Time{},time.Time{}
+ var poll securityCleanupPoll
  for{
-  select{case <-ctx.Done():return;case <-ticker.C:}
+  select{case <-ctx.Done():return;case <-timer.C:}
   now:=time.Now()
   var err error
   if !now.Before(nextRaw){
    err=t.step(ctx,false)
    nextRaw=now.Add(5*time.Second)
-  }else{
-   err=t.tryProcessingCleanup(ctx)
+  }
+  found:=false
+  if err==nil{
+   found,err=t.tryProcessingCleanup(ctx)
   }
   if err!=nil&&ctx.Err()==nil&&time.Since(last)>=30*time.Second{
    fmt.Fprintf(os.Stderr,"FI Security working cleanup: %v\n",err)
    last=time.Now()
   }
+  delay:=poll.next(found,err)
+  if until:=time.Until(nextRaw);until<delay{delay=max(until,0)}
+  timer.Reset(delay)
  }
 }
 
@@ -245,20 +269,20 @@ func(t *securityWorkingCleanup)reclaimCompletedProcessing(ctx context.Context,in
 }
 
 
-func(t *securityWorkingCleanup)tryProcessingCleanup(ctx context.Context)error{
+func(t *securityWorkingCleanup)tryProcessingCleanup(ctx context.Context)(bool,error){
  // Avoid opening native guards and rereading completed raw floors while
  // idle. A subsequent poll or the full cleanup will see new artifacts.
  found:=false
  for _,suffix:=range []string{".pending",".group",".stage"}{
-  if _,err:=os.Lstat(t.state+suffix);err==nil{found=true;break}else if !errors.Is(err,os.ErrNotExist){return err}
+  if _,err:=os.Lstat(t.state+suffix);err==nil{found=true;break}else if !errors.Is(err,os.ErrNotExist){return false,err}
  }
- if !found{return nil}
+ if !found{return false,nil}
  guard,err:=ficustody.TryBoundedCleanupGuard(t.scope.working,t.scope.writers,true)
- if errors.Is(err,ficustody.ErrCleanupBusy){return nil}
- if err!=nil{return err}
+ if errors.Is(err,ficustody.ErrCleanupBusy){return true,nil}
+ if err!=nil{return true,err}
  initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
  if err==nil{err=t.reclaimCompletedProcessing(ctx,initial)}
- return errors.Join(err,guard.Close())
+ return true,errors.Join(err,guard.Close())
 }
 
 func(t *securityWorkingCleanup)reclaimRetiredReceipt(ctx context.Context,r securitycapture.WorkingCleanup)error{
