@@ -185,6 +185,42 @@ go test -tags 'fi_c1_sor_dev fi_c1_schema_pg_integration' -count=1 \
   -v ./internal/recordingest ||
   fail "governed existing-SoR offline Pending and publisher role install, rollback or idempotence"
 unset FI_C1_CI_OFFLINE_INSTALL_APPROVED FI_C1_CI_OFFLINE_INSTALL_DSN
+
+# Exercise the exact C220 0016 transaction SQL, never its physical-host
+# execution path. The fixture above contains original canonical evidence.
+# Reconstruct its 0015 index layout, apply 0016, test rejected mixed/drifted
+# states, restore the old indexes, and compare evidence and constraints.
+[ "$offline_started" = 1 ] || fail "0016 test requires disposable offline cluster"
+case "$offline_socket" in /var/tmp/fi-c1-pg18-vm.*/offline-socket) ;; *) fail "unsafe 0016 fixture socket";; esac
+migration_script=../tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh
+sh "$migration_script" --print-apply-sql > "$base/0016-apply.sql"
+sh "$migration_script" --print-rollback-sql > "$base/0016-rollback.sql"
+pg0016(){ psql -X -w -At -h "$offline_socket" -p 5434 -U fi_c1_schema_test -d fi -v ON_ERROR_STOP=1 "$@"; }
+[ "$(pg0016 -c "SELECT current_user='fi_c1_schema_test' AND current_database()='fi' AND inet_server_addr() IS NULL AND current_setting('server_version_num')::int BETWEEN 180000 AND 189999")" = t ] || fail "0016 fixture identity mismatch"
+index_count(){ pg0016 -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('fi','fi_c1_pending') AND c.relname IN ('ingest_journal_attempt_idx','usn_volume_change_interval_idx')"; }
+evidence0016(){
+ pg0016 -c "SELECT 'generation:'||row_to_json(g)::text FROM fi.recorded_generation g ORDER BY g.recorded_generation_id;
+ SELECT 'journal:'||row_to_json(j)::text FROM fi.ingest_journal j ORDER BY j.ingest_journal_id;
+ SELECT n.nspname||'.'||t.relname||'.'||c.conname||':'||pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname IN ('fi','fi_c1_pending') ORDER BY n.nspname,t.relname,c.conname;"
+}
+evidence0016 > "$base/0016-original.txt"
+[ "$(index_count)" = 0 ] || fail "fresh 0016 schema unexpectedly has redundant indexes"
+pg0016 -f "$base/0016-rollback.sql" || fail "reconstruct exact prior 0015 indexes"
+[ "$(index_count)" = 4 ] || fail "0015 rollback index count"
+pg0016 -f "$base/0016-apply.sql" || fail "exact offline 0016 migration guard or DDL"
+[ "$(index_count)" = 0 ] || fail "0016 retained redundant indexes"
+if pg0016 -f "$base/0016-apply.sql";then fail "0016 repeated application unexpectedly passed";fi
+pg0016 -f "$base/0016-rollback.sql" || fail "0016 rollback SQL"
+[ "$(index_count)" = 4 ] || fail "0016 rollback missing indexes"
+# Wrong same-name index must fail before any other index can be dropped.
+pg0016 -c "DROP INDEX fi_c1_pending.ingest_journal_attempt_idx; CREATE INDEX ingest_journal_attempt_idx ON fi_c1_pending.ingest_journal(event_sequence,attempt_id);" || fail "create drifted index fixture"
+if pg0016 -f "$base/0016-apply.sql";then fail "0016 accepted drifted index";fi
+[ "$(index_count)" = 4 ] || fail "rejected 0016 partially dropped indexes"
+pg0016 -c "DROP INDEX fi_c1_pending.ingest_journal_attempt_idx; CREATE INDEX ingest_journal_attempt_idx ON fi_c1_pending.ingest_journal(attempt_id,event_sequence);" || fail "restore original index fixture"
+pg0016 -f "$base/0016-apply.sql" || fail "0016 final exact migration"
+evidence0016 > "$base/0016-final.txt"
+cmp -s "$base/0016-original.txt" "$base/0016-final.txt" || fail "0016 changed original evidence or constraints"
+echo "FI 0016 NATIVE PG18 PASS exact_sql=true rollback=true drift_rejected=true original_evidence_preserved=true C220_untouched=true"
 su -m postgres -c "/usr/local/bin/pg_ctl -D '$offline_data' -m immediate -w stop" ||
   fail "stop separate offline SQL fixture"
 offline_started=0
