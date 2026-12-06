@@ -111,6 +111,8 @@ type privateC1FiveSQL struct {
     readyOwner *c1ReadyOwner
     readyTicket *c1ReadyTicket
     submittedWG sync.WaitGroup // only this generation's jobs on the shared executor
+    sourceGatedJobs chan privateC1SQLJob // bounded generation-owned admission, no SQL connections
+    sourceGateWG sync.WaitGroup
     usnPending chan privateC1SQLJob // bounded, ordered, no dedicated SQL connection
     usnWG sync.WaitGroup
     usnPeakOutstanding int // signed-reader owned
@@ -285,6 +287,9 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
         }
         w.sharedExecutor=shared
         w.jobs=shared.jobs
+        w.sourceGatedJobs=make(chan privateC1SQLJob,max)
+        w.sourceGateWG.Add(1)
+        go w.runSourceGate()
         w.readyOwner,_=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
         w.readyTicket,_=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket)
     }else if e=w.startWorker(ctx);e!=nil{
@@ -554,7 +559,7 @@ func (w *privateC1FiveSQL) runUSNDispatcher(){
             w.usnFileWaitWall+=time.Since(started)
             w.mu.Unlock()
         }
-        if failed==nil{
+        if failed==nil&&w.sourceGatedJobs==nil{
             if err:=w.growWorkersFor(w.ctx,1);err!=nil{
                 failed=fmt.Errorf("FI C1: adaptive USN SQL pool could not scale: %w",err)
             }
@@ -1050,9 +1055,11 @@ func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,ro
     if f==privateP6File{
         lane.fileReceipts=append(lane.fileReceipts,job.committed)
     }
-    if err:=w.growWorkers(ctx);err!=nil{
-        w.failed=fmt.Errorf("FI C1: adaptive SQL pool could not scale: %w",err)
-        return w.failed
+    if w.sourceGatedJobs==nil{
+        if err:=w.growWorkers(ctx);err!=nil{
+            w.failed=fmt.Errorf("FI C1: adaptive SQL pool could not scale: %w",err)
+            return w.failed
+        }
     }
     return nil
 }
@@ -1061,6 +1068,49 @@ func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,ro
 // carries its exact owner, and the owner joins its own jobs before closing
 // the source connection or releasing the generation custody/lock.
 func(w *privateC1FiveSQL) submitSQLJob(ctx context.Context,job privateC1SQLJob)error{
+    if w.sourceGatedJobs!=nil{
+        select{
+        case <-ctx.Done():return ctx.Err()
+        case <-w.ctx.Done():return w.ctx.Err()
+        case w.sourceGatedJobs<-job:return nil
+        }
+    }
+    return w.submitReadySQLJob(ctx,job)
+}
+
+// A generation's ordered SourceParent writer is independent of the SQL
+// executor. Await its exact commit fence here, not on a pooled connection.
+// A blocked generation cannot consume another generation's ready workers.
+func(w *privateC1FiveSQL) runSourceGate(){
+    defer w.sourceGateWG.Done()
+    var failed error
+    for job:=range w.sourceGatedJobs{
+        if failed==nil{
+            started:=time.Now()
+            failed=privateC1AwaitSource(w.ctx,job.source)
+            lane:=w.lanes[job.family]
+            lane.mu.Lock()
+            lane.sourceParentWaitWall+=time.Since(started)
+            lane.mu.Unlock()
+        }
+        if failed==nil{
+            failed=w.submitReadySQLJob(w.ctx,job)
+            if failed==nil{continue}
+        }
+        lane:=w.lanes[job.family]
+        lane.mu.Lock()
+        if lane.err==nil{lane.err=failed}
+        lane.mu.Unlock()
+        // No SQL job was submitted. Resolve both exact acknowledgments;
+        // do not count a failed source prerequisite as a SQL commit.
+        job.committed.err=failed
+        close(job.committed.done)
+        job.done<-failed
+        close(job.done)
+    }
+}
+
+func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQLJob)error{
     shared:=w.sharedExecutor!=nil
     if shared{
         job.owner=w
@@ -1071,6 +1121,12 @@ func(w *privateC1FiveSQL) submitSQLJob(ctx context.Context,job privateC1SQLJob)e
             if err!=nil{return err}
             if err=budget.acquire(ctx,w.ctx,bytes);err!=nil{return err}
             job.reservedBytes=bytes
+        }
+        if w.sourceGatedJobs!=nil{
+            if err:=w.growWorkersFor(ctx,1);err!=nil{
+                if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
+                return err
+            }
         }
         w.submittedWG.Add(1)
     }
@@ -1227,6 +1283,10 @@ func(w *privateC1FiveSQL) Close(){
     if w.usnPending!=nil{
         close(w.usnPending)
         w.usnWG.Wait() // all queued USN work finished before closing shared jobs
+    }
+    if w.sourceGatedJobs!=nil{
+        close(w.sourceGatedJobs)
+        w.sourceGateWG.Wait() // all source-gated submissions and failures resolved
     }
     if w.sourceJobs!=nil {close(w.sourceJobs)}
     if w.jobs!=nil&&w.sharedExecutor==nil {close(w.jobs)}
