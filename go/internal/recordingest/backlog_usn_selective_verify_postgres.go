@@ -10,6 +10,7 @@ import (
     "context"
     "errors"
     "fmt"
+    "time"
 
     "github.com/jackc/pgx/v5"
 )
@@ -24,6 +25,8 @@ func verifyUSNSelectiveObservationsComplete(
     if ctx==nil||tx==nil||generationID<=0{
         return errors.New("FI verifier B: source-bound observation SQL context required")
     }
+    started:=time.Now()
+    defer func(){fmt.Printf("FI C1 USN SELECTIVE COMPLETENESS TIMING recorded_generation_id=%d elapsed_seconds=%.3f\n",generationID,time.Since(started).Seconds())}()
     var id int64
     err:=tx.QueryRow(ctx,`
 SELECT o.source_record_id
@@ -107,10 +110,13 @@ WITH claimed AS (
 SELECT claimed.source_record_id
 FROM claimed
 JOIN fi.usn_selective_observation o ON o.source_record_id=claimed.source_record_id
-WHERE claimed.occurrences > (
- SELECT count(*)
- FROM fi.usn_volume_header h
- JOIN fi.ntfs_object obj ON obj.ntfs_object_id=o.file_ntfs_object_id
+LEFT JOIN (
+ SELECT h.source_record_id AS header_id,obj.ntfs_object_id,
+        original.usn,count(*) AS occurrences
+ FROM (SELECT DISTINCT o.original_capture_source_record_id,o.file_ntfs_object_id
+       FROM claimed c JOIN fi.usn_selective_observation o USING(source_record_id)) wanted
+ JOIN fi.usn_volume_header h ON h.source_record_id=wanted.original_capture_source_record_id
+ JOIN fi.ntfs_object obj ON obj.ntfs_object_id=wanted.file_ntfs_object_id
  JOIN fi.usn_volume_change original
    ON original.source_id=h.source_id
   AND original.capture_scope_id=h.capture_scope_id
@@ -125,12 +131,13 @@ WHERE claimed.occurrences > (
  JOIN fi.source_record sr ON sr.source_record_id=original.source_record_id
  JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
  JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
- WHERE h.source_record_id=o.original_capture_source_record_id
-   AND obj.ntfs_volume_id=h.ntfs_volume_id
+ WHERE obj.ntfs_volume_id=h.ntfs_volume_id
    AND rg.source_id=h.source_id
    AND sr.record_kind='USNVolumeChange' AND sr.scope_id=h.capture_scope_id
-   AND original.usn=claimed.usn
-)
+ GROUP BY h.source_record_id,obj.ntfs_object_id,original.usn
+) original_counts ON original_counts.header_id=o.original_capture_source_record_id
+ AND original_counts.ntfs_object_id=o.file_ntfs_object_id AND original_counts.usn=claimed.usn
+WHERE claimed.occurrences>coalesce(original_counts.occurrences,0)
 LIMIT 1
 `,generationID).Scan(&id)
     if err==nil{

@@ -23,6 +23,7 @@ import (
     "os/exec"
     "strconv"
     "strings"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
     "github.com/jackc/pgx/v5"
@@ -394,9 +395,11 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
         // proof. Its group coverage runs from commit-ready notifications;
         // there is no second original-source streaming verification and
         // no row-by-row SHA publication pass.
+        finalStarted:=time.Now()
         if err:=c1NativeBCompleteRelational(ctx,conn,g,p);err!=nil{
             return fmt.Errorf("C1 B: tested final whole-generation relational/USN proof: %w",err)
         }
+        fmt.Fprintf(os.Stderr,"FI C1 B FINAL RELATIONAL TIMING source=%s generation=%s elapsed_seconds=%.3f\n",p.Start.SourceID,p.Start.GenerationID,time.Since(finalStarted).Seconds())
         fmt.Fprintf(os.Stderr,"FI C1 NATIVE B TESTED FINAL RELATIONAL PROOF PASS source=%s generation=%s groups=%d receiver_authenticated=true read_only=true\n",
             p.Start.SourceID,p.Start.GenerationID,groupTotal)
     }

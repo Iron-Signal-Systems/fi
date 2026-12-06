@@ -52,23 +52,32 @@ WHERE (
  hg.recorded_generation_id<>$1 AND NOT EXISTS(
    SELECT 1 FROM accepted_origins a WHERE a.recorded_generation_id=hg.recorded_generation_id
  )
-) OR EXISTS(
- SELECT 1 FROM claimed t WHERE t.source_record_id=o.source_record_id AND t.n>(
-  SELECT count(*) FROM fi.usn_volume_change c
+) OR o.source_record_id IN (
+ SELECT t.source_record_id
+ FROM claimed t
+ JOIN observations obs ON obs.source_record_id=t.source_record_id
+ LEFT JOIN (
+  SELECT h.source_record_id AS header_id,obj.ntfs_object_id,c.usn,count(*) AS n
+  FROM (SELECT DISTINCT original_capture_source_record_id,file_ntfs_object_id FROM observations) wanted
+  JOIN fi.usn_volume_header h ON h.source_record_id=wanted.original_capture_source_record_id
+  JOIN fi.ntfs_object obj ON obj.ntfs_object_id=wanted.file_ntfs_object_id
+  JOIN fi.usn_volume_change c
+    ON c.source_id=h.source_id AND c.capture_scope_id=h.capture_scope_id
+   AND c.journal_id=h.journal_id AND c.start_usn=h.start_usn AND c.next_usn=h.next_usn
+   AND c.source_batch_sha256=h.source_batch_sha256 AND c.source_record_count=h.source_record_count
+   AND c.file_identity_method=obj.identity_method_version AND c.file_reference_number=obj.file_reference_number
+   AND c.file_sequence_number=obj.sequence_number
   JOIN fi.source_record cs ON cs.source_record_id=c.source_record_id
   JOIN fi.source_batch cb ON cb.source_batch_id=cs.source_batch_id
   JOIN fi.recorded_generation cg ON cg.recorded_generation_id=cb.recorded_generation_id
-  WHERE c.source_id=h.source_id AND cg.source_id=h.source_id
-   AND cs.record_kind='USNVolumeChange' AND cs.scope_id=h.capture_scope_id
-   AND c.capture_scope_id=h.capture_scope_id AND c.journal_id=h.journal_id
-   AND c.start_usn=h.start_usn AND c.next_usn=h.next_usn AND c.source_batch_sha256=h.source_batch_sha256
-   AND c.source_record_count=h.source_record_count
-   AND c.file_identity_method=obj.identity_method_version AND c.file_reference_number=obj.file_reference_number
-   AND c.file_sequence_number=obj.sequence_number AND c.usn=t.usn
-   AND (cg.recorded_generation_id=$1 OR EXISTS(
-    SELECT 1 FROM accepted_origins a WHERE a.recorded_generation_id=cg.recorded_generation_id
-   ))
- )
+  WHERE cg.source_id=h.source_id AND cs.record_kind='USNVolumeChange' AND cs.scope_id=h.capture_scope_id
+    AND (cg.recorded_generation_id=$1 OR EXISTS(
+      SELECT 1 FROM accepted_origins a WHERE a.recorded_generation_id=cg.recorded_generation_id
+    ))
+  GROUP BY h.source_record_id,obj.ntfs_object_id,c.usn
+ ) original_counts ON original_counts.header_id=obs.original_capture_source_record_id
+  AND original_counts.ntfs_object_id=obs.file_ntfs_object_id AND original_counts.usn=t.usn
+ WHERE t.n>coalesce(original_counts.n,0)
 )
 LIMIT 1
 `,generationID).Scan(&id)

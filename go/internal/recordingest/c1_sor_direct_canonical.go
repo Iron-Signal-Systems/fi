@@ -17,6 +17,7 @@ import (
     "errors"
     "fmt"
     "strings"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
     "github.com/jackc/pgx/v5"
@@ -284,7 +285,10 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     // read-only relational completion check before publishing Accepted.
     // This uses the confined fi_c1_writer SQL worker role, not the privileged
     // publisher role. Nothing here mutates canonical tables or custody.
+    verifyStarted:=time.Now()
     err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)
+    fmt.Printf("FI C1 PUBLISHER USN TIMING source=%s generation=%s elapsed_seconds=%.3f\n",f.SourceID,f.GenerationID,time.Since(verifyStarted).Seconds())
+    journalStarted:=time.Now()
     if err==nil{
         // Existing all-table SHARE locks are retained. Stop admitting
         // write transactions only for this compact publication, avoiding
@@ -297,6 +301,7 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
             err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
         }
     }
+    fmt.Printf("FI C1 PUBLISHER JOURNAL TIMING source=%s generation=%s elapsed_seconds=%.3f\n",f.SourceID,f.GenerationID,time.Since(journalStarted).Seconds())
     var status c1handoff.FinalStatus
     if err==nil {status,err=c1PostPublicationReadback(ctx,worker,f.SourceID,f.GenerationID,f.ReceiptSHA256)}
     s.mu.Lock()

@@ -231,14 +231,21 @@ func main() {
         defer closeExecutor()
         ctx=sharedCtx
         for {
+            if ctx.Err()!=nil{return}
+            retired:=0
             for _,originalSource:=range orderedSources{
                 config.SourceID=originalSource
                 accepted,e:=recordingest.RunC1SoRLocalReadyPass(ctx,config,*ready,*batch)
                 if e!=nil{fatal(e)}
+                retired+=accepted
                 fmt.Printf("FI C1 SOR LOCAL READY PASS source=%s accepted=%d original_custody_preserved=true continuous=%t\n",
                     originalSource,accepted,*continuous)
             }
             if !*continuous{return}
+            // A bounded pass limits inventory, not throughput. Recheck every
+            // registered source immediately while retirement makes progress.
+            // All-empty or dependency-only passes still wait, avoiding spin.
+            if retired>0{continue}
             timer:=time.NewTimer(*poll)
             select {
             case <-ctx.Done():
