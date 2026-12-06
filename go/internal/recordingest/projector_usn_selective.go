@@ -28,6 +28,17 @@ func projectUSNSelectiveObservation(
     }
     var proof *validatedSourceFileObservation
     if err:=validateUSNSelectiveObservationWithProof(scopeID,value,&proof);err!=nil{return err}
+    return projectValidatedUSNSelectiveObservation(ctx,tx,sourceID,sourceRecordID,scopeID,value,proof)
+}
+
+// Called only after full validation of this exact decoded source payload.
+func projectValidatedUSNSelectiveObservation(ctx context.Context,tx pgx.Tx,sourceID string,
+    sourceRecordID int64,scopeID string,value usnSelectiveObservationPayload,
+    proof *validatedSourceFileObservation)error{
+    if ctx==nil||tx==nil||sourceID==""||sourceRecordID<=0||scopeID!=value.GovernedScopeID||
+        (value.Status=="Observed")!=(proof!=nil){
+        return errors.New("FI selective NTFS: incomplete validated source identity")
+    }
     volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,value.VolumeIdentity)
     if err!=nil{return err}
     rootID,err:=ensureNTFSObject(ctx,tx,volumeID,value.RootIdentity)

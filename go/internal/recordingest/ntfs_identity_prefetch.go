@@ -62,10 +62,29 @@ func sortNTFSIdentityPrefetchRequests(requests []*ntfsIdentityPrefetchRequest){
 // prepareFileObservationBulk does its existing FK-safe parent/metadata COPY.
 // No state survives a failed or rolled-back generation transaction.
 func prefetchNTFSObjectIdentities(ctx context.Context, tx pgx.Tx, pending []fileObservationBulkRecord) error {
-	cache, _ := ctx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache)
-	if cache == nil || len(pending) == 0 {
-		return nil // Legacy direct projectors and isolated table tests are unchanged.
-	}
+    if len(pending)==0{return nil}
+    if cache,_:=ctx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache);cache==nil{return nil}
+    inputs:=make([]ntfsIdentityPrefetchInput,0,len(pending))
+    for _,p:=range pending{
+        objects:=[]records.NTFSObjectIdentity{p.value.ObjectIdentity,p.value.GovernedRoot.ObjectIdentity}
+        if p.value.ParentBinding.ObjectIdentity!=nil{objects=append(objects,*p.value.ParentBinding.ObjectIdentity)}
+        inputs=append(inputs,ntfsIdentityPrefetchInput{sourceID:p.sourceID,sourceRecordID:p.sourceRecordID,volume:p.value.VolumeIdentity,objects:objects})
+    }
+    return prefetchNTFSIdentities(ctx,tx,inputs)
+}
+
+// Identity-only input does not pretend to be a file observation. A
+// validated Unavailable selective outcome also has real NTFS identities.
+type ntfsIdentityPrefetchInput struct{
+    sourceID string
+    sourceRecordID int64
+    volume records.VolumeIdentity
+    objects []records.NTFSObjectIdentity
+}
+
+func prefetchNTFSIdentities(ctx context.Context,tx pgx.Tx,pending []ntfsIdentityPrefetchInput)error{
+    cache,_:=ctx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache)
+    if cache==nil||len(pending)==0{return nil}
 	if tx == nil {
 		return errors.New("FI NTFS identity prefetch requires a transaction")
 	}
@@ -73,15 +92,11 @@ func prefetchNTFSObjectIdentities(ctx context.Context, tx pgx.Tx, pending []file
 	requests := make([]*ntfsIdentityPrefetchRequest, 0, len(pending)*2)
 	byKey := make(map[ntfsIdentityPrefetchKey]*ntfsIdentityPrefetchRequest, len(pending)*2)
 	for _, p := range pending {
-		volumeID, err := ensureNTFSVolume(ctx, tx, p.sourceID, p.value.VolumeIdentity)
+		volumeID, err := ensureNTFSVolume(ctx, tx, p.sourceID, p.volume)
 		if err != nil {
 			return fmt.Errorf("FI NTFS identity prefetch source record %d volume: %w", p.sourceRecordID, err)
 		}
-		objects := []records.NTFSObjectIdentity{p.value.ObjectIdentity, p.value.GovernedRoot.ObjectIdentity}
-		if p.value.ParentBinding.ObjectIdentity != nil {
-			objects = append(objects, *p.value.ParentBinding.ObjectIdentity)
-		}
-		for _, object := range objects {
+		for _, object := range p.objects {
 			rawKey := ntfsObjectCacheKey{volumeID: volumeID, fileReferenceNumber: object.FileReferenceNumber, sequenceNumber: object.SequenceNumber}
 			if entry, hit := cache.objects[rawKey]; hit {
 				if entry.methodVersion != object.MethodVersion {
