@@ -87,8 +87,9 @@ func(v capturedGroupStage)replay()(spool.ReplayGroup,int,error){
 // source-matching counts. No derived observation can extend the checkpoint.
 func(p *CaptureProcessor)verifyGroupSource(v capturedGroupStage)error{
  cursor:=v.Before
+ reader:=p.store.NewOrderedReader(cursor)
  for _,prepared:=range v.Segments{
-  seg,next,ok,err:=p.store.ReadNext(cursor)
+  seg,next,ok,err:=reader.Next()
   if err!=nil{return err}
   if !ok||seg.Sequence!=prepared.Sequence||seg.SHA256!=prepared.RawSHA256||
    seg.Batch.BookmarkXML!=prepared.BookmarkXML||len(seg.Batch.Events)!=prepared.SourceMatchingEvents{
@@ -158,9 +159,10 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
    ScopeID:scope,Collector:collector,Limits:limits}
   var deadline time.Time
   total:=0
+  reader:=p.store.NewOrderedReader(v.After)
   for len(v.Segments)<maxCapturedGroupSegments&&total<maxCapturedGroupEvents{
    if err:=ctx.Err();err!=nil{return false,err}
-   seg,next,ok,err:=p.store.ReadNext(v.After)
+   seg,next,ok,err:=reader.Next()
    if err!=nil{return false,err}
    if !ok{
     if len(v.Segments)==0{return false,nil}
@@ -196,14 +198,20 @@ func(p *CaptureProcessor)ProcessNextVerifiedGroup(ctx context.Context,controller
  if v.Before!=p.current.Cursor||v.ScopeID!=scope||v.Collector!=collector||v.Limits!=limits{
   return false,errors.New("Security group frozen source or publication policy differs")
  }
- if err:=p.verifyGroupSource(v);err!=nil{return false,err}
+ // The fresh candidate was just read through a verified ordered chain.
+ // A previously frozen candidate requires an independent source check.
+ // Both paths still perform the durable pending recovery verification
+ // before advancing the processing checkpoint or releasing evidence.
+ if !fresh{if err:=p.verifyGroupSource(v);err!=nil{return false,err}}
  v,members,selected,err:=admitSecurityCandidate(ctx,v,ends,fresh,p.publishFrozenGroup)
  if err!=nil{return false,err}
  if err:=ctx.Err();err!=nil{return false,err}
  t:=captureProcessingTransaction{Version:captureProcessingVersion,Before:p.current,
   After:captureProcessingCheckpoint{captureProcessingVersion,p.current.AnchorSHA256,v.After},
   Members:members,Selected:selected,GroupSegments:len(v.Segments)}
- if err:=p.validateTransaction(t);err!=nil{return false,err}
+ // Source verification is performed once from the durable frozen group
+ // during recover(), before checkpoint advancement or release.
+ if err:=p.validateTransactionMembership(t);err!=nil{return false,err}
  if err:=p.writeProcessing(p.pending(),t,captureProcessingLimit);err!=nil{return false,err}
  if err:=p.recover();err!=nil{return false,err}
  if err:=p.clearCompletedGroup();err!=nil{return false,err}

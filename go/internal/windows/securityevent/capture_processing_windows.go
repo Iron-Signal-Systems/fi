@@ -138,7 +138,11 @@ func writeCaptureProcessing(path string, v any) error {
 func writeCaptureProcessingBounded(path string,v any,limit int)error{
 	raw, err := json.Marshal(v)
 	if err != nil { return err }
-	if len(raw) > limit { return errors.New("Security processing object too large") }
+	return writeCaptureProcessingBytes(path,raw,limit)
+}
+
+func writeCaptureProcessingBytes(path string,raw []byte,limit int)error{
+	if len(raw)==0||len(raw) > limit { return errors.New("Security processing object too large") }
 	prefix:=".fi-security-processing-"
 	if ficustody.IsSecurityContinuityName(filepath.Base(path)){prefix=ficustody.SecurityContinuityTempPrefix}
 	f, err := os.CreateTemp(filepath.Dir(path), prefix)
@@ -328,7 +332,7 @@ func(p *CaptureProcessor) writeProcessingWith(path string,v any,limit int,payloa
  if err!=nil{return err}
  // On any ambiguous write, preserve the reservation and stop admission.
  // Never credit a replacement based on an inferred byte count.
- if err:=writeCaptureProcessingBounded(path,v,limit);err!=nil{return a.Fail(err)}
+ if err:=writeCaptureProcessingBytes(path,raw,limit);err!=nil{return a.Fail(err)}
  info,err:=os.Lstat(path)
  if err!=nil||!info.Mode().IsRegular()||info.Size()!=int64(n){return a.Fail(errors.Join(err,errors.New("Security processing replacement readback length differs")))}
  var growth uint64

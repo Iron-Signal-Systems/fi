@@ -451,6 +451,13 @@ func (s *Store) InitialCursor() Cursor {
 // cursor. Capture holds its mutex only for the snapshot; immutable segment
 // reads, decoding and validation do not hold the capture lock.
 func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
+	return s.readNext(previous,false)
+}
+
+// verifiedPrevious is private to an ordered reader which obtained the
+// exact cursor from this store on its immediately preceding successful
+// read. Arbitrary caller-supplied cursors always use full verification.
+func (s *Store) readNext(previous Cursor,verifiedPrevious bool) (Segment, Cursor, bool, error) {
 	s.mu.Lock()
 	high,floor:=s.cursor,s.floor
 	s.mu.Unlock()
@@ -464,7 +471,7 @@ func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
 		if previous!=floor.After{return Segment{},previous,false,fmt.Errorf("%w: Security retention boundary differs",ErrCorrupt)}
 	} else if previous.Sequence==0 {
 		if previous!=s.initial{return Segment{},previous,false,fmt.Errorf("%w: processing anchor differs",ErrCorrupt)}
-	} else {
+	} else if !verifiedPrevious {
 		raw,_,err:=readStoredSegment(s.dir,previous.Sequence)
 		if err!=nil{return Segment{},previous,false,err}
 		var p Segment
@@ -476,7 +483,10 @@ func (s *Store) ReadNext(previous Cursor) (Segment, Cursor, bool, error) {
 			return Segment{},previous,false,fmt.Errorf("%w: processing cursor identity differs",ErrCorrupt)
 		}
 	}
-	if previous.Sequence==high.Sequence{return Segment{},previous,false,nil}
+	if previous.Sequence==high.Sequence{
+		if previous!=high{return Segment{},previous,false,fmt.Errorf("%w: processing cursor differs from capture head",ErrCorrupt)}
+		return Segment{},previous,false,nil
+	}
 	raw,_,err:=readStoredSegment(s.dir,previous.Sequence+1)
 	if err!=nil{return Segment{},previous,false,err}
 	var segment Segment
