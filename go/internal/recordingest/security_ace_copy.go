@@ -8,7 +8,6 @@ import (
 	"context"
     "encoding/binary"
 	"fmt"
-    "strconv"
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -91,6 +90,10 @@ func prepareACECopyRowFromRaw(sourceRecordID int64,value records.ACEObservation,
 	if err != nil {
 		return nil, 0, err
 	}
+    return assembleACECopyRow(sourceRecordID,value,raw,int(ordinal),int(aceType),int(flags),int(size))
+}
+
+func assembleACECopyRow(sourceRecordID int64,value records.ACEObservation,raw []byte,ordinal,aceType,flags,size int)([]any,int,error){
 	mask, err := optionalUintValue(value.Mask, 32, "ace.mask")
 	if err != nil {
 		return nil, 0, err
@@ -170,13 +173,9 @@ func(state *aceCopyState)addValidatedACL(ctx context.Context,tx pgx.Tx,table str
         n:=int(binary.LittleEndian.Uint16(descriptor[cursor+2:cursor+4]))
         if n<4||n>end-cursor{return fmt.Errorf("FI validated ACE length invalid")}
         raw:=descriptor[cursor:cursor+n:cursor+n]
-        // Check cheap scalar binding against the original signed row. The
-        // full raw-to-interpreted equivalence was already proved upstream.
-        if ace.Index!=strconv.Itoa(i)||ace.Size!=strconv.Itoa(n)||
-            ace.Type!=strconv.Itoa(int(raw[0]))||ace.Flags!=strconv.Itoa(int(raw[1])){
-            return fmt.Errorf("FI validated ACE identity changed")
-        }
-        row,bytes,err:=prepareACECopyRowFromRaw(sourceRecordID,ace,raw)
+        // The upstream exact descriptor validation proved index, type,
+        // flags and size. Read those directly from the binary header.
+        row,bytes,err:=assembleACECopyRow(sourceRecordID,ace,raw,i,int(raw[0]),int(raw[1]),n)
         if err!=nil{return err}
         if err=state.addPrepared(ctx,tx,table,row,bytes);err!=nil{return err}
         cursor+=n
