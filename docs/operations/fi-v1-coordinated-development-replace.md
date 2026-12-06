@@ -120,3 +120,8 @@ by a new signed generation. If any step fails, keep publication/C1 stopped;
 never treat Windows `REPLACE` as proof of a C220 database reset. There is no
 in-place conversion or historical compatibility requirement for this unreleased
 FI test.
+
+
+## Normalized USN 0018 development cutover
+
+The matched offline installer stages both binaries, the C1 launcher, and the exact apply/reverse SQL under the same commit manifest. Keep receiver and C1 stopped during the cutover. It installs the matched files, converts the canonical USN storage transactionally, and runs the installed receiver trust and C1 preflight. It does not clear the SoR or custody, start services, or modify rc configuration. Existing accepted origins are retained; deleting the SoR while retaining an arbitrary later READY backlog can strand selective observations that depend on earlier accepted volume evidence. Do not clear accepted evidence unless an independent, complete replay plan exists. If SQL outcome is uncertain or reversal fails, keep both services stopped and inspect the catalog before any binary rollback. Preserve the generated rollback SQL and binary/launcher backups. After successful preflight, start C1 before the receiver and measure accepted signed records per wall-clock second, not nested event or SQL child counts.

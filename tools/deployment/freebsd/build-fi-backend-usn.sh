@@ -60,6 +60,12 @@ for component in fi-receiver fi-c1-sor-local fi-c1-private-schema fi-telemetry-b
     go version -m "$stage/$component" | grep -q 'GOARCH=amd64' ||
         fail "$component GOARCH mismatch"
 done
+install -m 0555 "$root/tools/deployment/freebsd/runtime.d/fi-c1-sor-live-run.sh" "$stage/fi-c1-sor-live-run"
+for operation in apply rollback;do
+    sh "$root/tools/deployment/freebsd/operations/fi_c1_c220_apply_normalized_0018.sh" "--print-$operation-sql" > "$stage/0018-$operation.sql" ||
+        fail "cannot generate normalized migration $operation"
+    chmod 0444 "$stage/0018-$operation.sql"
+done
 [ "$(git -C "$root" rev-parse HEAD)" = "$commit" ] &&
 [ -z "$(git -C "$root" status --porcelain)" ] ||
     fail "source changed during controlled build"
@@ -67,7 +73,7 @@ done
     printf 'FI_BACKEND_BRANCH=%s\n' "$build_branch"
     printf 'FI_BACKEND_COMMIT=%s\n' "$commit"
     printf 'FI_BACKEND_TOOLCHAIN=%s\n' "$version"
-    for component in fi-receiver fi-c1-sor-local fi-c1-private-schema fi-telemetry-backend fi-crl-manager; do
+    for component in fi-receiver fi-c1-sor-local fi-c1-private-schema fi-telemetry-backend fi-crl-manager fi-c1-sor-live-run 0018-apply.sql 0018-rollback.sql; do
         printf 'SHA256_%s=%s\n' "$component" "$(sha256 -q "$stage/$component")"
     done
     printf 'BUILD_ONLY=true\nSERVICES_STARTED=false\nC220_SO_R_UNCHANGED=true\n'

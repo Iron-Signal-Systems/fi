@@ -1,7 +1,7 @@
 #!/bin/sh
 # Copyright (c) 2026 John Joseph Wood. All rights reserved.
-# FI v1 DEV: offline matched receiver/C1 binary installation after 0016.
-# No SQL DDL, evidence reset, READY cleanup, configuration edit or service start.
+# FI v1 DEV: offline matched receiver/C1 and normalized 0018 installation.
+# No evidence reset, READY cleanup, rc configuration edit or service start.
 # Operator must separately quiesce both services and authorize installation.
 set -eu
 umask 077
@@ -25,6 +25,7 @@ receiver=/fast/jails/roots/fi-receiver
 sor=/fast/jails/roots/fi-sor
 rbin=$receiver/usr/local/sbin/fi-receiver
 sbin=$sor/usr/local/sbin/fi-c1-sor-live
+launcher=$sor/usr/local/libexec/fi-c1-sor-live-run
 manifest=$stage/BUILD-MANIFEST.txt
 custody=/work/fi-c220-20261114/custody
 pg(){ jexec -U postgres fi-sor /usr/local/bin/psql -X -w -At -v ON_ERROR_STOP=1 -P pager=off -h /var/db/fi/sor/run -p 5432 -d fi "$@"; }
@@ -54,12 +55,20 @@ offline
  [ "$(field C220_SO_R_UNCHANGED)" = true ] || fail "stage not build-only"
 rnew=$(field SHA256_fi-receiver)
 snew=$(field SHA256_fi-c1-sor-local)
-for digest in "$rnew" "$snew";do printf '%s\n' "$digest" | grep -Eq '^[0-9a-f]{64}$' || fail "bad binary digest";done
+lnew=$(field SHA256_fi-c1-sor-live-run)
+anew=$(field SHA256_0018-apply.sql)
+bnew=$(field SHA256_0018-rollback.sql)
+for digest in "$rnew" "$snew" "$lnew" "$anew" "$bnew";do printf '%s\n' "$digest" | grep -Eq '^[0-9a-f]{64}$' || fail "bad binary digest";done
 hash_is "$stage/fi-receiver" "$rnew"
 hash_is "$stage/fi-c1-sor-local" "$snew"
-for bin in "$rbin" "$sbin";do [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] || fail "invalid installed executable";done
+hash_is "$stage/fi-c1-sor-live-run" "$lnew"
+hash_is "$stage/0018-apply.sql" "$anew"
+hash_is "$stage/0018-rollback.sql" "$bnew"
+sh -n "$stage/fi-c1-sor-live-run" || fail "invalid launcher syntax"
+for bin in "$rbin" "$sbin" "$launcher";do [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] || fail "invalid installed executable";done
 rold=$(sha256 -q "$rbin")
 sold=$(sha256 -q "$sbin")
+lold=$(sha256 -q "$launcher")
 [ "$rold" != "$rnew" ] || [ "$sold" != "$snew" ] || fail "both candidates already installed"
 grep -Fq 'BINARY="/usr/local/sbin/fi-receiver"' "$receiver/usr/local/libexec/fi-receiver-supervisor" || fail "receiver launcher mismatch"
 grep -Fq 'exec /usr/local/sbin/fi-c1-sor-live' "$sor/usr/local/libexec/fi-c1-sor-live-run" || fail "C1 launcher mismatch"
@@ -104,6 +113,12 @@ backup=/home/jwood/fi-v1-matched-$short-pre-$(date -u '+%Y%m%dT%H%M%SZ')
 mkdir -m 0700 "$backup" || fail "cannot create private rollback directory"
 cp -p "$rbin" "$backup/fi-receiver.original"
 cp -p "$sbin" "$backup/fi-c1-sor-live.original"
+cp -p "$launcher" "$backup/fi-c1-sor-live-run.original"
+cp -p "$stage/0018-apply.sql" "$backup/0018-apply.sql"
+cp -p "$stage/0018-rollback.sql" "$backup/0018-rollback.sql"
+hash_is "$backup/fi-c1-sor-live-run.original" "$lold"
+hash_is "$backup/0018-apply.sql" "$anew"
+hash_is "$backup/0018-rollback.sql" "$bnew"
 hash_is "$backup/fi-receiver.original" "$rold"
 hash_is "$backup/fi-c1-sor-live.original" "$sold"
 cp -p "$manifest" "$backup/new-build-manifest.txt"
@@ -112,6 +127,9 @@ inventory > "$backup/pre-install-inventory.txt"
 # Prepare both replacements before changing either service executable.
 rtmp=$(mktemp "$rbin.install.XXXXXXXX")
 stmp=$(mktemp "$sbin.install.XXXXXXXX")
+ltmp=$(mktemp "$launcher.install.XXXXXXXX")
+install -o root -g wheel -m 0555 "$stage/fi-c1-sor-live-run" "$ltmp"
+hash_is "$ltmp" "$lnew"
 install -o root -g wheel -m 0555 "$stage/fi-receiver" "$rtmp"
 install -o root -g wheel -m 0555 "$stage/fi-c1-sor-local" "$stmp"
 hash_is "$rtmp" "$rnew"
@@ -119,6 +137,7 @@ hash_is "$stmp" "$snew"
 offline
 hash_is "$rbin" "$rold"
 hash_is "$sbin" "$sold"
+hash_is "$launcher" "$lold"
 # A cross-jail two-file rename cannot be one filesystem transaction.
 # Durable backups and an armed rollback trap cover normal failure/signals.
 # After host/power failure, inspect both hashes before any service start.
@@ -129,14 +148,25 @@ rollback(){
  mv -f "$tmp" "$dest" && [ "$(sha256 -q "$dest")" = "$digest" ]
 }
 armed=yes
+migration=not_started
 finish(){
  status=$?
  trap - 0 1 2 3 15
  if [ "$armed" = yes ];then
   echo "FI MATCHED CUTOVER FAILED: restoring both previous executables, keeping services offline" >&2
+  if [ "$migration" = applied ];then
+   if ! pg < "$backup/0018-rollback.sql";then
+    echo "FI 0018 REVERSE FAILED: keep services offline; inspect catalog before restoring binaries" >&2
+    exit 91
+   fi
+  elif [ "$migration" = uncertain ];then
+   echo "FI 0018 outcome uncertain: keep matched binaries and services offline; inspect catalog" >&2
+   exit 92
+  fi
   rollback "$rbin" "$backup/fi-receiver.original" "$rold" || status=90
   rollback "$sbin" "$backup/fi-c1-sor-live.original" "$sold" || status=90
-  echo "Inspect rollback package $backup before ANY service start; migrations 0016 and 0017 are separate." >&2
+  rollback "$launcher" "$backup/fi-c1-sor-live-run.original" "$lold" || status=90
+  echo "Inspect rollback package $backup before ANY service start." >&2
   [ "$status" -ne 0 ] || status=1
  fi
  exit "$status"
@@ -148,8 +178,15 @@ trap 'exit 131' 3
 trap 'exit 143' 15
 mv -f "$rtmp" "$rbin"
 mv -f "$stmp" "$sbin"
+mv -f "$ltmp" "$launcher"
+hash_is "$launcher" "$lnew"
 hash_is "$rbin" "$rnew"
 hash_is "$sbin" "$snew"
+# Only after matched files are installed, apply the exact staged migration.
+# An uncertain SQL outcome cannot trigger a blind old-binary restore.
+migration=uncertain
+pg < "$backup/0018-apply.sql" || fail "0018 failed or uncertain"
+migration=applied
 # Read-only identity/configuration verification; no receipt recovery or replay.
 trust=$(jexec -U fi-receiver fi-receiver /usr/local/sbin/fi-receiver trust status) || fail "receiver trust status failed"
 printf '%s\n' "$trust" | grep -Eq '^Trust state[[:space:]]+READY$' || fail "receiver trust not READY"
@@ -158,5 +195,5 @@ offline
 inventory > "$backup/post-install-inventory.txt"
 cmp -s "$backup/pre-install-inventory.txt" "$backup/post-install-inventory.txt" || fail "custody names or SQL inventory changed during offline installation"
 armed=no
-echo "FI MATCHED CUTOVER PASS commit=$pin rollback=$backup services_started=false"
+echo "FI MATCHED CUTOVER PASS commit=$pin rollback=$backup services_started=false schema=0018 launcher_updated=true"
 echo "Separate reviewed startup and physical C220 performance acceptance required."
