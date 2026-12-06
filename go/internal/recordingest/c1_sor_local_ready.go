@@ -169,7 +169,7 @@ func runC1SoRLocalReadyIdentity(ctx context.Context,c C1SoRLocalConfig,
                g.ReceiptSHA256!=want.receiptSHA{
                 return errors.Join(errors.New("FI C1 local READY: cache receipt differs from scheduled immutable receipt"),g.Close())
             }
-            result,runErr:=RunC1SoRLocalGeneration(ctx,c,g)
+            result,runErr:=runC1SoRLocalGeneration(ctx,c,g,&want)
             closeErr:=g.Close()
             completeElapsed:=time.Since(overallStart)
             if runErr!=nil||closeErr!=nil{

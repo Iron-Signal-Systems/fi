@@ -168,8 +168,13 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     // Independent B reopens and cryptographically validates original signed
     // custody in parallel with the P5/P6 SQL stream; Accepted remains
     // impossible unless that separate original-custody proof passes.
-    original,err:=c1DirectCanonicalReceiverPlan(ctx,start,s.NativeBCustody)
-    if err!=nil{return nil,err}
+    original:=s.localReceiverPlan
+    s.localReceiverPlan=nil // single use; no cross-generation plan state
+    var err error
+    if original==nil{
+        original,err=c1DirectCanonicalReceiverPlan(ctx,start,s.NativeBCustody)
+        if err!=nil{return nil,err}
+    }
     if original.Receipt.Descriptor.SourceID!=start.SourceID||
         original.Receipt.Descriptor.GenerationID!=start.GenerationID||
         original.ReceiptSHA256!=start.ReceiptSHA256||

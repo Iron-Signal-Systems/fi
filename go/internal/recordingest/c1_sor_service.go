@@ -30,6 +30,7 @@ type C1SoRService struct {
     // from original signed custody. Never set for live SoR until accepted.
     NativeBCustody c1NativeBCustodyConfig
     AllowC1Replay bool
+    localReceiverPlan *PreparedGeneration // local READY only; not supplied by a remote START
     replayMode bool
     replayRead *pgx.Conn
     pendingSession *pgx.Conn // exclusive legacy/explicit session or process-owned READY lock
