@@ -120,9 +120,13 @@ type StartupConfig struct{
 // LocalSystem primary identity, and the service StartPending state.
 // No standalone CLI may construct a second independent ledger.
 func verifyAuthorityProcess()error{
+ return verifyAuthorityProcessState(windows.SERVICE_START_PENDING)
+}
+
+func verifyAuthorityProcessState(state uint32)error{
  status,err:=serviceStatus(AuthorityServiceName)
  if err!=nil{return err}
- if status.CurrentState!=windows.SERVICE_START_PENDING||status.ProcessId!=uint32(os.Getpid()){return ficustody.ErrAccountingAccess}
+ if status.CurrentState!=state||status.ProcessId!=uint32(os.Getpid()){return ficustody.ErrAccountingAccess}
  user,err:=windows.GetCurrentProcessToken().GetTokenUser()
  if err!=nil{return err}
  if user.User.Sid==nil||user.User.Sid.String()!="S-1-5-18"{return ficustody.ErrAccountingAccess}
