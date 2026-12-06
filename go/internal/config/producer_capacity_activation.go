@@ -27,6 +27,9 @@ func ValidateIndependentCapacityForPlacement(c Config,p ficustody.BoundedPlaceme
  const batchOverhead=2*(1<<20)+2
  if streaming>(^uint64(0)-batchOverhead)/2{return errors.New("FI producer spool peak overflows")}
  peak:=2*streaming+batchOverhead
+ baselineData:=max(maxRecord,uint64(c.Spool.TargetBatchBytes))
+ if baselineData>(^uint64(0)-batchOverhead)/2{return errors.New("FI baseline spool peak overflows")}
+ baselinePeak:=2*baselineData+batchOverhead
  // Direct pool receipts are admitted against the containing volume's
  // metadata domain. No part of the producer budget is reserved for them.
  const receiptOperationBound=8<<20
@@ -39,7 +42,9 @@ func ValidateIndependentCapacityForPlacement(c Config,p ficustody.BoundedPlaceme
  for _,entry:=range plan{
   name:=fmt.Sprintf("%s on %s:",entry.Lane.Producer.ID,entry.Lane.Drive)
   ordinary:=entry.LimitBytes-entry.ProcessingHeadroomBytes
-  if ordinary<=peak{return fmt.Errorf("FI %s ordinary allocation cannot admit a maximum streaming batch and checkpoint",name)}
+  requiredPeak:=peak
+  if entry.Lane.Producer.ID==ficustody.ServerProducer||entry.Lane.Producer.ID==ficustody.GovernedProducer{requiredPeak=baselinePeak}
+  if ordinary<=requiredPeak{return fmt.Errorf("FI %s ordinary allocation cannot admit a maximum producer batch and checkpoint",name)}
   if entry.Lane.Producer.ID==ficustody.SecurityProducer&&entry.ProcessingHeadroomBytes<=securityMetadata{return fmt.Errorf("FI %s Security protected processing allocation must exceed %d",name,securityMetadata)}
  }
  // The largest indivisible spool data artifact must fit in the direct

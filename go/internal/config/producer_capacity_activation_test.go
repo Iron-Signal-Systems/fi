@@ -27,6 +27,7 @@ func TestIndependentCapacityActivationPreflight(t *testing.T){
   // The data fits this ceiling, but the complete pair cannot.
   func(x *Config){x.Sender.GenerationMaxEncodedBytes=131<<20},
   func(x *Config){x.BoundedStorage.ProducerCapacity.USN.RolloverBytes=32<<20},
+  func(x *Config){x.BoundedStorage.ProducerCapacity.Governed.RolloverBytes=64<<20},
  }{
   bad:=c;mutate(&bad)
   if err:=ValidateIndependentCapacityForPlacement(bad,p);err==nil{t.Fatal("unusable native producer capacity admitted")}

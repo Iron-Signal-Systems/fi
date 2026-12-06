@@ -22,6 +22,7 @@ type baselinePublication struct{
  gate func(context.Context)error
  writer *spool.Writer
  legacy func(rooteval.Counters)error
+ release func([]spool.ReleasedBatch)error
  task *spool.PreparedTask
  maxAge time.Duration
  split bool
@@ -40,6 +41,7 @@ func openBaselinePublication(ctx context.Context,j *rooteval.Journal,gate func(c
  dir,err:=baselineJournalSpool(ctx,j)
  if err!=nil{return nil,err}
  p.dir,p.maxAge=dir,lane.publication.BatchMaxAge
+ p.release=lane.taskSpool.PublishRelease
  exe,err:=runtimeidentity.CurrentExecutable()
  if err!=nil{return nil,err}
  identity:=spool.CollectorIdentity{ExecutablePath:exe.Path,ExecutableSHA256:exe.SHA256}
@@ -55,7 +57,7 @@ func openBaselinePublication(ctx context.Context,j *rooteval.Journal,gate func(c
   p.writer,err=lane.taskSpool.NewTaskWriter(identity)
   if err!=nil{return nil,err}
  }
- if err:=replayBaselineReleases(dir,j);err!=nil{return nil,errors.Join(err,p.writer.Abandon())}
+ if err:=replayBaselineReleases(dir,j,p.release);err!=nil{return nil,errors.Join(err,p.writer.Abandon())}
  return p,nil
 }
 
@@ -78,7 +80,9 @@ func(p *baselinePublication) AdmitTask(checkpoint func()error)error{
  fits,err:=p.writer.CanAppendTask(p.task)
  if err!=nil&&!errors.Is(err,spool.ErrTaskExceedsBatch){return err}
  split:=errors.Is(err,spool.ErrTaskExceedsBatch)
- if !fits{
+ reason,err:=p.writer.TaskBatchClosure(time.Now(),p.maxAge)
+ if err!=nil{return err}
+ if !fits||reason!=spool.BatchRemainOpen{
   if err:=checkpoint();err!=nil{return err}
   if err:=p.Seal();err!=nil{return err}
  }
@@ -92,7 +96,8 @@ func(p *baselinePublication) AdmitTask(checkpoint func()error)error{
 func(p *baselinePublication) Commit(counts rooteval.Counters)error{
  if p.legacy!=nil{return p.legacy(counts)}
  if p.split{
-  if err:=commitBaselineFinalized(p.ctx,p.journal,p.dir,p.writer,p.gate,counts);err!=nil{return err}
+  if counts.Entries!=1{return errors.New("FI split task checkpoint must own exactly one source task")}
+  if err:=commitBaselineFinalized(p.ctx,p.journal,p.dir,p.writer,p.gate,counts,p.release);err!=nil{return err}
   p.split=false
   return nil
  }
@@ -119,7 +124,8 @@ func(p *baselinePublication) Seal()error{
  b:=all[0]
  member,err:=baselineReleaseMember(p.dir,rooteval.Batch{ManifestPath:b.ManifestPath,ManifestSHA256:b.ManifestSHA256,DataSHA256:b.Manifest.DataSHA256,RecordCount:b.Manifest.RecordCount})
  if err!=nil{return err}
- if err:=spool.CheckpointReleaseForSpool(p.dir,[]spool.ReleasedBatch{member});err!=nil{return err}
+ if p.release==nil{return errors.New("FI bounded batch release authority missing")}
+ if err:=p.release([]spool.ReleasedBatch{member});err!=nil{return err}
  return p.writer.ForgetFinalizedBatches(1)
 }
 func(p *baselinePublication) Close()error{

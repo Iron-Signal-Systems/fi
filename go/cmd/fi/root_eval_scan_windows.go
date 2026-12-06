@@ -122,34 +122,36 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
   ExecutablePath:exe.Path,ExecutableSHA256:exe.SHA256,
  })
  if err!=nil{return nil,nil,err}
- if err:=replayBaselineReleases(dir,j);err!=nil{return nil,nil,err}
+ var release func([]spool.ReleasedBatch)error
+ if spool.CheckpointReleaseEnabled(){release=func(m []spool.ReleasedBatch)error{return spool.CheckpointReleaseForSpool(dir,m)}}
+ if err:=replayBaselineReleases(dir,j,release);err!=nil{return nil,nil,err}
  // Commit completed tasks, including sparse ranges beyond slow tasks, only
  // after full manifest verification and queue synchronization.
- commit:=func(counts rooteval.Counters)error{return commitBaselineFinalized(ctx,j,dir,writer,gate,counts)}
+ commit:=func(counts rooteval.Counters)error{return commitBaselineFinalized(ctx,j,dir,writer,gate,counts,release)}
  return writer,commit,nil
 }
 
-func replayBaselineReleases(dir string,j *rooteval.Journal)error{
+func replayBaselineReleases(dir string,j *rooteval.Journal,release func([]spool.ReleasedBatch)error)error{
  // A crash after checkpoint commit and before release is recovered from
  // the committed catalog, never from uncommitted writer artifacts.
- if spool.CheckpointReleaseEnabled(){
+ if release!=nil{
   var recovered []spool.ReleasedBatch
   if err:=j.ForEachBatch(func(b rooteval.Batch)error{
    r,err:=baselineReleaseMember(dir,b)
    if err!=nil{return err}
    recovered=append(recovered,r)
    if len(recovered)==spool.MaxCheckpointReleaseMembers{
-    if err:=spool.CheckpointReleaseForSpool(dir,recovered);err!=nil{return err}
+    if err:=release(recovered);err!=nil{return err}
     recovered=nil
    }
    return nil
   });err!=nil{return err}
-  if err:=spool.CheckpointReleaseForSpool(dir,recovered);err!=nil{return err}
+  if err:=release(recovered);err!=nil{return err}
  }
  return nil
 }
 
-func commitBaselineFinalized(ctx context.Context,j *rooteval.Journal,dir string,writer *spool.Writer,gate func(context.Context)error,counts rooteval.Counters)error{
+func commitBaselineFinalized(ctx context.Context,j *rooteval.Journal,dir string,writer *spool.Writer,gate func(context.Context)error,counts rooteval.Counters,release func([]spool.ReleasedBatch)error)error{
   if err:=writer.Flush();err!=nil{return err}
   all:=writer.FinalizedBatches()
   var batches []rooteval.Batch
@@ -167,14 +169,14 @@ func commitBaselineFinalized(ctx context.Context,j *rooteval.Journal,dir string,
    })
   }
   if err:=j.CommitCompleted(counts,batches);err!=nil{return err}
-  if spool.CheckpointReleaseEnabled(){
+  if release!=nil{
    released:=make([]spool.ReleasedBatch,0,len(batches))
    for _,b:=range batches{
     r,err:=baselineReleaseMember(dir,b)
     if err!=nil{return err}
     released=append(released,r)
    }
-   if err:=spool.CheckpointReleaseForSpool(dir,released);err!=nil{return err}
+   if err:=release(released);err!=nil{return err}
   }
   // The durable catalog owns this history after checkpoint and release.
   // Do not copy the entire baseline history on every future checkpoint.
