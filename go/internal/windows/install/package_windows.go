@@ -598,6 +598,7 @@ func validatePackageManifest(
 	expected := map[string]string{
 		"ficollector":    "fi-collector.exe",
 		"figovernedrootcollector": "fi-governed-root-collector.exe",
+        "figovernedobservationengine": "fi-governed-observation-engine.exe",
         "fiserverbaseline": "fi-server-baseline.exe",
         "fihostvolumeinventory": "fi-volume-inventory.exe",
 		"firootconfigupdater": "fi-root-config-updater.exe",

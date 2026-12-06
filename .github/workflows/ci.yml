@@ -165,6 +165,7 @@ jobs:
           $images = @(
             'fi-collector.exe',
             'fi-governed-root-collector.exe',
+            'fi-governed-observation-engine.exe',
             'fi-server-baseline.exe',
             'fi-root-config-updater.exe',
             'fi-volume-inventory.exe',

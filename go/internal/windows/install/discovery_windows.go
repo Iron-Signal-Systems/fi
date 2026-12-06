@@ -256,6 +256,7 @@ func discoverBinaries(report *Report) {
 	}{
 		{name: "FICollector", path: `C:\Program Files\FI\fi-collector.exe`},
 		{name: "FIGovernedRootCollector", path: `C:\Program Files\FI\fi-governed-root-collector.exe`},
+        {name: "FIGovernedObservationEngine", path: `C:\Program Files\FI\fi-governed-observation-engine.exe`},
         {name:"FIServerBaseline",path:`C:\Program Files\FI\fi-server-baseline.exe`},
         {name:"FIHostVolumeInventory",path:`C:\Program Files\FI\fi-volume-inventory.exe`},
 		{name: "FIRootConfigUpdater", path: `C:\Program Files\FI\fi-root-config-updater.exe`},

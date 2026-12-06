@@ -45,7 +45,7 @@ func TestLoadPackageManifestStrict(t *testing.T) {
 			value.ReleaseID,
 		)
 	}
-	if len(value.Files) != 9 {
+	if len(value.Files) != 10 {
 		t.Fatalf(
 			"files=%d",
 			len(value.Files),
@@ -185,6 +185,7 @@ func validTestPackageManifest() PackageManifest {
                 Role:   "FIGovernedRootCollector",
                 SHA256: hash,
             },
+            {Name:"fi-governed-observation-engine.exe",Role:"FIGovernedObservationEngine",SHA256:hash},
             {Name:"fi-server-baseline.exe",Role:"FIServerBaseline",SHA256:hash},
             {Name:"fi-volume-inventory.exe",Role:"FIHostVolumeInventory",SHA256:hash},
             {
@@ -218,4 +219,17 @@ func validTestPackageManifest() PackageManifest {
 		ReleaseID: "test-release",
 		Version:   "1.0",
 	}
+}
+
+func TestSignedPackageRequiresDedicatedObservationImage(t *testing.T){
+ manifest:=validTestPackageManifest()
+ if err:=validatePackageManifest(manifest);err!=nil{t.Fatal(err)}
+ index:=-1
+ for i,f:=range manifest.Files{if f.Role=="FIGovernedObservationEngine"{index=i;break}}
+ if index<0{t.Fatal("missing governed observation image")}
+ missing:=validTestPackageManifest()
+ missing.Files=append(missing.Files[:index],missing.Files[index+1:]...)
+ if err:=validatePackageManifest(missing);err==nil{t.Fatal("incomplete package accepted")}
+ manifest.Files[index].Name="fi-governed-root-collector.exe"
+ if err:=validatePackageManifest(manifest);err==nil{t.Fatal("baseline image accepted for observation role")}
 }
