@@ -195,7 +195,7 @@ func privateC1ReadSignedBatch(ctx context.Context,sourceID string,
             return buffers.Add(ctx,privateP6Record{
                 signedBatchIndex:index,sourceBatchID:sourceBatchID,ordinal:line.ordinal,
                 prepared:line.source,selectedSinglePass:line.selected,
-                singlePassSecurity:line.security,
+                singlePassSecurity:privateP6SecurityProof(&line),
             })
         },totals)
     if err!=nil{return ordinal,bytesSeen,err}
