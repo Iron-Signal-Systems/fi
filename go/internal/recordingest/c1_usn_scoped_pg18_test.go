@@ -285,6 +285,8 @@ RETURNING source_record_id`,
         t.Fatalf("independent B failed after discarded conflicting generation: %v",err)
     }
 
+    proveScopedUSNScaleComparison(t,ctx,tx,source,recordIDs[0])
+
 	if err := tx.Rollback(ctx); err != nil { t.Fatal(err) }
 	var remainingCaptures, remainingChanges int64
 	if err := admin.QueryRow(ctx, `
