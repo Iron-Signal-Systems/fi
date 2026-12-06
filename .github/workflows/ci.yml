@@ -235,10 +235,7 @@ jobs:
       - name: Exercise disposable native SCM targeted recovery
         env:
           FI_TEST_NATIVE_SCM: '1'
-        run: go test -count=1 -timeout=5m ./internal/windows/storagebroker -run '^TestNativeTargetedSCMRecovery (synthetic, no performance gate)
-        shell: pwsh
-        run: go test ./internal/windows/ntfs -run '^$' -bench '^BenchmarkGovernedBaselineNativeTraversal$' -benchtime=1x -count=3 -benchmem
-
+        run: go test -count=1 -timeout=5m ./internal/windows/storagebroker -run '^TestNativeTargetedSCMRecovery$'
       - name: Measure native governed traversal paths (synthetic, no performance gate)
         shell: pwsh
         run: go test ./internal/windows/ntfs -run '^$' -bench '^BenchmarkGovernedBaselineNativeTraversal$' -benchtime=1x -count=3 -benchmem
