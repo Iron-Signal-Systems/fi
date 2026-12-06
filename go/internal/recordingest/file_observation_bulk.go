@@ -251,48 +251,50 @@ func prepareFileObservationBulk(ctx context.Context, tx pgx.Tx, p fileObservatio
         resolved,err=decodeBase64URL(v.PathBinding.ResolvedPathUTF16LEBase64URL,true,"path_binding.resolved_path")
         if err!=nil{return nil,nil,err}
     }
-	observedAt, err := parseRFC3339(v.ObservedAt, "ntfs.observed_at")
-	if err != nil {
-		return nil, nil, err
-	}
-	parent := []any{p.sourceRecordID, governedRootID, objectID, string(v.ParentBinding.State), parentObjectID,
-		nullString(v.ParentBinding.ReasonCode), string(v.SubjectKind), requested, resolved, observedAt, v.Containment.MethodVersion,
-		string(v.CollectionEntryMethod), string(v.CollectionMethod), string(v.ObservationStatus)}
-
-	creation, err := parseRFC3339(v.Metadata.CreationTime, "metadata.creation_time")
-	if err != nil {
-		return nil, nil, err
-	}
-	lastWrite, err := parseRFC3339(v.Metadata.LastWriteTime, "metadata.last_write_time")
-	if err != nil {
-		return nil, nil, err
-	}
-	change, err := parseRFC3339(v.Metadata.ChangeTime, "metadata.change_time")
-	if err != nil {
-		return nil, nil, err
-	}
-	lastAccess, err := parseRFC3339(v.Metadata.LastAccessTime, "metadata.last_access_time")
-	if err != nil {
-		return nil, nil, err
-	}
-	attributes, err := parseUint(v.Metadata.RawAttributes, 32, "metadata.raw_attributes")
-	if err != nil {
-		return nil, nil, err
-	}
-	links, err := parseUint(v.Metadata.LinkCount, 32, "metadata.link_count")
-	if err != nil {
-		return nil, nil, err
-	}
-	logical, err := fileBulkNumeric(v.Metadata.LogicalSize)
-	if err != nil {
-		return nil, nil, fmt.Errorf("metadata.logical_size: %w", err)
-	}
-	allocated, err := fileBulkNumeric(v.Metadata.AllocatedSize)
-	if err != nil {
-		return nil, nil, fmt.Errorf("metadata.allocated_size: %w", err)
-	}
-	metadata := []any{p.sourceRecordID, logical, allocated, creation, lastWrite, change, lastAccess, int64(attributes), int64(links)}
+    var proof *ntfs.ValidatedDescriptors
+    if p.validatedSource!=nil{proof=p.validatedSource.descriptors}
+    observedAt,metadata,err:=prepareFileBulkMetadata(p.sourceRecordID,v,proof)
+    if err!=nil{return nil,nil,err}
+    parent:=[]any{p.sourceRecordID,governedRootID,objectID,string(v.ParentBinding.State),parentObjectID,
+        nullString(v.ParentBinding.ReasonCode),string(v.SubjectKind),requested,resolved,observedAt,v.Containment.MethodVersion,
+        string(v.CollectionEntryMethod),string(v.CollectionMethod),string(v.ObservationStatus)}
 	return parent, metadata, nil
+}
+
+// Reuse the source's canonical parsed values without changing PostgreSQL
+// numeric width, timestamp semantics, or the older nonproof path.
+func prepareFileBulkMetadata(id int64,v ntfs.Observation,proof *ntfs.ValidatedDescriptors)(time.Time,[]any,error){
+    if proof!=nil&&proof.MetadataValidated{
+        m:=proof.Metadata
+        if m.RawAttributes>uint64(^uint32(0))||m.LinkCount>uint64(^uint32(0)){
+            return time.Time{},nil,fmt.Errorf("FI file metadata: attributes or link count exceeds uint32")
+        }
+        return proof.ObservedAt,[]any{id,fileBulkNumericUint(m.LogicalSize),fileBulkNumericUint(m.AllocatedSize),
+            m.CreationTime,m.LastWriteTime,m.ChangeTime,m.LastAccessTime,int64(m.RawAttributes),int64(m.LinkCount)},nil
+    }
+    observedAt,err:=parseRFC3339(v.ObservedAt,"ntfs.observed_at")
+    if err!=nil{return time.Time{},nil,err}
+    creation,err:=parseRFC3339(v.Metadata.CreationTime,"metadata.creation_time")
+    if err!=nil{return time.Time{},nil,err}
+    lastWrite,err:=parseRFC3339(v.Metadata.LastWriteTime,"metadata.last_write_time")
+    if err!=nil{return time.Time{},nil,err}
+    change,err:=parseRFC3339(v.Metadata.ChangeTime,"metadata.change_time")
+    if err!=nil{return time.Time{},nil,err}
+    lastAccess,err:=parseRFC3339(v.Metadata.LastAccessTime,"metadata.last_access_time")
+    if err!=nil{return time.Time{},nil,err}
+    attributes,err:=parseUint(v.Metadata.RawAttributes,32,"metadata.raw_attributes")
+    if err!=nil{return time.Time{},nil,err}
+    links,err:=parseUint(v.Metadata.LinkCount,32,"metadata.link_count")
+    if err!=nil{return time.Time{},nil,err}
+    logical,err:=fileBulkNumeric(v.Metadata.LogicalSize)
+    if err!=nil{return time.Time{},nil,fmt.Errorf("metadata.logical_size: %w",err)}
+    allocated,err:=fileBulkNumeric(v.Metadata.AllocatedSize)
+    if err!=nil{return time.Time{},nil,fmt.Errorf("metadata.allocated_size: %w",err)}
+    return observedAt,[]any{id,logical,allocated,creation,lastWrite,change,lastAccess,int64(attributes),int64(links)},nil
+}
+
+func fileBulkNumericUint(value uint64)pgtype.Numeric{
+    return pgtype.Numeric{Int:new(big.Int).SetUint64(value),Exp:0,Valid:true}
 }
 
 func fileBulkNumeric(value string) (pgtype.Numeric, error) {
