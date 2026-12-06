@@ -6,7 +6,9 @@ package recordingest
 
 import (
 	"context"
+    "encoding/binary"
 	"fmt"
+    "strconv"
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -67,6 +69,12 @@ func prepareACECopyRow(
 	sourceRecordID int64,
 	value records.ACEObservation,
 ) ([]any, int, error) {
+    raw,err:=decodeBase64URL(value.RawBase64URL,true,"ace.raw")
+    if err!=nil{return nil,0,err}
+    return prepareACECopyRowFromRaw(sourceRecordID,value,raw)
+}
+
+func prepareACECopyRowFromRaw(sourceRecordID int64,value records.ACEObservation,raw []byte)([]any,int,error){
 	ordinal, err := parseUint(value.Index, 32, "ace.index")
 	if err != nil {
 		return nil, 0, err
@@ -80,10 +88,6 @@ func prepareACECopyRow(
 		return nil, 0, err
 	}
 	size, err := parseUint(value.Size, 16, "ace.size")
-	if err != nil {
-		return nil, 0, err
-	}
-	raw, err := decodeBase64URL(value.RawBase64URL, true, "ace.raw")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -134,20 +138,61 @@ func (state *aceCopyState) add(
 	sourceRecordID int64,
 	ace records.ACEObservation,
 ) error {
-	var buffer *aceCopyBuffer
+    row,bytes,err:=prepareACECopyRow(sourceRecordID,ace)
+    if err!=nil{return err}
+    return state.addPrepared(ctx,tx,table,row,bytes)
+}
 
-	switch table {
+// Walk the exact already-validated descriptor bytes. The original validator
+// proved every signed interpreted ACE (including its base64) equals the
+// descriptor's parsed ACE. No new decoding, encoding, or byte copy is needed.
+// All slices remain immutable until the bounded COPY state drains.
+func(state *aceCopyState)addValidatedACL(ctx context.Context,tx pgx.Tx,table string,
+    sourceRecordID int64,aces []records.ACEObservation,descriptor []byte)error{
+    var offsetField int
+    switch table{
+    case "fi.security_ace":offsetField=16
+    case "fi.sacl_ace":offsetField=12
+    default:return fmt.Errorf("unsupported FI ACE COPY table %q",table)
+    }
+    if len(aces)==0{return nil}
+    if len(descriptor)<20{return fmt.Errorf("FI validated ACL descriptor missing")}
+    offset:=int(binary.LittleEndian.Uint32(descriptor[offsetField:offsetField+4]))
+    if offset<20||offset>len(descriptor)-8{return fmt.Errorf("FI validated ACL offset invalid")}
+    size:=int(binary.LittleEndian.Uint16(descriptor[offset+2:offset+4]))
+    count:=int(binary.LittleEndian.Uint16(descriptor[offset+4:offset+6]))
+    if size<8||size>len(descriptor)-offset||count!=len(aces){
+        return fmt.Errorf("FI validated ACL bounds or ACE count changed")
+    }
+    cursor,end:=offset+8,offset+size
+    for i,ace:=range aces{
+        if cursor>end-4{return fmt.Errorf("FI validated ACE header missing")}
+        n:=int(binary.LittleEndian.Uint16(descriptor[cursor+2:cursor+4]))
+        if n<4||n>end-cursor{return fmt.Errorf("FI validated ACE length invalid")}
+        raw:=descriptor[cursor:cursor+n:cursor+n]
+        // Check cheap scalar binding against the original signed row. The
+        // full raw-to-interpreted equivalence was already proved upstream.
+        if ace.Index!=strconv.Itoa(i)||ace.Size!=strconv.Itoa(n)||
+            ace.Type!=strconv.Itoa(int(raw[0]))||ace.Flags!=strconv.Itoa(int(raw[1])){
+            return fmt.Errorf("FI validated ACE identity changed")
+        }
+        row,bytes,err:=prepareACECopyRowFromRaw(sourceRecordID,ace,raw)
+        if err!=nil{return err}
+        if err=state.addPrepared(ctx,tx,table,row,bytes);err!=nil{return err}
+        cursor+=n
+    }
+    return nil
+}
+
+func(state *aceCopyState)addPrepared(ctx context.Context,tx pgx.Tx,table string,row []any,bytes int)error{
+    var buffer *aceCopyBuffer
+    switch table {
 	case "fi.security_ace":
 		buffer = &state.dacl
 	case "fi.sacl_ace":
 		buffer = &state.sacl
 	default:
 		return fmt.Errorf("unsupported FI ACE COPY table %q", table)
-	}
-
-	row, bytes, err := prepareACECopyRow(sourceRecordID, ace)
-	if err != nil {
-		return err
 	}
 
 	if bytes > aceCopyMaxBytes {
