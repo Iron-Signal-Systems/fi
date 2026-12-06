@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -27,6 +28,9 @@ func RecoverInstalledStorage(ctx context.Context, report func(string,string)) er
 	lock, err := windows.CreateMutex(nil, false, name)
 	if err != nil { return err }
 	defer windows.CloseHandle(lock)
+	// Windows mutex ownership is thread-affine.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	result, err := windows.WaitForSingleObject(lock, 0)
 	if err != nil { return err }
 	if result != windows.WAIT_OBJECT_0 && result != windows.WAIT_ABANDONED {
