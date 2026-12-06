@@ -33,9 +33,11 @@ func renderApprovedBoundedStorage(w *strings.Builder,b config.BoundedStorageSett
  fmt.Fprintf(w,"\nstorage.working.rollover_multiplier = %d\n",b.WorkingMultiplier)
  if b.IndependentProducerCapacityConfigured(){
   if err:=b.ProducerCapacity.Validate();err!=nil{return err}
-  for _,v:=range []struct{name string;p ficustody.ProducerCapacityPolicy}{
+  policies:=[]struct{name string;p ficustody.ProducerCapacityPolicy}{
    {"collector",b.ProducerCapacity.Collector},{"governed",b.ProducerCapacity.Governed},{"usn",b.ProducerCapacity.USN},{"security",b.ProducerCapacity.Security},
-  }{
+  }
+  if b.FiveProducerConfigured(){policies=append(policies,struct{name string;p ficustody.ProducerCapacityPolicy}{"governed_observation",b.ProducerCapacity.GovernedObservation})}
+  for _,v:=range policies{
    fmt.Fprintf(w,"storage.producer.%s.rollover_size = %s\nstorage.producer.%s.rollover_multiplier = %d\n",v.name,config.FormatStorageSize(v.p.RolloverBytes),v.name,v.p.WorkingMultiplier)
   }
  }

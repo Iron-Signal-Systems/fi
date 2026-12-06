@@ -415,7 +415,7 @@ func createApproval2OperationalConfig(
         if !plan.Identities.Independent{return nil,errors.New("FI independent config lacks approved role accounts")}
         i:=plan.Identities
         independent,err=BindIndependentFIIdentitySIDs(IndependentFIIdentities{
-            Server:i.CollectorSender,Governed:i.Governed,Source:i.Source,Sender:i.Sender,Security:i.Security,
+            Server:i.CollectorSender,Governed:i.Governed,Source:i.Source,Sender:i.Sender,Security:i.Security,GovernedObservation:i.GovernedObservation,
             USNReader:i.USNReader,ObjReader:i.ObjReader,CRLRefresher:i.CRLRefresher,
         },func(id DesiredFIIdentity)(string,error){
             sid,err:=authoritativeDesiredFIIdentitySID(id)
@@ -425,7 +425,7 @@ func createApproval2OperationalConfig(
         if err!=nil{return nil,err}
         value.Storage.IndependentWriters=config.IndependentWriterSettings{
             Server:independent.Server.SID,Governed:independent.Governed.SID,
-            USN:independent.Source.SID,Sender:independent.Sender.SID,Security:independent.Security.SID,
+            USN:independent.Source.SID,Sender:independent.Sender.SID,Security:independent.Security.SID,GovernedObservation:independent.GovernedObservation.SID,
         }
     }
     if value.Storage.Layout==config.IndependentStorageLayout{
@@ -988,6 +988,13 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
             fmt.Fprintf(&builder,"%s.workers_min = %d\n%s.workers_max = %d\n%s.max_cpu_percent = %d\n",item.prefix,item.min,item.prefix,item.max,item.prefix,item.cpu)
         }
         if !deployment{fmt.Fprintf(&builder,"storage.security_writer_sid = %s\n",value.Storage.IndependentWriters.Security)}
+        if p.FiveProducerConfigured(){
+            if err:=renderApprovedObservationResources(&builder,p);err!=nil{return nil,err}
+            if !deployment{
+                if err:=value.Storage.IndependentWriters.ValidateFiveProducers();err!=nil{return nil,err}
+                fmt.Fprintf(&builder,"storage.governed_observation_writer_sid = %s\n",value.Storage.IndependentWriters.GovernedObservation)
+            }
+        }
     }
     if value.Storage.CustodyRoot!=""{
         fmt.Fprintf(&builder,"storage.custody_root = %s\n",value.Storage.CustodyRoot)
@@ -1155,4 +1162,12 @@ func sealFreshApprovedAuditDirectory(path,writerSID string,created []string)(fun
  now,err:=os.Lstat(path)
  if err!=nil||!os.SameFile(info,now){return nil,errors.Join(err,restore(),errors.New("FI fresh helper audit identity changed during ACL seal"))}
  return restore,nil
+}
+
+func renderApprovedObservationResources(w *strings.Builder,p config.ProducerResourceSettings)error{
+ if w==nil||!p.FiveProducerConfigured(){return errors.New("FI independent observation resources missing")}
+ if err:=p.ResolveFiveProducerResources();err!=nil{return err}
+ s:=p.GovernedObservation
+ fmt.Fprintf(w,"governed_observation.workers_min = %d\ngoverned_observation.workers_max = %d\ngoverned_observation.max_cpu_percent = %d\n",s.MinWorkers,s.MaxWorkers,s.MaxCPUPercent)
+ return nil
 }
