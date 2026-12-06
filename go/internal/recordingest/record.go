@@ -55,6 +55,7 @@ type privateFamilyP3CoverageValue struct {
 
 type SourceRecord struct {
     privateC1ValidatedFile *validatedSourceFileObservation
+    privateC1ValidatedBaseline *serverBaselineObservationPayload
     PrivateFamilyP3File *fileObservationPayload
     PrivateFamilyP3Coverage *privateFamilyP3CoverageValue
 	Record         spool.Record

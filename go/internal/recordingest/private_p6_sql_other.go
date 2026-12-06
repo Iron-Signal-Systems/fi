@@ -47,13 +47,8 @@ import (
     prepared:=make(map[int]*privateP6PreparedBaseline)
     for i,r:=range rows{
         if r.prepared.Record.RecordKind!="ServerBaselineObservation"{continue}
-        var p serverBaselineObservationPayload
-        if err:=decodeStrictPayload(r.prepared.Record.Payload,&p);err!=nil{
-            return nil,fmt.Errorf("FI P6 Other: signed server baseline prefetch decode: %w",err)
-        }
-        if err:=validateServerBaselineObservation(r.prepared.Record.ScopeID,p);err!=nil{
-            return nil,fmt.Errorf("FI P6 Other: signed server baseline prefetch validation: %w",err)
-        }
+        p,err:=c1BaselinePayloadForProjection(r.prepared)
+        if err!=nil{return nil,err}
         object:=p.Evidence.NTFS.ObjectIdentity
         volumeID,err:=ensureNTFSVolume(ctx,w.tx,w.sourceID,p.Evidence.NTFS.VolumeIdentity)
         if err!=nil{return nil,fmt.Errorf("FI P6 Other: server baseline volume identity: %w",err)}
@@ -127,4 +122,27 @@ func(w *privateP6SQLCoordinator) other(ctx context.Context,
             state.copied,state.calls,state.wall)
     }
     return nil
+}
+
+// Normal P5 produces a validated, immutable typed payload. Explicit
+// standalone/replay fixtures without that proof still decode and validate
+// here before resolving any SQL identities.
+func c1BaselinePayloadForProjection(source SourceRecord)(serverBaselineObservationPayload,error){
+    var p serverBaselineObservationPayload
+    if source.Record.RecordKind!="ServerBaselineObservation"{
+        return p,errors.New("FI P6 Other: invalid baseline source kind")
+    }
+    if proof:=source.privateC1ValidatedBaseline;proof!=nil{
+        if proof.SourceVolumeScopeID!=source.Record.ScopeID{
+            return p,errors.New("FI P6 Other: validated baseline scope changed")
+        }
+        return *proof,nil
+    }
+    if err:=decodeStrictPayload(source.Record.Payload,&p);err!=nil{
+        return p,fmt.Errorf("FI P6 Other: signed server baseline prefetch decode: %w",err)
+    }
+    if err:=validateServerBaselineObservation(source.Record.ScopeID,p);err!=nil{
+        return p,fmt.Errorf("FI P6 Other: signed server baseline prefetch validation: %w",err)
+    }
+    return p,nil
 }
