@@ -291,36 +291,9 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 	if w.pending != nil {
 		return ErrWriterPendingFinalization
 	}
-	if recordKind == "" || scopeID == "" {
-		return errors.New("record kind and scope ID are required")
-	}
-
-	rawPayload, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	record := Record{
-		Version:    RecordVersion,
-		RecordKind: recordKind,
-		ScopeID:    scopeID,
-		WrittenAt:  canonicalNow(),
-		Payload:    rawPayload,
-	}
-	encoded, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	encoded = append(encoded, '\n')
-
-	encodedBytes := int64(len(encoded))
-	if encodedBytes > w.maxBatchBytes {
-		return fmt.Errorf(
-			"%w: record bytes %d exceed limit %d",
-			ErrRecordTooLarge,
-			encodedBytes,
-			w.maxBatchBytes,
-		)
-	}
+	encoded,err:=encodeSpoolRecord(recordKind,scopeID,payload,w.maxBatchBytes)
+	if err!=nil{return err}
+	encodedBytes:=int64(len(encoded))
 
 	if w.file == nil {
 		if err := w.openBatchForRecord(encodedBytes); err != nil {
@@ -338,6 +311,54 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 		}
 	}
 
+	if err:=w.appendEncoded(encoded);err!=nil{return err}
+
+	if boundary.AfterAppend(w.count, w.dataBytes, 0) != BatchRemainOpen {
+		return w.finalizeCurrent()
+	}
+
+	return nil
+}
+
+// encodeSpoolRecord is shared by ordinary streaming and whole-source-task
+// preparation. The exact encoded bytes are retained until admission.
+func encodeSpoolRecord(recordKind,scopeID string,payload any,maxRecordBytes int64)([]byte,error){
+	if recordKind == "" || scopeID == "" {
+		return nil,errors.New("record kind and scope ID are required")
+	}
+
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return nil,err
+	}
+	record := Record{
+		Version:    RecordVersion,
+		RecordKind: recordKind,
+		ScopeID:    scopeID,
+		WrittenAt:  canonicalNow(),
+		Payload:    rawPayload,
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return nil,err
+	}
+	encoded = append(encoded, '\n')
+
+	encodedBytes := int64(len(encoded))
+	if encodedBytes > maxRecordBytes {
+		return nil,fmt.Errorf(
+			"%w: record bytes %d exceed limit %d",
+			ErrRecordTooLarge,
+			encodedBytes,
+			maxRecordBytes,
+		)
+	}
+
+	return encoded,nil
+}
+
+func (w *Writer) appendEncoded(encoded []byte)error{
+	encodedBytes:=int64(len(encoded))
 	if w.buffer == nil { return errors.New("FI spool write buffer unavailable") }
 	written, err := w.buffer.Write(encoded)
 	if err != nil {
@@ -352,10 +373,6 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 
 	w.dataBytes += encodedBytes
 	w.count++
-
-	if boundary.AfterAppend(w.count, w.dataBytes, 0) != BatchRemainOpen {
-		return w.finalizeCurrent()
-	}
 
 	return nil
 }
