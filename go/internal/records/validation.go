@@ -43,28 +43,36 @@ func (e *ValidationError) Error() string {
 
 // ValidateGovernedRootIdentity validates the established governed root.
 func ValidateGovernedRootIdentity(root GovernedRootIdentity) error {
+    _,err:=ValidateGovernedRootIdentityRaw(root)
+    return err
+}
+
+func ValidateGovernedRootIdentityRaw(root GovernedRootIdentity)(ValidatedPathBytes,error){
 	if err := require(root.ScopeID, "governed_root.scope_id"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
 	if err := require(root.RequestedPathUTF16LEBase64URL, "governed_root.requested_path_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	if err := validateUTF16LEBase64URL(root.RequestedPathUTF16LEBase64URL, "governed_root.requested_path_utf16le_base64url"); err != nil {
-		return err
+	 requested,err := decodeUTF16LEBase64URLBytes(root.RequestedPathUTF16LEBase64URL, "governed_root.requested_path_utf16le_base64url")
+	if err != nil {
+		return ValidatedPathBytes{},err
 	}
 	if err := require(root.ResolvedPathUTF16LEBase64URL, "governed_root.resolved_path_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	if err := validateUTF16LEBase64URL(root.ResolvedPathUTF16LEBase64URL, "governed_root.resolved_path_utf16le_base64url"); err != nil {
-		return err
+	 resolved,err := decodeUTF16LEBase64URLBytes(root.ResolvedPathUTF16LEBase64URL, "governed_root.resolved_path_utf16le_base64url")
+	if err != nil {
+		return ValidatedPathBytes{},err
 	}
 	if err := require(root.MethodVersion, "governed_root.method_version"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
 	if err := ValidateVolumeIdentity(root.VolumeIdentity); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	return ValidateNTFSObjectIdentity(root.ObjectIdentity)
+	if err:=ValidateNTFSObjectIdentity(root.ObjectIdentity);err!=nil{return ValidatedPathBytes{},err}
+    return ValidatedPathBytes{Requested:requested,Resolved:resolved},nil
 }
 
 // ValidateMetadataObservation validates canonical metadata values in a fixed
@@ -149,16 +157,24 @@ func ValidateObservationWarnings(warnings []ObservationWarning) error {
 // ValidatePathBinding validates the exact requested and resolved UTF-16LE path
 // representations.
 func ValidatePathBinding(binding PathBinding) error {
+    _,err:=ValidatePathBindingRaw(binding)
+    return err
+}
+
+func ValidatePathBindingRaw(binding PathBinding)(ValidatedPathBytes,error){
 	if err := require(binding.RequestedPathUTF16LEBase64URL, "path_binding.requested_path_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	if err := validateUTF16LEBase64URL(binding.RequestedPathUTF16LEBase64URL, "path_binding.requested_path_utf16le_base64url"); err != nil {
-		return err
+	 requested,err := decodeUTF16LEBase64URLBytes(binding.RequestedPathUTF16LEBase64URL, "path_binding.requested_path_utf16le_base64url")
+	if err != nil {
+		return ValidatedPathBytes{},err
 	}
 	if err := require(binding.ResolvedPathUTF16LEBase64URL, "path_binding.resolved_path_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	return validateUTF16LEBase64URL(binding.ResolvedPathUTF16LEBase64URL, "path_binding.resolved_path_utf16le_base64url")
+	resolved,err:=decodeUTF16LEBase64URLBytes(binding.ResolvedPathUTF16LEBase64URL, "path_binding.resolved_path_utf16le_base64url")
+    if err!=nil{return ValidatedPathBytes{},err}
+    return ValidatedPathBytes{Requested:requested,Resolved:resolved},nil
 }
 
 // ValidatePathContainment validates the recorded containment method.
@@ -390,8 +406,18 @@ func decodeBase64URL(value, field string) ([]byte, error) {
 	return decoded, nil
 }
 
+// ValidatedPathBytes carries exact UTF-16LE bytes, not normalized strings.
+type ValidatedPathBytes struct { Requested,Resolved []byte }
+
+func decodeUTF16LEBase64URLBytes(value,field string)([]byte,error){
+    decoded,err:=decodeBase64URL(value,field)
+    if err!=nil{return nil,err}
+    if len(decoded)%2!=0{return nil,invalid("InvalidUTF16LE",field)}
+    return decoded,nil
+}
+
 func decodeUTF16LEBase64URLUnits(value, field string) ([]uint16, error) {
-	decoded, err := decodeBase64URL(value, field)
+    decoded, err := decodeUTF16LEBase64URLBytes(value, field)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +504,7 @@ func validateTimestamp(value, field string) error {
 }
 
 func validateUTF16LEBase64URL(value, field string) error {
-	_, err := decodeUTF16LEBase64URLUnits(value, field)
+	_, err := decodeUTF16LEBase64URLBytes(value, field)
 	return err
 }
 
