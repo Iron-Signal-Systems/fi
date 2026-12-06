@@ -223,10 +223,18 @@ func prepareFileObservationBulk(ctx context.Context, tx pgx.Tx, p fileObservatio
 	if err != nil {
 		return nil, nil, err
 	}
-	governedRootID, err := ensureGovernedRoot(ctx, tx, p.sourceID, v.GovernedRoot)
-	if err != nil {
-		return nil, nil, err
-	}
+    var governedRootID int64
+    var binaryProof *ntfs.ValidatedDescriptors
+    if p.validatedSource!=nil&&p.validatedSource.descriptors!=nil&&p.validatedSource.descriptors.PathsAndStreamsValidated{
+        binaryProof=p.validatedSource.descriptors
+        rootID,e:=ensureNTFSObject(ctx,tx,volumeID,v.GovernedRoot.ObjectIdentity)
+        if e!=nil{return nil,nil,e}
+        governedRootID,err=ensureGovernedRootResolved(ctx,tx,p.sourceID,v.GovernedRoot,volumeID,rootID,
+            binaryProof.RootPaths.Requested,binaryProof.RootPaths.Resolved)
+    }else{
+        governedRootID,err=ensureGovernedRoot(ctx,tx,p.sourceID,v.GovernedRoot)
+    }
+    if err!=nil{return nil,nil,err}
 	var parentObjectID any
 	if v.ParentBinding.ObjectIdentity != nil {
 		parentObjectID, err = ensureNTFSObject(ctx, tx, volumeID, *v.ParentBinding.ObjectIdentity)
@@ -234,14 +242,15 @@ func prepareFileObservationBulk(ctx context.Context, tx pgx.Tx, p fileObservatio
 			return nil, nil, err
 		}
 	}
-	requested, err := decodeBase64URL(v.PathBinding.RequestedPathUTF16LEBase64URL, true, "path_binding.requested_path")
-	if err != nil {
-		return nil, nil, err
-	}
-	resolved, err := decodeBase64URL(v.PathBinding.ResolvedPathUTF16LEBase64URL, true, "path_binding.resolved_path")
-	if err != nil {
-		return nil, nil, err
-	}
+    var requested,resolved []byte
+    if binaryProof!=nil{
+        requested,resolved=binaryProof.FilePaths.Requested,binaryProof.FilePaths.Resolved
+    }else{
+        requested,err=decodeBase64URL(v.PathBinding.RequestedPathUTF16LEBase64URL,true,"path_binding.requested_path")
+        if err!=nil{return nil,nil,err}
+        resolved,err=decodeBase64URL(v.PathBinding.ResolvedPathUTF16LEBase64URL,true,"path_binding.resolved_path")
+        if err!=nil{return nil,nil,err}
+    }
 	observedAt, err := parseRFC3339(v.ObservedAt, "ntfs.observed_at")
 	if err != nil {
 		return nil, nil, err
