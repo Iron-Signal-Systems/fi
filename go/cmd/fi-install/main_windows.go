@@ -526,6 +526,18 @@ func planOnlyDiscoveryFailuresCovered(
 			authority = "RIGHTS"
 			target = plan.Identities.USNReader.Account
 
+        case "FIGovernedObservationEngine direct account rights":
+            account:=plan.Identities.GovernedObservation.Account
+            if account==""||check.Detail!="account="+account+" rights=[]"{return false}
+            authority="RIGHTS"
+            target=account
+
+        case "FIGovernedObservationEngine direct Performance Monitor Users membership":
+            account:=plan.Identities.GovernedObservation.Account
+            if account==""||check.Detail!="account="+account+" direct_member=false expected=true error=<nil>"{return false}
+            authority="GROUPS"
+            target=account+" -> Performance Monitor Users"
+
 		case "FIObjReader release-specific rights contract":
 			if !strings.Contains(check.Detail, "missing Se") &&
 				!strings.Contains(check.Detail, "forbidden Se") {
