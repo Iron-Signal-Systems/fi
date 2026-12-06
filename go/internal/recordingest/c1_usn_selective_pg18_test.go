@@ -666,6 +666,54 @@ FROM payload
     }
     fmt.Printf("FI SELECTIVE PROJECTION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",parents,children,time.Since(projectionStart))
     exec("ROLLBACK TO SAVEPOINT fi_selective_projection_scale")
+    // Exercise the real admission, B and selective bulk projector on
+    // the cutover relation names. Do not substitute a normalized-only
+    // proof or relax the original accepted generation/ordinal checks.
+    exec("SAVEPOINT fi_selective_normalized_cutover")
+    exec(normalizedUSNSchemaCandidate,pgx.QueryExecModeSimpleProtocol)
+    exec(normalizedUSNBackfillCandidate,pgx.QueryExecModeSimpleProtocol)
+    exec(normalizedUSNCutoverCandidate,pgx.QueryExecModeSimpleProtocol)
+    start=time.Now()
+    normalizedCtx,normalizedCancel:=context.WithTimeout(ctx,20*time.Second)
+    normalizedAdmission,normalizedErr:=c1V1AcceptedIntervalProof(normalizedCtx,tx,sourceID,demands)
+    normalizedCancel()
+    if normalizedErr!=nil||normalizedAdmission.events!=admission.events||normalizedAdmission.headers!=admission.headers||normalizedAdmission.expected!=admission.expected{
+        t.Fatalf("normalized dense admission differs: %d/%d/%d %v",normalizedAdmission.events,normalizedAdmission.headers,normalizedAdmission.expected,normalizedErr)
+    }
+    for _,demand:=range demands{
+        ready,local,e:=c1V1Decide(demand,normalizedAdmission,c1V1Proof{})
+        if !ready||local||e!=nil{t.Fatalf("normalized admission lost exact trigger: %t/%t/%v",ready,local,e)}
+    }
+    fmt.Printf("FI NORMALIZED ADMISSION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true\\n",observations,triggers,time.Since(start))
+    start=time.Now()
+    normalizedCtx,normalizedCancel=context.WithTimeout(ctx,20*time.Second)
+    normalizedErr=verifyC1CanonicalUSNCaptures(normalizedCtx,tx,observationGenerationID)
+    normalizedCancel()
+    if normalizedErr!=nil{t.Fatalf("normalized independent B failed: %v",normalizedErr)}
+    fmt.Printf("FI NORMALIZED INDEPENDENT B SCALE observations=%d triggers=%d elapsed=%s exact_facts=true\\n",observations,triggers,time.Since(start))
+    exec("SAVEPOINT fi_normalized_selective_project")
+    exec("DELETE FROM fi.usn_selective_observation_trigger WHERE source_record_id=ANY($1::bigint[])",projectionIDs)
+    exec("DELETE FROM fi.usn_selective_observation WHERE source_record_id=ANY($1::bigint[])",projectionIDs)
+    start=time.Now()
+    normalizedCtx,normalizedCancel=context.WithTimeout(ctx,20*time.Second)
+    normalizedErr=tx.QueryRow(normalizedCtx,c1SelectiveBulkSQL,sourceID,encoded,int64(len(projectionIDs))).Scan(&proven,&parents,&children)
+    normalizedCancel()
+    if normalizedErr!=nil||!proven||parents!=int64(len(projectionIDs))||children!=projectionTriggers{
+        t.Fatalf("normalized guarded bulk projection failed: %t %d %d %v",proven,parents,children,normalizedErr)
+    }
+    fmt.Printf("FI NORMALIZED SELECTIVE PROJECTION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true\\n",parents,children,time.Since(start))
+    exec("ROLLBACK TO SAVEPOINT fi_normalized_selective_project")
+    // Remove external acceptance, then remove actual raw provenance.
+    // A surviving common event alone is never proof of a signed origin.
+    exec("SAVEPOINT fi_normalized_unaccepted")
+    exec("DELETE FROM fi.ingest_journal j USING fi.recorded_generation g WHERE g.recorded_generation_id=$1 AND j.source_id=g.source_id AND j.generation_id=g.generation_id AND j.outcome='Accepted'",rawGenerationID)
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err==nil{t.Fatal("normalized B accepted unaccepted external evidence")}
+    exec("ROLLBACK TO SAVEPOINT fi_normalized_unaccepted")
+    exec("SAVEPOINT fi_normalized_missing_origin")
+    exec("DELETE FROM fi.usn_normalized_raw_origin o USING fi.source_record sr WHERE sr.source_record_id=o.source_record_id AND sr.source_batch_id=$1 AND sr.record_ordinal=2",rawBatchID)
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err==nil{t.Fatal("normalized B accepted missing raw origin")}
+    exec("ROLLBACK TO SAVEPOINT fi_normalized_missing_origin")
+    exec("ROLLBACK TO SAVEPOINT fi_selective_normalized_cutover")
     exec(`
 UPDATE fi.usn_selective_observation_trigger SET usn=usn+1000000000000
 WHERE source_record_id=$1 AND trigger_ordinal=1
