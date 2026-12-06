@@ -408,6 +408,7 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
     // installer mutation or runtime. Remove this gate only with complete
     // native service, sender and retirement activation.
     if value.ProducerResources.FiveProducerConfigured()||value.BoundedStorage.FiveProducerConfigured()||value.Storage.IndependentWriters.GovernedObservation!=""{
+        if err:=validateFiveProducerActivationContract(&value,deployment);err!=nil{return Config{},fmt.Errorf("FI five-producer activation: %w",err)}
         return Config{},errors.New("FI five-producer activation is not yet integrated")
     }
     if err:=value.ProducerResources.ServiceCPU.Validate();err!=nil{return Config{},err}

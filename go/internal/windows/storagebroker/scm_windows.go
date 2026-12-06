@@ -9,6 +9,7 @@ import (
  "errors"
  "fmt"
  "strings"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 
  "golang.org/x/sys/windows"
  "golang.org/x/sys/windows/svc/mgr"
@@ -77,6 +78,10 @@ func verifyStorageSCMRoles(query func(string)(mgr.Config,error),roles []string)e
 // required before and after exclusive inventory, not just at installation.
 func VerifyStorageSCMContracts()error{
  return verifyInstalledStorageSCMRoles(storageWriterRoles[:])
+}
+// Fresh activation must verify the entire installed writer inventory.
+func VerifyStorageSCMContractsForPlacement(p ficustody.BoundedPlacement)error{
+ return verifyInstalledStorageSCMRoles(writerRolesForPlacement(p))
 }
 func verifyInstalledStorageSCMRoles(roles []string)error{
  manager,err:=mgr.Connect()

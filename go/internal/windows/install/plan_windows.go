@@ -64,7 +64,7 @@ type PlanInputs struct {
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
-	return inputs.OperationalTuning==(ApprovedOperationalTuning{}) && !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && !inputs.BoundedStorage.Configured() && len(inputs.GovernedRoots) == 0 &&
+	return inputs.OperationalTuning==(ApprovedOperationalTuning{}) && !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && inputs.ProducerResources.ServiceCPU==(config.ServiceCPUSettings{}) && !inputs.BoundedStorage.Configured() && len(inputs.GovernedRoots) == 0 &&
 		strings.TrimSpace(inputs.ReceiverAddress) == "" &&
 		strings.TrimSpace(inputs.ReceiverName) == "" &&
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
@@ -549,6 +549,7 @@ func planConfiguration(
     if proposal.StorageLayout=="independent-v1"{
         count:=3
         if proposal.ProducerResources.Configured(){count=4}
+        if proposal.ProducerResources.FiveProducerConfigured(){count=5}
         plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"independent native custody layout",Detail:fmt.Sprintf("%d independent producers; canonical paths and role accounts approved here; AD-verified distinct SIDs bound during local config creation",count)})
     }
     if proposal.BoundedStorage.Configured()&&len(missing)==0{
