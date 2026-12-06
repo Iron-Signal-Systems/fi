@@ -238,6 +238,31 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
  exec(normalizedUSNCutoverCandidate,pgx.QueryExecModeSimpleProtocol)
  if active,err:=c1NormalizedUSNLayout(ctx,tx);err!=nil||!active{t.Fatalf("complete normalized layout rejected: %t %v",active,err)}
  exact()
+ // Test actual least-privilege roles in this disposable savepoint;
+ // subsequent publisher fixture setup must see no role residue.
+ exec("SAVEPOINT normalized_live_acl")
+ exec("CREATE ROLE fi_c1_writer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE")
+ exec("CREATE ROLE fi_c1_publisher NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE")
+ exec("GRANT USAGE ON SCHEMA fi TO fi_c1_writer,fi_c1_publisher")
+ exec("GRANT SELECT,INSERT ON fi.ingest_journal TO fi_c1_publisher")
+ exec(normalizedUSNACLCandidate,pgx.QueryExecModeSimpleProtocol)
+ exec("SET LOCAL ROLE fi_c1_writer")
+ if err:=c1NormalizedUSNWorkerPermissions(ctx,tx);err!=nil{t.Fatal(err)}
+ exec("CREATE TEMP TABLE fi_normalized_acl_probe(id bigint) ON COMMIT DROP")
+ exec("INSERT INTO pg_temp.fi_normalized_acl_probe VALUES (1)")
+ exec("SAVEPOINT normalized_acl_denied")
+ if _,err:=tx.Exec(ctx,"INSERT INTO fi.usn_volume_change_rollback SELECT * FROM fi.usn_volume_change LIMIT 1");err==nil{t.Fatal("worker could write rollback tables")}
+ exec("ROLLBACK TO SAVEPOINT normalized_acl_denied")
+ exec("RESET ROLE")
+ exec("SET LOCAL ROLE fi_c1_publisher")
+ exec("SAVEPOINT normalized_publisher_denied")
+ if _,err:=tx.Exec(ctx,"INSERT INTO fi.usn_normalized_raw_origin SELECT * FROM fi.usn_normalized_raw_origin LIMIT 1");err==nil{t.Fatal("publisher could write normalized evidence")}
+ exec("ROLLBACK TO SAVEPOINT normalized_publisher_denied")
+ exec("RESET ROLE")
+ exec("ROLLBACK TO SAVEPOINT normalized_live_acl")
+ exec("RELEASE SAVEPOINT normalized_live_acl")
+ t.Log("FI NORMALIZED LIVE ACL PASS writer_temp=true writer_insert_only=true publisher_evidence_insert=false rollback_write=false")
+
  var oldRows int64
  if err:=tx.QueryRow(ctx,"SELECT (SELECT count(*) FROM fi.usn_volume_change_rollback)+(SELECT count(*) FROM fi.usn_scoped_change_rollback)").Scan(&oldRows);err!=nil||oldRows!=0{t.Fatal("normalized cutover retains duplicate physical event rows")}
  // Test reversal against changed origin state in this disposable fixture.
