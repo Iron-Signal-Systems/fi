@@ -38,3 +38,40 @@ func TestIncompleteFiveProducerRuntimeCannotActivate(t *testing.T){
   if err==nil||!strings.Contains(err.Error(),"five-producer activation"){t.Fatalf("partial configuration not explicitly blocked: %s: %v",key,err)}
  }
 }
+
+func TestCompleteFiveProducerConfigurationValidatedBeforeActivation(t *testing.T){
+ base:=adaptiveProposalFixture()+"collector.workers_max = 16\n"
+ prior,err:=ParseDeploymentProposal(strings.NewReader(base))
+ if err!=nil{t.Fatal(err)}
+ root:=prior.Storage.CustodyRoot
+ drive:=strings.ToUpper(root[:1])
+ settings:="storage.working.rollover_multiplier = 3\n"
+ settings+="storage.volume."+drive+".root = "+root+"\nstorage.volume."+drive+".rollover_size = 500m\nstorage.volume."+drive+".min_free = 8g\n"
+ seen:=map[string]bool{drive:true}
+ for _,g:=range prior.GovernedRoots{
+  d:=strings.ToUpper(g[:1])
+  if seen[d]{continue}
+  seen[d]=true
+  settings+="storage.volume."+d+".root = "+d+":\\FI-Bounded-Work\nstorage.volume."+d+".rollover_size = 500m\nstorage.volume."+d+".min_free = 8g\n"
+ }
+ settings+="sender.pool.path = Z:\\FI-Bounded-Sender\nsender.pool.mode = size\nsender.pool.max_size = 50g\nsender.delivery_workers = 4\n"
+ for _,p:=range []string{"collector","governed","usn","security","governed_observation"}{
+  settings+="storage.producer."+p+".rollover_size = 500m\nstorage.producer."+p+".rollover_multiplier = 3\n"
+ }
+ settings+="governed_observation.workers_min = 2\ngoverned_observation.workers_max = 4\ngoverned_observation.max_cpu_percent = 20\nsender.max_cpu_percent = 70\n"
+ p,err:=parseValidated(strings.NewReader(base+settings),true)
+ if err!=nil{t.Fatal("complete proposal rejected",err)}
+ if !p.ProducerResources.FiveProducerConfigured()||p.ProducerResources.GovernedObservation.MaxCPUPercent!=20||p.ProducerResources.ServiceCPU.Sender!=70{t.Fatal("independent controls lost")}
+ layout,err:=p.IndependentProducerLayout()
+ if err!=nil||!layout.FiveProducers(){t.Fatal("incorrect five-producer projection",err)}
+ installed:=independentStorageFixture()+"\ncollector.workers_max = 16\nstorage.security_writer_sid = S-1-5-21-111-222-333-1005\nstorage.governed_observation_writer_sid = S-1-5-21-111-222-333-1006\n"+settings
+ if _,err:=parseValidated(strings.NewReader(installed),false);err!=nil{t.Fatal("complete installed contract rejected",err)}
+ for _,bad:=range []string{
+  strings.Replace(installed,"storage.governed_observation_writer_sid = S-1-5-21-111-222-333-1006\n","",1),
+  strings.Replace(installed,"333-1006","333-1002",1),
+  strings.Replace(installed,"storage.producer.governed_observation.rollover_multiplier = 3\n","",1),
+  strings.Replace(installed,"governed_observation.workers_min = 2\n","",1),
+ }{if _,err:=parseValidated(strings.NewReader(bad),false);err==nil{t.Fatal("incomplete contract accepted")}}
+ if _,err:=ParseDeploymentProposal(strings.NewReader(base+settings));err==nil{t.Fatal("operational activation gate opened")}
+ if _,err:=Parse(strings.NewReader(installed));err==nil{t.Fatal("operational runtime gate opened")}
+}

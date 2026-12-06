@@ -176,6 +176,10 @@ func(s IndependentWriterSettings)ValidateFiveProducers()error{
 func(c Config)IndependentProducerLayout()(ficustody.IndependentLayout,error){
     if c.ProducerResources.Configured(){
         if c.Storage.Layout!=IndependentStorageLayout{return ficustody.IndependentLayout{},errors.New("FI adaptive producers require independent custody")}
+        if c.ProducerResources.FiveProducerConfigured(){
+            if !c.BoundedStorage.FiveProducerConfigured(){return ficustody.IndependentLayout{},errors.New("FI observation storage contract missing")}
+            return ficustody.NewFiveProducerWindowsLayout(c.Storage.CustodyRoot)
+        }
         return ficustody.NewFourProducerWindowsLayout(c.Storage.CustodyRoot)
     }
     return ficustody.NewIndependentWindowsLayout(c.Storage.CustodyRoot)
@@ -226,6 +230,15 @@ func ParseDeploymentProposal(reader io.Reader)(Config,error){
 }
 
 func parse(reader io.Reader,deployment bool) (Config, error) {
+ value,err:=parseValidated(reader,deployment)
+ if err!=nil{return Config{},err}
+ // Retain the operational activation gate until the native integration
+ // review completes. The internal validator is exercised by unit tests.
+ if value.ProducerResources.FiveProducerConfigured(){return Config{},errors.New("FI five-producer activation is not yet integrated")}
+ return value,nil
+}
+
+func parseValidated(reader io.Reader,deployment bool) (Config, error) {
 	if reader == nil {
 		return Config{}, errors.New("reader is required")
 	}
@@ -409,7 +422,6 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
     // native service, sender and retirement activation.
     if value.ProducerResources.FiveProducerConfigured()||value.BoundedStorage.FiveProducerConfigured()||value.Storage.IndependentWriters.GovernedObservation!=""{
         if err:=validateFiveProducerActivationContract(&value,deployment);err!=nil{return Config{},fmt.Errorf("FI five-producer activation: %w",err)}
-        return Config{},errors.New("FI five-producer activation is not yet integrated")
     }
     if err:=value.ProducerResources.ServiceCPU.Validate();err!=nil{return Config{},err}
     if value.ProducerResources.ServiceCPU!=(ServiceCPUSettings{})&&value.VersionID!=Version11{return Config{},errors.New("FI service CPU controls require configuration version 1.1")}
@@ -421,7 +433,7 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
         if err:=value.CRLAPI.Validate();err!=nil{return Config{},err}
     }
     if !deployment&&value.Storage.Layout==IndependentStorageLayout{
-        if err:=value.Storage.IndependentWriters.ValidateForProducers(value.ProducerResources.Configured());err!=nil{return Config{},err}
+        if err:=validateConfiguredWriterInventory(value);err!=nil{return Config{},err}
     }
 	return value, nil
 }

@@ -24,6 +24,7 @@ type producerRecoveryTarget struct{
  producer ficustody.ProducerID
  role string
  continuity bool
+ five bool
 }
 
 // Select only configured, independently accounted producer partitions.
@@ -53,7 +54,7 @@ func selectProducerRecoveryTarget(c StartupConfig,roots []ficustody.BoundedRootW
    role:=roleForProducer(lane.Producer.ID)
    if role==""{return producerRecoveryTarget{},ficustody.ErrAccountingAccess}
    count++
-   target=producerRecoveryTarget{rootID:rootID,root:w,producer:lane.Producer.ID,role:role,continuity:continuity}
+   target=producerRecoveryTarget{rootID:rootID,root:w,producer:lane.Producer.ID,role:role,continuity:continuity,five:c.Writers.GovernedObservation!=""}
   }
  }
  if count!=1{return producerRecoveryTarget{},ficustody.ErrAccountingAccess}
@@ -138,7 +139,9 @@ func coordinateProducerRecovery(ctx context.Context,target producerRecoveryTarge
  if err!=nil{return err}
  if result!=windows.WAIT_OBJECT_0&&result!=windows.WAIT_ABANDONED{return ficustody.ErrAccountingRecoveryBusy}
  defer windows.ReleaseMutex(lock)
- if err:=VerifyStorageSCMContracts();err!=nil{return err}
+ roles:=append([]string(nil),storageWriterRoles[:]...)
+ if target.five{roles=append(roles,observationWriterRole)}
+ if err:=verifyInstalledStorageSCMRoles(roles);err!=nil{return err}
  m,err:=mgr.Connect()
  if err!=nil{return err}
  defer m.Disconnect()

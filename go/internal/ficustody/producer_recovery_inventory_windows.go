@@ -79,6 +79,7 @@ func MeasureQuiescentProducerPartition(ctx context.Context,p BoundedPlacement,w 
  defer windows.CloseHandle(h)
  if !nativePathMatch(root,w.Identity,w.Identity.FinalPath)||root.FileIndex!=w.Identity.FileIndex{return zero,ErrReclamationProof}
  layout,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if writers.GovernedObservation!=""{layout,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return zero,err}
  parent,err:=InspectIndependentParent(layout,writers,id,ACLProducerParent)
  if err!=nil{return zero,err}

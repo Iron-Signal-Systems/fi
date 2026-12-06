@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"runtime"
 	"time"
+    "github.com/Iron-Signal-Systems/fi/go/internal/config"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -37,12 +38,18 @@ func RecoverInstalledStorage(ctx context.Context, report func(string,string)) er
 		return errors.New("another FI storage recovery is active")
 	}
 	defer windows.ReleaseMutex(lock)
-	if err := VerifyStorageSCMContracts(); err != nil { return err }
+	installed,_,err:=config.LoadDefault()
+    if err!=nil{return err}
+    if !installed.BoundedStorage.Configured(){return errors.New("FI storage recovery requires installed bounded storage")}
+    five:=installed.ProducerResources.FiveProducerConfigured()
+    roles:=append([]string(nil),storageWriterRoles[:]...)
+    if five{roles=append(roles,observationWriterRole)}
+    if err := verifyInstalledStorageSCMRoles(roles); err != nil { return err }
 	m, err := mgr.Connect()
 	if err != nil { return err }
 	defer m.Disconnect()
 	services := map[string]*mgr.Service{}
-	for _, role := range append([]string{AuthorityServiceName}, storageWriterRoles[:]...) {
+	for _, role := range append([]string{AuthorityServiceName}, roles...) {
 		service, err := m.OpenService(role)
 		if err != nil { return fmt.Errorf("open %s: %w", role, err) }
 		defer service.Close()
@@ -93,19 +100,28 @@ func RecoverInstalledStorage(ctx context.Context, report func(string,string)) er
 		if err := services[role].Start(); err != nil { return err }
 		return wait(role, svc.Running)
 	}
-	if err := runStorageRecoverySequence(stop, func() error { return requireStoppedWriters(serviceStatus) }, start); err != nil { return err }
+	if err := runStorageRecoverySequenceForInventory(stop, func() error { return requireStoppedWriterRoles(serviceStatus,roles) }, start,five); err != nil { return err }
 	report("complete", AuthorityServiceName)
 	return nil
 }
 
 func runStorageRecoverySequence(stop func(string) error, verifyStopped func() error, start func(string) error) error {
-	for _, role := range []string{"FISender","FIGovernedRootCollector","FICollector","FIUSNEngine","FISecurityEngine"} {
+ return runStorageRecoverySequenceForInventory(stop,verifyStopped,start,false)
+}
+func runStorageRecoverySequenceForInventory(stop func(string)error,verifyStopped func()error,start func(string)error,five bool)error{
+ stopOrder:=[]string{"FISender"}
+ if five{stopOrder=append(stopOrder,observationWriterRole)}
+ stopOrder=append(stopOrder,"FIGovernedRootCollector","FICollector","FIUSNEngine","FISecurityEngine")
+ for _, role := range stopOrder {
 		if err := stop(role); err != nil { return fmt.Errorf("stop %s: %w", role, err) }
 	}
 	if err := verifyStopped(); err != nil { return err }
 	if err := stop(AuthorityServiceName); err != nil { return fmt.Errorf("stop authority: %w", err) }
 	if err := start(AuthorityServiceName); err != nil { return fmt.Errorf("reconcile authority: %w", err) }
-	for _, role := range []string{"FICollector","FIUSNEngine","FISecurityEngine","FIGovernedRootCollector","FISender"} {
+ startOrder:=[]string{"FICollector","FIUSNEngine","FISecurityEngine","FIGovernedRootCollector"}
+ if five{startOrder=append(startOrder,observationWriterRole)}
+ startOrder=append(startOrder,"FISender")
+ for _, role := range startOrder {
 		if err := start(role); err != nil { return fmt.Errorf("resume %s: %w", role, err) }
 	}
 	return nil

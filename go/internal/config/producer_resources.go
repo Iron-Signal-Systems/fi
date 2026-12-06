@@ -101,7 +101,7 @@ func validateProducerResources(value *Config,seen map[string]struct{},deployment
 		if err:=lane.Validate();err!=nil{return fmt.Errorf("%s: %w",prefix,err)}
 	}
 	if !deployment{
-        if err:=value.Storage.IndependentWriters.ValidateForProducers(true);err!=nil{return err}
+        if err:=validateConfiguredWriterInventory(*value);err!=nil{return err}
     }
 	return nil
 }
@@ -118,4 +118,9 @@ func validateFiveProducerActivationContract(c *Config,deployment bool)error{
   if err:=c.Storage.IndependentWriters.ValidateFiveProducers();err!=nil{return err}
  }
  return nil
+}
+
+func validateConfiguredWriterInventory(c Config)error{
+ if c.ProducerResources.FiveProducerConfigured(){return c.Storage.IndependentWriters.ValidateFiveProducers()}
+ return c.Storage.IndependentWriters.ValidateForProducers(c.ProducerResources.Configured())
 }
