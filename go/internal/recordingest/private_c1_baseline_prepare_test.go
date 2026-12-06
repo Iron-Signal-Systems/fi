@@ -19,7 +19,7 @@ import (
 
 func c1BaselinePreparationFixture(t *testing.T)[]byte{
     t.Helper()
-    const now="2026-12-06T11:00:00Z"
+    const now="2026-12-06T11:00:00.123456789Z"
     file,err:=backlogFileObservation(1,now)
     if err!=nil{t.Fatal(err)}
     v:=file.NTFS.VolumeIdentity
