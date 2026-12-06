@@ -98,6 +98,7 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
         ctx:owner,cancel:cancel,dsn:dsn,maxWorkers:maxWorkers,
         openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,maxWorkers),
         readyByteBudget:newC1SQLByteBudget(int64(maxWorkers)*(32<<20)),
+        committedNTFS:newNTFSCommittedIdentityCache(),
         pids:make(map[int64]bool),
     }
     if err:=executor.startWorker(owner);err!=nil{cancel();lockSession.Close();return nil,nil,err}
@@ -134,6 +135,14 @@ func(w *privateC1FiveSQL)sqlPoolSnapshot()map[string]int64{
         result["scale_downs"]=int64(e.scaleDowns)
         result["persistent_executor"]=1
         e.mu.Unlock()
+        if cache:=e.committedNTFS;cache!=nil{
+            objects,volumes,roots,hits,evictions:=cache.snapshot()
+            result["ntfs_committed_objects"]=objects
+            result["ntfs_committed_volumes"]=volumes
+            result["ntfs_committed_roots"]=roots
+            result["ntfs_committed_hits"]=hits
+            result["ntfs_committed_object_evictions"]=evictions
+        }
         if b:=e.readyByteBudget;b!=nil{
             used,peak,waits:=b.snapshot()
             result["sql_ready_signed_bytes_limit"]=b.limit

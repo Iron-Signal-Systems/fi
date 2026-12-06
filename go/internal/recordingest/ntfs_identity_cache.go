@@ -22,6 +22,7 @@ type ntfsObjectCacheEntry struct {
 }
 
 type ntfsObjectCache struct {
+    committed *ntfsCommittedIdentityCache
 	objects map[ntfsObjectCacheKey]ntfsObjectCacheEntry
 	// Oldest-first insertion order. Once full, reuse slots as a bounded FIFO.
 	// Eviction affects performance only; PostgreSQL remains the identity authority.
@@ -53,6 +54,12 @@ func (cache *ntfsObjectCache) lookup(
 	}
 
 	entry, found := cache.objects[key]
+    if !found&&cache.committed!=nil{
+        entry,found=cache.committed.lookupObject(key)
+        if found&&entry.methodVersion==value.MethodVersion{
+            cache.rememberKey(key,entry)
+        }
+    }
 	if !found {
 		cache.misses++
 		return 0, false, nil
@@ -84,6 +91,10 @@ func (cache *ntfsObjectCache) remember(
 		sequenceNumber:      value.SequenceNumber,
 	}
 
+    cache.rememberKey(key,ntfsObjectCacheEntry{id:id,methodVersion:value.MethodVersion})
+}
+
+func(cache *ntfsObjectCache)rememberKey(key ntfsObjectCacheKey,entry ntfsObjectCacheEntry){
 	// Updating an existing identity must not consume an eviction slot.
 	if _, found := cache.objects[key]; !found {
 		if len(cache.objects) < ntfsObjectCacheMaxEntries {
@@ -100,8 +111,5 @@ func (cache *ntfsObjectCache) remember(
 		}
 	}
 
-	cache.objects[key] = ntfsObjectCacheEntry{
-		id:            id,
-		methodVersion: value.MethodVersion,
-	}
+	cache.objects[key] = entry
 }

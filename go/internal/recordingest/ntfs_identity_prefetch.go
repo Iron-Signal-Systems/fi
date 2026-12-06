@@ -108,13 +108,9 @@ func prefetchNTFSIdentities(ctx context.Context,tx pgx.Tx,pending []ntfsIdentity
 			return fmt.Errorf("FI NTFS identity prefetch source record %d volume: %w", p.sourceRecordID, err)
 		}
 		for _, object := range p.objects {
-			rawKey := ntfsObjectCacheKey{volumeID: volumeID, fileReferenceNumber: object.FileReferenceNumber, sequenceNumber: object.SequenceNumber}
-			if entry, hit := cache.objects[rawKey]; hit {
-				if entry.methodVersion != object.MethodVersion {
-					return errors.New("FI NTFS object identity method conflicts with existing relational identity")
-				}
-				continue
-			}
+            if _,hit,err:=cache.lookup(volumeID,object);err!=nil{
+                return err
+            }else if hit{continue}
 			// Prefetch every uncached identity. The bounded FIFO cache evicts
 			// older entries when full; saturation must never force this path
 			// back into one SQL round trip per source-record identity.

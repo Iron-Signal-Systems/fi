@@ -39,6 +39,7 @@ type ntfsScopeIdentityEntry struct {
 }
 
 type ntfsScopeIdentityCache struct {
+    committed *ntfsCommittedIdentityCache
 	volumes map[ntfsVolumeIdentityKey]ntfsScopeIdentityEntry
 	roots   map[ntfsRootIdentityKey]ntfsScopeIdentityEntry
 
@@ -69,6 +70,12 @@ func (c *ntfsScopeIdentityCache) lookupVolume(
 	}
 
 	entry, found := c.volumes[key]
+    if !found&&c.committed!=nil{
+        entry,found=c.committed.lookupVolume(key)
+        if found&&entry.method==value.MethodVersion&&len(c.volumes)<ntfsVolumeCacheMaxEntries{
+            c.volumes[key]=entry
+        }
+    }
 	if !found {
 		c.volumeMisses++
 		return 0, false, nil
@@ -121,6 +128,13 @@ func (c *ntfsScopeIdentityCache) lookupRoot(
 	}
 
 	entry, found := c.roots[key]
+    if !found&&c.committed!=nil{
+        entry,found=c.committed.lookupRoot(key)
+        if found&&entry.method==value.MethodVersion&&len(c.roots)<ntfsRootCacheMaxEntries&&
+            len(sourceID)+len(value.ScopeID)+len(requested)+len(resolved)<=ntfsRootCacheMaxKeyBytes{
+            c.roots[key]=entry
+        }
+    }
 	if !found {
 		c.rootMisses++
 		return 0, false, nil

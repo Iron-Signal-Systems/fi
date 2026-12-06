@@ -114,6 +114,7 @@ type privateC1FiveSQL struct {
     jobs chan privateC1SQLJob // ONE shared ready queue; no family owns a SQL worker
     sharedExecutor *privateC1FiveSQL // process-owned executor, no generation state
     readyByteBudget *c1SQLByteBudget // process-wide admitted ready + executing signed bytes
+    committedNTFS *ntfsCommittedIdentityCache // canonical process-owned committed identity accelerator
     readyOwner *c1ReadyOwner
     readyTicket *c1ReadyTicket
     submittedWG sync.WaitGroup // only this generation's jobs on the shared executor
@@ -746,6 +747,11 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
         w.sourceID,profile)
     if err!=nil{return err}
     writeCtx,hashCopy,aceCopy,usnCopy:=privateC1BoundedProjectorContext(ctx)
+    var committed *ntfsCommittedIdentityCache
+    if w.sharedExecutor!=nil&&w.projectionSchema=="fi"&&!w.cloneOnly{
+        committed=w.sharedExecutor.committedNTFS
+        if committed!=nil{committed.attach(writeCtx)}
+    }
     if lane.family==privateP6USN && !w.cloneOnly {
         // The C1 fi-sor worker reuses the original P6 USN projector, which
         // requires signed generation-scoped M6.1 capture state. The ordered
@@ -789,6 +795,11 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
     lane.commitWall+=time.Since(startedCommit)
     lane.mu.Unlock()
     if err!=nil{return err}
+    // Never promote on failed, uncertain or rolled-back COMMIT. Identities
+    // are immutable canonical rows, not generation acceptance decisions.
+    if committed!=nil{
+        if err:=committed.promoteConfirmed(writeCtx);err!=nil{return err}
+    }
     if lane.family==privateP6Security {
         // Aggregate successful committed COPY only; rolled back attempts
         // must not inflate the authoritative row or identity-reuse counters.
