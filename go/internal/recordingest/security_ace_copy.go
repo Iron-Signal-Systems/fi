@@ -22,8 +22,10 @@ const (
 
 type aceCopyContextKey struct{}
 
+type aceCopyRow [12]any
+
 type aceCopyBuffer struct {
-	rows  [][]any
+	rows  []aceCopyRow
 	bytes int
 }
 
@@ -70,48 +72,50 @@ func prepareACECopyRow(
 ) ([]any, int, error) {
     raw,err:=decodeBase64URL(value.RawBase64URL,true,"ace.raw")
     if err!=nil{return nil,0,err}
-    return prepareACECopyRowFromRaw(sourceRecordID,value,raw)
+    row,size,err:=prepareACECopyRowFromRaw(sourceRecordID,value,raw)
+    if err!=nil{return nil,0,err}
+    return row[:],size,nil
 }
 
-func prepareACECopyRowFromRaw(sourceRecordID int64,value records.ACEObservation,raw []byte)([]any,int,error){
+func prepareACECopyRowFromRaw(sourceRecordID int64,value records.ACEObservation,raw []byte)(aceCopyRow,int,error){
 	ordinal, err := parseUint(value.Index, 32, "ace.index")
 	if err != nil {
-		return nil, 0, err
+		return aceCopyRow{}, 0, err
 	}
 	aceType, err := parseUint(value.Type, 8, "ace.type")
 	if err != nil {
-		return nil, 0, err
+		return aceCopyRow{}, 0, err
 	}
 	flags, err := parseUint(value.Flags, 8, "ace.flags")
 	if err != nil {
-		return nil, 0, err
+		return aceCopyRow{}, 0, err
 	}
 	size, err := parseUint(value.Size, 16, "ace.size")
 	if err != nil {
-		return nil, 0, err
+		return aceCopyRow{}, 0, err
 	}
     return assembleACECopyRow(sourceRecordID,value,raw,int(ordinal),int(aceType),int(flags),int(size))
 }
 
-func assembleACECopyRow(sourceRecordID int64,value records.ACEObservation,raw []byte,ordinal,aceType,flags,size int)([]any,int,error){
+func assembleACECopyRow(sourceRecordID int64,value records.ACEObservation,raw []byte,ordinal,aceType,flags,size int)(aceCopyRow,int,error){
 	mask, err := optionalUintValue(value.Mask, 32, "ace.mask")
 	if err != nil {
-		return nil, 0, err
+		return aceCopyRow{}, 0, err
 	}
 	objectFlags, err := optionalUintValue(value.ObjectFlags, 32, "ace.object_flags")
 	if err != nil {
-		return nil, 0, err
+		return aceCopyRow{}, 0, err
 	}
 	objectGUID, err := parseACECopyUUID(value.ObjectTypeGUID)
 	if err != nil {
-		return nil, 0, err
+		return aceCopyRow{}, 0, err
 	}
 	inheritedGUID, err := parseACECopyUUID(value.InheritedObjectTypeGUID)
 	if err != nil {
-		return nil, 0, err
+		return aceCopyRow{}, 0, err
 	}
 
-	row := []any{
+	row := aceCopyRow{
 		sourceRecordID,
 		int(ordinal),
 		int(aceType),
@@ -141,7 +145,9 @@ func (state *aceCopyState) add(
 	sourceRecordID int64,
 	ace records.ACEObservation,
 ) error {
-    row,bytes,err:=prepareACECopyRow(sourceRecordID,ace)
+    raw,err:=decodeBase64URL(ace.RawBase64URL,true,"ace.raw")
+    if err!=nil{return err}
+    row,bytes,err:=prepareACECopyRowFromRaw(sourceRecordID,ace,raw)
     if err!=nil{return err}
     return state.addPrepared(ctx,tx,table,row,bytes)
 }
@@ -183,7 +189,7 @@ func(state *aceCopyState)addValidatedACL(ctx context.Context,tx pgx.Tx,table str
     return nil
 }
 
-func(state *aceCopyState)addPrepared(ctx context.Context,tx pgx.Tx,table string,row []any,bytes int)error{
+func(state *aceCopyState)addPrepared(ctx context.Context,tx pgx.Tx,table string,row aceCopyRow,bytes int)error{
     var buffer *aceCopyBuffer
     switch table {
 	case "fi.security_ace":
@@ -262,7 +268,7 @@ func (state *aceCopyState) flush(
 		ctx,
 		identifier,
 		columns,
-		pgx.CopyFromRows(buffer.rows),
+		pgx.CopyFromSlice(len(buffer.rows),func(i int)([]any,error){return buffer.rows[i][:],nil}),
 	)
 
 	state.duration += time.Since(started)
