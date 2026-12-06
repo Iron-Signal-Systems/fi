@@ -7,6 +7,7 @@ on:
       - 'dev-backend'
       - 'backend-usn'
       - 'backend-usn-fix-volume-selective-binding'
+      - 'dev/backend-usn-*'
       - 'main'
     paths:
       - '.github/workflows/fi-c1-freebsd-postgres-native.yml'
