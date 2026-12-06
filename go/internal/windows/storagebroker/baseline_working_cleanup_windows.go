@@ -27,6 +27,8 @@ type baselineWorkingCleanup struct{
  a *ficustody.StorageAccounting
  scope poolReclaimScope
  root,scopeID,state string
+ // Scheduling hints only. A hint never authorizes a floor or deletion.
+ quiet map[string]baselineCleanupHint
 }
 func newBaselineWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness)([]*baselineWorkingCleanup,error){
  var out []*baselineWorkingCleanup
@@ -103,16 +105,16 @@ func(b *baselineWorkingCleanup)remove(ctx context.Context,p rooteval.Progress,r 
 // Serialize floor advance with startup recovery on the same volume.
 // Never skip an unremoved prior segment. Each turn retires at most eight
 // 16 MiB segments per run, so no single traversal owns the broker forever.
-func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string,recoveryOnly bool)(retErr error){
+func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string,recoveryOnly bool)(idle bool,retErr error){
  guard,err:=ficustody.TryBoundedCleanupGuard(b.scope.working,b.scope.writers,true)
- if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return nil}
- if err!=nil{return err}
+ if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return false,nil}
+ if err!=nil{return false,err}
  defer func(){retErr=errors.Join(retErr,guard.Close())}()
  p,err:=b.progress(run)
- if errors.Is(err,os.ErrNotExist){return nil}
- if err!=nil{return err}
- path,err:=rooteval.TaskRetirementPath(dir);if err!=nil{return err}
- return ficustody.WithPinnedBoundedRetirementState(b.scope.working,b.scope.writers,func(state string)error{
+ if errors.Is(err,os.ErrNotExist){return false,nil}
+ if err!=nil{return false,err}
+ path,err:=rooteval.TaskRetirementPath(dir);if err!=nil{return false,err}
+ err=ficustody.WithPinnedBoundedRetirementState(b.scope.working,b.scope.writers,func(state string)error{
   if !strings.EqualFold(filepath.Dir(path),state){return ficustody.ErrReclamationProof}
   // A stage never authorizes retirement. Only exclusive startup can
   // discard this authority-owned temporary file and credit its measured
@@ -132,7 +134,9 @@ func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string,recov
   if recoveryOnly{return nil}
   for i:=0;i<8;i++{
    if err:=ctx.Err();err!=nil{return err}
-   next,ok,err:=rooteval.NextTaskRetirement(p,floor);if err!=nil||!ok{return err}
+   next,ok,err:=rooteval.NextTaskRetirement(p,floor)
+   if err!=nil{return err}
+   if !ok{idle=true;return nil}
    name,size,err:=rooteval.TaskRetirementSegment(next);if err!=nil{return err}
    sha,footprint,err:=ficustody.HashBoundedBaselineTaskSegment(ctx,b.scope.working,b.scope.writers,b.scope.lane.Producer.ID,b.scopeID,run,name,size,p.Head,p.Tail)
    // The final short segment may still have the producer's writable
@@ -147,18 +151,43 @@ func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string,recov
   }
   return nil
  })
+ return idle,err
 }
 func(b *baselineWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
  entries,err:=os.ReadDir(filepath.Join(b.state,"runs"))
  if errors.Is(err,os.ErrNotExist){return nil}
  if err!=nil{return err}
  var errs []error
+ // Bound the hint map to this pass's currently present run directories.
+ // Do not persist it or reuse startup recovery results.
+ var nextQuiet map[string]baselineCleanupHint
+ if !recoveryOnly{nextQuiet=make(map[string]baselineCleanupHint)}
  for _,e:=range entries{
   if err:=ctx.Err();err!=nil{return err}
   if !e.IsDir()||!filepath.IsLocal(e.Name()){continue}
   dir:=filepath.Join(b.state,"runs",e.Name())
-  if err:=b.cleanRun(ctx,e.Name(),dir,recoveryOnly);err!=nil&&!errors.Is(err,os.ErrNotExist){errs=append(errs,err)}
+  var info os.FileInfo
+  now:=time.Now()
+  if !recoveryOnly{
+   // A cheap metadata observation only suppresses redundant work. Any
+   // uncertainty, changed checkpoint or periodic expiry triggers the
+   // original independently pinned retirement proof.
+   info,_=os.Lstat(filepath.Join(dir,"progress.json"))
+   if hint,ok:=b.quiet[e.Name()];ok&&hint.matches(info,now){
+    if len(nextQuiet)<maxBaselineCleanupHints{nextQuiet[e.Name()]=hint}
+    continue
+   }
+  }
+  idle,err:=b.cleanRun(ctx,e.Name(),dir,recoveryOnly)
+  if err!=nil&&!errors.Is(err,os.ErrNotExist){errs=append(errs,err)}
+  // Only a successful, fully guarded pass that has no next eligible
+  // segment may sleep. Busy guards, missing progress, errors, sharing
+  // violations and exhausted work quotas retain the normal retry cadence.
+  if !recoveryOnly&&idle&&err==nil&&len(nextQuiet)<maxBaselineCleanupHints{
+   if hint,ok:=newBaselineCleanupHint(info,now);ok{nextQuiet[e.Name()]=hint}
+  }
  }
+ b.quiet=nextQuiet
  return errors.Join(errs...)
 }
 func(b *baselineWorkingCleanup)run(ctx context.Context){
