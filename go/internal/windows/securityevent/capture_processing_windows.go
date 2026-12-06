@@ -154,17 +154,9 @@ func writeCaptureProcessingBounded(path string,v any,limit int)error{
 }
 
 func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) error {
-	if t.Version != captureProcessingVersion || t.Before.Version != captureProcessingVersion ||
-		t.After.Version != captureProcessingVersion ||
-		t.Before.AnchorSHA256 != p.store.InitialCursor().SHA256 ||
-		t.After.AnchorSHA256 != t.Before.AnchorSHA256 {
-		return errors.New("Security processing transaction authority differs")
-	}
+	if err:=p.validateTransactionMembership(t);err!=nil{return err}
 	n:=t.GroupSegments
 	if n==0{n=1}
-	if n<1||n>maxCapturedGroupSegments||(t.GroupSegments!=0&&!p.verified){
-		return errors.New("invalid Security transaction group authority")
-	}
 	cursor:=t.Before.Cursor
 	count:=0
 	for i:=0;i<n;i++{
@@ -177,6 +169,25 @@ func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) e
 	if cursor!=t.After.Cursor||t.Selected<0||t.Selected>count{
 		return errors.New("Security processing transaction differs from exact raw group")
 	}
+	return nil
+}
+
+// Structural authority and member validation is shared with frozen-group
+// recovery. The latter independently verifies each exact raw segment,
+// cursor and replay membership; do not read the same raw chain twice.
+func (p *CaptureProcessor) validateTransactionMembership(t captureProcessingTransaction) error {
+	if t.Version != captureProcessingVersion || t.Before.Version != captureProcessingVersion ||
+		t.After.Version != captureProcessingVersion ||
+		t.Before.AnchorSHA256 != p.store.InitialCursor().SHA256 ||
+		t.After.AnchorSHA256 != t.Before.AnchorSHA256 {
+		return errors.New("Security processing transaction authority differs")
+	}
+	n:=t.GroupSegments
+	if n==0{n=1}
+	if n<1||n>maxCapturedGroupSegments||(t.GroupSegments!=0&&!p.verified){
+		return errors.New("invalid Security transaction group authority")
+	}
+	if t.Selected<0 { return errors.New("invalid Security selected count") }
 	if len(t.Members) == 0 || len(t.Members) > spool.MaxCheckpointReleaseMembers {
 		return errors.New("Security processing transaction missing verified membership")
 	}
@@ -208,11 +219,14 @@ func (p *CaptureProcessor) recover() error {
 	err := readCaptureProcessing(p.pending(), &t)
 	if errors.Is(err, os.ErrNotExist) { return nil }
 	if err != nil { return err }
-	if err := p.validateTransaction(t); err != nil { return err }
-	if p.verified {
-		if t.GroupSegments!=0{
-			if err:=p.verifyFrozenGroupRelease(t);err!=nil{return err}
-		}else if err:=p.verifyFrozenRelease(t);err!=nil{return err}
+	if p.verified && t.GroupSegments!=0 {
+		if err:=p.validateTransactionMembership(t);err!=nil{return err}
+		if err:=p.verifyFrozenGroupRelease(t);err!=nil{return err}
+	} else {
+		if err:=p.validateTransaction(t);err!=nil{return err}
+		if p.verified {
+			if err:=p.verifyFrozenRelease(t);err!=nil{return err}
+		}
 	}
 	switch p.current {
 	case t.Before:

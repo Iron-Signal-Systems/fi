@@ -74,6 +74,7 @@ func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 	if err!=nil || at.IsZero() || at.UTC().Format("2006-01-02T15:04:05.000000000Z")!=g.WrittenAt {
 		return nil,errors.New("invalid canonical FI replay timestamp")
 	}
+	boundary := BatchBoundary{MaxRecords:l.MaxBatchRecords,TargetBytes:l.TargetBatchBytes}
 	var batches []replayBatch
 	var data []byte
 	count,total:=0,0
@@ -97,11 +98,11 @@ func planReplayGroup(g ReplayGroup) ([]replayBatch,error) {
 		n:=int64(len(line))
 		if n>l.MaxRecordBytes{return nil,ErrRecordTooLarge}
 		if len(line)>maxReplayGroupBytes-total{return nil,ErrReplayGroupTooLarge}
-		if count>0&&(count>=l.MaxBatchRecords||int64(len(data))>l.TargetBatchBytes-n){flush()}
+		if boundary.BeforeAppend(count,int64(len(data)),n)!=BatchRemainOpen{flush()}
 		data=append(data,line...)
 		count++
 		total+=len(line)
-		if count>=l.MaxBatchRecords||int64(len(data))>=l.TargetBatchBytes{flush()}
+		if boundary.AfterAppend(count,int64(len(data)),0)!=BatchRemainOpen{flush()}
 	}
 	flush()
 	return batches,nil

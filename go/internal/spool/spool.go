@@ -328,8 +328,8 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 		}
 	}
 
-	if w.count > 0 &&
-		w.dataBytes > w.targetBatchBytes-encodedBytes {
+	boundary := BatchBoundary{MaxRecords: w.batchSize, TargetBytes: w.targetBatchBytes}
+	if boundary.BeforeAppend(w.count, w.dataBytes, encodedBytes) != BatchRemainOpen {
 		if err := w.finalizeCurrent(); err != nil {
 			return err
 		}
@@ -353,8 +353,7 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 	w.dataBytes += encodedBytes
 	w.count++
 
-	if w.count >= w.batchSize ||
-		w.dataBytes >= w.targetBatchBytes {
+	if boundary.AfterAppend(w.count, w.dataBytes, 0) != BatchRemainOpen {
 		return w.finalizeCurrent()
 	}
 
