@@ -148,11 +148,40 @@ func validateUSNScopedCapture(scopeID string, v usnScopedCapturePayload) error {
     return nil
 }
 
+// Collect the exact file/parent identities from a validated capture. Raw
+// USNVolumeChange deliberately does not resolve these identities. The scoped
+// classification uses relational IDs, so resolve its distinct keys in SQL
+// batches, not one SELECT/INSERT pair per embedded event.
+func scopedUSNIdentityInput(sourceID string, sourceRecordID int64, v usnScopedCapturePayload) ntfsIdentityPrefetchInput {
+    objects := make([]records.NTFSObjectIdentity, 0, 1+2*len(v.Included))
+    objects = append(objects, v.RootIdentity)
+    for _, entry := range v.Included {
+        objects = append(objects, entry.Source.FileIdentity, entry.Source.ParentIdentity)
+    }
+    return ntfsIdentityPrefetchInput{sourceID:sourceID, sourceRecordID:sourceRecordID, volume:v.VolumeIdentity, objects:objects}
+}
+
 // projectUSNScopedCapture inserts only original journal facts. A separate
 // policy-driven FileObservation may be projected later, never synthesized here.
 func projectUSNScopedCapture(ctx context.Context,tx pgx.Tx,sourceID string,sourceRecordID int64,scopeID string,v usnScopedCapturePayload) error{
     if ctx==nil||tx==nil||sourceID==""||sourceRecordID<=0{return errors.New("invalid USN scoped projection context")}
     if err:=validateUSNScopedCapture(scopeID,v);err!=nil{return err}
+    // Standalone callers also use the set-based identity path. The C1
+    // handoff prepares all of its captures together, below.
+    if cache,_:=ctx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache);cache==nil{
+        ctx=context.WithValue(ctx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
+    }
+    if cache,_:=ctx.Value(ntfsScopeIdentityCacheContextKey{}).(*ntfsScopeIdentityCache);cache==nil{
+        ctx=context.WithValue(ctx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
+    }
+    if err:=prefetchNTFSIdentities(ctx,tx,[]ntfsIdentityPrefetchInput{scopedUSNIdentityInput(sourceID,sourceRecordID,v)});err!=nil{return err}
+    return projectValidatedUSNScopedCapture(ctx,tx,sourceID,sourceRecordID,scopeID,v)
+}
+
+// The caller must validate the exact source digest and prefetch identities
+// in the same SQL transaction. Never bypass source ordinal or FK checks.
+func projectValidatedUSNScopedCapture(ctx context.Context,tx pgx.Tx,sourceID string,sourceRecordID int64,scopeID string,v usnScopedCapturePayload) error{
+    if ctx==nil||tx==nil||sourceID==""||sourceRecordID<=0||scopeID==""||scopeID!=v.GovernedScopeID{return errors.New("invalid prepared USN scoped projection context")}
     volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,v.VolumeIdentity);if err!=nil{return err}
     rootID,err:=ensureNTFSObject(ctx,tx,volumeID,v.RootIdentity);if err!=nil{return err}
     capturedAt,_:=time.Parse(time.RFC3339Nano,v.CapturedAt)
@@ -174,7 +203,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::numeric,$10::numeric,
     // Use C1's existing schema-routed COPY path, which is also allowed by
     // the private/Pending projector. Never issue SQL per original event.
     // Bounded chunks cap RAM while preserving original source ordinals.
-    const scopedUSNCopyChunk=512
+    const scopedUSNCopyChunk=8192
     columns:=[]string{
         "source_record_id","change_ordinal","file_ntfs_object_id",
         "parent_ntfs_object_id","usn","event_timestamp","major_version",

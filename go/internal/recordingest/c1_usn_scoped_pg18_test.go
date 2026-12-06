@@ -12,12 +12,28 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+    "strings"
 	"testing"
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
 	"github.com/jackc/pgx/v5"
 )
+
+// Count actual identity statements issued against PostgreSQL. A COPY-only
+// measurement would miss the per-event identity round trips.
+type scopedUSNSQLCounter struct{
+    pgx.Tx
+    singles, batches int
+}
+func (t *scopedUSNSQLCounter) QueryRow(ctx context.Context,sql string,args ...any) pgx.Row{
+    if strings.Contains(sql,"fi.ntfs_object"){t.singles++}
+    return t.Tx.QueryRow(ctx,sql,args...)
+}
+func (t *scopedUSNSQLCounter) Query(ctx context.Context,sql string,args ...any)(pgx.Rows,error){
+    if strings.Contains(sql,"fi.ntfs_object")&&strings.Contains(sql,"unnest("){t.batches++}
+    return t.Tx.Query(ctx,sql,args...)
+}
 
 // A disposable-only PostgreSQL 18 test: prove consecutive source-first USN
 // batches are real relational projections, not compiler-admitted kind strings.
@@ -120,10 +136,14 @@ RETURNING source_record_id`,
 			batchID, SpoolRecordVersion, v.GovernedScopeID,
 			time.Now().UTC(), hash[:], IngestVersion).Scan(&sourceRecordID)
 		if err != nil { t.Fatalf("disposable USN source record %d: %v", i, err) }
-		if err := projectUSNScopedCapture(ctx, tx, source, sourceRecordID,
+        counted:=&scopedUSNSQLCounter{Tx:tx}
+		if err := projectUSNScopedCapture(ctx, counted, source, sourceRecordID,
 			v.GovernedScopeID, v); err != nil {
 			t.Fatalf("real PostgreSQL18 USN batch %d projection rejected: %v", i, err)
 		}
+        if counted.singles!=0||counted.batches==0{
+            t.Fatalf("scoped USN did not use set-based NTFS identity SQL: singles=%d batches=%d",counted.singles,counted.batches)
+        }
 		recordIDs = append(recordIDs, sourceRecordID)
 	}
 

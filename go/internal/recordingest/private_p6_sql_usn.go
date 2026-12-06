@@ -16,15 +16,25 @@ import (
 
 // Decode and validate exactly once, then resolve the distinct identities
 // in the same numeric order used by File and server baseline transactions.
-func(w *privateP6SQLCoordinator) prepareSelectiveUSN(ctx context.Context,rows []privateP6Record,
-    ids []int64)(map[int]c1PreparedSelective,error){
+func(w *privateP6SQLCoordinator) prepareUSNIdentities(ctx context.Context,rows []privateP6Record,
+    ids []int64)(map[int]c1PreparedSelective,map[int]usnScopedCapturePayload,error){
     prepared:=make(map[int]c1PreparedSelective)
+    scoped:=make(map[int]usnScopedCapturePayload)
     var inputs []ntfsIdentityPrefetchInput
     for i,r:=range rows{
+        if r.prepared.Record.RecordKind=="USNScopedCapture"{
+            if ids[i]<=0{return nil,nil,errors.New("FI P6 USN: missing scoped source FK")}
+            var v usnScopedCapturePayload
+            if err:=decodeStrictPayload(r.prepared.Record.Payload,&v);err!=nil{return nil,nil,err}
+            if err:=validateUSNScopedCapture(r.prepared.Record.ScopeID,v);err!=nil{return nil,nil,err}
+            scoped[i]=v
+            inputs=append(inputs,scopedUSNIdentityInput(w.sourceID,ids[i],v))
+            continue
+        }
         if r.prepared.Record.RecordKind!="USNSelectiveObservation"{continue}
-        if ids[i]<=0{return nil,errors.New("FI P6 USN: missing selective source FK")}
+        if ids[i]<=0{return nil,nil,errors.New("FI P6 USN: missing selective source FK")}
         p,err:=c1SelectivePayloadForProjection(r.prepared)
-        if err!=nil{return nil,err}
+        if err!=nil{return nil,nil,err}
         objects:=[]records.NTFSObjectIdentity{p.value.RootIdentity,p.value.FileIdentity}
         if p.proof!=nil&&p.proof.observation.ParentBinding.ObjectIdentity!=nil{
             objects=append(objects,*p.proof.observation.ParentBinding.ObjectIdentity)
@@ -34,8 +44,11 @@ func(w *privateP6SQLCoordinator) prepareSelectiveUSN(ctx context.Context,rows []
         })
         prepared[i]=p
     }
-    if err:=prefetchNTFSIdentities(ctx,w.tx,inputs);err!=nil{return nil,err}
-    return prepared,nil
+    // All captures and selective outcomes in this bounded handoff acquire
+    // their identity keys in the same numeric SQL order as File/Other.
+    // Raw volume changes are not added to this identity work.
+    if err:=prefetchNTFSIdentities(ctx,w.tx,inputs);err!=nil{return nil,nil,err}
+    return prepared,scoped,nil
 }
 
 // USN is strictly ordered, never generic unordered parallel SQL COPY.
@@ -69,7 +82,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     nested:=newFileObservationBulkState()
     var startedPrepare time.Time
     if !liveTiming{startedPrepare=time.Now()}
-    prepared,err:=w.prepareSelectiveUSN(ctx,rows,ids)
+    prepared,scoped,err:=w.prepareUSNIdentities(ctx,rows,ids)
     if !liveTiming{
         elapsedPrepare:=time.Since(startedPrepare)
         w.profile.Projection+=elapsedPrepare
@@ -160,6 +173,10 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             p,ok:=prepared[i]
             if !ok{return errors.New("FI P6 USN: missing prepared selective observation")}
             err=projectValidatedUSNSelectiveObservation(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,p.value,p.proof)
+        }else if r.prepared.Record.RecordKind=="USNScopedCapture"{
+            v,ok:=scoped[i]
+            if !ok{return errors.New("FI P6 USN: missing prepared scoped capture")}
+            err=projectValidatedUSNScopedCapture(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,v)
         }else if p:=r.prepared.privateC1ValidatedUSNHeader;p!=nil{
             if r.prepared.Record.RecordKind!="USNVolumeHeader"{return errors.New("FI P6 USN: prepared header kind mismatch")}
             err=projectValidatedUSNVolumeHeader(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
