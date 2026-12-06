@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -122,7 +123,9 @@ func copyFileObservationBulkChildren(ctx context.Context, tx pgx.Tx, pending []f
 		record := p.record
 		if record.hashes != nil {
 			started := time.Now()
-			if err := projectContentHashes(ctx, tx, record.sourceRecordID, *record.hashes); err != nil {
+            var proof *ntfs.ValidatedDescriptors
+            if record.validatedSource!=nil{proof=record.validatedSource.descriptors}
+            if err:=projectContentHashesWithProof(ctx,tx,record.sourceRecordID,*record.hashes,proof);err!=nil{
 				return fmt.Errorf("FI file child hash source record %d: %w", record.sourceRecordID, err)
 			}
 			if counters != nil {
