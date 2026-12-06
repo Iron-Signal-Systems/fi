@@ -18,22 +18,24 @@ import (
 )
 
 func ensureGovernedRoot(ctx context.Context, tx pgx.Tx, sourceID string, value records.GovernedRootIdentity) (int64, error) {
-	volumeID, err := ensureNTFSVolume(ctx, tx, sourceID, value.VolumeIdentity)
-	if err != nil {
-		return 0, err
-	}
-	objectID, err := ensureNTFSObject(ctx, tx, volumeID, value.ObjectIdentity)
-	if err != nil {
-		return 0, err
-	}
-	requested, err := decodeBase64URL(value.RequestedPathUTF16LEBase64URL, true, "governed_root.requested_path")
-	if err != nil {
-		return 0, err
-	}
-	resolved, err := decodeBase64URL(value.ResolvedPathUTF16LEBase64URL, true, "governed_root.resolved_path")
-	if err != nil {
-		return 0, err
-	}
+    volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,value.VolumeIdentity)
+    if err!=nil{return 0,err}
+    objectID,err:=ensureNTFSObject(ctx,tx,volumeID,value.ObjectIdentity)
+    if err!=nil{return 0,err}
+    requested,err:=decodeBase64URL(value.RequestedPathUTF16LEBase64URL,true,"governed_root.requested_path")
+    if err!=nil{return 0,err}
+    resolved,err:=decodeBase64URL(value.ResolvedPathUTF16LEBase64URL,true,"governed_root.resolved_path")
+    if err!=nil{return 0,err}
+    return ensureGovernedRootResolved(ctx,tx,sourceID,value,volumeID,objectID,requested,resolved)
+}
+
+// The caller already resolved volume/root object and decoded exact path
+// evidence; keep the same relational key, method check and conflict policy.
+func ensureGovernedRootResolved(ctx context.Context,tx pgx.Tx,sourceID string,value records.GovernedRootIdentity,
+    volumeID,objectID int64,requested,resolved []byte)(int64,error){
+    if volumeID<=0||objectID<=0||len(requested)==0||len(resolved)==0{
+        return 0,errors.New("FI governed root: incomplete resolved identity")
+    }
 
 	cache, _ := ctx.Value(ntfsScopeIdentityCacheContextKey{}).(*ntfsScopeIdentityCache)
 	if cachedID, found, cacheErr := cache.lookupRoot(sourceID, volumeID, objectID, value, requested, resolved); found || cacheErr != nil {
@@ -41,7 +43,7 @@ func ensureGovernedRoot(ctx context.Context, tx pgx.Tx, sourceID string, value r
 	}
 
 	var id int64
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 INSERT INTO fi.governed_root (
     source_id, scope_id, containment_method_version,
     ntfs_volume_id, ntfs_object_id,
