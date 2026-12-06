@@ -238,6 +238,10 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   go func(){defer joined.Done();securityCleanup.run(child)}()
   for _,b:=range baselineCleanup{joined.Add(1);go func(b *baselineWorkingCleanup){defer joined.Done();b.run(child)}(b)}
   for _,t:=range cleanup{joined.Add(1);go func(t *usnRetirementTransaction){defer joined.Done();t.run(child)}(t)}
+  if c.independentCapacity(){
+   joined.Add(1)
+   go func(){defer joined.Done();runAutomaticProducerRecovery(child,a,sessions,c,roots,inventory)}()
+  }
  },reclaim,workingReclaim)
  if ctx.Err()!=nil&&errors.Is(err,context.Canceled){return nil}
  return err

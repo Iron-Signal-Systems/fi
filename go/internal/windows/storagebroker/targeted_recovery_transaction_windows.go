@@ -16,8 +16,8 @@ import(
 )
 
 // recoverProducerPartition connects the reviewed components. The root ID
-// originates inside the authority. There is deliberately no scheduler or
-// IPC caller in this change. Full recovery remains necessary for volume
+// originates inside the authority's admitted inventory. No IPC recovery
+// command is exposed. Full recovery remains necessary for volume
 // poison, shared metadata ambiguity or multiple affected accounting roots.
 func recoverProducerPartition(ctx context.Context,a *ficustody.StorageAccounting,sessions *ficustody.AccountingSessions,c StartupConfig,roots []ficustody.BoundedRootWitness,rootID string)error{
  if ctx==nil||a==nil||sessions==nil{return ficustody.ErrAccountingAccess}
