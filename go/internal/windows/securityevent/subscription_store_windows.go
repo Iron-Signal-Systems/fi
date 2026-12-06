@@ -8,6 +8,7 @@ package securityevent
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 	"github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
@@ -38,16 +39,36 @@ func captureSecurityToStoreReady(ctx context.Context,store *securitycapture.Stor
 	sub,err:=OpenSecuritySubscription(cursor.BookmarkXML,explicitOldest&&cursor.Sequence==0)
 	if err!=nil{return err}
 	defer sub.Close()
+	toBatch:=func(b CapturedSecurityBatch)securitycapture.Batch{
+		batch:=securitycapture.Batch{BookmarkXML:b.BookmarkXML,Events:make([]securitycapture.Event,len(b.Events))}
+		for i,e:=range b.Events{batch.Events[i]=securitycapture.Event{RawXML:e.RawXML,CapturedUTC:e.CapturedUTC}}
+		return batch
+	}
+	if !bounded{
+		ready()
+		for{
+			if _,err:=sub.CaptureBatch(ctx,func(b CapturedSecurityBatch)error{return store.Append(toBatch(b))});err!=nil{return err}
+		}
+	}
+	acc,err:=securitycapture.NewAccumulator(func(b securitycapture.Batch)error{
+		commit,err:=store.PrepareAppend(b)
+		if err!=nil{return err}
+		return ficustody.RetryCapacityDenial(ctx,commit)
+	})
+	if err!=nil{return err}
 	ready()
 	for{
-		_,err:=sub.CaptureBatch(ctx,func(b CapturedSecurityBatch)error{
-			batch:=securitycapture.Batch{BookmarkXML:b.BookmarkXML,Events:make([]securitycapture.Event,len(b.Events))}
-			for i,e:=range b.Events{batch.Events[i]=securitycapture.Event{RawXML:e.RawXML,CapturedUTC:e.CapturedUTC}}
-			if !bounded{return store.Append(batch)}
-			commit,err:=store.PrepareAppend(batch)
-			if err!=nil{return err}
-			return ficustody.RetryCapacityDenial(ctx,commit)
+		deadline:=acc.Deadline()
+		if !deadline.IsZero()&&!time.Now().Before(deadline){
+			if err:=acc.Flush();err!=nil{return err}
+			continue
+		}
+		_,err:=sub.captureBatchUntil(ctx,deadline,func(b CapturedSecurityBatch)error{
+			return acc.Add(time.Now(),toBatch(b))
 		})
 		if err!=nil{return err}
+		// An idle deadline flushes a partial segment without waiting for
+		// a later event. On cancellation or any failure, uncommitted
+		// chunks remain replayable from the last durable native bookmark.
 	}
 }

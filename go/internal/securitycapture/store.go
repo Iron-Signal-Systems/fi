@@ -23,7 +23,8 @@ import (
 
 const (
 	version = "fi-security-capture/1"
-	MaxEvents = 32
+	// Raw segment bound, independent of the native 32-handle read.
+	MaxEvents = 512
 	MaxEventBytes = 1024 * 1024
 	// JSON escaping can expand source XML. Bound both the raw record and
 	// the serialized object independently before accepting custody.
@@ -321,6 +322,12 @@ func advance(c Cursor, s Segment, size uint64)(Cursor,error){
 	if err!=nil||want!=s.SHA256{return Cursor{},fmt.Errorf("%w: Security segment digest",ErrCorrupt)}
 	id,err:=validateBatch(s.Batch,c.RecordID)
 	if err!=nil{return Cursor{},fmt.Errorf("%w: %v",ErrCorrupt,err)}
+	return advanceValidated(c,s,size,id)
+}
+
+// Shared arithmetic after the raw chain and exact event identities have
+// already been established, either by construction or by read verification.
+func advanceValidated(c Cursor,s Segment,size,id uint64)(Cursor,error){
 	if size>^uint64(0)-c.Bytes||uint64(len(s.Batch.Events))>^uint64(0)-c.Records{return Cursor{},ErrCorrupt}
 	return Cursor{s.Sequence,s.Batch.BookmarkXML,id,s.SHA256,c.Bytes+size,c.Records+uint64(len(s.Batch.Events))},nil
 }
@@ -348,17 +355,17 @@ type preparedAppend struct{
 
 func (s *Store) prepareAppendLocked(batch Batch)(preparedAppend,error){
 	if s.poisoned{return preparedAppend{},errors.New("Security capture requires restart after ambiguous commit")}
-	if _,err:=validateBatch(batch,s.cursor.RecordID);err!=nil{return preparedAppend{},err}
+	id,err:=validateBatch(batch,s.cursor.RecordID)
+	if err!=nil{return preparedAppend{},err}
 	if s.cursor.Sequence==^uint64(0){return preparedAppend{},ErrCapacity}
 	seg:=Segment{Version:version,Sequence:s.cursor.Sequence+1,PreviousSHA256:s.cursor.SHA256,Batch:batch}
-	var err error
 	seg.SHA256,err=segmentDigest(seg)
 	if err!=nil{return preparedAppend{},err}
 	raw,err:=json.Marshal(seg)
 	if err!=nil{return preparedAppend{},err}
 	size:=uint64(len(raw))
 	if size>MaxSegmentBytes{return preparedAppend{},ErrCapacity}
-	next,err:=advance(s.cursor,seg,size)
+	next,err:=advanceValidated(s.cursor,seg,size,id)
 	if err!=nil{return preparedAppend{},err}
 	name,stored,err:=encodeStoredSegment(seg.Sequence,raw,s.compress)
 	if err!=nil{return preparedAppend{},err}
