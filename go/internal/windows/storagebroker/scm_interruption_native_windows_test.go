@@ -261,6 +261,7 @@ func TestNativeTargetedSCMRecovery(t *testing.T) {
 		if err!=nil||len(blockers)!=0{return fmt.Errorf("native session did not detach: %v %v",blockers,err)}
 		u,err:=a.Usage(native.target.ID)
 		if err!=nil||!u.Poisoned||u.ReservedBytes!=256||u.UsedBytes!=0{return fmt.Errorf("abandoned charge lost: %+v %v",u,err)}
+		return native.withFixtureCleanupGuard(func()error{
 		return sessions.ReconcilePoisonedRootAndRecover(ctx,native.target.ID,func()(ficustody.AccountedRoot,error){
 			if err:=verify();err!=nil{return ficustody.AccountedRoot{},err}
 			if _,err:=sessions.OpenAuthenticated(targetSID.String());!errors.Is(err,ficustody.ErrAccountingRecoveryBusy){return ficustody.AccountedRoot{},fmt.Errorf("conflicting session admitted: %v",err)}
@@ -273,6 +274,7 @@ func TestNativeTargetedSCMRecovery(t *testing.T) {
 			r,err:=peerSession.Reserve(native.peer.ID,20)
 			if err!=nil{return err}
 			return peerSession.Finish(r,20)
+		})
 		})
 	}); err != nil {
 		t.Fatal(err)

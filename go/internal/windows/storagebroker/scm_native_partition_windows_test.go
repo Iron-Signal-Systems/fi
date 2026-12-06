@@ -25,6 +25,7 @@ type scmNativePartition struct {
  policies ficustody.ProducerCapacityPolicies
  target,peer ficustody.AccountedRoot
  file string
+ cleanupHandle windows.Handle
 }
 
 // Keep the installer-style administrative handles acquired before the
@@ -84,9 +85,22 @@ func prepareSCMNativePartition(t *testing.T,ctx context.Context) scmNativePartit
   Sender:"S-1-5-21-111111111-222222222-333333333-1004",
   Security:"S-1-5-21-111111111-222222222-333333333-1005",
  }
- for _,dir:=range []string{lane.Producer.Work,pool}{
+ retirement:=filepath.Join(root,ficustody.BoundedRetirementDirectoryName)
+ lock:=filepath.Join(retirement,ficustody.BoundedCleanupLockName)
+ for _,dir:=range []string{lane.Producer.Work,pool,retirement}{
   if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
  }
+ if err:=os.WriteFile(lock,nil,0600);err!=nil{t.Fatal(err)}
+ // Pre-open a fixture-only native read/write handle before protecting the
+ // lock. It supplies contention without impersonating an installed FI
+ // authority or weakening the production lock ACL.
+ wide,err:=windows.UTF16PtrFromString(lock)
+ if err!=nil{t.Fatal(err)}
+ out.cleanupHandle,err=windows.CreateFile(wide,windows.GENERIC_READ|windows.GENERIC_WRITE,
+  windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,nil,
+  windows.OPEN_EXISTING,windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
+ if err!=nil{t.Fatalf("open fixture cleanup contender: %v",err)}
+ t.Cleanup(func(){if err:=windows.CloseHandle(out.cleanupHandle);err!=nil{t.Errorf("close fixture cleanup contender: %v",err)}})
  // The LocalSystem fixture can write the disposable leaf, but its
  // root and producer parent retain exact production ACL definitions.
  const writable="O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)"
@@ -95,7 +109,7 @@ func prepareSCMNativePartition(t *testing.T,ctx context.Context) scmNativePartit
  // were opened on fixture-created objects with the original permissive
  // DACL and remain valid even when fresh WRITE_DAC opens are denied.
  t.Cleanup(func(){
-  for _,path:=range []string{root,lane.Producer.Root,lane.Producer.Work,pool}{
+  for _,path:=range []string{root,lane.Producer.Root,lane.Producer.Work,pool,retirement,lock}{
    if h,ok:=handles[path];ok{
     if err:=errors.Join(setSCMFixtureACL(h,writable),windows.CloseHandle(h));err!=nil{
      t.Errorf("restore fixture ACL %s: %v",path,err)
@@ -103,7 +117,7 @@ func prepareSCMNativePartition(t *testing.T,ctx context.Context) scmNativePartit
    }
   }
  })
- for _,path:=range []string{root,lane.Producer.Root,lane.Producer.Work,pool}{
+ for _,path:=range []string{root,lane.Producer.Root,lane.Producer.Work,pool,retirement,lock}{
   h,err:=openSCMFixtureACLHandle(path)
   if err!=nil{t.Fatal(err)}
   handles[path]=h
@@ -114,6 +128,12 @@ func prepareSCMNativePartition(t *testing.T,ctx context.Context) scmNativePartit
  }
  // Apply children first so parent protection does not interfere with
  // installation of a descendant's independent protected DACL.
+ lockSDDL,err:=ficustody.BoundedCleanupLockSDDL(out.writers)
+ if err!=nil{t.Fatal(err)}
+ retirementSDDL,err:=ficustody.BoundedRetirementStateSDDL(out.writers)
+ if err!=nil{t.Fatal(err)}
+ apply(lock,lockSDDL)
+ apply(retirement,retirementSDDL)
  apply(lane.Producer.Work,writable)
  for _,item:=range []struct{path string;role ficustody.IndependentParentRole;id ficustody.ProducerID}{
   {lane.Producer.Root,ficustody.ACLProducerParent,ficustody.USNProducer},
@@ -138,4 +158,42 @@ func prepareSCMNativePartition(t *testing.T,ctx context.Context) scmNativePartit
  out.peer=ficustody.AccountedRoot{ID:"fixture-peer",VolumeID:out.target.VolumeID,LimitBytes:4096,MinFreeBytes:1}
  out.file=filepath.Join(lane.Producer.Work,"interrupted.bin")
  return out
+}
+
+// The production guard validates the exact retirement/lock ACLs and native
+// object identity. The test-only pre-opened handle contends on the same
+// byte range, since this CI runner is not the installed FI authority.
+func (n scmNativePartition) withFixtureCleanupGuard(fn func()error)(retErr error){
+ if fn==nil{return ficustody.ErrAccountingAccess}
+ if g,err:=ficustody.TryBoundedCleanupGuard(n.witness,n.writers,true);err==nil{
+  return errors.Join(errors.New("non-authority unexpectedly acquired exclusive cleanup guard"),g.Close())
+ }else if !errors.Is(err,windows.ERROR_ACCESS_DENIED){
+  return fmt.Errorf("expected authority-only write denial: %w",err)
+ }
+ shared,err:=ficustody.TryBoundedCleanupGuard(n.witness,n.writers,false)
+ if err!=nil{return fmt.Errorf("open protected shared guard: %w",err)}
+ var ov windows.Overlapped
+ // A real shared lock must prevent a competing exclusive byte-range lock.
+ err=windows.LockFileEx(n.cleanupHandle,3,0,1,0,&ov)
+ if err==nil{
+  return errors.Join(errors.New("exclusive contender bypassed shared guard"),windows.UnlockFileEx(n.cleanupHandle,0,1,0,&ov),shared.Close())
+ }
+ if !errors.Is(err,windows.ERROR_LOCK_VIOLATION){
+  return errors.Join(fmt.Errorf("unexpected native contention: %w",err),shared.Close())
+ }
+ if err:=shared.Close();err!=nil{return err}
+ ov=windows.Overlapped{}
+ if err:=windows.LockFileEx(n.cleanupHandle,3,0,1,0,&ov);err!=nil{return err}
+ defer func(){retErr=errors.Join(retErr,windows.UnlockFileEx(n.cleanupHandle,0,1,0,&ov))}()
+ if g,err:=ficustody.TryBoundedCleanupGuard(n.witness,n.writers,false);err==nil{
+  return errors.Join(errors.New("shared guard bypassed exclusive fixture lock"),g.Close())
+ }else if !errors.Is(err,ficustody.ErrCleanupBusy){
+  return fmt.Errorf("expected cleanup busy: %w",err)
+ }
+ if err:=fn();err!=nil{return err}
+ // Fence must still exclude startup readers after ledger commitment.
+ if g,err:=ficustody.TryBoundedCleanupGuard(n.witness,n.writers,false);err==nil{
+  return errors.Join(errors.New("shared guard admitted before reconciliation fence released"),g.Close())
+ }else if !errors.Is(err,ficustody.ErrCleanupBusy){return err}
+ return nil
 }
