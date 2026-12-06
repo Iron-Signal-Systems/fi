@@ -15,13 +15,14 @@ does not prove performance on the physical C220.
 - Regression tests and FreeBSD cross-compilation:
   [47652559129](https://github.com/Iron-Signal-Systems/fi/actions/runs/47652559129).
 - CI pass is not an authorization to start services on C220.
-- PR #19 initially requires identical-corpus end-to-end benchmarking before
-  merge/deployment. It is not satisfied by the disposable native correctness
-  tests. The existing benchmark clone gate uses the historical 49+50
-  schema / fi_ingest Pending execution path, not the current direct writer
-  and rolling READY scheduler. Do not disable that gate or repurpose live
-  custody/READY/SQL as a writable benchmark. Resolve this precondition
-  explicitly before integration or physical deployment.
+- Operator approved on 2026-12-06 at 13:36 UTC: integrate into backend-usn
+  and conduct a controlled C220 development deployment before establishing
+  the new performance reference point. Performance acceptance remains a
+  release gate; native correctness tests do not establish performance.
+  Live before/after measurements are observational, not identical-corpus
+  benchmarking. The existing historical Pending clone gate is not a
+  comparable direct-writer benchmark; do not bypass it or replay against
+  authoritative live SQL. No main integration or release is authorized.
 - The final integration commit and its checks must be reviewed and pinned
   before building from backend-usn. No use of a floating branch or main.
 
@@ -71,7 +72,7 @@ or READY purge is part of this change.
 
 ## Phase 1 — build only (fi-dev)
 
-After the benchmark gate and integration review are resolved, build the exact
+After integration review and final check verification, build the exact
 approved backend-usn commit in a clean, separate checkout on fi-dev, using
 Go 1.27.x and the existing build utility. Set PIN to the reviewed 40-character
 integration SHA (not the historical acceptance SHA above). Do not forge
