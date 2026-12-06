@@ -23,6 +23,10 @@ func ValidateObservation(observation Observation) error {
 type ValidatedDescriptors struct {
     DACL []byte
     SACL []byte
+    // ContentPrefix is nil for non-present/absent observations; a present
+    // zero-length sample is a non-nil empty slice.
+    ContentPrefix []byte
+    ContentPrefixValidated bool
 }
 
 func ValidateObservationWithDescriptors(observation Observation)(ValidatedDescriptors,error){
@@ -82,9 +86,12 @@ func validateObservation(observation Observation, descriptors *ValidatedDescript
 		}
 	}
 	if observation.ContentPrefix != nil {
-		if err := records.ValidateContentPrefixObservation(*observation.ContentPrefix); err != nil {
-			return err
-		}
+        raw,err:=records.ValidateContentPrefixObservationRaw(*observation.ContentPrefix)
+        if err!=nil{return err}
+        if descriptors!=nil{
+            descriptors.ContentPrefix=raw
+            descriptors.ContentPrefixValidated=true
+        }
 	}
 	switch observation.CollectionEntryMethod {
 	case CollectionEntryPath, CollectionEntryNTFSFileID:
