@@ -122,18 +122,19 @@ func copyFileObservationBulk(ctx context.Context, tx pgx.Tx, pending []fileObser
 	if counters != nil {
 		counters.Identity += time.Since(prefetchStarted)
 	}
+    // The identity/preparation stage is contiguous. One elapsed interval
+    // measures the whole stage without two clock reads per observation.
+    var prepareStarted time.Time
+    if counters!=nil{prepareStarted=time.Now()}
 	prepared := make([]fileObservationBulkPrepared, 0, len(pending))
 	for _, p := range pending {
-		started := time.Now()
 		parent, metadata, err := prepareFileObservationBulk(ctx, tx, p)
 		if err != nil {
 			return fmt.Errorf("FI file observation source record %d (ordinal %d): %w", p.sourceRecordID, p.ordinal, err)
 		}
 		prepared = append(prepared, fileObservationBulkPrepared{record: p, parent: parent, metadata: metadata})
-		if counters != nil {
-			counters.Identity += time.Since(started)
-		}
 	}
+    if counters!=nil{counters.Identity+=time.Since(prepareStarted)}
 
 	if err := copyFileBulkRelationalRows(ctx, tx, prepared, counters); err != nil {
 		return err
