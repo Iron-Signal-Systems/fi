@@ -173,7 +173,19 @@ func c1ProjectSelectiveBulk(ctx context.Context,tx pgx.Tx,sourceID string,
     // Projected parameters can be larger than very small source fixtures.
     // Bound the actual SQL input separately from original signed bytes.
     if len(encoded)>c1SelectiveBulkBytes{
-        return errors.New("FI C1 selective bulk: encoded input exceeds statement bound")
+        // Encoding expansion must not reject otherwise valid evidence.
+        // No observation has been inserted yet. Split into smaller groups;
+        // the original singleton path handles the final oversized item.
+        if len(items)==1{
+            item:=items[0]
+            one:=context.WithValue(ctx,fileObservationBulkContextKey{},nested)
+            one=context.WithValue(one,fileObservationBulkBytesContextKey{},item.bytes)
+            return projectValidatedUSNSelectiveObservation(one,tx,sourceID,item.id,item.scope,
+                item.prepared.value,item.prepared.proof)
+        }
+        mid:=len(items)/2
+        if err:=c1ProjectSelectiveBulk(ctx,tx,sourceID,items[:mid],nested);err!=nil{return err}
+        return c1ProjectSelectiveBulk(ctx,tx,sourceID,items[mid:],nested)
     }
     var proven bool
     var parents,triggers int64
