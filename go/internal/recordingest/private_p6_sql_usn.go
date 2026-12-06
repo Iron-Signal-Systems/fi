@@ -58,6 +58,27 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     w.profile.Projection+=elapsedPrepare
     w.profile.OtherProjection+=elapsedPrepare
     if err!=nil{return err}
+    // Preserve the historical clone and noncanonical projector paths.
+    bulkEnabled:=w.tx.canonicalDirect&&w.tx.schema=="fi"
+    var pending []c1SelectiveBulkItem
+    pendingBytes:=0
+    var bulkCalls,bulkRows int
+    var bulkWall time.Duration
+    flushSelective:=func()error{
+        if len(pending)==0{return nil}
+        started:=time.Now()
+        if err:=c1ProjectSelectiveBulk(ctx,w.tx,w.sourceID,pending,nested);err!=nil{return err}
+        elapsed:=time.Since(started)
+        bulkWall+=elapsed
+        w.profile.Projection+=elapsed
+        w.profile.OtherProjection+=elapsed
+        bulkCalls++
+        bulkRows+=len(pending)
+        clear(pending)
+        pending=pending[:0]
+        pendingBytes=0
+        return nil
+    }
     for i,r:=range rows{
         if ids[i]<=0{return errors.New("FI P6 USN: missing signed source FK")}
         if r.prepared.Record.RecordKind!="USNReadBoundary" &&
@@ -70,6 +91,24 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             r.prepared.Record.RecordKind!="USNContinuityGap"{
             return errors.New("FI P6 USN: unreviewed dependent kind")
         }
+        if bulkEnabled&&r.prepared.Record.RecordKind=="USNSelectiveObservation"&&
+            r.prepared.RecordBytes<=c1SelectiveBulkBytes/2{
+            p,ok:=prepared[i]
+            if !ok{return errors.New("FI P6 USN: missing prepared selective observation")}
+            if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+            // Conservative signed-byte envelope leaves room for the
+            // relational parameter representation and escaping.
+            if len(pending)>=c1SelectiveBulkRows||pendingBytes+r.prepared.RecordBytes>c1SelectiveBulkBytes/2{
+                if err:=flushSelective();err!=nil{return err}
+            }
+            pending=append(pending,c1SelectiveBulkItem{id:ids[i],scope:r.prepared.Record.ScopeID,
+                prepared:p,bytes:r.prepared.RecordBytes})
+            pendingBytes+=r.prepared.RecordBytes
+            continue
+        }
+        // A different kind or oversized singleton retains the original
+        // transaction-visible ordering and projector behavior.
+        if err:=flushSelective();err!=nil{return err}
         rowCtx:=ctx
         if r.prepared.Record.RecordKind=="USNSelectiveObservation"{
             rowCtx=context.WithValue(rowCtx,fileObservationBulkContextKey{},nested)
@@ -112,7 +151,12 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
         if err!=nil{return err}
     }
     if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+    if err:=flushSelective();err!=nil{return err}
     if err:=nested.flush(ctx,w.tx);err!=nil{return err}
+    if bulkCalls>0{
+        fmt.Printf("FI C1 USN SELECTIVE BULK rows=%d groups=%d wall=%s max_rows=%d max_signed_bytes=%d exact_header_and_multiplicity=true same_sql_transaction=true\n",
+            bulkRows,bulkCalls,bulkWall,c1SelectiveBulkRows,c1SelectiveBulkBytes/2)
+    }
     if copyState.committed>0 {
         fmt.Printf("FI C1 USN VOLUME CHANGE COPY rows=%d calls=%d wall=%s source_parent_preserved=true same_sql_transaction=true\n",
             copyState.committed,copyState.calls,copyState.wall)
