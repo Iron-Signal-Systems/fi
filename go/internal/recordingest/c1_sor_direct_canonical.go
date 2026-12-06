@@ -190,6 +190,10 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     owner:=s.readyOwner
     key:=c1ReadyGenerationKey{source:start.SourceID,generation:start.GenerationID}
     if owner!=nil{
+        // Match SQL writer lock order: source, owner, then global gate.
+        fence:=owner.sourceFence(start.SourceID)
+        fence.RLock()
+        defer fence.RUnlock()
         owner.mu.Lock()
         defer owner.mu.Unlock()
         if owner.failed!=nil{return nil,owner.failed}
@@ -283,16 +287,22 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     s.publishing=true
     expected,batches,publisher,worker:=s.session.expectedRecords,len(s.session.sourceBatches),s.PublisherDSN,s.DSN
     plan:=s.verifier.plan
+    fenced:=s.readyOwner!=nil&&s.finalSourceFence==s.readyOwner.sourceFence(f.SourceID)
+    if s.readyOwner!=nil&&!fenced{
+        s.failed=errors.New("C1 direct: final independent proof lacks exclusive source fence")
+        s.publishing=false
+        s.mu.Unlock()
+        return c1handoff.FinalNone,s.failed
+    }
     s.mu.Unlock()
 
-    // The independently signed B result is necessary but not sufficient
-    // for the newly introduced source-bound USN family. Require a fresh,
-    // read-only relational completion check before publishing Accepted.
-    // This uses the confined fi_c1_writer SQL worker role, not the privileged
-    // publisher role. Nothing here mutates canonical tables or custody.
+    // Normal READY A writes are insert-only and all same-source writes are
+    // excluded from before B's final snapshot through Accepted. B is the
+    // sole relational verifier. Explicit non-READY/recovery paths retain
+    // their old check until separately moved to the fenced protocol.
     verifyStarted:=time.Now()
-    err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)
-    fmt.Printf("FI C1 PUBLISHER USN TIMING source=%s generation=%s elapsed_seconds=%.3f\n",f.SourceID,f.GenerationID,time.Since(verifyStarted).Seconds())
+    if !fenced{err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)}
+    fmt.Printf("FI C1 PUBLISHER USN TIMING source=%s generation=%s elapsed_seconds=%.3f independent_b_only=%t\n",f.SourceID,f.GenerationID,time.Since(verifyStarted).Seconds(),fenced)
     journalStarted:=time.Now()
     if err==nil{
         // Existing all-table SHARE locks are retained. Stop admitting

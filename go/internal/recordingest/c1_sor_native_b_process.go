@@ -390,6 +390,16 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
     if passed!=groupTotal{
         return errors.New("C1 B: complete signed transfer lacks exact durable group proofs")
     }
+    // FINAL is only a terminal authorization gate, not a second 15M-row
+    // signed-custody replay. No FINAL PASS may precede original transfer
+    // cryptographic verification and the independent final SQL coverage.
+    if !scan.Scan(){
+        if err:=scan.Err();err!=nil{return err}
+        return errors.New("C1 B: final completion instruction missing")
+    }
+    if scan.Text()!="FINAL"{return errors.New("C1 B: duplicate READY or unexpected final command")}
+    // The parent sends FINAL only after A drains and the READY source fence
+    // is held. Final relational proof must not predate this boundary.
     if p.SQLSchema=="fi" {
         // This is the SAME tested C1 final generation relational/USN
         // proof. Its group coverage runs from commit-ready notifications;
@@ -399,18 +409,11 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
         if err:=c1NativeBCompleteRelational(ctx,conn,g,p);err!=nil{
             return fmt.Errorf("C1 B: tested final whole-generation relational/USN proof: %w",err)
         }
+        c1NativeBCommitString(commitment,c1NativeBFinalRelationalProofMarker)
         fmt.Fprintf(os.Stderr,"FI C1 B FINAL RELATIONAL TIMING source=%s generation=%s elapsed_seconds=%.3f\n",p.Start.SourceID,p.Start.GenerationID,time.Since(finalStarted).Seconds())
         fmt.Fprintf(os.Stderr,"FI C1 NATIVE B TESTED FINAL RELATIONAL PROOF PASS source=%s generation=%s groups=%d receiver_authenticated=true read_only=true\n",
             p.Start.SourceID,p.Start.GenerationID,groupTotal)
     }
-    // FINAL is only a terminal authorization gate, not a second 15M-row
-    // signed-custody replay. No FINAL PASS may precede original transfer
-    // cryptographic verification and the independent final SQL coverage.
-    if !scan.Scan(){
-        if err:=scan.Err();err!=nil{return err}
-        return errors.New("C1 B: final completion instruction missing")
-    }
-    if scan.Text()!="FINAL"{return errors.New("C1 B: duplicate READY or unexpected final command")}
     // Every committed group was independently audited above against the
     // original signed JSONL, SourceParent identity and typed coverage.
     // FINAL must not rescan 15M committed rows. Recheck only the bounded

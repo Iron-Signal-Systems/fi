@@ -71,3 +71,15 @@ func TestC1NativeBDirectCanonicalSchemaIsExplicitlyWhitelisted(t *testing.T) {
     p.SQLSchema="other"
     if _,err:=c1NativeBSchema(p);err==nil{t.Fatal("unknown B proof schema admitted")}
 }
+
+func TestC1SourceProofFenceIsSourceLocal(t *testing.T){
+    owner:=&c1ReadyOwner{}
+    a:=owner.sourceFence("source-a")
+    if a!=owner.sourceFence("source-a"){t.Fatal("same source has multiple fences")}
+    b:=owner.sourceFence("source-b")
+    a.Lock()
+    defer a.Unlock()
+    if a.TryRLock(){a.RUnlock();t.Fatal("same-source SQL write admitted while B proof sealed")}
+    if !b.TryRLock(){t.Fatal("unrelated source blocked by proof fence")}
+    b.RUnlock()
+}

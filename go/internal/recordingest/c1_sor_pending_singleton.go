@@ -83,6 +83,7 @@ type c1ReadyOwner struct{
     active map[c1ReadyGenerationKey]string
     failed error
     writes sync.RWMutex
+    sourceFences sync.Map // source identity -> *sync.RWMutex; lifetime is the shared executor
     maxGenerations int
     peakActive int
     deferredPlans map[c1ReadyGenerationKey]*c1V1Plan
@@ -96,4 +97,13 @@ func(o *c1ReadyOwner)retire(key c1ReadyGenerationKey,accepted bool){
         return
     }
     delete(o.active,key)
+}
+
+// Source-local proof fence. Every canonical READY write acquires its read
+// side before the existing short global publication gate. After A drains,
+// the final B proof takes the exclusive side through Accepted publication.
+// Other sources can continue their SQL writes during that proof.
+func(o *c1ReadyOwner)sourceFence(source string)*sync.RWMutex{
+    fence,_:=o.sourceFences.LoadOrStore(source,&sync.RWMutex{})
+    return fence.(*sync.RWMutex)
 }
