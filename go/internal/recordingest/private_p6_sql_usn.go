@@ -72,6 +72,11 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     // visibility. Accumulate validated exact signed rows in bounded COPY,
     // within this SAME USN transaction and before its SQL commit acknowledgment.
     copyState:=&usnVolumeChangeCopyState{}
+    if w.tx.canonicalDirect&&w.tx.schema=="fi"&&ctx.Value(normalizedUSNProjectionKey{})==nil{
+        enabled,err:=c1NormalizedUSNLayout(ctx,w.tx.Tx)
+        if err!=nil{return err}
+        if enabled{ctx=context.WithValue(ctx,normalizedUSNProjectionKey{},&normalizedUSNProjection{store:normalizedUSNCanonical})}
+    }
     if p,ok:=ctx.Value(normalizedUSNProjectionKey{}).(*normalizedUSNProjection);ok&&p!=nil{
         if !w.tx.canonicalDirect||w.tx.schema!="fi"||p.store!=normalizedUSNCanonical{return errors.New("normalized USN projection requires canonical transaction")}
         // The ordinary projector wrapper intentionally rejects temporary

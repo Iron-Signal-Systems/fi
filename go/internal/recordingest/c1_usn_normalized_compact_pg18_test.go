@@ -204,7 +204,9 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
  t.Helper()
  exec:=func(q string,args ...any){t.Helper();if _,err:=tx.Exec(ctx,q,args...);err!=nil{t.Fatal(err)}}
  exec("SAVEPOINT normalized_offline_backfill")
+ if active,err:=c1NormalizedUSNLayout(ctx,tx);err!=nil||active{t.Fatalf("legacy layout rejected: %t %v",active,err)}
  exec(normalizedUSNSchemaCandidate,pgx.QueryExecModeSimpleProtocol)
+ if _,err:=c1NormalizedUSNLayout(ctx,tx);err==nil{t.Fatal("partial normalized layout accepted")}
  exec("SAVEPOINT normalized_offline_conflict")
  exec("UPDATE fi.usn_volume_change SET source_info_raw=CASE WHEN source_info_raw=0 THEN 1 ELSE 0 END WHERE source_record_id=$1",conflictID)
  if _,err:=tx.Exec(ctx,normalizedUSNBackfillCandidate,pgx.QueryExecModeSimpleProtocol);err==nil{t.Fatal("offline backfill accepted inconsistent original facts")}
@@ -234,6 +236,7 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
   }
  }
  exec(normalizedUSNCutoverCandidate,pgx.QueryExecModeSimpleProtocol)
+ if active,err:=c1NormalizedUSNLayout(ctx,tx);err!=nil||!active{t.Fatalf("complete normalized layout rejected: %t %v",active,err)}
  exact()
  var oldRows int64
  if err:=tx.QueryRow(ctx,"SELECT (SELECT count(*) FROM fi.usn_volume_change_rollback)+(SELECT count(*) FROM fi.usn_scoped_change_rollback)").Scan(&oldRows);err!=nil||oldRows!=0{t.Fatal("normalized cutover retains duplicate physical event rows")}
@@ -249,6 +252,7 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
  exec("INSERT INTO pg_temp.fi_cutover_reference_coverage SELECT * FROM fi.usn_volume_interval_coverage")
  exec("INSERT INTO pg_temp.fi_cutover_reference_unmatched SELECT * FROM fi.usn_volume_unmatched_changes")
  exec(normalizedUSNRollbackCandidate,pgx.QueryExecModeSimpleProtocol)
+ if active,err:=c1NormalizedUSNLayout(ctx,tx);err!=nil||active{t.Fatalf("rollback legacy layout rejected: %t %v",active,err)}
  exact()
  t.Log("FI NORMALIZED CUTOVER ROUNDTRIP PASS exact_rows=true coverage_views_rebound=true legacy_duplicate_rows=0 current_origin_state_restored=true")
 
