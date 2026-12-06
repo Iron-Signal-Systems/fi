@@ -136,6 +136,8 @@ func(w *privateC1FiveSQL)sqlPoolSnapshot()map[string]int64{
         result["scale_ups"]=int64(e.scaleUps)
         result["scale_downs"]=int64(e.scaleDowns)
         result["persistent_executor"]=1
+        result["sql_ready_jobs_current"]=int64(e.readyDemand)
+        result["sql_ready_jobs_peak"]=int64(e.peakReadyDemand)
         e.mu.Unlock()
         if cache:=e.committedNTFS;cache!=nil{
             objects,volumes,roots,hits,evictions:=cache.snapshot()
