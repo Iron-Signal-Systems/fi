@@ -10,7 +10,7 @@ import (
 func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
     plan,err:=C1PrivateSchemaPlan()
     if err!=nil{t.Fatal(err)}
-    if len(plan)!=17{t.Fatalf("expected sixteen canonical migrations and recovery ledger, got %d",len(plan))}
+    if len(plan)!=18{t.Fatalf("expected seventeen canonical migrations and recovery ledger, got %d",len(plan))}
     if plan[0].Name!="0001_relational.sql"||
         plan[4].Name!="0005_usn_capture_binding.sql"||
         plan[5].Name!="0006_usn_scoped_capture.sql"||
@@ -24,8 +24,9 @@ func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
         plan[13].Name!="0014_usn_expanded_exclusion_policy.sql"||
         plan[14].Name!="0015_usn_selective_volume_binding.sql"||
         plan[15].Name!="0016_redundant_ingest_indexes.sql"||
-        plan[16].Name!="fi_recovery_private_ledger"{
-        t.Fatal("native private schemas lost exact sixteen FI DDL source order")
+        plan[16].Name!="0017_usn_scoped_history_index.sql"||
+        plan[17].Name!="fi_recovery_private_ledger"{
+        t.Fatal("native private schemas lost exact seventeen FI DDL source order")
     }
     for _,item:=range plan{
         // Audit executable SQL, not explanatory "--" migration comments.
@@ -51,7 +52,7 @@ func TestC1PrivateSchemaPlanOnlyExactPrivateMigrations(t *testing.T){
     }
     if !strings.Contains(plan[0].SQL,
         "CREATE SCHEMA fi_recovery_projection AUTHORIZATION fi_owner")||
-        !strings.Contains(plan[16].SQL,"CREATE TABLE fi_recovery.typed_window")||
+        !strings.Contains(plan[17].SQL,"CREATE TABLE fi_recovery.typed_window")||
         !strings.Contains(plan[8].SQL,"fi_recovery_projection.server_baseline_receipt")||
         !strings.Contains(plan[9].SQL,"fi_recovery_projection.usn_custody_exclusion")||
         !strings.Contains(plan[10].SQL,"fi_recovery_projection.usn_volume_source_coverage")||

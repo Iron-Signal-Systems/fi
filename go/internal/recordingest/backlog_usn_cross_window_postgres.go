@@ -231,23 +231,27 @@ LIMIT 1`,generationID).Scan(&overlapID,&priorID,&overlapStart,&priorEnd)
     // merely because the new receipt, manifest and source SHA are different.
     var newRecordID,oldRecordID int64
     err=tx.QueryRow(ctx,`
-SELECT newer.source_record_id,older.source_record_id
-FROM fi.usn_scoped_capture newer
-JOIN fi.source_record nsr ON nsr.source_record_id=newer.source_record_id
-JOIN fi.source_batch nsb ON nsb.source_batch_id=nsr.source_batch_id
+SELECT newer.source_record_id,conflict.source_record_id
+FROM fi.source_batch nsb
+JOIN fi.source_record nsr ON nsr.source_batch_id=nsb.source_batch_id
+JOIN fi.usn_scoped_capture newer ON newer.source_record_id=nsr.source_record_id
 JOIN fi.recorded_generation ng ON ng.recorded_generation_id=nsb.recorded_generation_id
-JOIN fi.usn_scoped_capture older
-  ON older.ntfs_volume_id=newer.ntfs_volume_id
- AND older.governed_scope_id=newer.governed_scope_id
- AND older.journal_id=newer.journal_id
- AND older.start_usn<newer.next_usn
- AND newer.start_usn<older.next_usn
-JOIN fi.source_record osr ON osr.source_record_id=older.source_record_id
-JOIN fi.source_batch osb ON osb.source_batch_id=osr.source_batch_id
-JOIN fi.recorded_generation og ON og.recorded_generation_id=osb.recorded_generation_id
+CROSS JOIN LATERAL (
+ SELECT older.source_record_id
+ FROM fi.usn_scoped_capture older
+ JOIN fi.source_record osr ON osr.source_record_id=older.source_record_id
+ JOIN fi.source_batch osb ON osb.source_batch_id=osr.source_batch_id
+ JOIN fi.recorded_generation og ON og.recorded_generation_id=osb.recorded_generation_id
+ WHERE older.ntfs_volume_id=newer.ntfs_volume_id
+   AND older.governed_scope_id=newer.governed_scope_id
+   AND older.journal_id=newer.journal_id
+   AND older.next_usn>newer.start_usn
+   AND older.start_usn<newer.next_usn
+   AND osb.recorded_generation_id<>nsb.recorded_generation_id
+   AND og.source_id=ng.source_id
+ LIMIT 1
+) conflict
 WHERE nsb.recorded_generation_id=$1
- AND osb.recorded_generation_id<>nsb.recorded_generation_id
- AND og.source_id=ng.source_id
 LIMIT 1`,generationID).Scan(&newRecordID,&oldRecordID)
     if err==nil{
         return fmt.Errorf("FI scoped USN: source interval conflicts across signed generations new=%d prior=%d",
