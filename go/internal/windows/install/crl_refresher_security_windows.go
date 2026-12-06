@@ -103,7 +103,7 @@ func evaluateCRLRefresherACLContracts(
 
     trustReaders:=map[string]uint32{collector:fileReadExecuteMask,usnReader:fileReadExecuteMask,objReader:fileReadExecuteMask,refresher:fileReadExecuteMask}
     if report.Config.StorageLayout=="independent-v1"{
-        ids,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,true,report.Config.ProducerResources.Configured())
+        ids,err:=deriveInstallerIdentitiesForInventory(report.Host.Computer,report.Join.Name,true,report.Config.ProducerResources.Configured(),report.Config.ProducerResources.FiveProducerConfigured())
         if err!=nil{report.addCheck(checkFail,"FI CRL independent reader authority",err.Error());return}
         for _,id:=range ids.independentTransportTrustReaders(){trustReaders[id.Account]=fileReadExecuteMask}
         collector=ids.Sender.Account
