@@ -14,11 +14,6 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
-type c1PreparedSelective struct{
-    value usnSelectiveObservationPayload
-    proof *validatedSourceFileObservation
-}
-
 // Decode and validate exactly once, then resolve the distinct identities
 // in the same numeric order used by File and server baseline transactions.
 func(w *privateP6SQLCoordinator) prepareSelectiveUSN(ctx context.Context,rows []privateP6Record,
@@ -28,9 +23,8 @@ func(w *privateP6SQLCoordinator) prepareSelectiveUSN(ctx context.Context,rows []
     for i,r:=range rows{
         if r.prepared.Record.RecordKind!="USNSelectiveObservation"{continue}
         if ids[i]<=0{return nil,errors.New("FI P6 USN: missing selective source FK")}
-        var p c1PreparedSelective
-        if err:=decodeStrictPayload(r.prepared.Record.Payload,&p.value);err!=nil{return nil,err}
-        if err:=validateUSNSelectiveObservationWithProof(r.prepared.Record.ScopeID,p.value,&p.proof);err!=nil{return nil,err}
+        p,err:=c1SelectivePayloadForProjection(r.prepared)
+        if err!=nil{return nil,err}
         objects:=[]records.NTFSObjectIdentity{p.value.RootIdentity,p.value.FileIdentity}
         if p.proof!=nil&&p.proof.observation.ParentBinding.ObjectIdentity!=nil{
             objects=append(objects,*p.proof.observation.ParentBinding.ObjectIdentity)
@@ -103,6 +97,12 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             p,ok:=prepared[i]
             if !ok{return errors.New("FI P6 USN: missing prepared selective observation")}
             err=projectValidatedUSNSelectiveObservation(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,p.value,p.proof)
+        }else if p:=r.prepared.privateC1ValidatedUSNHeader;p!=nil{
+            if r.prepared.Record.RecordKind!="USNVolumeHeader"{return errors.New("FI P6 USN: prepared header kind mismatch")}
+            err=projectValidatedUSNVolumeHeader(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
+        }else if p:=r.prepared.privateC1ValidatedUSNChange;p!=nil{
+            if r.prepared.Record.RecordKind!="USNVolumeChange"{return errors.New("FI P6 USN: prepared event kind mismatch")}
+            err=projectValidatedUSNVolumeChange(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
         }else{
             err=ProjectSourceRecord(rowCtx,w.tx,w.sourceID,ids[i],r.prepared)
         }

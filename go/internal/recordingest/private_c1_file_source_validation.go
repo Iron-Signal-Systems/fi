@@ -132,6 +132,13 @@ func privateC1PrepareBaselineOnce(raw []byte)(SourceRecord,error){
 func privateC1PrepareFileOnce(raw []byte,kind string,family spoolDispatchFamily)(
     SourceRecord,securityBulkRecord,bool,error,
 ){
+    if family==spoolDispatchUSN{
+        switch kind{
+        case "USNVolumeHeader","USNVolumeChange","USNSelectiveObservation":
+            source,err:=privateC1PrepareUSNOnce(raw,kind)
+            return source,securityBulkRecord{},false,err
+        }
+    }
     if kind=="ServerBaselineObservation"&&family==spoolDispatchOther{
         source,err:=privateC1PrepareBaselineOnce(raw)
         return source,securityBulkRecord{},false,err

@@ -19,6 +19,14 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
 )
 
+// The exact source-validated selective outcome, including decoded nested
+// descriptors when an observation is available. SQL dependencies are not
+// established by this preparation value.
+type c1PreparedSelective struct{
+    value usnSelectiveObservationPayload
+    proof *validatedSourceFileObservation
+}
+
 const usnSelectiveObservationVersion="fi-usn-selective-observation/1"
 
 // The eventual independently-scheduled Windows sender record. It references
