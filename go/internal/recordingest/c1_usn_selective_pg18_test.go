@@ -141,6 +141,20 @@ VALUES ('ci-v1-volume-accepted',1,$1,'ci-disposable-usn-volume-origin',$2,
     if ready,local,e:=c1V1Decide(demand,accepted,c1V1Proof{});e!=nil||!ready||local{
         t.Fatalf("accepted external raw evidence not admitted: %t %t %v",ready,local,e)
     }
+    // An interval with several observations must count original occurrences
+    // once, while proving each distinct requested File-ID/USN independently.
+    absent:=demand
+    absent.identity.FileReferenceNumber="0"
+    combined,err:=c1V1AcceptedIntervalProof(ctx,tx,sourceID,[]c1V1Demand{demand,demand,absent})
+    if err!=nil{t.Fatalf("real PG18 grouped admission: %v",err)}
+    if combined.events!=accepted.events||combined.headers!=accepted.headers||
+        combined.triggers[c1V1Event{demand.identity,demand.triggers[0]}]!=2||
+        combined.triggers[c1V1Event{absent.identity,absent.triggers[0]}]!=0{
+        t.Fatalf("grouped proof changed original counts: %+v",combined)
+    }
+    if ready,_,e:=c1V1Decide(absent,combined,c1V1Proof{});ready||e==nil{
+        t.Fatalf("grouped proof admitted absent File-ID: %t %v",ready,e)
+    }
     digest:=sha256.Sum256([]byte("fi real postgres18 independently observed outcome fixture"))
     var observedRecordID int64
     err=tx.QueryRow(ctx,`
