@@ -18,7 +18,7 @@ import (
 // A bounded chunk limits PostgreSQL array arguments, transaction memory and
 // the time spent resolving new NTFS identities. The parent and child projector
 // keeps its existing generation transaction and validation/rollback behavior.
-const ntfsIdentityPrefetchBatchRows = 512
+const ntfsIdentityPrefetchBatchRows = 8192
 
 type ntfsIdentityPrefetchKey struct {
 	volumeID int64
@@ -38,6 +38,17 @@ type ntfsIdentityPrefetchResult struct {
 }
 
 func canonicalNTFSIdentityNumber(value string) (string, error) {
+    // Common Windows decimal identities need no arbitrary precision
+    // allocation or formatting. Preserve the old parser for unusual input.
+    if len(value)>0 {
+        decimal:=true
+        for i:=0;i<len(value);i++{if value[i]<'0'||value[i]>'9'{decimal=false;break}}
+        if decimal {
+            start:=0
+            for start<len(value)-1&&value[start]=='0'{start++}
+            return value[start:],nil
+        }
+    }
 	n, ok := new(big.Int).SetString(value, 10)
 	if !ok || n.Sign() < 0 {
 		return "", fmt.Errorf("invalid nonnegative NTFS identity numeric %q", value)
@@ -164,31 +175,17 @@ func prefetchNTFSObjectBatch(ctx context.Context, tx pgx.Tx, cache *ntfsObjectCa
 		}
 	}
 	if len(missing) > 0 {
-		volumes, frns, sequences, methods := ntfsIdentityPrefetchArrays(missing)
-		_, err := tx.Exec(ctx, `
-INSERT INTO fi.ntfs_object (
-    ntfs_volume_id, identity_method_version, file_reference_number, sequence_number
-)
-SELECT requested.volume_id, requested.method, requested.frn::numeric, requested.sequence::numeric
-FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])
-    AS requested(volume_id, frn, sequence, method)
--- Enforce the same key order at the SQL INSERT boundary as in the shared
--- File/Other Go prefetch sorter; array ordering alone is not an SQL guarantee.
-ORDER BY requested.volume_id, requested.frn::numeric, requested.sequence::numeric
-ON CONFLICT (ntfs_volume_id, file_reference_number, sequence_number) DO NOTHING
-`, volumes, frns, sequences, methods)
-		if err != nil {
-			return fmt.Errorf("insert FI batched NTFS identities: %w", err)
-		}
-		// Re-select rather than relying on generated sequence IDs or RETURNING
-		// order. Also sees a concurrently inserted identity after ON CONFLICT.
-		inserted, err := selectNTFSObjectBatch(ctx, tx, missing)
-		if err != nil {
-			return err
-		}
-		for key, result := range inserted {
-			existing[key] = result
-		}
+        inserted,err:=insertNTFSObjectBatch(ctx,tx,missing)
+        if err!=nil{return err}
+        conflicts,err:=mergeNTFSInsertedIdentities(existing,missing,inserted)
+        if err!=nil{return err}
+        // ON CONFLICT may skip rows inserted concurrently after the first
+        // SELECT. Only those keys require a new READ COMMITTED lookup.
+        if len(conflicts)>0{
+            concurrent,err:=selectNTFSObjectBatch(ctx,tx,conflicts)
+            if err!=nil{return err}
+            for key,result:=range concurrent{existing[key]=result}
+        }
 	}
 	if len(existing) != len(requests) {
 		return fmt.Errorf("FI NTFS identity prefetch resolved %d of %d identities", len(existing), len(requests))
@@ -237,8 +234,12 @@ JOIN fi.ntfs_object AS obj
 	if err != nil {
 		return nil, fmt.Errorf("read FI batched NTFS identities: %w", err)
 	}
+    return readNTFSIdentityBatchRows(rows,len(requests))
+}
+
+func readNTFSIdentityBatchRows(rows pgx.Rows,capacity int)(map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult,error){
 	defer rows.Close()
-	results := make(map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult, len(requests))
+	results := make(map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult, capacity)
 	for rows.Next() {
 		var key ntfsIdentityPrefetchKey
 		var result ntfsIdentityPrefetchResult
@@ -257,4 +258,46 @@ JOIN fi.ntfs_object AS obj
 		return nil, fmt.Errorf("iterate FI batched NTFS identities: %w", err)
 	}
 	return results, nil
+}
+
+func insertNTFSObjectBatch(ctx context.Context,tx pgx.Tx,requests []*ntfsIdentityPrefetchRequest)(map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult,error){
+    volumes,frns,sequences,methods:=ntfsIdentityPrefetchArrays(requests)
+    rows,err:=tx.Query(ctx,`
+INSERT INTO fi.ntfs_object (
+    ntfs_volume_id, identity_method_version, file_reference_number, sequence_number
+)
+SELECT requested.volume_id, requested.method, requested.frn::numeric, requested.sequence::numeric
+FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[])
+    AS requested(volume_id, frn, sequence, method)
+-- Enforce the same key order at the SQL INSERT boundary as in the shared
+-- File/Other Go prefetch sorter; array ordering alone is not an SQL guarantee.
+ORDER BY requested.volume_id, requested.frn::numeric, requested.sequence::numeric
+ON CONFLICT (ntfs_volume_id, file_reference_number, sequence_number) DO NOTHING
+
+RETURNING ntfs_volume_id,file_reference_number::text,sequence_number::text,
+          ntfs_object_id,identity_method_version
+`,volumes,frns,sequences,methods)
+    if err!=nil{return nil,fmt.Errorf("insert FI batched NTFS identities: %w",err)}
+    return readNTFSIdentityBatchRows(rows,len(requests))
+}
+
+// INSERT RETURNING provides authoritative IDs without relying on row
+// order or sequence arithmetic. Reject unexpected keys or methods and
+// only request another lookup for keys the INSERT did not return.
+func mergeNTFSInsertedIdentities(existing map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult,
+    missing []*ntfsIdentityPrefetchRequest,inserted map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult)([]*ntfsIdentityPrefetchRequest,error){
+    conflicts:=make([]*ntfsIdentityPrefetchRequest,0)
+    matched:=0
+    for _,req:=range missing{
+        got,ok:=inserted[req.key]
+        if !ok{conflicts=append(conflicts,req);continue}
+        if got.id<=0||got.method!=req.method{
+            return nil,errors.New("FI NTFS inserted identity method or ID conflicts with request")
+        }
+        if _,duplicate:=existing[req.key];duplicate{return nil,errors.New("FI NTFS identity already resolved before insert")}
+        matched++
+    }
+    if matched!=len(inserted){return nil,errors.New("FI NTFS insert returned unexpected identity")}
+    for key,result:=range inserted{existing[key]=result}
+    return conflicts,nil
 }

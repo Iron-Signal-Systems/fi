@@ -18,6 +18,7 @@ type identityPrefetchNoSQLTx struct{ pgx.Tx }
 func TestCanonicalNTFSIdentityNumber(t *testing.T) {
 	for _, test := range []struct{ input, want string }{
 		{"0", "0"}, {"0000000000123", "123"}, {"18446744073709551615", "18446744073709551615"},
+        {"000","0"},{"+001","1"},{"-0","0"},{"184467440737095516160","184467440737095516160"},
 	} {
 		got, err := canonicalNTFSIdentityNumber(test.input)
 		if err != nil || got != test.want {
@@ -91,5 +92,33 @@ func TestNTFSIdentitySharedFileAndServerBaselineLockOrdering(t *testing.T) {
         if a[i]!=want[i]||b[i]!=want[i]{
             t.Fatalf("different lock order from opposite source traversal at %d: left=%+v right=%+v want=%+v",i,a[i],b[i],want[i])
         }
+    }
+}
+
+func TestNTFSIdentityInsertReturningOnlyReloadsConflicts(t *testing.T){
+    key:=func(frn string)ntfsIdentityPrefetchKey{return ntfsIdentityPrefetchKey{volumeID:1,frn:frn,sequence:"7"}}
+    missing:=[]*ntfsIdentityPrefetchRequest{{key:key("2"),method:"v1"},{key:key("3"),method:"v1"},{key:key("4"),method:"v1"}}
+    existing:=map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult{key("1"):{id:11,method:"v1"}}
+    inserted:=map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult{key("4"):{id:14,method:"v1"},key("2"):{id:12,method:"v1"}}
+    conflicts,err:=mergeNTFSInsertedIdentities(existing,missing,inserted)
+    if err!=nil||len(conflicts)!=1||conflicts[0].key!=key("3")||len(existing)!=3||existing[key("4")].id!=14{
+        t.Fatalf("inserted IDs or conflict roster incorrect: %v %v",conflicts,err)
+    }
+    for _,bad:=range []map[ntfsIdentityPrefetchKey]ntfsIdentityPrefetchResult{
+        {key("999"):{id:99,method:"v1"}},
+        {key("3"):{id:13,method:"wrong"}},
+        {key("3"):{id:0,method:"v1"}},
+    }{
+        if _,err:=mergeNTFSInsertedIdentities(existing,missing[1:2],bad);err==nil{t.Fatal("invalid returning roster accepted")}
+        if len(existing)!=3{t.Fatal("invalid returning roster mutated cache candidates")}
+    }
+}
+
+func BenchmarkCanonicalNTFSIdentityNumber(b *testing.B){
+    for _,value:=range []string{"18446744073709551615","0000000000123"}{
+        b.Run(value,func(b *testing.B){
+            b.ReportAllocs()
+            for i:=0;i<b.N;i++{if _,err:=canonicalNTFSIdentityNumber(value);err!=nil{b.Fatal(err)}}
+        })
     }
 }

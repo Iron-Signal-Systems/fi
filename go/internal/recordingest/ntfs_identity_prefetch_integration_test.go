@@ -140,6 +140,25 @@ func TestNTFSIdentityPrefetchPostgreSQL(t *testing.T) {
 	if count != 3 {
 		t.Fatalf("batch produced %d identities, expected 3", count)
 	}
+    // One full-sized identity handoff: newly inserted keys are returned
+    // directly, and a second prefetch from an empty cache resolves the
+    // same exact database IDs without adding duplicate identities.
+    large:=make([]*ntfsIdentityPrefetchRequest,ntfsIdentityPrefetchBatchRows)
+    for i:=range large{
+        frn:=strconv.Itoa(10000+i)
+        large[i]=makeRequest(frn,"v1",object(frn,"v1"))
+    }
+    firstCache,secondCache:=newNTFSObjectCache(),newNTFSObjectCache()
+    if err:=prefetchNTFSObjectBatch(ctx,tx,firstCache,large);err!=nil{t.Fatal(err)}
+    if err:=prefetchNTFSObjectBatch(ctx,tx,secondCache,large);err!=nil{t.Fatal(err)}
+    for _,request:=range large{
+        a,found,e:=firstCache.lookup(volume,request.originals[0])
+        b,foundB,eB:=secondCache.lookup(volume,request.originals[0])
+        if e!=nil||eB!=nil||!found||!foundB||a<=0||a!=b{t.Fatal("full handoff identity mismatch")}
+    }
+    if err:=tx.QueryRow(ctx,`SELECT count(*) FROM fi.ntfs_object WHERE ntfs_volume_id=$1`,volume).Scan(&count);err!=nil||count!=3+ntfsIdentityPrefetchBatchRows{
+        t.Fatalf("full handoff count=%d err=%v",count,err)
+    }
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
