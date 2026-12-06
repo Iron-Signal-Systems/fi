@@ -36,6 +36,8 @@ type ValidatedDescriptors struct {
     Metadata records.ValidatedMetadataValues
     ObservedAt time.Time
     MetadataValidated bool
+    HashBytes uint64
+    HashCountValidated bool
 }
 
 func ValidateObservationWithDescriptors(observation Observation)(ValidatedDescriptors,error){
@@ -95,11 +97,14 @@ func validateObservation(observation Observation, descriptors *ValidatedDescript
 	if (observation.ContentHashes == nil) != (observation.ContentPrefix == nil) {
 		return &records.ValidationError{Code: "Conflict", Field: "content_observation"}
 	}
-	if observation.ContentHashes != nil {
-		if err := records.ValidateContentHashObservation(*observation.ContentHashes); err != nil {
-			return err
-		}
-	}
+    if observation.ContentHashes!=nil{
+        count,err:=records.ValidateContentHashObservationValues(*observation.ContentHashes)
+        if err!=nil{return err}
+        if descriptors!=nil{
+            descriptors.HashBytes=count
+            descriptors.HashCountValidated=true
+        }
+    }
 	if observation.ContentPrefix != nil {
         raw,err:=records.ValidateContentPrefixObservationRaw(*observation.ContentPrefix)
         if err!=nil{return err}
