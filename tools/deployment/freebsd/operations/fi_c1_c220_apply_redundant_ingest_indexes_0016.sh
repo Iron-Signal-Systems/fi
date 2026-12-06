@@ -12,31 +12,6 @@ expected=79900a6555a4cb6832cc506f95b1cf3d698dbf0521b6fe71dc94115eb48e4900
 [ -f "$migration" ] && [ ! -L "$migration" ] || fail "canonical migration missing"
 if command -v sha256 >/dev/null 2>&1;then actual=$(sha256 -q "$migration");else actual=$(sha256sum "$migration" | awk '{print $1}');fi
 [ "$actual" = "$expected" ] || fail "canonical migration checksum differs"
-if [ "$#" -eq 1 ] && [ "$1" = --selftest ];then
- echo "FI V1 0016 SELFTEST PASS sha256=$actual"
- exit 0
-fi
-if [ "$#" -eq 1 ] && [ "$1" = --preflight ];then mode=preflight
-elif [ "$#" -eq 3 ] && [ "$1" = --apply ] && [ "$2" = AUTHORIZE_FI_V1_DEV_REDUNDANT_INDEXES_0016 ];then
- mode=apply
- backup=$3
- case "$backup" in /*) ;; *) fail "absolute new private rollback directory required";; esac
- [ ! -e "$backup" ] && [ ! -L "$backup" ] || fail "rollback directory already exists"
-else fail "usage: $0 --selftest|--preflight|--apply AUTHORIZE_FI_V1_DEV_REDUNDANT_INDEXES_0016 /absolute/new/rollback-dir";fi
-[ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] && [ "$(id -u)" -eq 0 ] || fail "physical root@c220 required"
-jls -j fi-sor >/dev/null || fail "fi-sor unavailable"
-pg(){ jexec -U postgres fi-sor /usr/local/bin/psql -X -w -At -v ON_ERROR_STOP=1 -P pager=off -h /var/db/fi/sor/run -p 5432 -d fi "$@"; }
-[ "$(pg -c "SELECT current_database()='fi' AND current_user='postgres' AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery()
- AND current_setting('server_version_num')::integer BETWEEN 180000 AND 189999
- AND current_setting('data_directory')='/var/db/fi/sor/postgres'
- AND (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)")" = t ] || fail "unexpected development database"
-offline(){
- for service in fi_c1_sor_live fi_c1_sor_local;do
-  if jexec fi-sor service "$service" onestatus >/dev/null 2>&1;then fail "$service running";fi
- done
- if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail "C1 process active";fi
-}
-offline
 guard(){
  cat <<'SQL'
 SET LOCAL search_path=pg_catalog;
@@ -99,16 +74,7 @@ END
 $guard$;
 SQL
 }
-{
- echo 'BEGIN READ ONLY;'
- guard
- echo 'COMMIT;'
-} | pg >/dev/null || fail "catalog preflight failed (mixed/already-applied states require review)"
-echo "FI V1 0016 PREFLIGHT PASS canonical_and_pending=true unique_coverage=true sql_mutation=false"
-[ "$mode" = apply ] || exit 0
-# The rollback is the original, exact CREATE INDEX definitions. It is saved
-# before DDL and never executed automatically; review old-binary compatibility.
-mkdir -m 0700 "$backup" || fail "cannot create private rollback directory"
+rollback_sql(){
 {
  echo 'BEGIN;'
  echo "SET LOCAL lock_timeout='5s';"
@@ -119,10 +85,9 @@ mkdir -m 0700 "$backup" || fail "cannot create private rollback directory"
   printf 'CREATE INDEX usn_volume_change_interval_idx ON %s.usn_volume_change(source_id,capture_scope_id,journal_id,start_usn,next_usn,source_batch_sha256);\n' "$s"
  done
  echo 'COMMIT;'
-} > "$backup/rollback-0016.sql"
-[ -s "$backup/rollback-0016.sql" ] || fail "rollback SQL missing"
-sha256 -q "$backup/rollback-0016.sql" > "$backup/rollback-0016.sha256"
-offline
+}
+}
+apply_sql(){
 {
  echo 'BEGIN;'
  echo "SET LOCAL lock_timeout='5s';"
@@ -143,6 +108,55 @@ END
 $verify$;
 COMMIT;
 SQL
-} | pg || fail "DDL failed or outcome uncertain; inspect both schemas; do not retry blindly"
+}
+}
+# Emit the exact reviewed SQL for disposable PG18 tests; no database access.
+if [ "$#" -eq 1 ];then
+ case "$1" in
+  --print-guard) guard; exit 0;;
+  --print-apply-sql) apply_sql; exit 0;;
+  --print-rollback-sql) rollback_sql; exit 0;;
+ esac
+fi
+if [ "$#" -eq 1 ] && [ "$1" = --selftest ];then
+ echo "FI V1 0016 SELFTEST PASS sha256=$actual"
+ exit 0
+fi
+if [ "$#" -eq 1 ] && [ "$1" = --preflight ];then mode=preflight
+elif [ "$#" -eq 3 ] && [ "$1" = --apply ] && [ "$2" = AUTHORIZE_FI_V1_DEV_REDUNDANT_INDEXES_0016 ];then
+ mode=apply
+ backup=$3
+ case "$backup" in /*) ;; *) fail "absolute new private rollback directory required";; esac
+ [ ! -e "$backup" ] && [ ! -L "$backup" ] || fail "rollback directory already exists"
+else fail "usage: $0 --selftest|--preflight|--apply AUTHORIZE_FI_V1_DEV_REDUNDANT_INDEXES_0016 /absolute/new/rollback-dir";fi
+[ "$(uname -s)" = FreeBSD ] && [ "$(hostname -s)" = c220 ] && [ "$(id -u)" -eq 0 ] || fail "physical root@c220 required"
+jls -j fi-sor >/dev/null || fail "fi-sor unavailable"
+pg(){ jexec -U postgres fi-sor /usr/local/bin/psql -X -w -At -v ON_ERROR_STOP=1 -P pager=off -h /var/db/fi/sor/run -p 5432 -d fi "$@"; }
+[ "$(pg -c "SELECT current_database()='fi' AND current_user='postgres' AND inet_server_addr() IS NULL AND NOT pg_is_in_recovery()
+ AND current_setting('server_version_num')::integer BETWEEN 180000 AND 189999
+ AND current_setting('data_directory')='/var/db/fi/sor/postgres'
+ AND (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)")" = t ] || fail "unexpected development database"
+offline(){
+ for service in fi_c1_sor_live fi_c1_sor_local;do
+  if jexec fi-sor service "$service" onestatus >/dev/null 2>&1;then fail "$service running";fi
+ done
+ if jexec fi-sor pgrep -f '^/usr/local/sbin/fi-c1-sor-' >/dev/null 2>&1;then fail "C1 process active";fi
+}
+offline
+{
+ echo 'BEGIN READ ONLY;'
+ guard
+ echo 'COMMIT;'
+} | pg >/dev/null || fail "catalog preflight failed (mixed/already-applied states require review)"
+echo "FI V1 0016 PREFLIGHT PASS canonical_and_pending=true unique_coverage=true sql_mutation=false"
+[ "$mode" = apply ] || exit 0
+# The rollback is the original, exact CREATE INDEX definitions. It is saved
+# before DDL and never executed automatically; review old-binary compatibility.
+mkdir -m 0700 "$backup" || fail "cannot create private rollback directory"
+rollback_sql > "$backup/rollback-0016.sql"
+[ -s "$backup/rollback-0016.sql" ] || fail "rollback SQL missing"
+sha256 -q "$backup/rollback-0016.sql" > "$backup/rollback-0016.sha256"
+offline
+apply_sql | pg || fail "DDL failed or outcome uncertain; inspect both schemas; do not retry blindly"
 [ "$(pg -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('fi','fi_c1_pending') AND c.relname IN ('ingest_journal_attempt_idx','usn_volume_change_interval_idx')")" = 0 ] || fail "postcommit verification failed"
 echo "FI V1 0016 INSTALL PASS canonical_and_pending=true indexes_only=true services_unchanged=true rollback=$backup"
