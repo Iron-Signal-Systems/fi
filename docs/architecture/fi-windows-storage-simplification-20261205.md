@@ -47,3 +47,7 @@ Implemented on the development branch:
 6. Measure startup phases and native CPU, I/O, reservation, enumeration, hash and verification counts. Replace repeated work and idle scans with owner-driven notifications where safe; validate worker contention across lanes. Preserve least privilege and exact provenance.
 7. Tests: full Windows CI and existing security gates, native 22B checkpoint contention and recovery fault injection, sustained live workload, 20-million-file baseline, concurrent capture and outage/ACK reclamation. Compare actual record count, byte size, age/closure reason, batches, CPU and disk I/O against the installed candidate. No deployment or release until acceptance passes.
 
+
+### December 6 incremental batching work
+
+Streaming and deterministic replay now use the same encoded record/byte boundary decision. The age decision is defined and unit-tested but not yet wired to live producer scheduling. A private open-batch sync witness can preserve batch identity, exact byte length, record count and digest without closing the writer. A read-only recovery verifier checks that committed prefix and reports an uncommitted suffix without modifying it. These primitives are not yet bound to the baseline progress transaction: the old flush-before-checkpoint remains mandatory until recovery across open/prepared/finalized states and accounting restoration are implemented. Grouped Security recovery now verifies raw membership once rather than doing a redundant preliminary traversal; the frozen source and exact release checks remain mandatory.
