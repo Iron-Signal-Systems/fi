@@ -43,8 +43,7 @@ import (
     if !needsBaselineIdentity{return nil,nil}
     cache,_:=ctx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache)
     if cache==nil{return nil,errors.New("FI P6 Other: C1 NTFS identity prefetch cache missing")}
-    byKey:=make(map[ntfsIdentityPrefetchKey]*ntfsIdentityPrefetchRequest)
-    requests:=make([]*ntfsIdentityPrefetchRequest,0)
+    var inputs []ntfsIdentityPrefetchInput
     prepared:=make(map[int]*privateP6PreparedBaseline)
     for i,r:=range rows{
         if r.prepared.Record.RecordKind!="ServerBaselineObservation"{continue}
@@ -59,32 +58,13 @@ import (
         volumeID,err:=ensureNTFSVolume(ctx,w.tx,w.sourceID,p.Evidence.NTFS.VolumeIdentity)
         if err!=nil{return nil,fmt.Errorf("FI P6 Other: server baseline volume identity: %w",err)}
         prepared[i]=&privateP6PreparedBaseline{payload:p,scope:r.prepared.Record.ScopeID,volumeID:volumeID}
-        frn,err:=canonicalNTFSIdentityNumber(object.FileReferenceNumber)
-        if err!=nil{return nil,err}
-        sequence,err:=canonicalNTFSIdentityNumber(object.SequenceNumber)
-        if err!=nil{return nil,err}
-        key:=ntfsIdentityPrefetchKey{volumeID:volumeID,frn:frn,sequence:sequence}
-        req,found:=byKey[key]
-        if !found{
-            req=&ntfsIdentityPrefetchRequest{key:key,method:object.MethodVersion}
-            byKey[key]=req
-            requests=append(requests,req)
-        }else if req.method!=object.MethodVersion{
-            return nil,errors.New("FI P6 Other: conflicting server baseline NTFS identity methods")
-        }
-        req.originals=append(req.originals,records.NTFSObjectIdentity{
-            MethodVersion:object.MethodVersion,
-            FileReferenceNumber:object.FileReferenceNumber,
-            SequenceNumber:object.SequenceNumber,
+        inputs=append(inputs,ntfsIdentityPrefetchInput{
+            sourceID:w.sourceID,volume:p.Evidence.NTFS.VolumeIdentity,
+            objects:[]records.NTFSObjectIdentity{object},
         })
     }
-    sortNTFSIdentityPrefetchRequests(requests)
-    for start:=0;start<len(requests);start+=ntfsIdentityPrefetchBatchRows{
-        end:=start+ntfsIdentityPrefetchBatchRows
-        if end>len(requests){end=len(requests)}
-        if err:=prefetchNTFSObjectBatch(ctx,w.tx,cache,requests[start:end]);err!=nil{
-            return nil,fmt.Errorf("FI P6 Other: sorted server baseline identities %d-%d: %w",start+1,end,err)
-        }
+    if err:=prefetchNTFSIdentities(ctx,w.tx,inputs);err!=nil{
+        return nil,fmt.Errorf("FI P6 Other: server baseline identity prefetch: %w",err)
     }
     // All requested identities were checked in numeric lock order. Bind
     // the exact IDs from the transaction-local cache, never from a second

@@ -150,77 +150,95 @@ func (state *securityCoverageBulkState) flush(ctx context.Context, tx pgx.Tx) er
 		return fmt.Errorf("FI Security coverage COPY rows: got %d expected %d", copied, len(state.pending))
 	}
 
-	// The original projector used this exact policy-to-kind mapping.
-	policyRows := make([][]any, 0, 4*len(state.pending))
+	// Stream policies from the validated coverage records. The fixed
+	// four-policy mapping does not require a second materialized row set.
+	policyCount := 4 * len(state.pending)
 	rootCount := 0
 	for _, item := range state.pending {
 		rootCount += len(item.value.Roots)
-		policies := []struct {
-			kind  string
-			value records.WindowsSecurityAuditPolicyObservation
-		}{
-			{"FileSystem", item.value.FileSystemPolicy},
-			{"HandleManipulation", item.value.HandleManipulationPolicy},
-			{"DetailedFileShare", item.value.DetailedFileSharePolicy},
-			{"AuditPolicyChange", item.value.AuditPolicyChangePolicy},
-		}
-		for _, policy := range policies {
-			policyRows = append(policyRows, []any{
-				item.sourceRecordID, policy.kind, policy.value.SubcategoryGUID,
-				policy.value.AuditingInformation, policy.value.SuccessEnabled,
-				policy.value.FailureEnabled, nullString(policy.value.ReasonCode),
-			})
-		}
 	}
+	var policyRow [7]any
 
 	policyColumns := []string{
 		"source_record_id", "policy_kind", "subcategory_guid", "auditing_information",
 		"success_enabled", "failure_enabled", "reason_code",
 	}
 	copied, err = tx.CopyFrom(ctx, pgx.Identifier{"fi", "windows_security_audit_policy"}, policyColumns,
-		pgx.CopyFromSlice(len(policyRows), func(i int) ([]any, error) {
-			return policyRows[i], nil
+		pgx.CopyFromSlice(policyCount, func(i int) ([]any, error) {
+            item := &state.pending[i/4]
+            var kind string
+            var value records.WindowsSecurityAuditPolicyObservation
+            switch i%4 {
+            case 0: kind,value="FileSystem",item.value.FileSystemPolicy
+            case 1: kind,value="HandleManipulation",item.value.HandleManipulationPolicy
+            case 2: kind,value="DetailedFileShare",item.value.DetailedFileSharePolicy
+            case 3: kind,value="AuditPolicyChange",item.value.AuditPolicyChangePolicy
+            }
+            policyRow=[7]any{item.sourceRecordID,kind,value.SubcategoryGUID,
+                value.AuditingInformation,value.SuccessEnabled,value.FailureEnabled,nullString(value.ReasonCode)}
+            return policyRow[:],nil
 		}))
 	if err != nil {
 		return fmt.Errorf("FI Security coverage audit-policy COPY: %w", err)
 	}
-	if copied != int64(len(policyRows)) {
-		return fmt.Errorf("FI Security coverage audit-policy COPY rows: got %d expected %d", copied, len(policyRows))
+	if copied != int64(policyCount) {
+		return fmt.Errorf("FI Security coverage audit-policy COPY rows: got %d expected %d", copied, policyCount)
 	}
 
 	if rootCount > 0 {
-		rootRows := make([][]any, 0, rootCount)
-		for _, item := range state.pending {
-			for i, root := range item.value.Roots {
-				rootRows = append(rootRows, []any{
-					item.sourceRecordID, i + 1, root.ScopeID, root.GovernedRoot,
-					root.SACLState, root.RecommendedChangeAuditPresent,
-					root.RecommendedReadAuditPresent, nullString(root.ReasonCode),
-				})
-			}
-		}
+		// pgx consumes Values before advancing Next. Walk the original
+		// validated root vectors in their signed order, skipping empty vectors.
+		cursor := &securityCoverageRootCursor{pending:state.pending}
 		rootColumns := []string{
 			"source_record_id", "root_ordinal", "scope_id", "governed_root",
 			"sacl_state", "recommended_change_audit_present",
 			"recommended_read_audit_present", "reason_code",
 		}
 		copied, err = tx.CopyFrom(ctx, pgx.Identifier{"fi", "windows_security_root_coverage"}, rootColumns,
-			pgx.CopyFromSlice(len(rootRows), func(i int) ([]any, error) {
-				return rootRows[i], nil
-			}))
+			cursor)
 		if err != nil {
 			return fmt.Errorf("FI Security coverage governed-root COPY: %w", err)
 		}
-		if copied != int64(len(rootRows)) {
-			return fmt.Errorf("FI Security coverage governed-root COPY rows: got %d expected %d", copied, len(rootRows))
+		if copied != int64(rootCount) {
+			return fmt.Errorf("FI Security coverage governed-root COPY rows: got %d expected %d", copied, rootCount)
 		}
 	}
 
 	state.profile.CoverageBulk.Chunks++
-	state.profile.CoverageBulk.Policies += int64(len(policyRows))
+	state.profile.CoverageBulk.Policies += int64(policyCount)
 	state.profile.CoverageBulk.Records += int64(len(state.pending))
 	state.profile.CoverageBulk.Roots += int64(rootCount)
-	state.pending = nil
+	clear(state.pending)
+	state.pending = state.pending[:0]
 	state.bytes = 0
 	return nil
 }
+
+// One bounded row array; no allocation proportional to root fan-out.
+type securityCoverageRootCursor struct {
+    pending []securityCoverageBulkRecord
+    record,root int
+    values [8]any
+}
+func(c *securityCoverageRootCursor)Next()bool{
+    for c.record<len(c.pending){
+        if c.root<len(c.pending[c.record].value.Roots){
+            c.root++
+            return true
+        }
+        c.record++
+        c.root=0
+    }
+    return false
+}
+func(c *securityCoverageRootCursor)Values()([]any,error){
+    if c.record>=len(c.pending)||c.root<=0||c.root>len(c.pending[c.record].value.Roots){
+        return nil,errors.New("FI coverage COPY: no active root row")
+    }
+    item:=&c.pending[c.record]
+    root:=item.value.Roots[c.root-1]
+    c.values=[8]any{item.sourceRecordID,c.root,root.ScopeID,root.GovernedRoot,
+        root.SACLState,root.RecommendedChangeAuditPresent,root.RecommendedReadAuditPresent,nullString(root.ReasonCode)}
+    return c.values[:],nil
+}
+func(c *securityCoverageRootCursor)Err()error{return nil}

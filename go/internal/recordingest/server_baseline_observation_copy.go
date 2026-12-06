@@ -69,7 +69,8 @@ func (s *serverBaselineObservationCopyState) flush(ctx context.Context, tx pgx.T
 	if n != want { return fmt.Errorf("FI server baseline observation COPY short write: %d of %d", n, want) }
 	s.copied += n
 	s.calls++
-	s.rows = nil
+	clear(s.rows)
+	s.rows = s.rows[:0]
 	s.bytes = 0
 	return nil
 }
