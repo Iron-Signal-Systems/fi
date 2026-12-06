@@ -288,6 +288,9 @@ func(s *Store)AdoptCompletedWorkingCleanup(r BoundedRetirementRecord)error{
  if s.capacityFailed{return capturecapacity.ErrAuthority}
  if !sameIdentity(s.processed,r.After())||!cursorAtOrBefore(r.After().NextUSN,s.processed.NextUSN){return ErrConflict}
  if s.authorityFloorSHA256==r.SHA256{return nil}
+ // Live floor adoption ends the exclusive startup handoff window.
+ s.startupNativeSnapshot=nil
+ s.startupNativeCursor=Cursor{}
  if s.retention!=nil{
   if !cursorAtOrBefore(s.retention.After.NextUSN,r.Before().NextUSN)||s.retention.After==r.After(){return ErrConflict}
   if s.retention.After==r.Before()&&r.PriorSHA256!=s.authorityFloorSHA256{return ErrConflict}

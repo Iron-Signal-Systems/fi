@@ -101,6 +101,10 @@ type Store struct {
     nativeRoots nativeRootInventory
     boundedOriginal *BoundedSourceSeed
     nativeWitnessSHA256 string
+    // One-time handoff of the already verified startup ancestry to the
+    // native classifier, while the startup owner still excludes cleanup.
+    startupNativeSnapshot json.RawMessage
+    startupNativeCursor Cursor
     capacity *capturecapacity.Authority
     capacityFailed bool
     retentionMu sync.Mutex
@@ -189,6 +193,10 @@ func openStoreWithRetirement(dir string,maxPendingBytes uint64,capacity *capture
         sum:=sha256.Sum256(state)
         s.nativePreviousSHA256=hex.EncodeToString(sum[:])
         s.nativeChainReady=true
+        if s.boundedOriginal!=nil&&capacity!=nil{
+            s.startupNativeSnapshot=state
+            s.startupNativeCursor=s.capture
+        }
     }else if !errors.Is(e,os.ErrNotExist){
         return nil,fmt.Errorf("inspect native custody anchor: %w",e)
     }
@@ -327,6 +335,9 @@ func (s *Store) append(batch records.USNReadBatch,
     previousStateSHA256 string)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
+    // The startup handoff is invalid once live capture has been attempted.
+    s.startupNativeSnapshot=nil
+    s.startupNativeCursor=Cursor{}
     if s.capacityFailed{return capturecapacity.ErrAuthority}
     // This is the authoritative pre-fsync continuity check, not just a
     // restart-time tamper detector. Prevent a bad native caller from making

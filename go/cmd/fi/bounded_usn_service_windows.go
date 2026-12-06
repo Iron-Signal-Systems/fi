@@ -154,7 +154,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   live,err:=usn.QueryJournal(ctx,g.CaptureScopeID,g.RepresentativeRoot)
   if err!=nil{return err}
   if err:=verifyV2NativeResumeJournal(g,b.store.CaptureCursor(),live);err!=nil{return err}
-  b.deferred,err=ficustody.RecoverBoundedDeferredCapture(b.store,b.seed,b.auditWitness)
+  b.deferred,err=ficustody.RestoreBoundedDeferredCaptureAtStartup(b.store,b.seed,b.auditWitness)
   if err!=nil{return err}
   b.history,err=usncapture.OpenBoundedDirectoryHistoryAtRetirement(b.route.QueueDir,b.seed,a,false,retired)
   if err!=nil{return err}
