@@ -7,171 +7,23 @@ package recordingest
 
 import (
     "context"
-    "encoding/base64"
-    "encoding/hex"
-    "errors"
-    "math/big"
     "testing"
     "time"
 
-    "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/jackc/pgx/v5"
-    "github.com/jackc/pgx/v5/pgtype"
 )
 
 // The direct candidate transfers compact SQL interval IDs once resolved
 // from exact native keys. It never materializes a second legacy event row
 // or stages the wide interval tuple for every event. This fixture uses
 // validated Go payloads and a bounded pgx COPY cursor, not SQL conversion.
-const ciCompactStageDDL = `
-CREATE TEMP TABLE fi_ci_usn_compact_stage (
- source_record_id bigint NOT NULL,
- interval_id bigint NOT NULL,
- ordinal integer NOT NULL,
- file_method text NOT NULL,file_number numeric(20,0) NOT NULL,file_sequence integer NOT NULL,
- parent_method text NOT NULL,parent_number numeric(20,0) NOT NULL,parent_sequence integer NOT NULL,
- usn numeric(20,0) NOT NULL,event_timestamp timestamptz NOT NULL,
- major_version smallint NOT NULL,minor_version smallint NOT NULL,
- reason_raw bigint NOT NULL,source_info_raw bigint NOT NULL,security_id bigint NOT NULL,
- attributes bigint NOT NULL,filename bytea NOT NULL,
- scope_class text,scope_reason text
-) ON COMMIT DROP
-`
-var ciCompactColumns=[]string{
- "source_record_id","interval_id","ordinal","file_method","file_number","file_sequence",
- "parent_method","parent_number","parent_sequence","usn","event_timestamp","major_version",
- "minor_version","reason_raw","source_info_raw","security_id","attributes","filename","scope_class","scope_reason",
-}
-type ciCompactRow struct{
- source,interval int64
- ordinal int
- event records.USNChangeObservation
- class,reason string
- raw bool
-}
-type ciCompactCursor struct{
- rows []ciCompactRow
- offset int
- values [20]any
- numeric [3]big.Int
- err error
-}
-func(c *ciCompactCursor) number(i int,s string)pgtype.Numeric{
- n,e:=strictScopedDecimal(s)
- if e!=nil{c.err=e;return pgtype.Numeric{}}
- c.numeric[i].SetUint64(n)
- return pgtype.Numeric{Int:&c.numeric[i],Valid:true}
-}
-func(c *ciCompactCursor) integer(s string)int64{
- n,e:=strictScopedDecimal(s)
- if e!=nil{c.err=e}
- return int64(n)
-}
-func(c *ciCompactCursor)Next()bool{
- if c.err!=nil||c.offset>=len(c.rows){return false}
- r:=c.rows[c.offset]
- e:=r.event
- at,err:=time.Parse(time.RFC3339Nano,e.Timestamp)
- if err!=nil{c.err=err;return false}
- name,err:=base64.RawURLEncoding.DecodeString(e.FileNameUTF16LEBase64URL)
- if err!=nil{c.err=err;return false}
- var class,reason any
- if !r.raw{class,reason=r.class,r.reason}
- c.values=[20]any{r.source,r.interval,r.ordinal,
- e.FileIdentity.MethodVersion,c.number(0,e.FileIdentity.FileReferenceNumber),int32(c.integer(e.FileIdentity.SequenceNumber)),
- e.ParentIdentity.MethodVersion,c.number(1,e.ParentIdentity.FileReferenceNumber),int32(c.integer(e.ParentIdentity.SequenceNumber)),
- c.number(2,e.USN),at,int16(2),int16(c.integer(e.MinorVersion)),
- c.integer(e.ReasonRaw),c.integer(e.SourceInfoRaw),c.integer(e.SecurityID),c.integer(e.FileAttributesRaw),name,class,reason}
- c.offset++
- return c.err==nil
-}
-func(c *ciCompactCursor)Values()([]any,error){return c.values[:],c.err}
-func(c *ciCompactCursor)Err()error{return c.err}
-
-func ciCompactResolve(ctx context.Context,tx pgx.Tx,source string,fs []scopedUSNProjection)([]int64,error){
- scopes,journals,starts,ends:=make([]string,0,len(fs)),make([]string,0,len(fs)),make([]string,0,len(fs)),make([]string,0,len(fs))
- digests:=make([][]byte,0,len(fs))
- counts:=make([]int32,0,len(fs))
- for _,f:=range fs{
-  v:=f.value
-  d,err:=hex.DecodeString(v.SourceBatchSHA256);if err!=nil{return nil,err}
-  scopes=append(scopes,v.CaptureScopeID)
-  journals=append(journals,v.JournalID)
-  starts=append(starts,v.StartUSN)
-  ends=append(ends,v.NextUSN)
-  digests=append(digests,d)
-  counts=append(counts,int32(v.SourceRecordCount))
- }
- const input=`unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::bytea[],$7::int[]) WITH ORDINALITY AS v(scope,journal,first,last,digest,n,pos)`
- args:=[]any{source,scopes,journals,starts,ends,digests,counts}
- if _,err:=tx.Exec(ctx,`INSERT INTO fi_ci_usn_normalized.interval(source_id,capture_scope_id,journal_id,start_usn,next_usn,digest,record_count)
- SELECT DISTINCT $1::text,scope,journal::numeric,first::numeric,last::numeric,digest,n FROM `+input+`
- ORDER BY 1,2,3,4,5,6,7 ON CONFLICT DO NOTHING`,args...);err!=nil{return nil,err}
- rows,err:=tx.Query(ctx,`SELECT v.pos,i.id FROM `+input+`
- JOIN fi_ci_usn_normalized.interval i ON i.source_id=$1 AND i.capture_scope_id=v.scope AND i.journal_id=v.journal::numeric
- AND i.start_usn=v.first::numeric AND i.next_usn=v.last::numeric AND i.digest=v.digest AND i.record_count=v.n
- ORDER BY v.pos`,args...)
- if err!=nil{return nil,err}
- defer rows.Close()
- ids:=make([]int64,0,len(fs))
- for rows.Next(){
-  var pos,id int64
-  if err:=rows.Scan(&pos,&id);err!=nil{return nil,err}
-  if pos!=int64(len(ids)+1)||id<=0{return nil,errors.New("compact normalized interval binding mismatch")}
-  ids=append(ids,id)
- }
- if err:=rows.Err();err!=nil{return nil,err}
- if len(ids)!=len(fs){return nil,errors.New("compact normalized interval cardinality mismatch")}
- return ids,nil
-}
-
-// Each flush contains one origin kind and a bounded number of events.
-// Exact stored field comparison occurs after the conflict-safe event insert
-// (a fresh READ COMMITTED snapshot), before either signed-origin link.
-func ciCompactFlush(ctx context.Context,tx pgx.Tx,rows []ciCompactRow,raw bool)error{
- if len(rows)==0{return nil}
- if len(rows)>8192{return errors.New("compact normalized stage too large")}
- copied,err:=tx.CopyFrom(ctx,pgx.Identifier{"pg_temp","fi_ci_usn_compact_stage"},ciCompactColumns,&ciCompactCursor{rows:rows})
- if err!=nil{return err}
- if copied!=int64(len(rows)){return errors.New("compact normalized stage short COPY")}
- if _,err=tx.Exec(ctx,`
-INSERT INTO fi_ci_usn_normalized.event
-SELECT DISTINCT ON (s.interval_id,s.ordinal) s.interval_id,s.ordinal,s.file_method,s.file_number,s.file_sequence,
- s.parent_method,s.parent_number,s.parent_sequence,s.usn,s.event_timestamp,
- s.major_version,s.minor_version,s.reason_raw,s.source_info_raw,s.security_id,s.attributes,s.filename
-FROM pg_temp.fi_ci_usn_compact_stage s
-WHERE NOT EXISTS(SELECT 1 FROM fi_ci_usn_normalized.event e WHERE e.interval_id=s.interval_id AND e.ordinal=s.ordinal)
-ORDER BY s.interval_id,s.ordinal
-ON CONFLICT DO NOTHING`);err!=nil{return err}
- var bad bool
- if err=tx.QueryRow(ctx,`SELECT EXISTS(
- SELECT 1 FROM pg_temp.fi_ci_usn_compact_stage s
- LEFT JOIN fi_ci_usn_normalized.interval i ON i.id=s.interval_id
- LEFT JOIN fi_ci_usn_normalized.event e ON e.interval_id=s.interval_id AND e.ordinal=s.ordinal
- WHERE i.id IS NULL OR s.ordinal<0 OR s.ordinal>=i.record_count OR s.usn<i.start_usn OR s.usn>=i.next_usn
- OR e.interval_id IS NULL OR
- ROW(e.file_method,e.file_number,e.file_sequence,e.parent_method,e.parent_number,e.parent_sequence,
- e.usn,e.event_timestamp,e.major_version,e.minor_version,e.reason_raw,e.source_info_raw,e.security_id,e.attributes,e.filename)
- IS DISTINCT FROM
- ROW(s.file_method,s.file_number,s.file_sequence,s.parent_method,s.parent_number,s.parent_sequence,
- s.usn,s.event_timestamp,s.major_version,s.minor_version,s.reason_raw,s.source_info_raw,s.security_id,s.attributes,s.filename)
- )`).Scan(&bad);err!=nil{return err}
- if bad{return errors.New("compact normalized USN fact conflict")}
- q:=`INSERT INTO fi_ci_usn_normalized.scoped_origin SELECT source_record_id,interval_id,ordinal,scope_class,scope_reason FROM pg_temp.fi_ci_usn_compact_stage`
- if raw{q=`INSERT INTO fi_ci_usn_normalized.raw_origin SELECT source_record_id,interval_id,ordinal FROM pg_temp.fi_ci_usn_compact_stage`}
- tag,err:=tx.Exec(ctx,q)
- if err!=nil{return err}
- if tag.RowsAffected()!=copied{return errors.New("compact normalized origin short insert")}
- _,err=tx.Exec(ctx,"TRUNCATE pg_temp.fi_ci_usn_compact_stage")
- return err
-}
-
 func proveCompactNormalizedUSNScale(t *testing.T,ctx context.Context,tx pgx.Tx,source string,batch int64,fixtures []scopedUSNProjection,want int64){
  t.Helper()
  exec:=func(sql string,args ...any){t.Helper();if _,err:=tx.Exec(ctx,sql,args...);err!=nil{t.Fatal(err)}}
  exec("SAVEPOINT compact_normalized_scale")
  exec("TRUNCATE fi_ci_usn_normalized.raw_origin,fi_ci_usn_normalized.scoped_origin,fi_ci_usn_normalized.event,fi_ci_usn_normalized.interval RESTART IDENTITY")
- exec(ciCompactStageDDL)
+ exec(normalizedUSNStageDDL)
+ store:=normalizedUSNDisposable
  // SourceParent fixture ordinals were assigned in source_record_id then
  // child ordinal order. Fetch that mapping explicitly, not RETURNING order.
  ids:=make([]int64,0,want)
@@ -224,27 +76,34 @@ func proveCompactNormalizedUSNScale(t *testing.T,ctx context.Context,tx pgx.Tx,s
  for _,rawFirst:=range []bool{true,false}{
   exec("SAVEPOINT compact_arrival")
   started:=time.Now()
-  intervalIDs,err:=ciCompactResolve(ctx,tx,source,fixtures)
+  intervalIDs,err:=store.resolve(ctx,tx,source,fixtures)
   if err!=nil{t.Fatal(err)}
   resolveWall:=time.Since(started)
   load:=func(raw bool)time.Duration{
    t.Helper()
    start:=time.Now()
-   rows:=make([]ciCompactRow,0,4096)
+   rows:=make([]normalizedUSNRow,0,4096)
    cursor:=0
    for i,f:=range fixtures{
     for j,e:=range f.value.Included{
      id:=f.sourceRecordID
      if raw{id=ids[cursor]}
-     rows=append(rows,ciCompactRow{source:id,interval:intervalIDs[i],ordinal:j,event:e.Source,class:e.Class,reason:e.Reason,raw:raw})
+     rows=append(rows,normalizedUSNRow{source:id,interval:intervalIDs[i],ordinal:j,event:e.Source,class:e.Class,reason:e.Reason,raw:raw})
      cursor++
-     if len(rows)==cap(rows){if err:=ciCompactFlush(ctx,tx,rows,raw);err!=nil{t.Fatal(err)};clear(rows);rows=rows[:0]}
+     if len(rows)==cap(rows){if err:=store.flush(ctx,tx,rows,raw);err!=nil{t.Fatal(err)};clear(rows);rows=rows[:0]}
     }
    }
-   if err:=ciCompactFlush(ctx,tx,rows,raw);err!=nil{t.Fatal(err)}
+   if err:=store.flush(ctx,tx,rows,raw);err!=nil{t.Fatal(err)}
    return time.Since(start)
   }
   first:=load(rawFirst)
+  // A valid event cannot acquire an origin of the wrong signed kind.
+  exec("SAVEPOINT compact_wrong_origin")
+  f:=fixtures[0]
+  wrong:=normalizedUSNRow{source:f.sourceRecordID,interval:intervalIDs[0],ordinal:0,event:f.value.Included[0].Source,raw:true}
+  if err:=store.flush(ctx,tx,[]normalizedUSNRow{wrong},true);err==nil||err.Error()!="normalized USN exact signed origin conflict"{t.Fatalf("wrong signed origin not rejected: %v",err)}
+  exec("ROLLBACK TO SAVEPOINT compact_wrong_origin")
+  exec("RELEASE SAVEPOINT compact_wrong_origin")
   second:=load(!rawFirst)
   var facts,raw,scoped int64
   if err:=tx.QueryRow(ctx,`SELECT (SELECT count(*) FROM fi_ci_usn_normalized.event),(SELECT count(*) FROM fi_ci_usn_normalized.raw_origin),(SELECT count(*) FROM fi_ci_usn_normalized.scoped_origin)`).Scan(&facts,&raw,&scoped);err!=nil{t.Fatal(err)}
