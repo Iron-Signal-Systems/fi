@@ -215,7 +215,13 @@ func main() {
 	// Trust must already be authenticated before ONE installation approval.
 	// Do not trigger a separate machine-wide root-trust authorization prompt.
 	// Discovery will fail closed if the signed installer is not trusted.
-	report := install.Discover()
+    fiveProposal:=false
+    if strings.TrimSpace(*configPath)!=""{
+        _,selected,err:=readProposedWriteoverConfig(*configPath)
+        if err!=nil{fmt.Fprintf(installError,"FI INSTALLER CONFIG FILE BLOCKED: %v\n",err);os.Exit(1)}
+        fiveProposal=selected.ProducerResources.FiveProducerConfigured()
+    }
+    report := install.DiscoverForFreshProposal(fiveProposal)
 
 	environmentPrerequisites :=
 		install.EvaluateEnvironmentPrerequisites(

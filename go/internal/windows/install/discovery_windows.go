@@ -103,6 +103,8 @@ type HostState struct {
 }
 
 type Report struct {
+    // Fresh proposal selects identity discovery only, never installed state.
+    freshFiveProducerProposal bool
 	WindowsAudit  WindowsAuditState
 	ACLs          []ACLState
 	AD            ActiveDirectoryState
@@ -1807,9 +1809,7 @@ func discoverServices(report *Report) {
 func discoverDesiredIdentitySecurityBoundary(
 	report *Report,
 ) {
-	identities,err:=deriveInstallerIdentitiesForInventory(report.Host.Computer,report.Join.Name,
-        report.Config.StorageLayout==config.IndependentStorageLayout||report.Config.Presence==presenceAbsent,
-        report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured(),report.Config.ProducerResources.FiveProducerConfigured())
+	identities,err:=discoveryInstallerIdentities(*report)
 	if err != nil {
 		report.addCheck(
 			checkFail,
@@ -2206,12 +2206,28 @@ func valueOrNotKnown(value string) string {
 	return value
 }
 
-func Discover() Report {
-	var report Report
+// discoveryInstallerIdentities is the single inventory selector for LDAP,
+ // Netlogon and direct rights discovery. An installed config remains authoritative.
+func discoveryInstallerIdentities(report Report)(DesiredFIIdentities,error){
+ fresh:=report.Config.Presence==presenceAbsent
+ return deriveInstallerIdentitiesForInventory(report.Host.Computer,report.Join.Name,
+  fresh||report.Config.StorageLayout==config.IndependentStorageLayout,
+  fresh||report.Config.ProducerResources.Configured(),
+  report.Config.ProducerResources.FiveProducerConfigured()||(fresh&&report.freshFiveProducerProposal))
+}
 
-	discoverHost(&report)
-	discoverDomainJoin(&report)
-	discoverConfig(&report)
+func Discover() Report {return DiscoverForFreshProposal(false)}
+
+// DiscoverForFreshProposal preserves the selected fresh identity inventory
+// through initial and both approval-phase rediscoveries. It does not create
+// accounts, modify configuration or infer that an unqueried gMSA is absent.
+func DiscoverForFreshProposal(five bool) Report {
+ var report Report
+
+ discoverHost(&report)
+ discoverDomainJoin(&report)
+ discoverConfig(&report)
+ report.freshFiveProducerProposal=five&&report.Config.Presence==presenceAbsent
 	discoverWindowsAudit(&report)
 	discoverTransportTrust(&report)
 	discoverServices(&report)

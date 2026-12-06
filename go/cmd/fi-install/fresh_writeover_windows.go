@@ -30,7 +30,7 @@ import (
 )
 
 // Retire clients before their shared storage authority.
-var overwriteServices=[]string{"FISender","FISecurityEngine","FIUSNEngine","FIGovernedRootCollector","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater","FIStorageAuthority"}
+var overwriteServices=[]string{"FISender","FIGovernedObservationEngine","FISecurityEngine","FIUSNEngine","FIGovernedRootCollector","FICollector","FIObjReader","FIUSNReader","FICRLRefresher","FIRootConfigUpdater","FIStorageAuthority"}
 
 func nestedFIPath(parent,child string)bool{
  p:=strings.TrimRight(strings.ToLower(filepath.Clean(parent)),"\\")
