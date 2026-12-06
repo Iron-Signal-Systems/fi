@@ -400,6 +400,19 @@ func (w *Writer) Abandon() error {
     return errors.Join(flushErr,closeErr,w.settleBatchAllocation())
 }
 
+// ForgetFinalizedBatches releases in-memory publication history only after
+// the owning producer has durably checkpointed and released those batches.
+// It never mutates files, evidence, accounting or batch identity.
+func (w *Writer) ForgetFinalizedBatches(n int) error {
+	if w == nil || n < 0 || n > len(w.finalized) {
+		return errors.New("FI finalized batch retirement count invalid")
+	}
+	clear(w.finalized[:n])
+	w.finalized = w.finalized[n:]
+	if len(w.finalized) == 0 { w.finalized = nil }
+	return nil
+}
+
 func (w *Writer) FinalizedBatches() []FinalizedBatch {
 	if w == nil {
 		return nil

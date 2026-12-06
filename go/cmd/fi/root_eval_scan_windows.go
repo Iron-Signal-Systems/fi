@@ -137,15 +137,13 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
   });err!=nil{return nil,nil,err}
   if err:=spool.CheckpointReleaseForSpool(dir,recovered);err!=nil{return nil,nil,err}
  }
- lastPublished:=0
  // Commit completed tasks, including sparse ranges beyond slow tasks, only
  // after full manifest verification and queue synchronization.
  commit:=func(counts rooteval.Counters)error{
   if err:=writer.Flush();err!=nil{return err}
   all:=writer.FinalizedBatches()
-  if lastPublished>len(all){return errors.New("root evaluation spool publication count regressed")}
   var batches []rooteval.Batch
-  for _,item:=range all[lastPublished:]{
+  for _,item:=range all{
    if err:=gate(ctx);err!=nil{return err}
    // The writer independently verifies the prepared data/manifest pair,
    // captures its exact digest under the spool publication boundary, then
@@ -168,8 +166,9 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
    }
    if err:=spool.CheckpointReleaseForSpool(dir,released);err!=nil{return err}
   }
-  lastPublished=len(all)
-  return nil
+  // The durable catalog owns this history after checkpoint and release.
+  // Do not copy the entire baseline history on every future checkpoint.
+  return writer.ForgetFinalizedBatches(len(all))
  }
  return writer,commit,nil
 }

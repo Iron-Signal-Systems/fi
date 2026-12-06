@@ -93,15 +93,20 @@ func RecoverInstalledStorage(ctx context.Context, report func(string,string)) er
 		if err := services[role].Start(); err != nil { return err }
 		return wait(role, svc.Running)
 	}
+	if err := runStorageRecoverySequence(stop, func() error { return requireStoppedWriters(serviceStatus) }, start); err != nil { return err }
+	report("complete", AuthorityServiceName)
+	return nil
+}
+
+func runStorageRecoverySequence(stop func(string) error, verifyStopped func() error, start func(string) error) error {
 	for _, role := range []string{"FISender","FIGovernedRootCollector","FICollector","FIUSNEngine","FISecurityEngine"} {
 		if err := stop(role); err != nil { return fmt.Errorf("stop %s: %w", role, err) }
 	}
-	if err := requireStoppedWriters(serviceStatus); err != nil { return err }
+	if err := verifyStopped(); err != nil { return err }
 	if err := stop(AuthorityServiceName); err != nil { return fmt.Errorf("stop authority: %w", err) }
 	if err := start(AuthorityServiceName); err != nil { return fmt.Errorf("reconcile authority: %w", err) }
 	for _, role := range []string{"FICollector","FIUSNEngine","FISecurityEngine","FIGovernedRootCollector","FISender"} {
 		if err := start(role); err != nil { return fmt.Errorf("resume %s: %w", role, err) }
 	}
-	report("complete", AuthorityServiceName)
 	return nil
 }
