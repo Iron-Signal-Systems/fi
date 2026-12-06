@@ -236,15 +236,23 @@ func visitFileChildRows(p fileObservationBulkRecord,stage int,emit func([]any)er
 	if err:=emit([]any{id, string(v.StreamInventory.State),
 		nullString(v.StreamInventory.ReasonCode)});err!=nil{return err}
     case 3:
+    var validatedNames []records.ValidatedStreamNames
+    reuseNames:=p.validatedSource!=nil&&p.validatedSource.descriptors!=nil&&p.validatedSource.descriptors.PathsAndStreamsValidated
+    if reuseNames{
+        validatedNames=p.validatedSource.descriptors.StreamNames
+        if len(validatedNames)!=len(v.StreamInventory.Streams){return fmt.Errorf("FI validated stream inventory count changed")}
+    }
 	for i, stream := range v.StreamInventory.Streams {
-		name, err := decodeBase64URL(stream.Identity.NameUTF16LEBase64URL, false, "stream.name")
-		if err != nil {
-			return err
-		}
-		rawName, err := decodeBase64URL(stream.Identity.RawNameUTF16LEBase64URL, true, "stream.raw_name")
-		if err != nil {
-			return err
-		}
+        var name,rawName []byte
+        if reuseNames{
+            name,rawName=validatedNames[i].Name,validatedNames[i].RawName
+        }else{
+            var err error
+            name,err=decodeBase64URL(stream.Identity.NameUTF16LEBase64URL,false,"stream.name")
+            if err!=nil{return err}
+            rawName,err=decodeBase64URL(stream.Identity.RawNameUTF16LEBase64URL,true,"stream.raw_name")
+            if err!=nil{return err}
+        }
 		logical, err := fileBulkNumeric(stream.LogicalSize)
 		if err != nil {
 			return fmt.Errorf("stream.logical_size: %w", err)
