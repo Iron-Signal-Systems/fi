@@ -393,7 +393,7 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
   Sender:config.SenderSettings{GenerationInterval:4*time.Minute,GenerationMaxEncodedBytes:8<<30,GenerationTransferTimeout:time.Hour,PollInterval:3*time.Second,RetryBackoff:7*time.Second,RecoveryTimeout:time.Hour},
   Spool:config.SpoolSettings{MaxBatchRecords:12345,MaxRecordBytes:16<<20,TargetBatchBytes:64<<20},
  }
- inputs.ProducerResources.Publication=config.PublicationSettings{StreamingTargetBatchBytes:16<<20,BaselineCheckpointEvery:45*time.Second,BaselineCheckpointEntries:2048,USNPublicationEvery:2*time.Minute,USNGroupMaxBytes:96<<20}
+ inputs.ProducerResources.Publication=config.PublicationSettings{StreamingTargetBatchBytes:16<<20,BatchMaxAge:3*time.Minute,BaselineCheckpointEvery:45*time.Second,BaselineCheckpointEntries:2048,USNPublicationEvery:2*time.Minute,USNGroupMaxBytes:96<<20}
  contractOnly:=func(config.Config)error{return nil}
  proposal,err:=buildDeploymentConfigProposalWithIsolation(report,inputs,deploymentConfigSourceManual,"","",contractOnly)
  if err!=nil{t.Fatal(err)}
@@ -408,6 +408,10 @@ func TestBoundedFreshProposalPreservesApprovedStorageThroughActivation(t *testin
  changedCapacity.BoundedStorage.ProducerCapacity.Security.RolloverBytes=600<<20
  capacity,err:=buildDeploymentConfigProposalWithIsolation(report,changedCapacity,deploymentConfigSourceManual,"","",contractOnly)
  if err!=nil||capacity.DigestSHA256==proposal.DigestSHA256{t.Fatal("producer capacity not bound to approval",err)}
+ changedAge:=inputs
+ changedAge.ProducerResources.Publication.BatchMaxAge=4*time.Minute
+ age,err:=buildDeploymentConfigProposalWithIsolation(report,changedAge,deploymentConfigSourceManual,"","",contractOnly)
+ if err!=nil||age.DigestSHA256==proposal.DigestSHA256{t.Fatal("batch age not bound to approval",err)}
  changedTuning:=inputs
  changedTuning.OperationalTuning.Sender.GenerationInterval=3*time.Minute
  tuned,err:=buildDeploymentConfigProposalWithIsolation(report,changedTuning,deploymentConfigSourceManual,"","",contractOnly)
