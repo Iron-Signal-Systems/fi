@@ -198,18 +198,9 @@ WHERE h.source_id=$1 AND g.source_id=$1 AND h.capture_scope_id=$2
     if err!=nil{return q,err}
     var counts []int64
     err=tx.QueryRow(ctx,`
-WITH accepted_origins AS MATERIALIZED (
- SELECT g.recorded_generation_id
- FROM fi.recorded_generation g
- JOIN fi.ingest_journal j ON j.source_id=g.source_id AND j.generation_id=g.generation_id
-   AND j.outcome='Accepted'
- WHERE g.source_id=$1
- GROUP BY g.recorded_generation_id,g.transfer_sha256,g.record_count
- HAVING count(*)=1 AND count(*) FILTER (
-   WHERE j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count
- )=1
-), events AS MATERIALIZED (
- SELECT c.source_record_count,c.usn,c.file_identity_method,c.file_reference_number,c.file_sequence_number
+WITH interval_events AS MATERIALIZED (
+ SELECT c.source_record_count,c.usn,c.file_identity_method,c.file_reference_number,c.file_sequence_number,
+        g.recorded_generation_id
  FROM fi.usn_volume_change c
  JOIN fi.source_record sr ON sr.source_record_id=c.source_record_id
  JOIN fi.source_batch sb USING(source_batch_id)
@@ -217,7 +208,19 @@ WITH accepted_origins AS MATERIALIZED (
  WHERE c.source_id=$1 AND g.source_id=$1 AND c.capture_scope_id=$2
  AND sr.record_kind='USNVolumeChange' AND sr.scope_id=$2
  AND c.journal_id=$3::text::numeric AND c.start_usn=$4::text::numeric AND c.next_usn=$5::text::numeric AND c.source_batch_sha256=$6
- AND EXISTS(SELECT 1 FROM accepted_origins a WHERE a.recorded_generation_id=g.recorded_generation_id)
+), accepted_origins AS MATERIALIZED (
+ SELECT g.recorded_generation_id
+ FROM (SELECT DISTINCT recorded_generation_id FROM interval_events) needed
+ JOIN fi.recorded_generation g USING(recorded_generation_id)
+ JOIN fi.ingest_journal j ON j.source_id=g.source_id AND j.generation_id=g.generation_id
+   AND j.outcome='Accepted'
+ GROUP BY g.recorded_generation_id,g.transfer_sha256,g.record_count
+ HAVING count(*)=1 AND count(*) FILTER (
+   WHERE j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count
+ )=1
+), events AS MATERIALIZED (
+ SELECT e.* FROM interval_events e
+ JOIN accepted_origins a USING(recorded_generation_id)
 ), requested AS MATERIALIZED (
  SELECT value->>'method' AS method,(value->>'reference')::numeric AS reference_number,
    (value->>'sequence')::numeric AS sequence_number,(value->>'usn')::numeric AS usn,ordinal

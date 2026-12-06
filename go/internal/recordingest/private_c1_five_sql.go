@@ -694,8 +694,6 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
         fence:=w.readyOwner.sourceFence(w.sourceID)
         fence.RLock()
         defer fence.RUnlock()
-        w.readyOwner.writes.RLock()
-        defer w.readyOwner.writes.RUnlock()
     }
     lane.mu.Lock()
     previous:=lane.err
@@ -843,8 +841,6 @@ func(w *privateC1FiveSQL) writeSource(ctx context.Context,rows []privateP6Record
         fence:=w.readyOwner.sourceFence(w.sourceID)
         fence.RLock()
         defer fence.RUnlock()
-        w.readyOwner.writes.RLock()
-        defer w.readyOwner.writes.RUnlock()
     }
     startedSource:=time.Now()
     tx,err:=w.parent.Begin(ctx)

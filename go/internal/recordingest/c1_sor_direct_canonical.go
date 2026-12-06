@@ -190,7 +190,7 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     owner:=s.readyOwner
     key:=c1ReadyGenerationKey{source:start.SourceID,generation:start.GenerationID}
     if owner!=nil{
-        // Match SQL writer lock order: source, owner, then global gate.
+        // Match SQL writer lock order: source, then owner.
         fence:=owner.sourceFence(start.SourceID)
         fence.RLock()
         defer fence.RUnlock()
@@ -201,8 +201,6 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
         if _,exists:=owner.active[key];exists||len(owner.active)>=owner.maxGenerations{
             return nil,errors.New("C1 READY: duplicate generation or admission capacity exceeded")
         }
-        owner.writes.RLock()
-        defer owner.writes.RUnlock()
     }
     conn,_,err:=openC1SoRLocalSQL(ctx,s.DSN,"")
     if err!=nil{return nil,err}
