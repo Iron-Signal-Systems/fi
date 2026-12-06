@@ -55,7 +55,7 @@ func TestC1ValidatedACECopyMatchesOriginal(t *testing.T){
             for i,ace:=range aces{
                 want,_,err:=prepareACECopyRow(42,ace)
                 if err!=nil{t.Fatal(err)}
-                if !reflect.DeepEqual(got[i],want){t.Fatalf("ACE %d changed: %v vs %v",i,got[i],want)}
+                if !reflect.DeepEqual(got[i][:],want){t.Fatalf("ACE %d changed: %v vs %v",i,got[i],want)}
             }
             if &got[0][6].([]byte)[0]!=&validated[28]{t.Fatal("ACE bytes copied instead of reused")}
             for _,bad:=range [][]byte{validated[:19],validated[:30],validated[:51]}{
