@@ -118,3 +118,26 @@ func TestC1SoRLocalMatchesProvenHeaderFirstSecurityBuffer(t *testing.T){
         t.Fatalf("C1 native Security buffer regressed: %+v",limit)
     }
 }
+
+func TestC1SoRLocalPrecheckedREADYIdentityCannotChange(t *testing.T){
+    g:=c1SoRLocalPlanFixture(1)
+    c:=C1SoRLocalConfig{
+        SourceID:g.Receipt.Descriptor.SourceID,
+        WorkerDSN:"host=/var/run/postgresql port=5432 user=fi_c1_writer dbname=fi",
+        PublisherDSN:"host=/var/run/postgresql port=5432 user=fi_c1_publisher dbname=fi",
+        SQLWorkersMax:32,
+        Custody:C1NativeBCustodyConfig{
+            CustodyRoot:"/receiver/generation",RecordedRoot:"/receiver/recorded",
+            MaxCanonicalBytes:75161927680,MaxEncodedBytes:68719476736,MaxManifestBytes:1048576,
+        },
+    }
+    for _,identity:=range []c1ReadyReceiptIdentity{
+        {generationID:"foreign",receiptSHA:g.ReceiptSHA256},
+        {generationID:g.Receipt.Descriptor.GenerationID,receiptSHA:strings.Repeat("b",64)},
+    }{
+        _,err:=runC1SoRLocalGeneration(context.Background(),c,g,&identity)
+        if err==nil||!strings.Contains(err.Error(),"prechecked READY identity differs"){
+            t.Fatalf("mismatched scheduled identity was not rejected before SQL: %v",err)
+        }
+    }
+}

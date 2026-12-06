@@ -114,7 +114,7 @@ JOIN fi.usn_selective_observation o ON o.source_record_id=claimed.source_record_
 LEFT JOIN (
  SELECT h.source_record_id AS header_id,obj.ntfs_object_id,
         original.usn,count(*) AS occurrences
- FROM (SELECT DISTINCT o.original_capture_source_record_id,o.file_ntfs_object_id
+ FROM (SELECT DISTINCT o.original_capture_source_record_id,o.file_ntfs_object_id,c.usn
        FROM claimed c JOIN fi.usn_selective_observation o USING(source_record_id)) wanted
  JOIN fi.usn_volume_header h ON h.source_record_id=wanted.original_capture_source_record_id
  JOIN fi.ntfs_object obj ON obj.ntfs_object_id=wanted.file_ntfs_object_id
@@ -129,6 +129,7 @@ LEFT JOIN (
   AND original.file_identity_method=obj.identity_method_version
   AND original.file_reference_number=obj.file_reference_number
   AND original.file_sequence_number=obj.sequence_number
+  AND original.usn=wanted.usn
  JOIN fi.source_record sr ON sr.source_record_id=original.source_record_id
  JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
  JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
