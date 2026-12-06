@@ -96,6 +96,26 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
         limits,err=c1SelectiveLimits()
         if err!=nil{return err}
     }
+    // Modern source facts have no scoped-to-raw SQL dependency. A
+    // mixed legacy/selective handoff retains its original order.
+    scopedGrouped:=bulkEnabled&&len(scoped)>0
+    if scopedGrouped{
+        for _,r:=range rows{
+            switch r.prepared.Record.RecordKind{
+            case "USNScopedCapture","USNVolumeHeader","USNVolumeChange","USNCustodyExclusion":
+            default:scopedGrouped=false
+            }
+        }
+    }
+    if scopedGrouped{
+        captures:=make([]scopedUSNProjection,0,len(scoped))
+        for i,r:=range rows{
+            if v,ok:=scoped[i];ok{
+                captures=append(captures,scopedUSNProjection{sourceRecordID:ids[i],scopeID:r.prepared.Record.ScopeID,value:v})
+            }
+        }
+        if err:=projectValidatedUSNScopedCaptures(ctx,w.tx,w.sourceID,captures);err!=nil{return err}
+    }
     var pending []c1SelectiveBulkItem
     pendingBytes,pendingTriggers:=0,0
     var bulkCalls,bulkRows int
@@ -116,6 +136,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     }
     for i,r:=range rows{
         if ids[i]<=0{return errors.New("FI P6 USN: missing signed source FK")}
+        if scopedGrouped&&r.prepared.Record.RecordKind=="USNScopedCapture"{continue}
         if r.prepared.Record.RecordKind!="USNReadBoundary" &&
             r.prepared.Record.RecordKind!="USNObjectObservation" &&
             r.prepared.Record.RecordKind!="USNScopedCapture" &&

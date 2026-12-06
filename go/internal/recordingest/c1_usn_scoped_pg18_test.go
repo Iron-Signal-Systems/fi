@@ -25,6 +25,7 @@ import (
 type scopedUSNSQLCounter struct{
     pgx.Tx
     singles, batches int
+    captureCopies, childCopies int
 }
 func (t *scopedUSNSQLCounter) QueryRow(ctx context.Context,sql string,args ...any) pgx.Row{
     if strings.Contains(sql,"fi.ntfs_object"){t.singles++}
@@ -33,6 +34,16 @@ func (t *scopedUSNSQLCounter) QueryRow(ctx context.Context,sql string,args ...an
 func (t *scopedUSNSQLCounter) Query(ctx context.Context,sql string,args ...any)(pgx.Rows,error){
     if strings.Contains(sql,"fi.ntfs_object")&&strings.Contains(sql,"unnest("){t.batches++}
     return t.Tx.Query(ctx,sql,args...)
+}
+
+func (t *scopedUSNSQLCounter) CopyFrom(ctx context.Context, table pgx.Identifier, cols []string, src pgx.CopyFromSource)(int64,error){
+    if len(table)==2{
+        switch table[1]{
+        case "usn_scoped_capture":t.captureCopies++
+        case "usn_scoped_change":t.childCopies++
+        }
+    }
+    return t.Tx.CopyFrom(ctx,table,cols,src)
 }
 
 // A disposable-only PostgreSQL 18 test: prove consecutive source-first USN
@@ -136,16 +147,24 @@ RETURNING source_record_id`,
 			batchID, SpoolRecordVersion, v.GovernedScopeID,
 			time.Now().UTC(), hash[:], IngestVersion).Scan(&sourceRecordID)
 		if err != nil { t.Fatalf("disposable USN source record %d: %v", i, err) }
-        counted:=&scopedUSNSQLCounter{Tx:tx}
-		if err := projectUSNScopedCapture(ctx, counted, source, sourceRecordID,
-			v.GovernedScopeID, v); err != nil {
-			t.Fatalf("real PostgreSQL18 USN batch %d projection rejected: %v", i, err)
-		}
-        if counted.singles!=0||counted.batches==0{
-            t.Fatalf("scoped USN did not use set-based NTFS identity SQL: singles=%d batches=%d",counted.singles,counted.batches)
-        }
-		recordIDs = append(recordIDs, sourceRecordID)
-	}
+        recordIDs = append(recordIDs, sourceRecordID)
+    }
+    counted:=&scopedUSNSQLCounter{Tx:tx}
+    bulkCtx:=context.WithValue(ctx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
+    bulkCtx=context.WithValue(bulkCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
+    inputs:=make([]ntfsIdentityPrefetchInput,0,len(fixtures))
+    captures:=make([]scopedUSNProjection,0,len(fixtures))
+    for i,v:=range fixtures{
+        if err:=validateUSNScopedCapture(v.GovernedScopeID,v);err!=nil{t.Fatal(err)}
+        inputs=append(inputs,scopedUSNIdentityInput(source,recordIDs[i],v))
+        captures=append(captures,scopedUSNProjection{sourceRecordID:recordIDs[i],scopeID:v.GovernedScopeID,value:v})
+    }
+    if err:=prefetchNTFSIdentities(bulkCtx,counted,inputs);err!=nil{t.Fatal(err)}
+    if err:=projectValidatedUSNScopedCaptures(bulkCtx,counted,source,captures);err!=nil{t.Fatal(err)}
+    if counted.singles!=0||counted.batches==0||counted.captureCopies!=1||counted.childCopies!=1{
+        t.Fatalf("scoped USN SQL not grouped: singles=%d identity batches=%d parent COPY=%d child COPY=%d",
+            counted.singles,counted.batches,counted.captureCopies,counted.childCopies)
+    }
 
 	// Read back both source batches independently, including their exact
 	// child event ordinals. No earlier batch may hide a missing later event.

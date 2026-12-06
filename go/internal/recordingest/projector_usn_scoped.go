@@ -12,12 +12,14 @@ import (
     "encoding/json"
     "errors"
     "fmt"
+    "math/big"
     "strconv"
     "strings"
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgtype"
 )
 
 // This source-fact contract is intentionally separate from USNObjectObservation.
@@ -180,71 +182,105 @@ func projectUSNScopedCapture(ctx context.Context,tx pgx.Tx,sourceID string,sourc
 
 // The caller must validate the exact source digest and prefetch identities
 // in the same SQL transaction. Never bypass source ordinal or FK checks.
+type scopedUSNProjection struct {
+    sourceRecordID int64
+    scopeID string
+    value usnScopedCapturePayload
+}
+
 func projectValidatedUSNScopedCapture(ctx context.Context,tx pgx.Tx,sourceID string,sourceRecordID int64,scopeID string,v usnScopedCapturePayload) error{
-    if ctx==nil||tx==nil||sourceID==""||sourceRecordID<=0||scopeID==""||scopeID!=v.GovernedScopeID{return errors.New("invalid prepared USN scoped projection context")}
-    volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,v.VolumeIdentity);if err!=nil{return err}
-    rootID,err:=ensureNTFSObject(ctx,tx,volumeID,v.RootIdentity);if err!=nil{return err}
-    capturedAt,_:=time.Parse(time.RFC3339Nano,v.CapturedAt)
-    digest,_:=hex.DecodeString(v.SourceBatchSHA256)
-    _,err=tx.Exec(ctx,`
-INSERT INTO fi.usn_scoped_capture
- (source_record_id,captured_at,collection_method,capture_scope_id,governed_scope_id,
-  ntfs_volume_id,root_ntfs_object_id,journal_id,start_usn,next_usn,
-  source_batch_sha256,source_record_count,included_record_count,
-  governed_record_count,unresolved_record_count,proven_outside_record_count)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8::numeric,$9::numeric,$10::numeric,
-        $11,$12,$13,$14,$15,$16)`,
-        sourceRecordID,capturedAt,v.CollectionMethod,v.CaptureScopeID,scopeID,
-        volumeID,rootID,v.JournalID,v.StartUSN,v.NextUSN,digest,
-        v.SourceRecordCount,v.IncludedRecordCount,v.GovernedRecordCount,
-        v.UnresolvedRecordCount,v.ProvenOutsideRecordCount)
-    if err!=nil{return fmt.Errorf("insert FI scoped USN capture: %w",err)}
-    // A single journal capture may contain many original change events.
-    // Use C1's existing schema-routed COPY path, which is also allowed by
-    // the private/Pending projector. Never issue SQL per original event.
-    // Bounded chunks cap RAM while preserving original source ordinals.
-    const scopedUSNCopyChunk=8192
+    return projectValidatedUSNScopedCaptures(ctx,tx,sourceID,[]scopedUSNProjection{{sourceRecordID:sourceRecordID,scopeID:scopeID,value:v}})
+}
+
+func scopedUSNNumeric(s string)(pgtype.Numeric,error){
+    n,err:=strictScopedDecimal(s)
+    if err!=nil{return pgtype.Numeric{},err}
+    return pgtype.Numeric{Int:new(big.Int).SetUint64(n),Valid:true},nil
+}
+
+// Parents are COPYed once before their original child ordinals. Both
+// COPY streams retain every source FK, classification and raw event field.
+// Group only already validated, prefetched captures in one SQL transaction.
+func projectValidatedUSNScopedCaptures(ctx context.Context,tx pgx.Tx,sourceID string,captures []scopedUSNProjection) error{
+    if ctx==nil||tx==nil||sourceID==""||len(captures)==0||len(captures)>8192{
+        return errors.New("invalid prepared USN scoped projection group")
+    }
+    parents:=make([][]any,0,len(captures))
+    volumes:=make([]int64,len(captures))
+    for i,capture:=range captures{
+        v:=capture.value
+        if capture.sourceRecordID<=0||capture.scopeID==""||capture.scopeID!=v.GovernedScopeID{
+            return errors.New("invalid prepared USN scoped projection context")
+        }
+        volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,v.VolumeIdentity);if err!=nil{return err}
+        rootID,err:=ensureNTFSObject(ctx,tx,volumeID,v.RootIdentity);if err!=nil{return err}
+        capturedAt,err:=time.Parse(time.RFC3339Nano,v.CapturedAt);if err!=nil{return err}
+        digest,err:=hex.DecodeString(v.SourceBatchSHA256);if err!=nil{return err}
+        journal,err:=scopedUSNNumeric(v.JournalID);if err!=nil{return err}
+        start,err:=scopedUSNNumeric(v.StartUSN);if err!=nil{return err}
+        next,err:=scopedUSNNumeric(v.NextUSN);if err!=nil{return err}
+        volumes[i]=volumeID
+        parents=append(parents,[]any{
+            capture.sourceRecordID,capturedAt,v.CollectionMethod,v.CaptureScopeID,capture.scopeID,
+            volumeID,rootID,journal,start,next,digest,v.SourceRecordCount,
+            v.IncludedRecordCount,v.GovernedRecordCount,v.UnresolvedRecordCount,v.ProvenOutsideRecordCount,
+        })
+    }
+    n,err:=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_scoped_capture"},[]string{
+        "source_record_id","captured_at","collection_method","capture_scope_id","governed_scope_id",
+        "ntfs_volume_id","root_ntfs_object_id","journal_id","start_usn","next_usn",
+        "source_batch_sha256","source_record_count","included_record_count","governed_record_count",
+        "unresolved_record_count","proven_outside_record_count",
+    },pgx.CopyFromRows(parents))
+    if err!=nil{return fmt.Errorf("COPY FI scoped USN captures: %w",err)}
+    if n!=int64(len(parents)){return errors.New("FI scoped USN COPY lost capture parent rows")}
+
+    const maxRows=8192
+    const maxBytes=8<<20
     columns:=[]string{
         "source_record_id","change_ordinal","file_ntfs_object_id",
         "parent_ntfs_object_id","usn","event_timestamp","major_version",
         "minor_version","scope_class","scope_reason","reason_raw",
         "source_info_raw","security_id","file_attributes_raw","file_name_utf16le",
     }
-    rows:=make([][]any,0,scopedUSNCopyChunk)
+    rows:=make([][]any,0,maxRows)
+    rowBytes:=0
     flush:=func()error{
         if len(rows)==0{return nil}
-        committed,e:=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_scoped_change"},
-            columns,pgx.CopyFromRows(rows))
+        committed,e:=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_scoped_change"},columns,pgx.CopyFromRows(rows))
         if e!=nil{return fmt.Errorf("COPY source-bound FI scoped USN events: %w",e)}
-        if committed!=int64(len(rows)){
-            return errors.New("FI scoped USN COPY lost original source-event rows")
-        }
+        if committed!=int64(len(rows)){return errors.New("FI scoped USN COPY lost original source-event rows")}
+        clear(rows)
         rows=rows[:0]
+        rowBytes=0
         return nil
     }
-    for index,entry:=range v.Included{
-        fileID,err:=ensureNTFSObject(ctx,tx,volumeID,entry.Source.FileIdentity)
-        if err!=nil{return err}
-        parentID,err:=ensureNTFSObject(ctx,tx,volumeID,entry.Source.ParentIdentity)
-        if err!=nil{return err}
-        timestamp,err:=time.Parse(time.RFC3339Nano,entry.Source.Timestamp)
-        if err!=nil{return err}
-        filename,err:=base64.RawURLEncoding.DecodeString(entry.Source.FileNameUTF16LEBase64URL)
-        if err!=nil{return err}
-        minor,err:=strconv.ParseUint(entry.Source.MinorVersion,10,15);if err!=nil{return err}
-        reason,err:=strconv.ParseUint(entry.Source.ReasonRaw,10,32);if err!=nil{return err}
-        sourceInfo,err:=strconv.ParseUint(entry.Source.SourceInfoRaw,10,32);if err!=nil{return err}
-        security,err:=strconv.ParseUint(entry.Source.SecurityID,10,32);if err!=nil{return err}
-        attributes,err:=strconv.ParseUint(entry.Source.FileAttributesRaw,10,32);if err!=nil{return err}
-        rows=append(rows,[]any{
-            sourceRecordID,index+1,fileID,parentID,entry.Source.USN,timestamp,
-            2,int(minor),entry.Class,entry.Reason,int64(reason),int64(sourceInfo),
-            int64(security),int64(attributes),filename,
-        })
-        if len(rows)==scopedUSNCopyChunk{
-            if err:=flush();err!=nil{return err}
+    for i,capture:=range captures{
+        volumeID:=volumes[i]
+        for index,entry:=range capture.value.Included{
+            fileID,err:=ensureNTFSObject(ctx,tx,volumeID,entry.Source.FileIdentity);if err!=nil{return err}
+            parentID,err:=ensureNTFSObject(ctx,tx,volumeID,entry.Source.ParentIdentity);if err!=nil{return err}
+            timestamp,err:=time.Parse(time.RFC3339Nano,entry.Source.Timestamp);if err!=nil{return err}
+            filename,err:=base64.RawURLEncoding.DecodeString(entry.Source.FileNameUTF16LEBase64URL);if err!=nil{return err}
+            usn,err:=scopedUSNNumeric(entry.Source.USN);if err!=nil{return err}
+            minor,err:=strconv.ParseUint(entry.Source.MinorVersion,10,15);if err!=nil{return err}
+            reason,err:=strconv.ParseUint(entry.Source.ReasonRaw,10,32);if err!=nil{return err}
+            sourceInfo,err:=strconv.ParseUint(entry.Source.SourceInfoRaw,10,32);if err!=nil{return err}
+            security,err:=strconv.ParseUint(entry.Source.SecurityID,10,32);if err!=nil{return err}
+            attributes,err:=strconv.ParseUint(entry.Source.FileAttributesRaw,10,32);if err!=nil{return err}
+            // Count the variable-width fields plus a conservative fixed
+            // row allowance, never collect a full generation in memory.
+            size:=256+len(filename)+len(entry.Class)+len(entry.Reason)
+            if len(rows)>0&&(len(rows)>=maxRows||rowBytes+size>maxBytes){
+                if err:=flush();err!=nil{return err}
+            }
+            rows=append(rows,[]any{
+                capture.sourceRecordID,index+1,fileID,parentID,usn,timestamp,
+                2,int(minor),entry.Class,entry.Reason,int64(reason),int64(sourceInfo),
+                int64(security),int64(attributes),filename,
+            })
+            rowBytes+=size
         }
     }
-    if err:=flush();err!=nil{return err}
-    return nil
+    return flush()
 }
