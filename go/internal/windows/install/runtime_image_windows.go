@@ -22,6 +22,8 @@ func expectedFIServiceExecutablePath(
         return `C:\Program Files\FI\fi-collector.exe`, true
     case "FIGovernedRootCollector":
         return `C:\Program Files\FI\fi-governed-root-collector.exe`,true
+    case "FIGovernedObservationEngine":
+        return `C:\Program Files\FI\fi-governed-observation-engine.exe`,true
     case "FIRootConfigUpdater":
         return `C:\Program Files\FI\fi-root-config-updater.exe`, true
 	case "FIUSNReader":
@@ -64,6 +66,9 @@ func fiServiceBinaryPathForExecutable(
         return `"`+executable+`" -security-engine-service`,nil
     case "FIGovernedRootCollector":
         return `"`+executable+`" -governed-root-service`,nil
+    case "FIGovernedObservationEngine":
+        if !strings.EqualFold(filepath.Base(executable),"fi-governed-observation-engine.exe"){return "",fmt.Errorf("service %s requires its dedicated executable",name)}
+        return `"`+executable+`" -governed-observation-service`,nil
     case "FIRootConfigUpdater":
         return `"`+executable+`" -root-config-updater-service`,nil
 

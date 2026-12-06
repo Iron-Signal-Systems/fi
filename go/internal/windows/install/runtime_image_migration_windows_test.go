@@ -173,3 +173,12 @@ func TestSameWindowsExecutablePathIsCaseInsensitive(
 		)
 	}
 }
+
+func TestGovernedObservationDedicatedRuntimeImage(t *testing.T){
+ const name="FIGovernedObservationEngine"
+ path,ok:=expectedFIServiceExecutablePath(name)
+ if !ok||path!=`C:\Program Files\FI\fi-governed-observation-engine.exe`{t.Fatal(path,ok)}
+ command,err:=fiServiceBinaryPathForExecutable(name,path)
+ if err!=nil||command!=`"C:\Program Files\FI\fi-governed-observation-engine.exe" -governed-observation-service`{t.Fatal(command,err)}
+ if _,err:=fiServiceBinaryPathForExecutable(name,`C:\Program Files\FI\fi-collector.exe`);err==nil{t.Fatal("shared image accepted")}
+}

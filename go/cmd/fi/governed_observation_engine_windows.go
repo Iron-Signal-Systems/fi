@@ -10,6 +10,7 @@ import (
  "errors"
  "fmt"
  "path/filepath"
+ "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
@@ -18,6 +19,30 @@ import (
 )
 
 const governedObservationEngineServiceName="FIGovernedObservationEngine"
+const governedObservationEngineExecutable="fi-governed-observation-engine.exe"
+const governedObservationEngineArgument="-governed-observation-service"
+
+// Only the dedicated executable and exact argument can select this SCM
+// service. The dedicated image cannot accidentally enter baseline/CLI modes.
+func governedObservationInvocation(image string,args []string)(bool,error){
+ dedicated:=strings.EqualFold(filepath.Base(image),governedObservationEngineExecutable)
+ requested:=false
+ for _,arg:=range args{if arg==governedObservationEngineArgument{requested=true}}
+ if !dedicated&&!requested{return false,nil}
+ if !dedicated||len(args)!=1||args[0]!=governedObservationEngineArgument{
+  return false,errors.New("FI governed observation requires its dedicated image and exact SCM argument")
+ }
+ return true,nil
+}
+
+func runInstalledGovernedObservationEngineService()error{
+ isService,err:=svc.IsWindowsService()
+ if err!=nil{return err}
+ if !isService{return errors.New("FI governed observation engine must run under SCM")}
+ base,path,err:=config.LoadDefault()
+ if err!=nil{return err}
+ return runBoundedGovernedObservationEngineService(base,path)
+}
 
 // Exactly one producer may own observation checkpoints. The old bounded
 // runtime is retained only for the staged, unactivated development build.
