@@ -72,7 +72,8 @@ WHERE (
   JOIN fi.source_record cs ON cs.source_record_id=c.source_record_id
   JOIN fi.source_batch cb ON cb.source_batch_id=cs.source_batch_id
   JOIN fi.recorded_generation cg ON cg.recorded_generation_id=cb.recorded_generation_id
-  WHERE cg.source_id=h.source_id AND cs.record_kind='USNVolumeChange' AND cs.scope_id=h.capture_scope_id
+  WHERE obj.ntfs_volume_id=h.ntfs_volume_id AND cg.source_id=h.source_id
+    AND cs.record_kind='USNVolumeChange' AND cs.scope_id=h.capture_scope_id
     AND (cg.recorded_generation_id=$1 OR EXISTS(
       SELECT 1 FROM accepted_origins a WHERE a.recorded_generation_id=cg.recorded_generation_id
     ))
@@ -86,4 +87,14 @@ LIMIT 1
  if errors.Is(err,pgx.ErrNoRows){return nil}
  if err!=nil{return err}
  return fmt.Errorf("FI v1 B: selective observation %d depends on unaccepted external original USN evidence",id)
+}
+
+// Canonical acceptance requires the same identity, ordinals, order and
+// duplicate-observation checks as the general proof, but counts only events
+// from the current generation or exactly matched Accepted external origins.
+// This is a subset of the unrestricted source occurrence proof.
+func verifyC1CanonicalUSNCaptures(ctx context.Context,tx pgx.Tx,generationID int64)error{
+    return verifyBacklogUSNCapturesWithSelective(ctx,tx,generationID,func(ctx context.Context,tx pgx.Tx,id int64)error{
+        return verifyUSNSelectiveWithTriggerProof(ctx,tx,id,verifyC1V1AcceptedOrigins)
+    })
 }

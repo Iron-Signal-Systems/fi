@@ -23,7 +23,15 @@ import (
 func verifyUSNSelectiveObservationsComplete(
     ctx context.Context,tx pgx.Tx,generationID int64,
 )error{
-    if ctx==nil||tx==nil||generationID<=0{
+    return verifyUSNSelectiveWithTriggerProof(ctx,tx,generationID,verifyUSNSelectiveTriggerOccurrences)
+}
+
+// The supplied occurrence proof must check every requested File-ID/USN
+// multiplicity. Canonical callers use the stricter accepted-origin subset,
+// so a second unrestricted count of the same original rows is unnecessary.
+func verifyUSNSelectiveWithTriggerProof(ctx context.Context,tx pgx.Tx,generationID int64,
+    triggerProof func(context.Context,pgx.Tx,int64)error)error{
+    if ctx==nil||tx==nil||generationID<=0||triggerProof==nil{
         return errors.New("FI verifier B: source-bound observation SQL context required")
     }
     started:=time.Now()
@@ -94,11 +102,62 @@ LIMIT 1
     if err==nil{return fmt.Errorf("FI verifier B: incomplete selective observation %d triggers=%d/%d",id,got,expected)}
     if !errors.Is(err,pgx.ErrNoRows){return err}
 
+    if err=triggerProof(ctx,tx,generationID);err!=nil{return err}
+
+    // Child ordinals must also retain Windows' original nondecreasing
+    // journal order. Swapping entries cannot become a plausible source.
+    err=tx.QueryRow(ctx,`
+WITH ordered AS (
+ SELECT t.source_record_id,t.usn,
+        lag(t.usn) OVER (
+          PARTITION BY t.source_record_id ORDER BY t.trigger_ordinal
+        ) AS previous_usn
+ FROM fi.usn_selective_observation_trigger t
+ JOIN fi.source_record sr ON sr.source_record_id=t.source_record_id
+ JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+ WHERE sb.recorded_generation_id=$1
+)
+SELECT source_record_id FROM ordered WHERE previous_usn>usn LIMIT 1
+`,generationID).Scan(&id)
+    if err==nil{
+        return fmt.Errorf("FI verifier B: observation %d reorders original USN trigger values",id)
+    }
+    if !errors.Is(err,pgx.ErrNoRows){return err}
+
+    // A second signed generation may legitimately observe the SAME file
+    // in a DIFFERENT original source interval; it may not publish another
+    // observation for an identical original interval, root and File-ID.
+    err=tx.QueryRow(ctx,`
+SELECT newer.source_record_id
+FROM fi.usn_selective_observation newer
+JOIN fi.source_record nsr ON nsr.source_record_id=newer.source_record_id
+JOIN fi.source_batch nsb ON nsb.source_batch_id=nsr.source_batch_id
+JOIN fi.recorded_generation ng ON ng.recorded_generation_id=nsb.recorded_generation_id
+JOIN fi.usn_selective_observation older
+  ON older.original_capture_source_record_id=newer.original_capture_source_record_id
+ AND older.governed_scope_id=newer.governed_scope_id
+ AND older.root_ntfs_object_id=newer.root_ntfs_object_id
+ AND older.file_ntfs_object_id=newer.file_ntfs_object_id
+ AND older.source_record_id<>newer.source_record_id
+JOIN fi.source_record osr ON osr.source_record_id=older.source_record_id
+JOIN fi.source_batch osb ON osb.source_batch_id=osr.source_batch_id
+JOIN fi.recorded_generation og ON og.recorded_generation_id=osb.recorded_generation_id
+WHERE nsb.recorded_generation_id=$1
+  AND og.source_id=ng.source_id
+LIMIT 1
+`,generationID).Scan(&id)
+    if err==nil{return fmt.Errorf("FI verifier B: duplicate observed source interval/file identity %d",id)}
+    if !errors.Is(err,pgx.ErrNoRows){return err}
+    return nil
+}
+
+func verifyUSNSelectiveTriggerOccurrences(ctx context.Context,tx pgx.Tx,generationID int64)error{
     // Signed source events can legitimately repeat the same numeric USN.
     // B must independently prove the COMPLETE per-(File-ID,USN) occurrence
     // count against the original child rows, not use EXISTS (which could
     // incorrectly let a single original event justify several claims).
-    err=tx.QueryRow(ctx,`
+    var id int64
+    err:=tx.QueryRow(ctx,`
 WITH claimed AS (
  SELECT t.source_record_id,t.usn,count(*) AS occurrences
  FROM fi.usn_selective_observation_trigger t
@@ -147,49 +206,5 @@ LIMIT 1
     }
     if !errors.Is(err,pgx.ErrNoRows){return err}
 
-    // Child ordinals must also retain Windows' original nondecreasing
-    // journal order. Swapping entries cannot become a plausible source.
-    err=tx.QueryRow(ctx,`
-WITH ordered AS (
- SELECT t.source_record_id,t.usn,
-        lag(t.usn) OVER (
-          PARTITION BY t.source_record_id ORDER BY t.trigger_ordinal
-        ) AS previous_usn
- FROM fi.usn_selective_observation_trigger t
- JOIN fi.source_record sr ON sr.source_record_id=t.source_record_id
- JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
- WHERE sb.recorded_generation_id=$1
-)
-SELECT source_record_id FROM ordered WHERE previous_usn>usn LIMIT 1
-`,generationID).Scan(&id)
-    if err==nil{
-        return fmt.Errorf("FI verifier B: observation %d reorders original USN trigger values",id)
-    }
-    if !errors.Is(err,pgx.ErrNoRows){return err}
-
-    // A second signed generation may legitimately observe the SAME file
-    // in a DIFFERENT original source interval; it may not publish another
-    // observation for an identical original interval, root and File-ID.
-    err=tx.QueryRow(ctx,`
-SELECT newer.source_record_id
-FROM fi.usn_selective_observation newer
-JOIN fi.source_record nsr ON nsr.source_record_id=newer.source_record_id
-JOIN fi.source_batch nsb ON nsb.source_batch_id=nsr.source_batch_id
-JOIN fi.recorded_generation ng ON ng.recorded_generation_id=nsb.recorded_generation_id
-JOIN fi.usn_selective_observation older
-  ON older.original_capture_source_record_id=newer.original_capture_source_record_id
- AND older.governed_scope_id=newer.governed_scope_id
- AND older.root_ntfs_object_id=newer.root_ntfs_object_id
- AND older.file_ntfs_object_id=newer.file_ntfs_object_id
- AND older.source_record_id<>newer.source_record_id
-JOIN fi.source_record osr ON osr.source_record_id=older.source_record_id
-JOIN fi.source_batch osb ON osb.source_batch_id=osr.source_batch_id
-JOIN fi.recorded_generation og ON og.recorded_generation_id=osb.recorded_generation_id
-WHERE nsb.recorded_generation_id=$1
-  AND og.source_id=ng.source_id
-LIMIT 1
-`,generationID).Scan(&id)
-    if err==nil{return fmt.Errorf("FI verifier B: duplicate observed source interval/file identity %d",id)}
-    if !errors.Is(err,pgx.ErrNoRows){return err}
     return nil
 }

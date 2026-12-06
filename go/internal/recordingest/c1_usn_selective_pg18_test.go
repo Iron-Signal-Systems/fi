@@ -293,6 +293,9 @@ WHERE source_record_id=$1
     if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err==nil{
         t.Fatal("independent B accepted repeated original USN trigger with forged count/ordinals")
     }
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err==nil{
+        t.Fatal("combined accepted-origin proof admitted repeated original USN trigger")
+    }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_trigger_duplicate");err!=nil{t.Fatal(err)}
 
     // Database CHECK permits an observed row with booleans; B must require
@@ -310,5 +313,8 @@ WHERE source_record_id=$1
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_snapshot_tamper");err!=nil{t.Fatal(err)}
     if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err!=nil{
         t.Fatalf("valid original outcome not restored after injection: %v",err)
+    }
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err!=nil{
+        t.Fatalf("combined accepted-origin proof rejected restored valid evidence: %v",err)
     }
 }

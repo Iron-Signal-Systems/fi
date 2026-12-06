@@ -363,10 +363,10 @@ WHERE source_id=$1 AND generation_id=$2
 `,sourceID,generationID).Scan(&id);err!=nil{
         return fmt.Errorf("C1 direct USN proof: original signed SQL generation missing: %w",err)
     }
-    if err:=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,id);err!=nil{
         return fmt.Errorf("C1 direct USN proof: refuse Accepted on incomplete source or selective NTFS evidence: %w",err)
     }
-    return verifyC1V1AcceptedOrigins(ctx,tx,id)
+    return nil
 }
 
 // The publisher writes ONLY a compact journal row. All approved canonical tables
