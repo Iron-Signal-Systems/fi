@@ -97,15 +97,21 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     }
     // Modern source facts have no scoped-to-raw SQL dependency. A
     // mixed legacy/selective handoff retains its original order.
-    scopedGrouped:=bulkEnabled&&len(scoped)>0
-    if scopedGrouped{
+    modernOnly:=bulkEnabled
+    if modernOnly{
         for _,r:=range rows{
             switch r.prepared.Record.RecordKind{
             case "USNScopedCapture","USNVolumeHeader","USNVolumeChange","USNCustodyExclusion":
-            default:scopedGrouped=false
+            default:modernOnly=false
             }
         }
     }
+    var metadata *usnMetadataCopyState
+    if modernOnly{
+        metadata=&usnMetadataCopyState{}
+        ctx=context.WithValue(ctx,usnMetadataCopyContextKey{},metadata)
+    }
+    scopedGrouped:=modernOnly&&len(scoped)>0
     if scopedGrouped{
         captures:=make([]scopedUSNProjection,0,len(scoped))
         for i,r:=range rows{
@@ -214,6 +220,10 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
         if err!=nil{return err}
     }
     if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+    if metadata!=nil{
+        if err:=metadata.flush(ctx,w.tx,true);err!=nil{return err}
+        if err:=metadata.flush(ctx,w.tx,false);err!=nil{return err}
+    }
     if err:=flushSelective();err!=nil{return err}
     if err:=nested.flush(ctx,w.tx);err!=nil{return err}
     if bulkCalls>0{

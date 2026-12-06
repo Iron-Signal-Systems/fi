@@ -154,9 +154,15 @@ RETURNING source_record_id
  if err!=nil||unmatched!=2{
   t.Fatalf("original signed USN COPY changes lost without prior header: %d %v",unmatched,err)
  }
- if err:=projectUSNVolumeHeader(ctx,tx,sourceID,headRecord,h.CaptureScopeID,h);err!=nil{
-  t.Fatalf("native PostgreSQL18 cannot project signed original USN header after change COPY: %v",err)
+ metadata:=&usnMetadataCopyState{}
+ metadataCtx:=context.WithValue(ctx,usnMetadataCopyContextKey{},metadata)
+ if err:=projectUSNVolumeHeader(metadataCtx,tx,sourceID,headRecord,h.CaptureScopeID,h);err!=nil{
+  t.Fatalf("native PostgreSQL18 cannot prepare signed original USN header: %v",err)
  }
+ var visibleHeaders int
+ if err:=tx.QueryRow(ctx,"SELECT count(*) FROM fi.usn_volume_header WHERE source_record_id=$1",headRecord).Scan(&visibleHeaders);err!=nil||visibleHeaders!=0{t.Fatalf("buffered header prematurely visible: %d %v",visibleHeaders,err)}
+ if err:=metadata.flush(ctx,tx,true);err!=nil{t.Fatal(err)}
+ if metadata.headerCalls!=1||metadata.headerRows!=1{t.Fatal("missing exact header COPY acknowledgement")}
  var count int64
  var complete bool
  check:=func(want int64,expected bool){
@@ -289,6 +295,8 @@ RETURNING source_record_id
  if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_multi_root_receipt");err!=nil{t.Fatal(err)}
  readAttestation("RetainedCompleteReceiptAttested",true)
  // Exercise v3 with and without a sender pool on the real engine.
+ // Compare native COPY against the original SQL projection for both
+ // nullable and populated custody-root identities.
  for _,withPool:=range []bool{false,true}{
   if _,err:=tx.Exec(ctx,"SAVEPOINT fi_expanded_receipt");err!=nil{t.Fatal(err)}
   if _,err:=tx.Exec(ctx,"DELETE FROM fi.usn_custody_exclusion WHERE source_record_id=$1",receiptRecord);err!=nil{t.Fatal(err)}
@@ -297,6 +305,15 @@ RETURNING source_record_id
   expanded.Policy=records.USNCustodyExclusionExpanded
   if withPool{expanded.SenderPoolRootIdentity=multi.SenderPoolRootIdentity}
   if err:=projectUSNCustodyExclusion(ctx,tx,sourceID,receiptRecord,h.CaptureScopeID,expanded);err!=nil{t.Fatalf("native expanded projection pool=%t: %v",withPool,err)}
+  var originalJSON,copiedJSON string
+  if err:=tx.QueryRow(ctx,"SELECT to_jsonb(x)::text FROM fi.usn_custody_exclusion x WHERE source_record_id=$1",receiptRecord).Scan(&originalJSON);err!=nil{t.Fatal(err)}
+  if _,err:=tx.Exec(ctx,"DELETE FROM fi.usn_custody_exclusion WHERE source_record_id=$1",receiptRecord);err!=nil{t.Fatal(err)}
+  copied:=&usnMetadataCopyState{}
+  copyCtx:=context.WithValue(ctx,usnMetadataCopyContextKey{},copied)
+  if err:=projectUSNCustodyExclusion(copyCtx,tx,sourceID,receiptRecord,h.CaptureScopeID,expanded);err!=nil{t.Fatal(err)}
+  if err:=copied.flush(ctx,tx,false);err!=nil{t.Fatal(err)}
+  if err:=tx.QueryRow(ctx,"SELECT to_jsonb(x)::text FROM fi.usn_custody_exclusion x WHERE source_record_id=$1",receiptRecord).Scan(&copiedJSON);err!=nil{t.Fatal(err)}
+  if originalJSON!=copiedJSON||copied.exclusionRows!=1||copied.exclusionCalls!=1{t.Fatal("expanded receipt COPY differs from INSERT")}
   var version,policy string
   var absent bool
   err:=tx.QueryRow(ctx,`SELECT receipt_version,policy,

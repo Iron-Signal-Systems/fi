@@ -43,6 +43,27 @@ func projectUSNCustodyExclusion(
         before,_=hex.DecodeString(r.BeforeStateSHA256)
         after,_=hex.DecodeString(r.AfterStateSHA256)
     }
+    // The modern canonical bulk path retains every receipt version.
+    // Historical projectors keep the original INSERT and defaults.
+    if b,ok:=ctx.Value(usnMetadataCopyContextKey{}).(*usnMetadataCopyState);ok&&b!=nil{
+        journal,err:=scopedUSNNumeric(r.JournalID);if err!=nil{return err}
+        start,err:=scopedUSNNumeric(r.StartUSN);if err!=nil{return err}
+        next,err:=scopedUSNNumeric(r.NextUSN);if err!=nil{return err}
+        var rootNumeric,poolMethod,poolNumeric,poolSequence any
+        if rootNumber!=nil{
+            value,err:=scopedUSNNumeric(rootNumber.(string));if err!=nil{return err}
+            rootNumeric=value
+        }
+        if pool:=r.SenderPoolRootIdentity;pool!=nil{
+            value,err:=scopedUSNNumeric(pool.FileReferenceNumber);if err!=nil{return err}
+            sequence,err:=strconv.ParseInt(pool.SequenceNumber,10,32);if err!=nil{return err}
+            poolMethod,poolNumeric,poolSequence=pool.MethodVersion,value,sequence
+        }
+        return b.add(ctx,tx,false,[]any{sourceRecordID,sourceID,observedAt,scope,volumeID,
+            journal,start,next,original,retained,omitted,r.OriginalRecordCount,r.RetainedRecordCount,
+            r.ExcludedRecordCount,r.Policy,rootMethod,rootNumeric,rootSequence,native,before,after,
+            r.Version,poolMethod,poolNumeric,poolSequence})
+    }
     // Legacy INSERT remains compatible with schema 0010 through 0012.
     // The v2 path requires 0013; a missing column or constraint fails
     // the owning transaction instead of losing the second root identity.

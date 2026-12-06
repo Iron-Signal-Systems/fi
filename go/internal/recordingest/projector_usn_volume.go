@@ -112,6 +112,13 @@ func projectValidatedUSNVolumeHeader(ctx context.Context,tx pgx.Tx,sourceID stri
  if err!=nil{return err}
  digest,err:=hex.DecodeString(p.SourceBatchSHA256)
  if err!=nil{return err}
+ if b,ok:=ctx.Value(usnMetadataCopyContextKey{}).(*usnMetadataCopyState);ok&&b!=nil{
+  journal,err:=scopedUSNNumeric(p.JournalID);if err!=nil{return err}
+  start,err:=scopedUSNNumeric(p.StartUSN);if err!=nil{return err}
+  next,err:=scopedUSNNumeric(p.NextUSN);if err!=nil{return err}
+  return b.add(ctx,tx,true,[]any{sourceRecordID,sourceID,at,p.CollectionMethod,scope,volumeID,
+   journal,start,next,digest,p.SourceRecordCount,p.Version})
+ }
  _,err=tx.Exec(ctx,`
 INSERT INTO fi.usn_volume_header
  (source_record_id,source_id,captured_at,collection_method,capture_scope_id,ntfs_volume_id,
