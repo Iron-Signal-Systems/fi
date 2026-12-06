@@ -66,7 +66,7 @@ func(s *Store)writeGroupCheckpoint(r groupReceipt,anchor,next Cursor)error{
  }
  receiptBytes,err:=json.Marshal(r)
  if err!=nil{return err}
- if len(receiptBytes)==0||len(receiptBytes)>maxGroupCheckpointBytes||len(cursorBytes)==0||len(cursorBytes)>maxEnvelopeBytes{return ErrCorrupt}
+ if len(receiptBytes)==0||len(receiptBytes)>maxGroupCheckpointBytes||len(cursorBytes)==0||int64(len(cursorBytes))>maxEnvelopeBytes{return ErrCorrupt}
  // Both temporary files can be admitted before the receipt is written.
  // No credit for replaced metadata or speculative future reclamation.
  lease,err:=s.capacity.BeginGroup(uint64(len(receiptBytes))+uint64(len(cursorBytes)))
