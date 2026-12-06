@@ -110,7 +110,13 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
  guard,err:=ficustody.TryBoundedCleanupGuard(t.scope.working,t.scope.writers,true)
  if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return nil}
  if err!=nil{return err}
- err=ficustody.WithPinnedBoundedRetirementState(t.scope.working,t.scope.writers,func(dir string)error{
+ err=t.stepGuarded(ctx,recoveryOnly)
+ return errors.Join(err,guard.Close())
+}
+
+// Caller owns the exclusive native cleanup guard.
+func(t *securityWorkingCleanup)stepGuarded(ctx context.Context,recoveryOnly bool)error{
+ return ficustody.WithPinnedBoundedRetirementState(t.scope.working,t.scope.writers,func(dir string)error{
   // Validate the committed floor before discarding uncommitted staging.
   // Startup inventory has already charged the exact temporary bytes.
   if recoveryOnly{
@@ -171,7 +177,6 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
   }
   return nil
  })
- return errors.Join(err,guard.Close())
 }
 // This scheduler is used only under the existing exclusive cleanup
 // guard. It never trusts a client-supplied byte count or credits a cached

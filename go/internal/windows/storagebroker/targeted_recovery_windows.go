@@ -7,7 +7,6 @@ package storagebroker
 
 import(
  "context"
- "errors"
  "fmt"
  "runtime"
  "strings"

@@ -206,13 +206,18 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
 func(t *usnRetirementTransaction)recoverCommitted(ctx context.Context)error{
  guard,err:=ficustody.TryBoundedCleanupGuard(t.working,t.writers,true)
  if err!=nil{return err}
- err=ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
+ err=t.recoverCommittedGuarded(ctx)
+ return errors.Join(err,guard.Close())
+}
+
+// Caller owns the exclusive native cleanup guard.
+func(t *usnRetirementTransaction)recoverCommittedGuarded(ctx context.Context)error{
+ return ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
   prior,_,err:=t.readFloorWithHistory(dir,true)
   if err!=nil||prior==nil{return err}
   _,err=t.cleanup(ctx,*prior)
   return err
  })
- return errors.Join(err,guard.Close())
 }
 
 // One bounded group per scheduling turn, independently per volume. An

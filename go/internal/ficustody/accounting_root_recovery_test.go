@@ -74,3 +74,20 @@ func TestMeasuredOverLimitRootRetainsActualOccupancy(t *testing.T){
  if u.Poisoned||u.UsedBytes!=1200{t.Fatal(u)}
  if _,err:=a.Reserve("working","volume-a",1);!errors.Is(err,ErrWorkingCapacity){t.Fatal("over-limit growth admitted",err)}
 }
+
+
+func TestMeasuredRecoveryKeepsFenceThroughCommittedCleanup(t *testing.T){
+ a,b:=sessionFixture(t)
+ _=a.PoisonRoot("working")
+ failure:=errors.New("committed cleanup failed")
+ err:=b.ReconcilePoisonedRootAndRecover(context.Background(),"working",func()(AccountedRoot,error){
+  return AccountedRoot{ID:"working",VolumeID:"volume-a",LimitBytes:1000,MinFreeBytes:100,UsedBytes:120},nil
+ },func()error{
+  if _,err:=b.OpenAuthenticated("collector");!errors.Is(err,ErrAccountingRecoveryBusy){t.Fatal("writer admitted before cleanup",err)}
+  if err:=a.CreditVerifiedReclamation("working",20);err!=nil{t.Fatal(err)}
+  return failure
+ })
+ if !errors.Is(err,failure){t.Fatal(err)}
+ u,_:=a.Usage("working")
+ if !u.Poisoned||u.UsedBytes!=100||u.ReservedBytes!=0{t.Fatal("measured post-cleanup charge lost",u)}
+}

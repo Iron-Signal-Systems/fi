@@ -18,9 +18,24 @@ var ErrAccountingStaleReservation=errors.New("FI reservation belongs to a supers
 // No caller-reported bytes, IPC operation, file deletion or SCM control
 // belongs here. Volume breaches cannot be repaired by this method.
 func(b *AccountingSessions) ReconcilePoisonedRoot(ctx context.Context,root string,measure func()(AccountedRoot,error))error{
- if measure==nil{return ErrAccountingAccess}
+ return b.ReconcilePoisonedRootAndRecover(ctx,root,measure,func()error{return nil})
+}
+
+// ReconcilePoisonedRootAndRecover retains the connection fence through
+// committed cleanup after measured ledger replacement. Native ownership
+// and the cleanup guard must remain held by the caller throughout.
+// Cleanup must use normal measured reclamation, never a second credit
+// for the abandoned reservation. A failed post-commit proof re-poisons
+// the measured ledger; the successful measurement is not rolled back.
+func(b *AccountingSessions) ReconcilePoisonedRootAndRecover(ctx context.Context,root string,measure func()(AccountedRoot,error),recoverCommitted func()error)error{
+ if measure==nil||recoverCommitted==nil{return ErrAccountingAccess}
  return b.WithRootRecoveryFence(ctx,root,func()error{
-  return b.accounting.reconcilePoisonedRoot(ctx,root,measure)
+  if err:=b.accounting.reconcilePoisonedRoot(ctx,root,measure);err!=nil{return err}
+  if err:=recoverCommitted();err!=nil{return errors.Join(err,b.accounting.PoisonRoot(root))}
+  if err:=ctx.Err();err!=nil{return errors.Join(err,b.accounting.PoisonRoot(root))}
+  fault,err:=b.accounting.RecoveryFault(root)
+  if err!=nil||fault!=RecoveryHealthy{return errors.Join(err,b.accounting.PoisonRoot(root))}
+  return nil
  })
 }
 

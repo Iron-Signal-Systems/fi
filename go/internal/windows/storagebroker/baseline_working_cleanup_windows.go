@@ -110,6 +110,11 @@ func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string,recov
  if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return false,nil}
  if err!=nil{return false,err}
  defer func(){retErr=errors.Join(retErr,guard.Close())}()
+ return b.cleanRunGuarded(ctx,run,dir,recoveryOnly)
+}
+
+// Caller owns the exclusive native cleanup guard.
+func(b *baselineWorkingCleanup)cleanRunGuarded(ctx context.Context,run,dir string,recoveryOnly bool)(idle bool,retErr error){
  p,err:=b.progress(run)
  if errors.Is(err,os.ErrNotExist){return false,nil}
  if err!=nil{return false,err}
@@ -154,6 +159,12 @@ func(b *baselineWorkingCleanup)cleanRun(ctx context.Context,run,dir string,recov
  return idle,err
 }
 func(b *baselineWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
+ return b.stepWithGuard(ctx,recoveryOnly,false)
+}
+
+// alreadyGuarded is reserved for the targeted native recovery owner.
+func(b *baselineWorkingCleanup)stepWithGuard(ctx context.Context,recoveryOnly,alreadyGuarded bool)error{
+ if alreadyGuarded&&!recoveryOnly{return ficustody.ErrAccountingAccess}
  entries,err:=os.ReadDir(filepath.Join(b.state,"runs"))
  if errors.Is(err,os.ErrNotExist){return nil}
  if err!=nil{return err}
@@ -178,7 +189,9 @@ func(b *baselineWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
     continue
    }
   }
-  idle,err:=b.cleanRun(ctx,e.Name(),dir,recoveryOnly)
+  clean:=b.cleanRun
+  if alreadyGuarded{clean=b.cleanRunGuarded}
+  idle,err:=clean(ctx,e.Name(),dir,recoveryOnly)
   if err!=nil&&!errors.Is(err,os.ErrNotExist){errs=append(errs,err)}
   // Only a successful, fully guarded pass that has no next eligible
   // segment may sleep. Busy guards, missing progress, errors, sharing
