@@ -75,7 +75,9 @@ done
  WHERE n.nspname IN ('fi','fi_c1_pending') AND c.relkind='r' AND c.relname IN ('ingest_journal','usn_volume_change')")" = 4 ] || fail "missing required schema tables"
 # The exact additive 0017 definition must exist in both schemas.
 ops=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
-sh "$ops/fi_c1_c220_apply_scoped_history_0017.sh" --print-verify-sql | pg >/dev/null || fail "0017 catalog check failed"
+history_verify=$(sh "$ops/fi_c1_c220_apply_scoped_history_0017.sh" --print-verify-sql) || fail "0017 SQL generator failed"
+[ -n "$history_verify" ] || fail "0017 empty verification SQL"
+printf '%s\n' "$history_verify" | pg >/dev/null || fail "0017 catalog check failed"
 inventory(){
  # Names and counts only: never move, open or delete signed custody.
  for dir in generation recorded ready verified-cache;do
