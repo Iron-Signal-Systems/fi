@@ -16,15 +16,24 @@ import (
 
 // Decode and validate exactly once, then resolve the distinct identities
 // in the same numeric order used by File and server baseline transactions.
-func(w *privateP6SQLCoordinator) prepareSelectiveUSN(ctx context.Context,rows []privateP6Record,
-    ids []int64)(map[int]c1PreparedSelective,error){
+func(w *privateP6SQLCoordinator) prepareUSNIdentities(ctx context.Context,rows []privateP6Record,
+    ids []int64)(map[int]c1PreparedSelective,map[int]usnScopedCapturePayload,error){
     prepared:=make(map[int]c1PreparedSelective)
+    scoped:=make(map[int]usnScopedCapturePayload)
     var inputs []ntfsIdentityPrefetchInput
     for i,r:=range rows{
+        if r.prepared.Record.RecordKind=="USNScopedCapture"{
+            if ids[i]<=0{return nil,nil,errors.New("FI P6 USN: missing scoped source FK")}
+            v,err:=c1ScopedPayloadForProjection(r.prepared)
+            if err!=nil{return nil,nil,err}
+            scoped[i]=v
+            inputs=append(inputs,scopedUSNIdentityInput(w.sourceID,ids[i],v))
+            continue
+        }
         if r.prepared.Record.RecordKind!="USNSelectiveObservation"{continue}
-        if ids[i]<=0{return nil,errors.New("FI P6 USN: missing selective source FK")}
+        if ids[i]<=0{return nil,nil,errors.New("FI P6 USN: missing selective source FK")}
         p,err:=c1SelectivePayloadForProjection(r.prepared)
-        if err!=nil{return nil,err}
+        if err!=nil{return nil,nil,err}
         objects:=[]records.NTFSObjectIdentity{p.value.RootIdentity,p.value.FileIdentity}
         if p.proof!=nil&&p.proof.observation.ParentBinding.ObjectIdentity!=nil{
             objects=append(objects,*p.proof.observation.ParentBinding.ObjectIdentity)
@@ -34,8 +43,11 @@ func(w *privateP6SQLCoordinator) prepareSelectiveUSN(ctx context.Context,rows []
         })
         prepared[i]=p
     }
-    if err:=prefetchNTFSIdentities(ctx,w.tx,inputs);err!=nil{return nil,err}
-    return prepared,nil
+    // All captures and selective outcomes in this bounded handoff acquire
+    // their identity keys in the same numeric SQL order as File/Other.
+    // Raw volume changes are not added to this identity work.
+    if err:=prefetchNTFSIdentities(ctx,w.tx,inputs);err!=nil{return nil,nil,err}
+    return prepared,scoped,nil
 }
 
 // USN is strictly ordered, never generic unordered parallel SQL COPY.
@@ -69,7 +81,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     nested:=newFileObservationBulkState()
     var startedPrepare time.Time
     if !liveTiming{startedPrepare=time.Now()}
-    prepared,err:=w.prepareSelectiveUSN(ctx,rows,ids)
+    prepared,scoped,err:=w.prepareUSNIdentities(ctx,rows,ids)
     if !liveTiming{
         elapsedPrepare:=time.Since(startedPrepare)
         w.profile.Projection+=elapsedPrepare
@@ -82,6 +94,32 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     if bulkEnabled{
         limits,err=c1SelectiveLimits()
         if err!=nil{return err}
+    }
+    // Modern source facts have no scoped-to-raw SQL dependency. A
+    // mixed legacy/selective handoff retains its original order.
+    modernOnly:=bulkEnabled
+    if modernOnly{
+        for _,r:=range rows{
+            switch r.prepared.Record.RecordKind{
+            case "USNScopedCapture","USNVolumeHeader","USNVolumeChange","USNCustodyExclusion":
+            default:modernOnly=false
+            }
+        }
+    }
+    var metadata *usnMetadataCopyState
+    if modernOnly{
+        metadata=&usnMetadataCopyState{}
+        ctx=context.WithValue(ctx,usnMetadataCopyContextKey{},metadata)
+    }
+    scopedGrouped:=modernOnly&&len(scoped)>0
+    if scopedGrouped{
+        captures:=make([]scopedUSNProjection,0,len(scoped))
+        for i,r:=range rows{
+            if v,ok:=scoped[i];ok{
+                captures=append(captures,scopedUSNProjection{sourceRecordID:ids[i],scopeID:r.prepared.Record.ScopeID,value:v})
+            }
+        }
+        if err:=projectValidatedUSNScopedCaptures(ctx,w.tx,w.sourceID,captures);err!=nil{return err}
     }
     var pending []c1SelectiveBulkItem
     pendingBytes,pendingTriggers:=0,0
@@ -103,6 +141,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     }
     for i,r:=range rows{
         if ids[i]<=0{return errors.New("FI P6 USN: missing signed source FK")}
+        if scopedGrouped&&r.prepared.Record.RecordKind=="USNScopedCapture"{continue}
         if r.prepared.Record.RecordKind!="USNReadBoundary" &&
             r.prepared.Record.RecordKind!="USNObjectObservation" &&
             r.prepared.Record.RecordKind!="USNScopedCapture" &&
@@ -160,12 +199,16 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             p,ok:=prepared[i]
             if !ok{return errors.New("FI P6 USN: missing prepared selective observation")}
             err=projectValidatedUSNSelectiveObservation(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,p.value,p.proof)
+        }else if r.prepared.Record.RecordKind=="USNScopedCapture"{
+            v,ok:=scoped[i]
+            if !ok{return errors.New("FI P6 USN: missing prepared scoped capture")}
+            err=projectValidatedUSNScopedCapture(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,v)
         }else if p:=r.prepared.privateC1ValidatedUSNHeader;p!=nil{
             if r.prepared.Record.RecordKind!="USNVolumeHeader"{return errors.New("FI P6 USN: prepared header kind mismatch")}
             err=projectValidatedUSNVolumeHeader(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
         }else if p:=r.prepared.privateC1ValidatedUSNChange;p!=nil{
             if r.prepared.Record.RecordKind!="USNVolumeChange"{return errors.New("FI P6 USN: prepared event kind mismatch")}
-            err=projectValidatedUSNVolumeChange(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
+            err=projectNativeUSNVolumeChange(rowCtx,w.tx,w.sourceID,ids[i],r.prepared.Record.ScopeID,*p)
         }else{
             err=ProjectSourceRecord(rowCtx,w.tx,w.sourceID,ids[i],r.prepared)
         }
@@ -177,6 +220,10 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
         if err!=nil{return err}
     }
     if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
+    if metadata!=nil{
+        if err:=metadata.flush(ctx,w.tx,true);err!=nil{return err}
+        if err:=metadata.flush(ctx,w.tx,false);err!=nil{return err}
+    }
     if err:=flushSelective();err!=nil{return err}
     if err:=nested.flush(ctx,w.tx);err!=nil{return err}
     if bulkCalls>0{

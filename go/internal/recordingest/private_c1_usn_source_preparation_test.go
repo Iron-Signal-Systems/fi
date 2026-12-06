@@ -29,6 +29,7 @@ func TestC1USNSinglePassPreparation(t *testing.T){
         RecordOrdinal:0,Change:capture.Included[0].Source}
     selective:=testUSNSelectiveSourceOutcome()
     for _,test:=range []struct{kind,scope string;value any}{
+        {"USNScopedCapture",capture.GovernedScopeID,capture},
         {"USNVolumeHeader",header.CaptureScopeID,header},
         {"USNVolumeChange",header.CaptureScopeID,change},
         {"USNSelectiveObservation",selective.GovernedScopeID,selective},
@@ -43,10 +44,21 @@ func TestC1USNSinglePassPreparation(t *testing.T){
             offset:=bytes.Index(raw,source.Record.Payload)
             if offset<0||&source.Record.Payload[0]!=&raw[offset]{t.Fatal("canonical payload copied")}
             switch test.kind{
+            case "USNScopedCapture":
+                if source.privateC1ValidatedUSNScoped==nil{t.Fatal("missing prepared scoped capture")}
+                p,err:=c1ScopedPayloadForProjection(source)
+                if err!=nil||!reflect.DeepEqual(p,capture){t.Fatalf("scoped capture changed: %v",err)}
+                fallback,err:=c1ScopedPayloadForProjection(original)
+                if err!=nil||!reflect.DeepEqual(p,fallback){t.Fatal("scoped fallback differs")}
+                source.Record.ScopeID="wrong"
+                if _,err=c1ScopedPayloadForProjection(source);err==nil{t.Fatal("changed scoped identity admitted")}
             case "USNVolumeHeader":
                 if source.privateC1ValidatedUSNHeader==nil||!reflect.DeepEqual(*source.privateC1ValidatedUSNHeader,header){t.Fatal("header changed")}
             case "USNVolumeChange":
-                if source.privateC1ValidatedUSNChange==nil||!reflect.DeepEqual(*source.privateC1ValidatedUSNChange,change){t.Fatal("event changed")}
+                expected,err:=prepareUSNVolumeNative(change)
+                if err!=nil{t.Fatal(err)}
+                if source.privateC1ValidatedUSNChange==nil||!reflect.DeepEqual(*source.privateC1ValidatedUSNChange,expected){t.Fatal("native event changed")}
+                if !source.privateC1ValidatedUSNChange.nativeInterval||source.privateC1ValidatedUSNChange.sourceRecordID!=0||source.privateC1ValidatedUSNChange.sourceID!=""{t.Fatal("CPU preparation fabricated SQL authority")}
             case "USNSelectiveObservation":
                 if source.privateC1ValidatedUSNSelective==nil{t.Fatal("missing prepared selective outcome")}
                 p,err:=c1SelectivePayloadForProjection(source)
@@ -60,4 +72,12 @@ func TestC1USNSinglePassPreparation(t *testing.T){
             if _,err:=privateC1PrepareUSNOnce(invalid,test.kind);err==nil{t.Fatal("invalid evidence admitted")}
         })
     }
+}
+
+func TestC1ScopedPreparationRejectsCorruptedOriginalDigest(t *testing.T){
+    capture:=testUSNScopedCapturePayload()
+    capture.Included[0].Source.ReasonRaw="512"
+    raw:=c1USNPreparationFixture(t,"USNScopedCapture",capture.GovernedScopeID,capture.CapturedAt,capture)
+    source,_,_,err:=privateC1PrepareFileOnce(raw,"USNScopedCapture",spoolDispatchUSN)
+    if err==nil||source.privateC1ValidatedUSNScoped!=nil{t.Fatal("corrupt original admitted to SQL lane")}
 }

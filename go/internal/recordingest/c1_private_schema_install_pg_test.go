@@ -635,15 +635,18 @@ WHERE CASE
 
 func c1TestRetainedIngestIndexes(t *testing.T,ctx context.Context,conn *pgx.Conn,schema string){
     t.Helper()
-    var redundant,retained int
+    var redundant,retained,history int
     if err:=conn.QueryRow(ctx,`
 SELECT count(*) FILTER (WHERE c.relname IN ('ingest_journal_attempt_idx','usn_volume_change_interval_idx')),
  count(*) FILTER (WHERE i.indisunique AND i.indisvalid AND i.indisready
   AND ((tbl.relname='ingest_journal' AND pg_get_indexdef(i.indexrelid) LIKE '%(attempt_id, event_sequence)%')
-  OR (tbl.relname='usn_volume_change' AND pg_get_indexdef(i.indexrelid) LIKE '%(source_id, capture_scope_id, journal_id, start_usn, next_usn, source_batch_sha256, change_ordinal)%')))
+  OR (tbl.relname='usn_volume_change' AND pg_get_indexdef(i.indexrelid) LIKE '%(source_id, capture_scope_id, journal_id, start_usn, next_usn, source_batch_sha256, change_ordinal)%'))),
+ count(*) FILTER (WHERE c.relname='usn_scoped_capture_history_idx' AND tbl.relname='usn_scoped_capture'
+   AND i.indisvalid AND i.indisready AND NOT i.indisunique
+   AND pg_get_indexdef(i.indexrelid) LIKE '%(ntfs_volume_id, governed_scope_id, journal_id, next_usn, start_usn)%')
 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
 JOIN pg_class tbl ON tbl.oid=i.indrelid
 JOIN pg_namespace n ON n.oid=tbl.relnamespace
-WHERE n.nspname=$1`,schema).Scan(&redundant,&retained);err!=nil{t.Fatal(err)}
-    if redundant!=0||retained!=2{t.Fatalf("index migration %s redundant=%d retained_unique=%d",schema,redundant,retained)}
+WHERE n.nspname=$1`,schema).Scan(&redundant,&retained,&history);err!=nil{t.Fatal(err)}
+    if redundant!=0||retained!=2||history!=1{t.Fatalf("index migration %s redundant=%d retained_unique=%d scoped_history=%d",schema,redundant,retained,history)}
 }

@@ -221,6 +221,22 @@ pg0016 -f "$base/0016-apply.sql" || fail "0016 final exact migration"
 evidence0016 > "$base/0016-final.txt"
 cmp -s "$base/0016-original.txt" "$base/0016-final.txt" || fail "0016 changed original evidence or constraints"
 echo "FI 0016 NATIVE PG18 PASS exact_sql=true rollback=true drift_rejected=true original_evidence_preserved=true C220_untouched=true"
+migration_script=../tools/deployment/freebsd/operations/fi_c1_c220_apply_scoped_history_0017.sh
+sh "$migration_script" --print-apply-sql > "$base/0017-apply.sql"
+sh "$migration_script" --print-rollback-sql > "$base/0017-rollback.sql"
+sh "$migration_script" --print-verify-sql > "$base/0017-verify.sql"
+pg0016 -f "$base/0017-verify.sql" || fail "fresh 0017 history index definitions"
+pg0016 -f "$base/0017-rollback.sql" || fail "0017 rollback"
+pg0016 -f "$base/0017-apply.sql" || fail "0017 exact offline apply"
+if pg0016 -f "$base/0017-apply.sql";then fail "0017 repeated application passed";fi
+pg0016 -c "DROP INDEX fi_c1_pending.usn_scoped_capture_history_idx; CREATE INDEX usn_scoped_capture_history_idx ON fi_c1_pending.usn_scoped_capture(ntfs_volume_id,journal_id);" || fail "0017 drift fixture"
+if pg0016 -f "$base/0017-rollback.sql";then fail "0017 rollback accepted drift";fi
+[ "$(pg0016 -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('fi','fi_c1_pending') AND c.relname='usn_scoped_capture_history_idx'")" = 2 ] || fail "0017 partially dropped index"
+pg0016 -c "DROP INDEX fi_c1_pending.usn_scoped_capture_history_idx; CREATE INDEX usn_scoped_capture_history_idx ON fi_c1_pending.usn_scoped_capture(ntfs_volume_id,governed_scope_id,journal_id,next_usn,start_usn);" || fail "restore 0017 index fixture"
+pg0016 -f "$base/0017-verify.sql" || fail "0017 final exact catalog"
+evidence0016 > "$base/0017-final.txt"
+cmp -s "$base/0016-original.txt" "$base/0017-final.txt" || fail "0017 changed original evidence or constraints"
+echo "FI 0017 NATIVE PG18 PASS exact_sql=true rollback=true drift_rejected=true original_evidence_preserved=true C220_untouched=true"
 su -m postgres -c "/usr/local/bin/pg_ctl -D '$offline_data' -m immediate -w stop" ||
   fail "stop separate offline SQL fixture"
 offline_started=0

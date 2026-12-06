@@ -210,7 +210,7 @@ RETURNING source_record_id
     // Both demand the same root/File-ID. Preparation must deduplicate the
     // natural keys without constructing an NTFS file for unavailable status.
     coordinator:=&privateP6SQLCoordinator{tx:privateProjectionTx{Tx:tx,schema:"fi",canonicalDirect:true},sourceID:sourceID}
-    prepared,err:=coordinator.prepareSelectiveUSN(bulkCtx,rows,[]int64{observedRecordID,observedRecordID})
+    prepared,_,err:=coordinator.prepareUSNIdentities(bulkCtx,rows,[]int64{observedRecordID,observedRecordID})
     if err!=nil{t.Fatalf("selective prefetch: %v",err)}
     if len(prepared)!=2||prepared[0].proof==nil||prepared[1].proof!=nil{
         t.Fatal("selective identity prefetch fabricated or lost observation proof")

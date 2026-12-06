@@ -33,7 +33,7 @@ if [ "$branch" != backend-usn ]; then
     [ "${GITHUB_SHA:-}" = "$commit" ] ||
         fail "backend-usn branch (or exact authenticated CI commit) required"
     case "${GITHUB_REF_NAME:-}" in
-        backend-usn|backend-usn-fix-volume-selective-binding|dev/backend-usn-efficiency-20261206|dev/backend-usn-throughput-20261206)
+        backend-usn|backend-usn-fix-volume-selective-binding|dev/backend-usn-efficiency-20261206|dev/backend-usn-throughput-20261206|dev/backend-usn-relational-efficiency-20261206)
             build_branch=$GITHUB_REF_NAME ;;
         *) fail "unapproved backend-usn CI branch" ;;
     esac

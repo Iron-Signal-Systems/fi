@@ -73,6 +73,11 @@ done
  WHERE n.nspname IN ('fi','fi_c1_pending') AND c.relname IN ('ingest_journal_attempt_idx','usn_volume_change_interval_idx')")" = 0 ] || fail "0016 not applied in both schemas"
 [ "$(pg -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname IN ('fi','fi_c1_pending') AND c.relkind='r' AND c.relname IN ('ingest_journal','usn_volume_change')")" = 4 ] || fail "missing required schema tables"
+# The exact additive 0017 definition must exist in both schemas.
+ops=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+history_verify=$(sh "$ops/fi_c1_c220_apply_scoped_history_0017.sh" --print-verify-sql) || fail "0017 SQL generator failed"
+[ -n "$history_verify" ] || fail "0017 empty verification SQL"
+printf '%s\n' "$history_verify" | pg >/dev/null || fail "0017 catalog check failed"
 inventory(){
  # Names and counts only: never move, open or delete signed custody.
  for dir in generation recorded ready verified-cache;do
@@ -131,7 +136,7 @@ finish(){
   echo "FI MATCHED CUTOVER FAILED: restoring both previous executables, keeping services offline" >&2
   rollback "$rbin" "$backup/fi-receiver.original" "$rold" || status=90
   rollback "$sbin" "$backup/fi-c1-sor-live.original" "$sold" || status=90
-  echo "Inspect rollback package $backup before ANY service start; migration 0016 is separate." >&2
+  echo "Inspect rollback package $backup before ANY service start; migrations 0016 and 0017 are separate." >&2
   [ "$status" -ne 0 ] || status=1
  fi
  exit "$status"
