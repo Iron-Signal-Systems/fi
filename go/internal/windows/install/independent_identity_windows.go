@@ -114,12 +114,15 @@ func (i IndependentFIIdentities) Writers()ficustody.IndependentWriterSIDs{
 func verifyInstalledIndependentWriterBinding(c ConfigState,ids DesiredFIIdentities)error{
  if !ids.Independent||c.StorageLayout!="independent-v1"{return errors.New("FI independent installed identity contract missing")}
  w:=c.IndependentWriters
- if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
+ five:=c.ProducerResources.FiveProducerConfigured()
+ if five!=(ids.GovernedObservation.Account!=""){return errors.New("FI installed observation identity inventory differs")}
+ if five{if err:=w.ValidateFiveProducers();err!=nil{return err}}else if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
  if c.ProducerResources.Configured()!=(ids.Security.Account!=""){return errors.New("FI installed Security identity inventory differs")}
  pairs:=[]struct{expected string;role DesiredFIIdentity}{
   {w.Server,ids.CollectorSender},{w.Governed,ids.Governed},{w.USN,ids.Source},{w.Sender,ids.Sender},
  }
  if ids.Security.Account!=""{pairs=append(pairs,struct{expected string;role DesiredFIIdentity}{w.Security,ids.Security})}
+ if five{pairs=append(pairs,struct{expected string;role DesiredFIIdentity}{w.GovernedObservation,ids.GovernedObservation})}
  for _,x:=range pairs{
   if x.role.SID==""||x.expected!=x.role.SID{return fmt.Errorf("FI installed writer SID differs from authoritative AD identity for %s",x.role.Role)}
  }

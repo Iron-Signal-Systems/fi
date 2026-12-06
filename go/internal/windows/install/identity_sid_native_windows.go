@@ -194,6 +194,7 @@ func bindDesiredFIIdentitySIDs(
     if identities.Independent{
         pointers=append(pointers,&identities.Governed,&identities.Source,&identities.Sender)
         if identities.Security.Account!=""{pointers=append(pointers,&identities.Security)}
+        if identities.GovernedObservation.Account!=""{pointers=append(pointers,&identities.GovernedObservation)}
     }
     seen:=map[string]bool{}
     for _,identity:=range pointers{

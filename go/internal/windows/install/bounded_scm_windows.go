@@ -17,7 +17,7 @@ import(
 const boundedAuthorityName=storagebroker.AuthorityServiceName
 
 func boundedWriterService(name string)bool{
- switch name{case "FICollector","FIGovernedRootCollector","FIUSNEngine","FISecurityEngine","FISender":return true}
+ switch name{case "FICollector","FIGovernedRootCollector","FIGovernedObservationEngine","FIUSNEngine","FISecurityEngine","FISender":return true}
  return false
 }
 func isFIBuiltinService(name string)bool{return name=="FIRootConfigUpdater"||name==boundedAuthorityName}
@@ -32,6 +32,7 @@ func sameSCMDependencies(a,b []string)bool{
 func approval2ConfiguredServiceContracts(ids DesiredFIIdentities,bounded,crl bool)([]approval2ServiceContract,error){
  contracts:=approval2Server2016ServiceContracts(ids)
  for i:=range contracts{if crl&&contracts[i].Name=="FICRLRefresher"{contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}
+ if ids.GovernedObservation.Account!=""&&(!bounded||!ids.Independent||ids.Security.Account==""){return nil,errors.New("FI governed observation requires bounded independent identities")}
  if !bounded{return contracts,nil}
  if !ids.Independent||ids.Security.Account==""{return nil,errors.New("FI bounded SCM requires independent four-producer identities")}
  count:=0
@@ -44,6 +45,8 @@ func approval2ConfiguredServiceContracts(ids DesiredFIIdentities,bounded,crl boo
   c.SIDType=cfg.SidType
   count++
  }
- if count!=5{return nil,errors.New("FI bounded SCM writer inventory incomplete")}
+ expected:=5
+ if ids.GovernedObservation.Account!=""{expected++}
+ if count!=expected{return nil,errors.New("FI bounded SCM writer inventory incomplete")}
  return append([]approval2ServiceContract{boundedAuthorityContract()},contracts...),nil
 }

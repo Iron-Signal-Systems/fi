@@ -1606,6 +1606,10 @@ func discoverServices(report *Report) {
     }
     if report.Config.BoundedStorage.Configured(){for i:=range contracts{if boundedWriterService(contracts[i].Name){contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
     if report.Config.CRLAPI.Configured(){for i:=range contracts{if contracts[i].Name=="FICRLRefresher"{contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
+    if report.Config.Presence==presenceAbsent||report.Config.ProducerResources.FiveProducerConfigured(){
+        c:=governedObservationServiceContract(DesiredFIIdentity{})
+        contracts=append(contracts,serviceContract{DisplayName:c.DisplayName,Name:c.Name,Path:c.Path,SIDType:c.SIDType})
+    }
     if report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured(){
         contracts=append(contracts,serviceContract{DisplayName:"FI Security Engine",Name:"FISecurityEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED})
     }
@@ -1803,9 +1807,9 @@ func discoverServices(report *Report) {
 func discoverDesiredIdentitySecurityBoundary(
 	report *Report,
 ) {
-	identities,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,
+	identities,err:=deriveInstallerIdentitiesForInventory(report.Host.Computer,report.Join.Name,
         report.Config.StorageLayout==config.IndependentStorageLayout||report.Config.Presence==presenceAbsent,
-        report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured())
+        report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured(),report.Config.ProducerResources.FiveProducerConfigured())
 	if err != nil {
 		report.addCheck(
 			checkFail,
@@ -1893,6 +1897,7 @@ func discoverDesiredIdentitySecurityBoundary(
         states["FIGovernedRootCollector"]=ServiceState{Account:identities.Governed.Account}
         states["FIUSNEngine"]=ServiceState{Account:identities.Source.Account}
         if identities.Security.Account!=""{states["FISecurityEngine"]=ServiceState{Account:identities.Security.Account}}
+        if identities.GovernedObservation.Account!=""{states["FIGovernedObservationEngine"]=ServiceState{Account:identities.GovernedObservation.Account}}
         states["FISender"]=ServiceState{Account:identities.Sender.Account}
         discoverIndependentRoleRightsAndGroups(report,identities)
     }
@@ -1938,6 +1943,7 @@ func discoverServiceIdentityRelationships(
         seen:=map[string]bool{}
         roles:=[]string{"FICollector","FIGovernedRootCollector","FIUSNEngine","FISender","FIUSNReader","FIObjReader","FICRLRefresher"}
         if report.Config.ProducerResources.Configured(){roles=append(roles,"FISecurityEngine")}
+        if report.Config.ProducerResources.FiveProducerConfigured(){roles=append(roles,"FIGovernedObservationEngine")}
         for _,name:=range roles{
             account:=strings.ToUpper(strings.TrimSpace(states[name].Account))
             if account==""||seen[account]{report.addCheck(checkFail,"service identity separation","missing or shared independent role account: "+name);return}

@@ -44,9 +44,10 @@ func requiredFIServiceStabilityOrder(independent bool,four ...bool)[]string{
  return order
 }
 
-func requiredConfiguredFIServiceStabilityOrder(independent,four,bounded bool)[]string{
+func requiredConfiguredFIServiceStabilityOrder(independent,four,bounded bool,five ...bool)[]string{
  order:=requiredFIServiceStabilityOrder(independent,four)
  if bounded{order=append([]string{boundedAuthorityName},order...)}
+ if independent&&four&&bounded&&len(five)==1&&five[0]{order=append(order,"FIGovernedObservationEngine")}
  return order
 }
 
@@ -86,6 +87,7 @@ var finalFIServiceImage = map[string]string{
     boundedAuthorityName: `C:\Program Files\FI\fi-collector.exe`,
     "FISecurityEngine": `C:\Program Files\FI\fi-collector.exe`,
     "FIGovernedRootCollector": `C:\Program Files\FI\fi-governed-root-collector.exe`,
+    "FIGovernedObservationEngine": `C:\Program Files\FI\fi-governed-observation-engine.exe`,
     "FICRLRefresher": `C:\Program Files\FI\fi-crl-refresher.exe`,
     "FIRootConfigUpdater": `C:\Program Files\FI\fi-root-config-updater.exe`,
     "FISender": `C:\Program Files\FI\fi-sender.exe`,
@@ -152,9 +154,9 @@ func waitForFIServiceStability(
     installed,_,err:=config.LoadDefault()
     if err!=nil{return err}
     independent:=installed.Storage.Layout==config.IndependentStorageLayout
-    order:=requiredConfiguredFIServiceStabilityOrder(independent,installed.ProducerResources.Configured(),installed.BoundedStorage.Configured())
+    order:=requiredConfiguredFIServiceStabilityOrder(independent,installed.ProducerResources.Configured(),installed.BoundedStorage.Configured(),installed.ProducerResources.FiveProducerConfigured())
     writers:=installed.Storage.IndependentWriters
-    requiredSIDs:=map[string]string{"FICollector":writers.Server,"FIGovernedRootCollector":writers.Governed,"FIUSNEngine":writers.USN,"FISender":writers.Sender,"FISecurityEngine":writers.Security}
+    requiredSIDs:=map[string]string{"FICollector":writers.Server,"FIGovernedRootCollector":writers.Governed,"FIUSNEngine":writers.USN,"FISender":writers.Sender,"FISecurityEngine":writers.Security,"FIGovernedObservationEngine":writers.GovernedObservation}
 	for _, name := range order {
 		service, err := manager.OpenService(
 			name,
