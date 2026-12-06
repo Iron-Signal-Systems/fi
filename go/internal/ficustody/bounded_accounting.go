@@ -36,6 +36,9 @@ type accountedRoot struct{
  // Ordinary evidence writes and reservation bookkeeping do not take it.
  reclaimMu sync.Mutex
  reconciling,poisoned bool
+ recoveryDirty bool
+ generation uint64
+ producerID ProducerID
  used,reserved,limit,headroom,processing uint64
  budget *producerBudget
 }
@@ -102,7 +105,7 @@ func NewStorageAccounting(inventory []AccountedRoot,free func(string)(uint64,err
    budget.headroom+=r.TransactionHeadroomBytes
    budget.processing+=r.ProcessingHeadroomBytes
   }
-  v.roots[r.ID]=&accountedRoot{used:r.UsedBytes,limit:r.LimitBytes,headroom:r.TransactionHeadroomBytes,processing:r.ProcessingHeadroomBytes,budget:budget}
+  v.roots[r.ID]=&accountedRoot{generation:1,producerID:r.ProducerID,used:r.UsedBytes,limit:r.LimitBytes,headroom:r.TransactionHeadroomBytes,processing:r.ProcessingHeadroomBytes,budget:budget}
   a.roots[r.ID]=v
   a.volumeIDs[r.ID]=r.VolumeID
  }
@@ -114,6 +117,7 @@ type StorageReservation struct{
  v *accountedVolume
  root *accountedRoot
  bytes uint64
+ generation uint64
  // accessed only under v.mu
  finished bool
 }
@@ -174,7 +178,7 @@ func (a *StorageAccounting) reserveClass(rootID,volumeID string,bytes uint64,tra
  r.reserved+=bytes
  v.reserved+=bytes
  if r.budget!=nil{r.budget.reserved+=bytes}
- return &StorageReservation{v:v,root:r,bytes:bytes},nil
+ return &StorageReservation{v:v,root:r,bytes:bytes,generation:r.generation},nil
 }
 
 // ReserveRetirementMetadata admits a bounded authority-owned replacement
@@ -197,6 +201,11 @@ func (r *StorageReservation) Finish(actualGrowth uint64)error{
  v.mu.Lock()
  defer v.mu.Unlock()
  if r.finished{return errors.New("FI reservation already settled")}
+ if r.generation!=r.root.generation{return ErrAccountingStaleReservation}
+ if r.root.reconciling{
+  r.root.recoveryDirty=true
+  return ErrAccountingRecoveryBusy
+ }
  if actualGrowth>r.bytes||actualGrowth>^uint64(0)-r.root.used{
   v.poisoned=true
   return ErrStorageAccountingPoisoned
@@ -245,7 +254,9 @@ func (a *StorageAccounting) PoisonRoot(rootID string)error{
  if v==nil{return errors.New("FI storage accounting root unknown")}
  v.mu.Lock()
  defer v.mu.Unlock()
- v.roots[rootID].poisoned=true
+ r:=v.roots[rootID]
+ r.poisoned=true
+ if r.reconciling{r.recoveryDirty=true}
  return ErrStorageAccountingPoisoned
 }
 
