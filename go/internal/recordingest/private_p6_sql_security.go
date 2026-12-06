@@ -32,7 +32,8 @@ func(w *privateP6SQLCoordinator) security(ctx context.Context,
     pending:=make([]securityBulkRecord,len(rows))
     for i,r:=range rows{
         if r.selectedSinglePass{
-            pending[i]=r.singlePassSecurity
+            if r.singlePassSecurity==nil{return errors.New("FI P6 Security: selected event proof missing")}
+            pending[i]=*r.singlePassSecurity
             if pending[i].prepared.Record.RecordKind!="WindowsSecurityEvent"{
                 return errors.New("FI P6 Security: invalid pre-decoded event")
             }
