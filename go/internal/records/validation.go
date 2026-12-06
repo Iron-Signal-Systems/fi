@@ -77,37 +77,41 @@ func ValidateGovernedRootIdentityRaw(root GovernedRootIdentity)(ValidatedPathByt
 
 // ValidateMetadataObservation validates canonical metadata values in a fixed
 // order so the first reported error is deterministic.
-func ValidateMetadataObservation(metadata MetadataObservation) error {
-	decimals := []struct {
-		field string
-		value string
-	}{
-		{"metadata.logical_size", metadata.LogicalSize},
-		{"metadata.allocated_size", metadata.AllocatedSize},
-		{"metadata.raw_attributes", metadata.RawAttributes},
-		{"metadata.link_count", metadata.LinkCount},
-	}
-	for _, item := range decimals {
-		if err := validateDecimal(item.value, item.field); err != nil {
-			return err
-		}
-	}
+func ValidateMetadataObservation(metadata MetadataObservation)error{
+    _,err:=ValidateMetadataObservationValues(metadata)
+    return err
+}
 
-	timestamps := []struct {
-		field string
-		value string
-	}{
-		{"metadata.creation_time", metadata.CreationTime},
-		{"metadata.last_write_time", metadata.LastWriteTime},
-		{"metadata.change_time", metadata.ChangeTime},
-		{"metadata.last_access_time", metadata.LastAccessTime},
-	}
-	for _, item := range timestamps {
-		if err := validateTimestamp(item.value, item.field); err != nil {
-			return err
-		}
-	}
-	return nil
+// ValidatedMetadataValues retains the original canonical numeric and UTC
+// values. SQL storage-width checks remain at the relational boundary.
+type ValidatedMetadataValues struct{
+    LogicalSize,AllocatedSize,RawAttributes,LinkCount uint64
+    CreationTime,LastWriteTime,ChangeTime,LastAccessTime time.Time
+}
+
+func ValidateMetadataObservationValues(metadata MetadataObservation)(ValidatedMetadataValues,error){
+    var v ValidatedMetadataValues
+    for _,item:=range []struct{field,value string; out *uint64}{
+        {"metadata.logical_size",metadata.LogicalSize,&v.LogicalSize},
+        {"metadata.allocated_size",metadata.AllocatedSize,&v.AllocatedSize},
+        {"metadata.raw_attributes",metadata.RawAttributes,&v.RawAttributes},
+        {"metadata.link_count",metadata.LinkCount,&v.LinkCount},
+    }{
+        n,err:=canonicalUnsigned(item.value)
+        if err!=nil{return ValidatedMetadataValues{},invalid("InvalidDecimal",item.field)}
+        *item.out=n
+    }
+    for _,item:=range []struct{field,value string; out *time.Time}{
+        {"metadata.creation_time",metadata.CreationTime,&v.CreationTime},
+        {"metadata.last_write_time",metadata.LastWriteTime,&v.LastWriteTime},
+        {"metadata.change_time",metadata.ChangeTime,&v.ChangeTime},
+        {"metadata.last_access_time",metadata.LastAccessTime,&v.LastAccessTime},
+    }{
+        parsed,err:=validatedTimestamp(item.value,item.field)
+        if err!=nil{return ValidatedMetadataValues{},err}
+        *item.out=parsed
+    }
+    return v,nil
 }
 
 // ValidateNTFSObjectIdentity validates a shared NTFS object identity.
@@ -123,8 +127,12 @@ func ValidateNTFSObjectIdentity(identity NTFSObjectIdentity) error {
 
 // ValidateObservedAt validates the canonical UTC time when FI completed the
 // source observation.
-func ValidateObservedAt(value string) error {
-	return validateTimestamp(value, "observed_at")
+func ValidateObservedAt(value string)error{
+    _,err:=ValidateObservedAtValue(value)
+    return err
+}
+func ValidateObservedAtValue(value string)(time.Time,error){
+    return validatedTimestamp(value,"observed_at")
 }
 
 // ValidateObservationStatus validates the statuses the current NTFS collector
@@ -514,16 +522,16 @@ func validateReparseTag(value, field string) error {
 	return nil
 }
 
-func validateTimestamp(value, field string) error {
-	const layout = "2006-01-02T15:04:05.000000000Z"
-	if len(value) != len(layout) {
-		return invalid("InvalidTimestamp", field)
-	}
-	parsed, err := time.Parse(layout, value)
-	if err != nil || parsed.Format(layout) != value {
-		return invalid("InvalidTimestamp", field)
-	}
-	return nil
+func validateTimestamp(value,field string)error{
+    _,err:=validatedTimestamp(value,field)
+    return err
+}
+func validatedTimestamp(value,field string)(time.Time,error){
+    const layout="2006-01-02T15:04:05.000000000Z"
+    if len(value)!=len(layout){return time.Time{},invalid("InvalidTimestamp",field)}
+    parsed,err:=time.Parse(layout,value)
+    if err!=nil||parsed.Format(layout)!=value{return time.Time{},invalid("InvalidTimestamp",field)}
+    return parsed,nil
 }
 
 func validateUTF16LEBase64URL(value, field string) error {
