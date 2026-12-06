@@ -101,7 +101,7 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
         pids:make(map[int64]bool),
     }
     if err:=executor.startWorker(owner);err!=nil{cancel();lockSession.Close();return nil,nil,err}
-    prep,err:=newC1P5RuntimePool(ctx,1)
+    prep,err:=newC1SharedP5RuntimePool(ctx,c1SharedP5WorkerLimit())
     if err!=nil{executor.Close();lockSession.Close();return nil,nil,err}
     fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d ready_queue_max=%d admitted_signed_bytes_max=%d persistent=true generation_state=false\n",
         maxWorkers,cap(executor.jobs),executor.readyByteBudget.limit)
