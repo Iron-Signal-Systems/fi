@@ -167,7 +167,7 @@ func c1TestSignedMTLSRAMPostgres18(t *testing.T,ctx context.Context,
             signedRows=append(signedRows,privateP6Record{
                 signedBatchIndex:i,sourceBatchID:batchSQLIDs[i],
                 ordinal:ordinal,prepared:prepared,
-                selectedSinglePass:selected,singlePassSecurity:security,
+                selectedSinglePass:selected,singlePassSecurity:&security,
             })
         }
         if ordinal!=batchCounts[i]{
