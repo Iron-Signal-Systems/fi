@@ -12,6 +12,7 @@ import (
     "encoding/json"
     "fmt"
     "testing"
+    "strconv"
     "time"
 
     "github.com/jackc/pgx/v5"
@@ -484,7 +485,7 @@ WHERE source_record_id=$1
         t.Fatalf("combined accepted-origin proof rejected restored valid evidence: %v",err)
     }
     proveSelectiveAcceptedOriginScale(t,ctx,tx,observedRecordID,observationGenerationID,
-        rawGenerationID,originalBatchID,batchID,headerID)
+        rawGenerationID,originalBatchID,batchID,headerID,sourceID,demand)
 }
 
 // Reproduce the physical C220 cardinality with a cold/stale-statistics
@@ -493,7 +494,7 @@ WHERE source_record_id=$1
 // planner overrides or additional indexes. Signed intake is covered by
 // the separate native end-to-end gate; this measures final SQL proof only.
 func proveSelectiveAcceptedOriginScale(t *testing.T,ctx context.Context,tx pgx.Tx,
-    observedID,observationGenerationID,rawGenerationID,rawBatchID,observationBatchID,headerID int64){
+    observedID,observationGenerationID,rawGenerationID,rawBatchID,observationBatchID,headerID int64,sourceID string,templateDemand c1V1Demand){
     t.Helper()
     if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_origin_scale");err!=nil{t.Fatal(err)}
     defer func(){
@@ -594,6 +595,32 @@ FROM fi.usn_selective_observation o JOIN fi.usn_selective_observation_trigger t 
 JOIN fi.source_record sr USING(source_record_id) WHERE sr.source_batch_id=$1
 `,observationBatchID).Scan(&observations,&triggers);err!=nil{t.Fatal(err)}
     if observations!=extra+1||triggers!=events{t.Fatalf("scale fixture cardinality: %d/%d",observations,triggers)}
+    // The same dense original interval must also pass the actual READY
+    // admission path without the JSON-to-event join or lost multiplicity.
+    firstUSN,parseErr:=strconv.ParseUint(templateDemand.interval.start,10,64)
+    if parseErr!=nil{t.Fatal(parseErr)}
+    demands:=make([]c1V1Demand,0,extra+1)
+    demands=append(demands,templateDemand)
+    for i:=1;i<=extra;i++{
+        demand:=templateDemand
+        demand.identity.FileReferenceNumber=strconv.Itoa(1000000000+i)
+        demand.triggers=[]string{strconv.FormatUint(firstUSN,10),strconv.FormatUint(firstUSN+1,10),strconv.FormatUint(firstUSN+2,10)}
+        demand.counts=map[string]int64{demand.triggers[0]:1,demand.triggers[1]:1,demand.triggers[2]:1}
+        demands=append(demands,demand)
+    }
+    admissionStart:=time.Now()
+    admissionCtx,admissionCancel:=context.WithTimeout(ctx,20*time.Second)
+    admission,admissionErr:=c1V1AcceptedIntervalProof(admissionCtx,tx,sourceID,demands)
+    admissionCancel()
+    if admissionErr!=nil{t.Fatalf("20k selective admission failed: %v",admissionErr)}
+    if admission.events!=events||admission.headers!=1||admission.expected!=events{
+        t.Fatalf("dense admission original totals: %d/%d/%d",admission.events,admission.headers,admission.expected)
+    }
+    for _,demand:=range demands{
+        ready,local,err:=c1V1Decide(demand,admission,c1V1Proof{})
+        if !ready||local||err!=nil{t.Fatalf("dense admission lost exact trigger: %t/%t/%v",ready,local,err)}
+    }
+    fmt.Printf("FI SELECTIVE ADMISSION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",observations,triggers,time.Since(admissionStart))
     start:=time.Now()
     bounded,cancel:=context.WithTimeout(ctx,20*time.Second)
     err:=verifyC1V1AcceptedOrigins(bounded,tx,observationGenerationID)
