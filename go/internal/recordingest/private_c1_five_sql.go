@@ -31,6 +31,12 @@ const privateC1MaxFamilyHandoffsInFlight = 4
 const privateC1DefaultSQLWorkersMax = 5
 const privateC1HardSQLWorkersMax = 32
 const privateC1SQLWorkerIdleRetire = 30 * time.Second
+// The persistent READY executor serves five-minute sender releases. Keep
+// previously opened sessions across a normal release interval, then retire
+// excess sessions on real inactivity. Standalone/replay pools close with
+// their generation and retain the shorter historical idle timeout.
+const privateC1PersistentSQLWorkerIdleRetire = 6 * time.Minute
+const privateC1SourceGateMaxQueued = 8
 // The original shared SQL worker maximum bounds independent USN work.
 // Queue capacity remains bounded; only actual relational dependencies fence
 // execution. Signed source identity/order is preserved by SourceParent.
@@ -169,14 +175,25 @@ func (w *privateC1FiveSQL) familyLimit() int {
     }
     return w.maxWorkers
 }
-// All USN handoffs are bounded. Stateful evidence must commit serially;
-// volume-change-only handoffs can overlap after their SourceParent fences.
-// The 64-slot bound applies backpressure only when genuinely saturated.
+// Persistent READY uses a worker-sized outstanding USN envelope, rather
+// than 64 handoffs independently per generation. Standalone and clone
+// workloads retain their original profile.
 func (w *privateC1FiveSQL) familyHandoffLimit(f privateP6Family) int {
     if f==privateP6USN {
+        if w!=nil&&w.sharedExecutor!=nil{return w.familyLimit()}
         return privateC1MaxPendingUSNHandoffs
     }
     return w.familyLimit()
+}
+func privateC1SourceGateQueueLimit(workers int)int{
+    if workers<1{return 1}
+    if workers>privateC1SourceGateMaxQueued{return privateC1SourceGateMaxQueued}
+    return workers
+}
+func(w *privateC1FiveSQL) workerIdleRetire()time.Duration{
+    // Only the process-owned executor has a shared ready byte budget.
+    if w.readyByteBudget!=nil{return privateC1PersistentSQLWorkerIdleRetire}
+    return privateC1SQLWorkerIdleRetire
 }
 // Family buffers may defer File commit fencing to the ordered USN dispatcher.
 // Other SQL sinks preserve the original synchronous behavior.
@@ -287,7 +304,8 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
         }
         w.sharedExecutor=shared
         w.jobs=shared.jobs
-        w.sourceGatedJobs=make(chan privateC1SQLJob,max)
+        w.usnPending=make(chan privateC1SQLJob,w.familyHandoffLimit(privateP6USN))
+        w.sourceGatedJobs=make(chan privateC1SQLJob,privateC1SourceGateQueueLimit(max))
         w.sourceGateWG.Add(1)
         go w.runSourceGate()
         w.readyOwner,_=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
@@ -301,7 +319,8 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
     go w.runSource()
     w.usnWG.Add(1)
     go w.runUSNDispatcher()
-    fmt.Printf("FI C1 ASYNC USN DISPATCH START queue_max=%d volume_parallel_max=%d relational_dependency_fences=true legacy_file_dependencies=commit_fences shared_sql_workers=true extra_pg_connections=0\n",privateC1MaxPendingUSNHandoffs,privateC1MaxParallelUSNVolumeHandoffs)
+    fmt.Printf("FI C1 ASYNC USN DISPATCH START queue_max=%d volume_parallel_max=%d source_gate_queue_max=%d relational_dependency_fences=true legacy_file_dependencies=commit_fences shared_sql_workers=true extra_pg_connections=0\n",
+        cap(w.usnPending),max,cap(w.sourceGatedJobs))
     fmt.Printf("FI C1 P6 NATIVE SQL BACKENDS parent=1 workers_max=%d fi_sor_sql_phase=true clone_only=%t persistent_executor=%t\n",max,cloneOnly,w.sharedExecutor!=nil)
     return w,nil
 }
@@ -329,7 +348,7 @@ func (w *privateC1FiveSQL) startWorker(ctx context.Context)error{
 }
 
 // Scale up if queued buffers exceed the currently idle SQL workers. Idle
-// connections retire after 30 seconds, never below one live worker.
+// retirement uses the executor's lifetime policy, never below one worker.
 func (w *privateC1FiveSQL) growWorkers(ctx context.Context)error{
     return w.growWorkersFor(ctx,0)
 }
@@ -360,7 +379,8 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
         w.mu.Unlock()
         w.wg.Done()
     }()
-    timer:=time.NewTimer(privateC1SQLWorkerIdleRetire)
+    idleRetire:=w.workerIdleRetire()
+    timer:=time.NewTimer(idleRetire)
     defer timer.Stop()
     for {
         select {
@@ -435,7 +455,7 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
             close(job.done)
             if owner!=w{owner.submittedWG.Done()}
             if !timer.Stop(){select{case <-timer.C:default:}}
-            timer.Reset(privateC1SQLWorkerIdleRetire)
+            timer.Reset(idleRetire)
         case <-timer.C:
             w.mu.Lock()
             if w.workerCount>1&&len(w.jobs)==0{
@@ -446,7 +466,7 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
                 return
             }
             w.mu.Unlock()
-            timer.Reset(privateC1SQLWorkerIdleRetire)
+            timer.Reset(idleRetire)
         }
     }
 }
@@ -1245,7 +1265,7 @@ func(w *privateC1FiveSQL) Stats()(int64,int64,[privateP6FamilyCount]int64){
     }
     w.mu.Lock()
     fmt.Printf("FI C1 ASYNC USN DISPATCH COMPLETE queue_max=%d peak_outstanding=%d committed_handoffs=%d file_dependency_wait=%s sql_wait=%s reader_backpressure_waits=%d reader_backpressure_wall=%s relational_dependency_fences=true volume_parallel_peak=%d shared_sql=true\n",
-        privateC1MaxPendingUSNHandoffs,w.usnPeakOutstanding,
+        w.familyHandoffLimit(privateP6USN),w.usnPeakOutstanding,
         w.usnCompleted,w.usnFileWaitWall,w.usnSQLWaitWall,
         w.lanes[privateP6USN].backpressureWaits,
         w.lanes[privateP6USN].backpressureWaitWall,w.usnVolumeParallelPeak)
