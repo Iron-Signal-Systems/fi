@@ -130,14 +130,14 @@ func copyFileObservationBulkChildren(ctx context.Context, tx pgx.Tx, pending []f
 			}
 		}
 		started := time.Now()
-		if err := projectSecurityACEs(ctx, tx, "fi.security_ace", record.sourceRecordID, record.value.Security.DACL.ACEs); err != nil {
+		if err := projectFileBulkValidatedACEs(ctx,tx,"fi.security_ace",record,record.value.Security.DACL.ACEs,"DACL"); err != nil {
 			return fmt.Errorf("FI file child DACL source record %d: %w", record.sourceRecordID, err)
 		}
 		if counters != nil {
 			counters.Security += time.Since(started)
 		}
 		started = time.Now()
-		if err := projectSecurityACEs(ctx, tx, "fi.sacl_ace", record.sourceRecordID, record.value.SACL.ACL.ACEs); err != nil {
+		if err := projectFileBulkValidatedACEs(ctx,tx,"fi.sacl_ace",record,record.value.SACL.ACL.ACEs,"SACL"); err != nil {
 			return fmt.Errorf("FI file child SACL source record %d: %w", record.sourceRecordID, err)
 		}
 		if counters != nil {
@@ -401,4 +401,19 @@ func fileChildCopyRowBytes(row []any)int{
         }
     }
     return size
+}
+
+// Only complete validated-source proofs may supply descriptor slices.
+// Standalone and historical nonproof callers retain the generic projector.
+func projectFileBulkValidatedACEs(ctx context.Context,tx pgx.Tx,table string,record fileObservationBulkRecord,
+    aces []records.ACEObservation,descriptorKind string)error{
+    state,_:=ctx.Value(aceCopyContextKey{}).(*aceCopyState)
+    if state!=nil&&record.validatedSource!=nil&&record.validatedSource.descriptors!=nil{
+        proof:=record.validatedSource.descriptors
+        switch descriptorKind{
+        case "DACL":return state.addValidatedACL(ctx,tx,table,record.sourceRecordID,aces,proof.DACL)
+        case "SACL":return state.addValidatedACL(ctx,tx,table,record.sourceRecordID,aces,proof.SACL)
+        }
+    }
+    return projectSecurityACEs(ctx,tx,table,record.sourceRecordID,aces)
 }
