@@ -132,6 +132,7 @@ type privateC1FiveSQL struct {
     dsn,pgdata string
     maxWorkers int
     mu sync.Mutex
+    cpuGrowth *c1SQLCPUGrowth // process owner only; nil for standalone/benchmark executors
     scaleMu sync.Mutex // serialize admission-driven connection growth across reader and dispatcher
     workerCount int
     busyWorkers int
@@ -378,6 +379,7 @@ func (w *privateC1FiveSQL) growWorkersFor(ctx context.Context,incoming int)error
         room:=w.workerCount<w.maxWorkers
         w.mu.Unlock()
         if !room||needed<=0{return nil}
+        if w.cpuGrowth!=nil&&!w.cpuGrowth.allow(time.Now()){return nil}
         if err:=w.startWorker(ctx);err!=nil{return err}
     }
 }

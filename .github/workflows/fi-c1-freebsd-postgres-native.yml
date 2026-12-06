@@ -57,6 +57,8 @@ on:
       - 'go/internal/recordingest/postgres_ingest.go'
       - 'go/internal/recordingest/record.go'
       - 'database/schema/**'
+      - 'database/candidates/0018_usn_normalized_*.sql'
+      - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_normalized_0018.sh'
       - 'go/internal/recordingest/private_c1_*.go'
       # Signed C1 uses the shared P6 SourceParent/Security/Coverage/
       # File/USN SQL routines. Their changes MUST re-run native PG18.
@@ -112,8 +114,38 @@ jobs:
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh --selftest
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh --selftest
+          sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_normalized_0018.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_scoped_history_0017.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_scoped_history_0017.sh --selftest
+      - name: Verify exact staged normalized migration assets
+        run: |
+          set -eu
+          gate=tools/deployment/freebsd/operations/fi_c1_c220_apply_normalized_0018.sh
+          sh "$gate" --print-apply-sql > /tmp/fi-0018-apply.sql
+          sh "$gate" --print-rollback-sql > /tmp/fi-0018-rollback.sql
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          db=Path("database/candidates")
+          go=Path("go/internal/recordingest")
+          apply=Path("/tmp/fi-0018-apply.sql").read_text()
+          rollback=Path("/tmp/fi-0018-rollback.sql").read_text()
+          for part,asset,const in [
+              ("storage","schema","normalizedUSNSchemaCandidate"),
+              ("backfill","backfill","normalizedUSNBackfillCandidate"),
+              ("cutover","cutover","normalizedUSNCutoverCandidate"),
+              ("rollback","cutover","normalizedUSNRollbackCandidate"),
+              ("acl","acl","normalizedUSNACLCandidate"),
+          ]:
+              sql=(db/f"0018_usn_normalized_{part}.sql").read_text()
+              code=(go/f"c1_usn_normalized_{asset}_candidate.go").read_text()
+              m=re.search(r"const\s+"+const+r"\s*=\s*`([\s\S]*?)`",code)
+              assert m and m.group(1).strip()==sql.strip(),part
+              assert sql.strip() in (rollback if part=="rollback" else apply),part
+          assert apply.startswith("BEGIN;") and apply.rstrip().endswith("COMMIT;")
+          assert rollback.startswith("BEGIN;") and rollback.rstrip().endswith("COMMIT;")
+          print("FI 0018 STAGED SQL MATCHES NATIVE TEST ASSETS")
+          PY
       - name: Reject unsafe matched offline installation
         run: |
           gate=tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh

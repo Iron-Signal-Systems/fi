@@ -28,13 +28,19 @@ type ntfsObjectCache struct {
 	// Eviction affects performance only; PostgreSQL remains the identity authority.
 	order        []ntfsObjectCacheKey
 	nextEviction int
+	maxEntries int
 	hits         uint64
 	misses       uint64
 	evictions    uint64
 }
 
 func newNTFSObjectCache() *ntfsObjectCache {
+	return newNTFSObjectCacheWithLimit(ntfsObjectCacheMaxEntries)
+}
+
+func newNTFSObjectCacheWithLimit(limit int) *ntfsObjectCache {
 	return &ntfsObjectCache{
+		maxEntries: limit,
 		objects: make(map[ntfsObjectCacheKey]ntfsObjectCacheEntry),
 	}
 }
@@ -97,14 +103,14 @@ func (cache *ntfsObjectCache) remember(
 func(cache *ntfsObjectCache)rememberKey(key ntfsObjectCacheKey,entry ntfsObjectCacheEntry){
 	// Updating an existing identity must not consume an eviction slot.
 	if _, found := cache.objects[key]; !found {
-		if len(cache.objects) < ntfsObjectCacheMaxEntries {
+		if len(cache.objects) < cache.maxEntries {
 			cache.order = append(cache.order, key)
 		} else {
 			oldest := cache.order[cache.nextEviction]
 			delete(cache.objects, oldest)
 			cache.order[cache.nextEviction] = key
 			cache.nextEviction++
-			if cache.nextEviction == ntfsObjectCacheMaxEntries {
+			if cache.nextEviction == cache.maxEntries {
 				cache.nextEviction = 0
 			}
 			cache.evictions++

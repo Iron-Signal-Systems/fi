@@ -170,25 +170,27 @@ func c1V1AcceptedIntervalProof(ctx context.Context,tx pgx.Tx,source string,deman
     if len(demands)==0{return q,errors.New("FI v1 admission: empty interval demand")}
     d:=demands[0]
     k:=d.interval
-    type requestedEvent struct{
-        Method string `json:"method"`
-        Reference string `json:"reference"`
-        Sequence string `json:"sequence"`
-        USN string `json:"usn"`
-    }
-    var keys []c1V1Event
-    requests:=make([]requestedEvent,0)
+    // SQL numeric equality previously canonicalized decimal spellings.
+    // Preserve that behavior when matching exact keys in Go.
+    normalized:=make(map[c1V1Event]c1V1Event)
+    wanted:=make(map[c1V1Event]int64)
     for _,demand:=range demands{
         if demand.interval!=k||demand.volume!=d.volume{return q,errors.New("FI v1 admission: conflicting interval proof demand")}
+        frn,err:=canonicalNTFSIdentityNumber(demand.identity.FileReferenceNumber);if err!=nil{return q,err}
+        seq,err:=canonicalNTFSIdentityNumber(demand.identity.SequenceNumber);if err!=nil{return q,err}
+        identity:=demand.identity
+        identity.FileReferenceNumber=frn
+        identity.SequenceNumber=seq
         for _,u:=range demand.triggers{
             key:=c1V1Event{demand.identity,u}
-            if _,exists:=q.triggers[key];exists{continue}
-            q.triggers[key]=0
-            keys=append(keys,key)
-            requests=append(requests,requestedEvent{demand.identity.MethodVersion,demand.identity.FileReferenceNumber,demand.identity.SequenceNumber,u})
+            if _,exists:=normalized[key];exists{continue}
+            usn,err:=canonicalNTFSIdentityNumber(u);if err!=nil{return q,err}
+            canonical:=c1V1Event{identity,usn}
+            normalized[key]=canonical
+            wanted[canonical]=0
+            if len(normalized)>c1V1MaxTriggers{return q,errors.New("FI v1 admission: trigger proof exceeds bounded capacity")}
         }
     }
-    encoded,err:=json.Marshal(requests);if err!=nil{return q,err}
     sha,err:=hex.DecodeString(k.digest);if err!=nil{return q,err}
     err=tx.QueryRow(ctx,`
 SELECT count(*),coalesce(max(h.source_record_count),0)::bigint,
@@ -206,17 +208,27 @@ WHERE h.source_id=$1 AND g.source_id=$1 AND h.capture_scope_id=$2
   AND j.outcome='Accepted' AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)
 `,source,k.scope,k.journal,k.start,k.next,sha,d.volume.MethodVersion,d.volume.VolumeGUID,d.volume.VolumeSerial).Scan(&q.headers,&q.expected,&q.wrongVolume)
     if err!=nil{return q,err}
-    var counts []int64
-    err=tx.QueryRow(ctx,`
+    // Read one exact interval once. SQL proves original provenance and
+    // Accepted journal identity; Go performs the linear occurrence match.
+    // No JSON request conversion or cardinality-dependent claims/event join.
+    rows,err:=tx.Query(ctx,`
 WITH interval_events AS MATERIALIZED (
  SELECT c.source_record_count,c.usn,c.file_identity_method,c.file_reference_number,c.file_sequence_number,
         g.recorded_generation_id
  FROM fi.usn_volume_change c
- JOIN fi.source_record sr ON sr.source_record_id=c.source_record_id
- JOIN fi.source_batch sb USING(source_batch_id)
- JOIN fi.recorded_generation g USING(recorded_generation_id)
- WHERE c.source_id=$1 AND g.source_id=$1 AND c.capture_scope_id=$2
- AND sr.record_kind='USNVolumeChange' AND sr.scope_id=$2
+ CROSS JOIN LATERAL (
+  SELECT sr.source_batch_id FROM fi.source_record sr
+  WHERE sr.source_record_id=c.source_record_id AND sr.record_kind='USNVolumeChange' AND sr.scope_id=$2 OFFSET 0
+ ) sr
+ CROSS JOIN LATERAL (
+  SELECT sb.recorded_generation_id FROM fi.source_batch sb
+  WHERE sb.source_batch_id=sr.source_batch_id OFFSET 0
+ ) sb
+ CROSS JOIN LATERAL (
+  SELECT g.recorded_generation_id FROM fi.recorded_generation g
+  WHERE g.recorded_generation_id=sb.recorded_generation_id AND g.source_id=$1 OFFSET 0
+ ) g
+ WHERE c.source_id=$1 AND c.capture_scope_id=$2
  AND c.journal_id=$3::text::numeric AND c.start_usn=$4::text::numeric AND c.next_usn=$5::text::numeric AND c.source_batch_sha256=$6
 ), accepted_origins AS MATERIALIZED (
  SELECT g.recorded_generation_id
@@ -228,31 +240,24 @@ WITH interval_events AS MATERIALIZED (
  HAVING count(*)=1 AND count(*) FILTER (
    WHERE j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count
  )=1
-), events AS MATERIALIZED (
- SELECT e.* FROM interval_events e
- JOIN accepted_origins a USING(recorded_generation_id)
-), requested AS MATERIALIZED (
- SELECT value->>'method' AS method,(value->>'reference')::numeric AS reference_number,
-   (value->>'sequence')::numeric AS sequence_number,(value->>'usn')::numeric AS usn,ordinal
- FROM jsonb_array_elements($7::jsonb) WITH ORDINALITY x(value,ordinal)
-), triggers AS (
- SELECT r.ordinal,count(*) AS n
- FROM requested r JOIN events e ON e.file_identity_method=r.method
-   AND e.file_reference_number=r.reference_number AND e.file_sequence_number=r.sequence_number AND e.usn=r.usn
- GROUP BY r.ordinal
 )
-SELECT stats.event_count,stats.min_count,stats.max_count,
- ARRAY(SELECT coalesce(t.n,0)::bigint FROM requested r LEFT JOIN triggers t USING(ordinal) ORDER BY r.ordinal)
-FROM (
- SELECT count(*) AS event_count,
-   coalesce(min(source_record_count),0)::bigint AS min_count,
-   coalesce(max(source_record_count),0)::bigint AS max_count
- FROM events
-) stats
-`,source,k.scope,k.journal,k.start,k.next,sha,string(encoded)).Scan(&q.events,&q.minCount,&q.maxCount,&counts)
+SELECT e.source_record_count::bigint,e.file_identity_method,e.file_reference_number::text,
+       e.file_sequence_number::text,e.usn::text
+FROM interval_events e JOIN accepted_origins a USING(recorded_generation_id)
+`,source,k.scope,k.journal,k.start,k.next,sha)
     if err!=nil{return q,err}
-    if len(counts)!=len(keys){return q,errors.New("FI v1 admission: incomplete SQL trigger proof")}
-    for i,key:=range keys{q.triggers[key]=counts[i]}
+    defer rows.Close()
+    for rows.Next(){
+        var count int64
+        var event c1V1Event
+        if err:=rows.Scan(&count,&event.identity.MethodVersion,&event.identity.FileReferenceNumber,&event.identity.SequenceNumber,&event.usn);err!=nil{return q,err}
+        if q.events==0||count<q.minCount{q.minCount=count}
+        if q.events==0||count>q.maxCount{q.maxCount=count}
+        q.events++
+        if _,ok:=wanted[event];ok{wanted[event]++}
+    }
+    if err:=rows.Err();err!=nil{return q,err}
+    for key,canonical:=range normalized{q.triggers[key]=wanted[canonical]}
     return q,nil
 }
 

@@ -162,3 +162,25 @@ func TestC1Security8GiBFieldCopyByteBoundAndOversizeRecord(t *testing.T){
         t.Fatal("single oversized valid Security field was not isolated intact")
     }
 }
+
+func TestLiveSecurityFieldCOPYBoundedConfig(t *testing.T){
+    defaults,err:=parseSecurityLiveFieldLimits("","")
+    if err!=nil||defaults.rows!=65536||defaults.bytes!=16<<20{t.Fatal("default profile changed")}
+    l,err:=parseSecurityLiveFieldLimits("131072","32")
+    if err!=nil{t.Fatal(err)}
+    ctx:=context.WithValue(context.Background(),securityLiveFieldLimitsKey{},l)
+    if securityFieldCopyRowsForContext(ctx)!=131072||securityFieldCopyBytesForContext(ctx)!=32<<20{t.Fatal("live override lost")}
+    for _,v:=range [][2]string{{"1","16"},{"262145","16"},{"65536","65"},{"65536","-1"}}{
+        if _,err:=parseSecurityLiveFieldLimits(v[0],v[1]);err==nil{t.Fatal("unbounded COPY accepted")}
+    }
+    fields:=make([]records.WindowsSecurityEventField,131073)
+    for i:=range fields{fields[i]=records.WindowsSecurityEventField{Name:"k",Value:"v"}}
+    cursor:=newSecurityFieldCopyCursor([]securityBulkRecord{{sourceRecordID:9001,value:records.WindowsSecurityEventObservation{Fields:fields}}})
+    chunk:=&securityFieldCopyChunk{cursor:cursor,maxRows:l.rows,maxBytes:l.bytes}
+    for chunk.Next(){}
+    if chunk.rows!=131072||!cursor.hasNext(){t.Fatal("large COPY boundary failed")}
+    chunk=&securityFieldCopyChunk{cursor:cursor,maxRows:l.rows,maxBytes:l.bytes}
+    if !chunk.Next(){t.Fatal("final row lost")}
+    row,_:=chunk.Values()
+    if row[0]!=int64(9001)||row[1]!=131073||chunk.Next()||cursor.hasNext(){t.Fatal("final row identity changed")}
+}

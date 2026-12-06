@@ -6,12 +6,15 @@ package recordingest
 
 import (
 	"context"
+    "bytes"
+    "encoding/json"
 	"errors"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgtype"
 )
 
 type baselineCopyTestTx struct {
@@ -84,4 +87,19 @@ func TestServerBaselineObservationCopyByteBoundaryAndFailure(t *testing.T) {
 	if err := s.flush(ctx,tx); err == nil { t.Fatal("COPY error accepted") }
 	if s.copied != 1 || s.calls != 1 { t.Fatal("failed COPY counted as success") }
 	if err := s.add(ctx,tx,baselineCopyTestRow(0),1); err == nil { t.Fatal("missing parent accepted") }
+}
+
+func TestServerBaselineJSONBBytesMatchLegacyStringEncoding(t *testing.T){
+    m:=pgtype.NewMap()
+    for _,format:=range []int16{pgtype.TextFormatCode,pgtype.BinaryFormatCode}{
+        for _,value:=range []any{
+            map[string]any{"path":"C:\\example","empty":nil,"list":[]string{},"unicode":"日本語"},
+            map[string]any{"sha256":"ABC","available":false},
+        }{
+            data,err:=json.Marshal(value);if err!=nil{t.Fatal(err)}
+            old,err:=m.Encode(pgtype.JSONBOID,format,string(data),nil);if err!=nil{t.Fatal(err)}
+            got,err:=m.Encode(pgtype.JSONBOID,format,data,nil);if err!=nil{t.Fatal(err)}
+            if !bytes.Equal(old,got){t.Fatal("JSONB wire representation changed")}
+        }
+    }
 }

@@ -6,6 +6,10 @@ package recordingest
 import (
     "context"
     "errors"
+    "fmt"
+    "os"
+    "strconv"
+    "strings"
     "sync"
     "sync/atomic"
 )
@@ -24,8 +28,39 @@ type ntfsCommittedIdentityCache struct{
     rootHits,rootMisses atomic.Int64
     failed bool
 }
+// A single process-wide budget, never multiplied by the SQL worker count.
+// 256 bytes is a conservative planning allowance per ordinary NTFS entry,
+// not a promise of exact Go RSS. Transaction-local caches retain their
+// existing independent bounds. No preallocation of the full budget.
+const ntfsCommittedEntryBudgetBytes=256
+const ntfsCommittedDefaultBudgetMiB=256
+const ntfsCommittedMaxBudgetMiB=4096
+
+func ntfsCommittedCacheLimit(raw string)(int,error){
+    if raw==""{return ntfsCommittedDefaultBudgetMiB*1024*1024/ntfsCommittedEntryBudgetBytes,nil}
+    // Support human-readable binary MiB/GiB with the existing FI size style.
+    v:=strings.ToLower(strings.TrimSpace(raw))
+    unit:=int64(1)
+    if strings.HasSuffix(v,"g"){unit=1024;v=strings.TrimSuffix(v,"g")
+    }else if strings.HasSuffix(v,"m"){v=strings.TrimSuffix(v,"m")
+    }else{return 0,errors.New("FI C1 identity cache budget requires m or g suffix")}
+    n,err:=strconv.ParseInt(v,10,64)
+    if err!=nil||n<1||n>ntfsCommittedMaxBudgetMiB/unit||n*unit<1{
+        return 0,fmt.Errorf("FI C1 identity cache budget %q outside 1m..4g",raw)
+    }
+    return int(n*unit*1024*1024/ntfsCommittedEntryBudgetBytes),nil
+}
+
 func newNTFSCommittedIdentityCache()*ntfsCommittedIdentityCache{
-    return &ntfsCommittedIdentityCache{objects:newNTFSObjectCache(),scopes:newNTFSScopeIdentityCache()}
+    limit,err:=ntfsCommittedCacheLimit(os.Getenv("FI_C1_NTFS_COMMITTED_CACHE_BUDGET"))
+    // Live startup validates this same setting before any SQL activity.
+    // Non-live callers keep the safe default if an invalid environment
+    // setting is present.
+    if err!=nil{limit=ntfsObjectCacheMaxEntries}
+    return newNTFSCommittedIdentityCacheWithLimit(limit)
+}
+func newNTFSCommittedIdentityCacheWithLimit(limit int)*ntfsCommittedIdentityCache{
+    return &ntfsCommittedIdentityCache{objects:newNTFSObjectCacheWithLimit(limit),scopes:newNTFSScopeIdentityCache()}
 }
 func(c *ntfsCommittedIdentityCache)attach(ctx context.Context){
     if local,_:=ctx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache);local!=nil{local.committed=c}
@@ -70,7 +105,7 @@ func(c *ntfsCommittedIdentityCache)promoteConfirmed(ctx context.Context)error{
     defer c.mu.Unlock()
     fail:=func()error{
         c.failed=true
-        c.objects=newNTFSObjectCache()
+        c.objects=newNTFSObjectCacheWithLimit(c.objects.maxEntries)
         c.scopes=newNTFSScopeIdentityCache()
         return errors.New("FI NTFS committed cache: conflicting immutable database identity; acceptance withheld")
     }
@@ -107,8 +142,12 @@ func(c *ntfsCommittedIdentityCache)snapshot()(objects,volumes,roots,hits,evictio
 }
 
 func(c *ntfsCommittedIdentityCache)lookupCounts()map[string]int64{
+    c.mu.RLock()
+    defer c.mu.RUnlock()
     return map[string]int64{
         "ntfs_committed_object_hits":c.objectHits.Load(),
+        "ntfs_committed_object_capacity":int64(c.objects.maxEntries),
+        "ntfs_committed_object_budget_estimated_bytes":int64(c.objects.maxEntries)*ntfsCommittedEntryBudgetBytes,
         "ntfs_committed_object_misses":c.objectMisses.Load(),
         "ntfs_committed_volume_hits":c.volumeHits.Load(),
         "ntfs_committed_volume_misses":c.volumeMisses.Load(),

@@ -12,6 +12,7 @@ import (
     "encoding/json"
     "fmt"
     "testing"
+    "strconv"
     "time"
 
     "github.com/jackc/pgx/v5"
@@ -336,6 +337,20 @@ RETURNING source_record_id
     );err!=nil{
         t.Fatalf("real direct C1 source-bound USN acceptance gate rejected valid evidence: %v",err)
     }
+    // A wider SQL object sequence cannot match an integer raw sequence.
+    // The guarded indexed lookup must reject rather than overflow or round.
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_wide_sequence");err!=nil{t.Fatal(err)}
+    if _,err:=tx.Exec(ctx,`
+UPDATE fi.ntfs_object SET sequence_number=2147483648
+WHERE ntfs_object_id=(SELECT file_ntfs_object_id FROM fi.usn_selective_observation WHERE source_record_id=$1)
+`,observedRecordID);err!=nil{t.Fatal(err)}
+    if err:=verifyC1V1AcceptedOrigins(ctx,tx,observationGenerationID);err==nil{
+        t.Fatal("B accepted an unrepresentable original sequence")
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_wide_sequence");err!=nil{t.Fatal(err)}
+    if err:=verifyC1V1AcceptedOrigins(ctx,tx,observationGenerationID);err!=nil{
+        t.Fatalf("B rejected restored exact sequence: %v",err)
+    }
     if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_unaccepted_origin");err!=nil{t.Fatal(err)}
     if _,err:=tx.Exec(ctx,"DELETE FROM fi.ingest_journal WHERE source_id=$1 AND generation_id='ci-disposable-usn-volume-origin'",sourceID);err!=nil{t.Fatal(err)}
     if err:=c1VerifyDirectCanonicalUSNInSnapshot(ctx,tx,sourceID,"ci-disposable-usn-later-observation");err==nil{
@@ -469,4 +484,242 @@ WHERE source_record_id=$1
     if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err!=nil{
         t.Fatalf("combined accepted-origin proof rejected restored valid evidence: %v",err)
     }
+    proveSelectiveAcceptedOriginScale(t,ctx,tx,observedRecordID,observationGenerationID,
+        rawGenerationID,originalBatchID,batchID,headerID,sourceID,demand)
 }
+
+// Reproduce the physical C220 cardinality with a cold/stale-statistics
+// relational fixture: 20,150 observations, about 60k original triggers,
+// distinct file identities and one shared original interval. No ANALYZE,
+// planner overrides or additional indexes. Signed intake is covered by
+// the separate native end-to-end gate; this measures final SQL proof only.
+func proveSelectiveAcceptedOriginScale(t *testing.T,ctx context.Context,tx pgx.Tx,
+    observedID,observationGenerationID,rawGenerationID,rawBatchID,observationBatchID,headerID int64,sourceID string,templateDemand c1V1Demand){
+    t.Helper()
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_origin_scale");err!=nil{t.Fatal(err)}
+    defer func(){
+        if _,err:=tx.Exec(context.Background(),"ROLLBACK TO SAVEPOINT fi_selective_origin_scale");err!=nil{t.Fatal(err)}
+    }()
+    exec:=func(q string,args ...any){
+        t.Helper()
+        if _,err:=tx.Exec(ctx,q,args...);err!=nil{t.Fatal(err)}
+    }
+    const extra=20149
+    const events=extra*3+2
+    exec(`
+UPDATE fi.usn_volume_header SET source_record_count=$2 WHERE source_record_id=$1
+`,headerID,events)
+    exec(`
+UPDATE fi.usn_volume_change c SET source_record_count=$2
+FROM fi.source_record sr WHERE sr.source_record_id=c.source_record_id AND sr.source_batch_id=$1
+`,rawBatchID,events)
+    exec(`
+UPDATE fi.recorded_generation SET record_count=$2 WHERE recorded_generation_id=$1
+`,rawGenerationID,events+1)
+    exec(`
+UPDATE fi.source_batch SET record_count=$2 WHERE source_batch_id=$1
+`,rawBatchID,events+1)
+    exec(`
+UPDATE fi.ingest_journal j SET records_seen=g.record_count,records_committed=g.record_count
+FROM fi.recorded_generation g WHERE g.recorded_generation_id=$1
+AND j.source_id=g.source_id AND j.generation_id=g.generation_id AND j.outcome='Accepted'
+`,rawGenerationID)
+    exec(`
+INSERT INTO fi.ntfs_object(ntfs_volume_id,identity_method_version,file_reference_number,sequence_number)
+SELECT obj.ntfs_volume_id,obj.identity_method_version,1000000000+i,obj.sequence_number
+FROM fi.usn_selective_observation o JOIN fi.ntfs_object obj ON obj.ntfs_object_id=o.file_ntfs_object_id
+CROSS JOIN generate_series(1,$2::int) i WHERE o.source_record_id=$1
+`,observedID,extra)
+    exec(`
+WITH template AS MATERIALIZED (
+ SELECT c.* FROM fi.usn_volume_change c JOIN fi.source_record sr USING(source_record_id)
+ WHERE sr.source_batch_id=$1 ORDER BY c.change_ordinal LIMIT 1
+), added AS (
+ INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,
+ written_at,record_bytes,record_sha256,ingest_version)
+ SELECT sr.source_batch_id,3+i,sr.version,sr.record_kind,sr.scope_id,
+ sr.written_at,sr.record_bytes,sr.record_sha256,sr.ingest_version
+ FROM template t JOIN fi.source_record sr USING(source_record_id)
+ CROSS JOIN generate_series(1,$2::int*3) i
+ RETURNING source_record_id,record_ordinal
+)
+INSERT INTO fi.usn_volume_change(source_record_id,source_id,capture_scope_id,journal_id,start_usn,next_usn,
+ source_batch_sha256,source_record_count,change_ordinal,file_identity_method,file_reference_number,
+ file_sequence_number,parent_identity_method,parent_reference_number,parent_sequence_number,usn,event_timestamp,
+ major_version,minor_version,reason_raw,source_info_raw,security_id,file_attributes_raw,file_name_utf16le)
+SELECT a.source_record_id,t.source_id,t.capture_scope_id,t.journal_id,t.start_usn,t.next_usn,
+ t.source_batch_sha256,t.source_record_count,a.record_ordinal-2,t.file_identity_method,
+ 1000000001+(a.record_ordinal-4)/3,t.file_sequence_number,t.parent_identity_method,
+ t.parent_reference_number,t.parent_sequence_number,t.start_usn+(a.record_ordinal-4)%3,
+ t.event_timestamp,t.major_version,t.minor_version,t.reason_raw,t.source_info_raw,t.security_id,
+ t.file_attributes_raw,t.file_name_utf16le
+FROM added a CROSS JOIN template t
+`,rawBatchID,extra)
+    exec(`
+UPDATE fi.recorded_generation SET record_count=$2 WHERE recorded_generation_id=$1
+`,observationGenerationID,extra+1)
+    exec(`
+UPDATE fi.source_batch SET record_count=$2 WHERE source_batch_id=$1
+`,observationBatchID,extra+1)
+    exec(`
+WITH added AS (
+ INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,
+ written_at,record_bytes,record_sha256,ingest_version)
+ SELECT sr.source_batch_id,1+i,sr.version,sr.record_kind,sr.scope_id,
+ sr.written_at,sr.record_bytes,sr.record_sha256,sr.ingest_version
+ FROM fi.source_record sr CROSS JOIN generate_series(1,$2::int) i WHERE sr.source_record_id=$1
+ RETURNING source_record_id,record_ordinal
+), parents AS (
+ INSERT INTO fi.usn_selective_observation(source_record_id,original_capture_source_record_id,
+ capture_scope_id,governed_scope_id,ntfs_volume_id,root_ntfs_object_id,file_ntfs_object_id,
+ journal_id,start_usn,next_usn,source_batch_sha256,observed_at,observation_status,
+ reason_code,error_text,has_ntfs_observation,has_content_hashes,trigger_count)
+ SELECT a.source_record_id,o.original_capture_source_record_id,o.capture_scope_id,o.governed_scope_id,
+ o.ntfs_volume_id,o.root_ntfs_object_id,obj.ntfs_object_id,o.journal_id,o.start_usn,o.next_usn,
+ o.source_batch_sha256,o.observed_at,o.observation_status,o.reason_code,o.error_text,
+ o.has_ntfs_observation,o.has_content_hashes,3
+ FROM added a CROSS JOIN fi.usn_selective_observation o
+ JOIN fi.ntfs_object template ON template.ntfs_object_id=o.file_ntfs_object_id
+ JOIN fi.ntfs_object obj ON obj.ntfs_volume_id=o.ntfs_volume_id
+ AND obj.sequence_number=template.sequence_number
+ WHERE o.source_record_id=$1 AND obj.file_reference_number=999999999+a.record_ordinal
+ RETURNING source_record_id,start_usn
+)
+INSERT INTO fi.usn_selective_observation_trigger(source_record_id,trigger_ordinal,usn)
+SELECT p.source_record_id,i,p.start_usn+i-1 FROM parents p CROSS JOIN generate_series(1,3) i
+`,observedID,extra)
+    var observations,triggers int64
+    if err:=tx.QueryRow(ctx,`
+SELECT count(DISTINCT o.source_record_id),count(t.trigger_ordinal)
+FROM fi.usn_selective_observation o JOIN fi.usn_selective_observation_trigger t USING(source_record_id)
+JOIN fi.source_record sr USING(source_record_id) WHERE sr.source_batch_id=$1
+`,observationBatchID).Scan(&observations,&triggers);err!=nil{t.Fatal(err)}
+    if observations!=extra+1||triggers!=events{t.Fatalf("scale fixture cardinality: %d/%d",observations,triggers)}
+    // The same dense original interval must also pass the actual READY
+    // admission path without the JSON-to-event join or lost multiplicity.
+    firstUSN,parseErr:=strconv.ParseUint(templateDemand.interval.start,10,64)
+    if parseErr!=nil{t.Fatal(parseErr)}
+    demands:=make([]c1V1Demand,0,extra+1)
+    demands=append(demands,templateDemand)
+    for i:=1;i<=extra;i++{
+        demand:=templateDemand
+        demand.identity.FileReferenceNumber=strconv.Itoa(1000000000+i)
+        demand.triggers=[]string{strconv.FormatUint(firstUSN,10),strconv.FormatUint(firstUSN+1,10),strconv.FormatUint(firstUSN+2,10)}
+        demand.counts=map[string]int64{demand.triggers[0]:1,demand.triggers[1]:1,demand.triggers[2]:1}
+        demands=append(demands,demand)
+    }
+    admissionStart:=time.Now()
+    admissionCtx,admissionCancel:=context.WithTimeout(ctx,20*time.Second)
+    admission,admissionErr:=c1V1AcceptedIntervalProof(admissionCtx,tx,sourceID,demands)
+    admissionCancel()
+    if admissionErr!=nil{t.Fatalf("20k selective admission failed: %v",admissionErr)}
+    if admission.events!=events||admission.headers!=1||admission.expected!=events{
+        t.Fatalf("dense admission original totals: %d/%d/%d",admission.events,admission.headers,admission.expected)
+    }
+    for _,demand:=range demands{
+        ready,local,err:=c1V1Decide(demand,admission,c1V1Proof{})
+        if !ready||local||err!=nil{t.Fatalf("dense admission lost exact trigger: %t/%t/%v",ready,local,err)}
+    }
+    fmt.Printf("FI SELECTIVE ADMISSION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",observations,triggers,time.Since(admissionStart))
+    start:=time.Now()
+    bounded,cancel:=context.WithTimeout(ctx,20*time.Second)
+    err:=verifyC1V1AcceptedOrigins(bounded,tx,observationGenerationID)
+    cancel()
+    if err!=nil{t.Fatalf("20k selective origin verification failed: %v",err)}
+    fmt.Printf("FI SELECTIVE ACCEPTED ORIGIN SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",observations,triggers,time.Since(start))
+    // Exercise the exact guarded bulk statement on a full 8192-row group.
+    // Keep the existing independently verified fixture for the tamper test.
+    exec("SAVEPOINT fi_selective_projection_scale")
+    var encoded string
+    var projectionIDs []int64
+    var projectionTriggers int64
+    if err:=tx.QueryRow(ctx,`
+WITH picked AS (
+ SELECT o.* FROM fi.usn_selective_observation o
+ JOIN fi.source_record sr USING(source_record_id)
+ WHERE sr.source_batch_id=$1 ORDER BY o.source_record_id LIMIT $2
+), payload AS (
+ SELECT p.*,ARRAY(SELECT tr.usn::text FROM fi.usn_selective_observation_trigger tr
+   WHERE tr.source_record_id=p.source_record_id ORDER BY tr.trigger_ordinal) AS trigger_values
+ FROM picked p
+)
+SELECT jsonb_agg(jsonb_build_object('id',source_record_id,'capture',capture_scope_id,
+ 'scope',governed_scope_id,'volume',ntfs_volume_id,'root',root_ntfs_object_id,'object',file_ntfs_object_id,
+ 'journal',journal_id::text,'start_usn',start_usn::text,'next_usn',next_usn::text,
+ 'digest',encode(source_batch_sha256,'hex'),'observed_at',observed_at,
+ 'status',observation_status,'reason',reason_code,'error_text',error_text,
+ 'has_ntfs',has_ntfs_observation,'has_hashes',has_content_hashes,'triggers',trigger_values))::text,
+ array_agg(source_record_id),sum(trigger_count)::bigint
+FROM payload
+`,observationBatchID,c1SelectiveBulkRows).Scan(&encoded,&projectionIDs,&projectionTriggers);err!=nil{t.Fatal(err)}
+    if len(projectionIDs)!=c1SelectiveBulkRows{t.Fatal("projection scale input cardinality mismatch")}
+    exec("DELETE FROM fi.usn_selective_observation_trigger WHERE source_record_id=ANY($1::bigint[])",projectionIDs)
+    exec("DELETE FROM fi.usn_selective_observation WHERE source_record_id=ANY($1::bigint[])",projectionIDs)
+    projectionStart:=time.Now()
+    projectionCtx,projectionCancel:=context.WithTimeout(ctx,20*time.Second)
+    var proven bool
+    var parents,children int64
+    projectionErr:=tx.QueryRow(projectionCtx,c1SelectiveBulkSQL,sourceID,encoded,int64(len(projectionIDs))).Scan(&proven,&parents,&children)
+    projectionCancel()
+    if projectionErr!=nil||!proven||parents!=int64(len(projectionIDs))||children!=projectionTriggers{
+        t.Fatalf("dense guarded projection failed: %t %d/%d %d/%d %v",proven,parents,len(projectionIDs),children,projectionTriggers,projectionErr)
+    }
+    fmt.Printf("FI SELECTIVE PROJECTION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",parents,children,time.Since(projectionStart))
+    exec("ROLLBACK TO SAVEPOINT fi_selective_projection_scale")
+    // Exercise the real admission, B and selective bulk projector on
+    // the cutover relation names. Do not substitute a normalized-only
+    // proof or relax the original accepted generation/ordinal checks.
+    exec("SAVEPOINT fi_selective_normalized_cutover")
+    exec(normalizedUSNSchemaCandidate,pgx.QueryExecModeSimpleProtocol)
+    exec(normalizedUSNBackfillCandidate,pgx.QueryExecModeSimpleProtocol)
+    exec(normalizedUSNCutoverCandidate,pgx.QueryExecModeSimpleProtocol)
+    start=time.Now()
+    normalizedCtx,normalizedCancel:=context.WithTimeout(ctx,20*time.Second)
+    normalizedAdmission,normalizedErr:=c1V1AcceptedIntervalProof(normalizedCtx,tx,sourceID,demands)
+    normalizedCancel()
+    if normalizedErr!=nil||normalizedAdmission.events!=admission.events||normalizedAdmission.headers!=admission.headers||normalizedAdmission.expected!=admission.expected{
+        t.Fatalf("normalized dense admission differs: %d/%d/%d %v",normalizedAdmission.events,normalizedAdmission.headers,normalizedAdmission.expected,normalizedErr)
+    }
+    for _,demand:=range demands{
+        ready,local,e:=c1V1Decide(demand,normalizedAdmission,c1V1Proof{})
+        if !ready||local||e!=nil{t.Fatalf("normalized admission lost exact trigger: %t/%t/%v",ready,local,e)}
+    }
+    fmt.Printf("FI NORMALIZED ADMISSION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true\\n",observations,triggers,time.Since(start))
+    start=time.Now()
+    normalizedCtx,normalizedCancel=context.WithTimeout(ctx,20*time.Second)
+    normalizedErr=verifyC1CanonicalUSNCaptures(normalizedCtx,tx,observationGenerationID)
+    normalizedCancel()
+    if normalizedErr!=nil{t.Fatalf("normalized independent B failed: %v",normalizedErr)}
+    fmt.Printf("FI NORMALIZED INDEPENDENT B SCALE observations=%d triggers=%d elapsed=%s exact_facts=true\\n",observations,triggers,time.Since(start))
+    exec("SAVEPOINT fi_normalized_selective_project")
+    exec("DELETE FROM fi.usn_selective_observation_trigger WHERE source_record_id=ANY($1::bigint[])",projectionIDs)
+    exec("DELETE FROM fi.usn_selective_observation WHERE source_record_id=ANY($1::bigint[])",projectionIDs)
+    start=time.Now()
+    normalizedCtx,normalizedCancel=context.WithTimeout(ctx,20*time.Second)
+    normalizedErr=tx.QueryRow(normalizedCtx,c1SelectiveBulkSQL,sourceID,encoded,int64(len(projectionIDs))).Scan(&proven,&parents,&children)
+    normalizedCancel()
+    if normalizedErr!=nil||!proven||parents!=int64(len(projectionIDs))||children!=projectionTriggers{
+        t.Fatalf("normalized guarded bulk projection failed: %t %d %d %v",proven,parents,children,normalizedErr)
+    }
+    fmt.Printf("FI NORMALIZED SELECTIVE PROJECTION SCALE observations=%d triggers=%d elapsed=%s exact_facts=true\\n",parents,children,time.Since(start))
+    exec("ROLLBACK TO SAVEPOINT fi_normalized_selective_project")
+    // Remove external acceptance, then remove actual raw provenance.
+    // A surviving common event alone is never proof of a signed origin.
+    exec("SAVEPOINT fi_normalized_unaccepted")
+    exec("DELETE FROM fi.ingest_journal j USING fi.recorded_generation g WHERE g.recorded_generation_id=$1 AND j.source_id=g.source_id AND j.generation_id=g.generation_id AND j.outcome='Accepted'",rawGenerationID)
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err==nil{t.Fatal("normalized B accepted unaccepted external evidence")}
+    exec("ROLLBACK TO SAVEPOINT fi_normalized_unaccepted")
+    exec("SAVEPOINT fi_normalized_missing_origin")
+    exec("DELETE FROM fi.usn_normalized_raw_origin o USING fi.source_record sr WHERE sr.source_record_id=o.source_record_id AND sr.source_batch_id=$1 AND sr.record_ordinal=2",rawBatchID)
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err==nil{t.Fatal("normalized B accepted missing raw origin")}
+    exec("ROLLBACK TO SAVEPOINT fi_normalized_missing_origin")
+    exec("ROLLBACK TO SAVEPOINT fi_selective_normalized_cutover")
+    exec(`
+UPDATE fi.usn_selective_observation_trigger SET usn=usn+1000000000000
+WHERE source_record_id=$1 AND trigger_ordinal=1
+`,observedID)
+    if err:=verifyC1V1AcceptedOrigins(ctx,tx,observationGenerationID);err==nil{
+        t.Fatal("scale proof accepted a fabricated original trigger")
+    }
+}
+

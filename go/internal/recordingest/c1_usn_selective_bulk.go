@@ -84,63 +84,90 @@ WITH input AS MATERIALIZED (
  id bigint,capture text,scope text,volume bigint,root bigint,object bigint,
  journal numeric,start_usn numeric,next_usn numeric,digest text,observed_at timestamptz,
  status text,reason text,error_text text,has_ntfs boolean,has_hashes boolean,triggers jsonb)
-), headers AS MATERIALIZED (
- SELECT i.id,h.*
- FROM input i CROSS JOIN LATERAL (
-  SELECT h.* FROM fi.usn_volume_header h
-  JOIN fi.source_record sr ON sr.source_record_id=h.source_record_id
-  JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
-  JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
-  WHERE rg.source_id=$1 AND h.source_id=$1
-   AND sr.record_kind='USNVolumeHeader' AND sr.scope_id=i.capture
-   AND h.capture_scope_id=i.capture AND h.ntfs_volume_id=i.volume
-   AND h.journal_id=i.journal AND h.start_usn=i.start_usn
-   AND h.next_usn=i.next_usn AND h.source_batch_sha256=decode(i.digest,'hex')
-  ORDER BY h.source_record_id LIMIT 2
+), header_keys AS MATERIALIZED (
+ SELECT DISTINCT capture,volume,journal,start_usn,next_usn,digest FROM input
+), resolved_headers AS MATERIALIZED (
+ SELECT k.*,h.source_record_id
+ FROM header_keys k CROSS JOIN LATERAL (
+  SELECT min(candidate.source_record_id) AS source_record_id
+  FROM (
+   SELECT h.source_record_id FROM fi.usn_volume_header h
+   JOIN fi.source_record sr ON sr.source_record_id=h.source_record_id
+   JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+   JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
+   WHERE rg.source_id=$1 AND h.source_id=$1
+    AND sr.record_kind='USNVolumeHeader' AND sr.scope_id=k.capture
+    AND h.capture_scope_id=k.capture AND h.ntfs_volume_id=k.volume
+    AND h.journal_id=k.journal AND h.start_usn=k.start_usn
+    AND h.next_usn=k.next_usn AND h.source_batch_sha256=decode(k.digest,'hex')
+   ORDER BY h.source_record_id LIMIT 2
+  ) candidate HAVING count(*)=1
  ) h
-), header_counts AS (
- SELECT id,count(*) AS n FROM headers GROUP BY id
 ), exact_headers AS MATERIALIZED (
- SELECT h.* FROM headers h JOIN header_counts hc USING(id) WHERE hc.n=1
+ SELECT i.id,h.source_record_id
+ FROM input i JOIN resolved_headers h USING(capture,volume,journal,start_usn,next_usn,digest)
 ), requested AS MATERIALIZED (
  SELECT i.id,t.usn::numeric AS usn,t.ordinality::integer AS ordinal
  FROM input i CROSS JOIN LATERAL jsonb_array_elements_text(i.triggers)
  WITH ORDINALITY AS t(usn,ordinality)
-), requested_counts AS (
+), requested_counts AS MATERIALIZED (
  SELECT id,usn,count(*) AS claimed FROM requested GROUP BY id,usn
-), original_counts AS (
- SELECT r.id,r.usn,count(*) AS available
- FROM requested_counts r
- JOIN exact_headers h ON h.id=r.id
- JOIN input i ON i.id=r.id
- JOIN fi.ntfs_object obj ON obj.ntfs_object_id=i.object
- JOIN fi.usn_volume_change original
-   ON original.source_id=h.source_id
-  AND original.capture_scope_id=h.capture_scope_id
-  AND original.journal_id=h.journal_id
-  AND original.start_usn=h.start_usn
-  AND original.next_usn=h.next_usn
-  AND original.source_batch_sha256=h.source_batch_sha256
-  AND original.source_record_count=h.source_record_count
-  AND original.file_identity_method=obj.identity_method_version
-  AND original.file_reference_number=obj.file_reference_number
-  AND original.file_sequence_number=obj.sequence_number
-  AND original.usn=r.usn
- JOIN fi.source_record sr ON sr.source_record_id=original.source_record_id
- JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
- JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
- WHERE obj.ntfs_volume_id=h.ntfs_volume_id
-   AND rg.source_id=h.source_id
-   AND sr.record_kind='USNVolumeChange' AND sr.scope_id=h.capture_scope_id
- GROUP BY r.id,r.usn
+), identities AS MATERIALIZED (
+ SELECT i.id,h.source_record_id AS header_id,obj.identity_method_version AS method,
+        obj.file_reference_number AS frn,obj.sequence_number AS seq
+ FROM input i JOIN exact_headers h USING(id)
+ CROSS JOIN LATERAL (
+  SELECT obj.identity_method_version,obj.file_reference_number,obj.sequence_number
+  FROM fi.ntfs_object obj WHERE obj.ntfs_object_id=i.object AND obj.ntfs_volume_id=i.volume
+  OFFSET 0
+ ) obj
+), original_events AS MATERIALIZED (
+ -- Scan each required original interval once per statement. Fenced
+ -- ledger lookups prevent stale estimates from reordering the proof.
+ SELECT h.source_record_id AS header_id,c.file_identity_method AS method,
+        c.file_reference_number AS frn,c.file_sequence_number::numeric AS seq,c.usn
+ FROM (SELECT DISTINCT source_record_id FROM exact_headers) needed
+ CROSS JOIN LATERAL (
+  SELECT h.* FROM fi.usn_volume_header h
+  WHERE h.source_record_id=needed.source_record_id OFFSET 0
+ ) h
+ CROSS JOIN LATERAL (
+  SELECT c.source_record_id,c.file_identity_method,c.file_reference_number,c.file_sequence_number,c.usn
+  FROM fi.usn_volume_change c
+  WHERE c.source_id=h.source_id AND c.capture_scope_id=h.capture_scope_id
+   AND c.journal_id=h.journal_id AND c.start_usn=h.start_usn AND c.next_usn=h.next_usn
+   AND c.source_batch_sha256=h.source_batch_sha256 AND c.source_record_count=h.source_record_count
+  OFFSET 0
+ ) c
+ CROSS JOIN LATERAL (
+  SELECT sr.source_batch_id FROM fi.source_record sr
+  WHERE sr.source_record_id=c.source_record_id AND sr.record_kind='USNVolumeChange'
+   AND sr.scope_id=h.capture_scope_id OFFSET 0
+ ) sr
+ CROSS JOIN LATERAL (
+  SELECT sb.recorded_generation_id FROM fi.source_batch sb
+  WHERE sb.source_batch_id=sr.source_batch_id OFFSET 0
+ ) sb
+ CROSS JOIN LATERAL (
+  SELECT rg.recorded_generation_id FROM fi.recorded_generation rg
+  WHERE rg.recorded_generation_id=sb.recorded_generation_id AND rg.source_id=h.source_id OFFSET 0
+ ) rg
+), combined AS (
+ SELECT i.header_id,i.method,i.frn,i.seq,r.usn,r.id,r.claimed,0::bigint AS available
+ FROM requested_counts r JOIN identities i USING(id)
+ UNION ALL
+ SELECT header_id,method,frn,seq,usn,NULL::bigint,0::bigint,1::bigint
+ FROM original_events
+), counted AS (
+ SELECT id,claimed,sum(available) OVER(PARTITION BY header_id,method,frn,seq,usn) AS available
+ FROM combined
 ), proven AS (
- SELECT r.id,bool_and(COALESCE(o.available,0)>=r.claimed) AS ok
- FROM requested_counts r LEFT JOIN original_counts o USING(id,usn)
- GROUP BY r.id
+ SELECT id,bool_and(available>=claimed) AS ok
+ FROM counted WHERE id IS NOT NULL GROUP BY id
 ), guard AS MATERIALIZED (
  SELECT count(*)=$3 AND count(DISTINCT i.id)=$3
- AND COALESCE(bool_and(COALESCE(h.n,0)=1 AND COALESCE(p.ok,false)),false) AS ok
- FROM input i LEFT JOIN header_counts h USING(id) LEFT JOIN proven p USING(id)
+ AND COALESCE(bool_and(h.source_record_id IS NOT NULL AND COALESCE(p.ok,false)),false) AS ok
+ FROM input i LEFT JOIN exact_headers h USING(id) LEFT JOIN proven p USING(id)
 ), inserted_observation AS (
  INSERT INTO fi.usn_selective_observation(
  source_record_id,original_capture_source_record_id,capture_scope_id,governed_scope_id,

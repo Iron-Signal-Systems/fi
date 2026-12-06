@@ -8,6 +8,7 @@ package recordingest
 import (
     "context"
     "errors"
+    "os"
     "github.com/jackc/pgx/v5"
 )
 
@@ -28,6 +29,11 @@ func(w *privateP6SQLCoordinator) security(ctx context.Context,
     ctx,err:=withFixedSecurityBulkProfile(ctx,profile)
     if err!=nil{return err}
     if tune{ctx=withC1SecurityCOPYExperiment(ctx)}
+    if ctx.Value(c1NativeFrozenSecurityContextKey{})==true{
+        limits,err:=parseSecurityLiveFieldLimits(os.Getenv("FI_C1_SECURITY_FIELD_COPY_ROWS"),os.Getenv("FI_C1_SECURITY_FIELD_COPY_MIB"))
+        if err!=nil{return err}
+        ctx=context.WithValue(ctx,securityLiveFieldLimitsKey{},limits)
+    }
     ctx=context.WithValue(ctx,privateP6SourceAlreadyInsertedKey{},true)
     pending:=make([]securityBulkRecord,len(rows))
     for i,r:=range rows{

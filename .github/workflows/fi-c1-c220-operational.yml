@@ -11,6 +11,10 @@ on:
       - 'tools/deployment/freebsd/runtime.d/fi-telemetry-*'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_telemetry*'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh'
+      - 'tools/deployment/freebsd/build-fi-backend-usn.sh'
+      - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh'
+      - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_normalized_0018.sh'
+      - 'database/candidates/0018_usn_normalized_*.sql'
       - '.github/workflows/fi-c1-c220-operational.yml'
   workflow_dispatch:
 permissions:
@@ -55,7 +59,10 @@ jobs:
             tools/deployment/freebsd/runtime.d/fi-telemetry-upload.rc.d \
             tools/deployment/freebsd/operations/fi_c1_c220_telemetry_peer_auth.sh \
             tools/deployment/freebsd/operations/fi_c1_c220_telemetry_acceptance.sh \
-            tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh
+            tools/deployment/freebsd/operations/fi_c1_c220_operational_install.sh \
+            tools/deployment/freebsd/build-fi-backend-usn.sh \
+            tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh \
+            tools/deployment/freebsd/operations/fi_c1_c220_apply_normalized_0018.sh
           do
             sh -n "$script"
           done
@@ -69,7 +76,22 @@ jobs:
           sql=(base/"fi-telemetry-v2-schema.sql").read_text()
           assert "-ready-root" in c1 and "-continuous" in c1
           assert "-receiver-verified-cache-root" in c1
-          assert "-sql-workers-max 32" in c1
+          assert '-sql-workers-max "${fi_c1_sor_live_sql_workers_max:-32}"' in c1
+          assert '-generation-workers "${fi_c1_sor_live_generation_workers:-4}"' in c1
+          assert 'FI_C1_SQL_CPU_TARGET_PERCENT=${fi_c1_sor_live_cpu_target_percent:-85}' in c1
+          assert 'FI_C1_NTFS_COMMITTED_CACHE_BUDGET=${fi_c1_sor_live_identity_cache_budget:-256m}' in c1
+          assert "export FI_C1_SQL_CPU_TARGET_PERCENT FI_C1_NTFS_COMMITTED_CACHE_BUDGET" in c1
+          example=(base/"fi-c1-sor-live.rc.conf.example").read_text()
+          for setting,value in (
+              ("sql_workers_max","32"),("generation_workers","4"),
+              ("cpu_target_percent","85"),("identity_cache_budget","256m"),
+          ):
+              assert f'fi_c1_sor_live_{setting}="{value}"' in example
+          main=Path("go/cmd/fi-c1-sor-local/main_freebsd.go").read_text()
+          assert "*generations>recordingest.C1MaxReadyGenerations" in main
+          local=Path("go/internal/recordingest/c1_sor_local_sql.go").read_text()
+          assert "maxGenerations>C1MaxReadyGenerations" in local
+          assert "maxWorkers>privateC1HardSQLWorkersMax" in local
           assert "-reconcile-private-replay" not in c1
           assert "/usr/sbin/daemon" in rc and " -r " not in rc
           assert "pgx.Connect" in collector

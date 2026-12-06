@@ -131,13 +131,13 @@ func copySecurityBulkWithParents(ctx context.Context, tx pgx.Tx, sourceBatchID i
 	var copied int64
 	sourceColumns := []string{"source_batch_id", "record_ordinal", "version", "record_kind", "scope_id", "written_at", "record_bytes", "record_sha256", "ingest_version"}
 	// Preserve production COPY values; reuse rows only in private W128/P3.
-	sourceRows := securitySourceRecordCopyRows(ctx, pending, sourceBatchID)
-	// In the C1 native five-family path the ordered SourceParent writer
+		// In the C1 native five-family path the ordered SourceParent writer
 	// has already COMMITTED these exact signed (batch,ordinal) identities.
 	// Security must COPY only its event/scope/field children; replaying the
 	// parent here would violate source_record_batch_ordinal_uq. The existing
 	// non-C1 bulk path still performs its original source COPY unchanged.
 	if !privateP6SourceAlreadyInserted(ctx) {
+        sourceRows := securitySourceRecordCopyRows(ctx, pending, sourceBatchID)
 		sourceCopyStarted := time.Now()
 		copied, err := tx.CopyFrom(ctx, pgx.Identifier{"fi", "source_record"}, sourceColumns, sourceRows)
 		elapsedSourceCopy := time.Since(sourceCopyStarted)
@@ -221,7 +221,7 @@ func copySecurityBulkWithParents(ctx context.Context, tx pgx.Tx, sourceBatchID i
 	var writtenFields int64
 	for cursor.hasNext() {
 		chunk := &securityFieldCopyChunk{
-			cursor: cursor, maxRows: securityFieldCopyRowsForContext(ctx), maxBytes: securityFieldCopyBytesForContext(ctx),
+			cursor: cursor, maxRows: profile.SecurityBulk.FieldMaxRows, maxBytes: profile.SecurityBulk.FieldMaxBytes,
 		}
 		fieldCopyStarted := time.Now()
 		copied, err = tx.CopyFrom(ctx, pgx.Identifier{"fi", "windows_security_event_field"},

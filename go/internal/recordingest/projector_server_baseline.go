@@ -96,12 +96,16 @@ func writeResolvedServerBaselineObservation(ctx context.Context,tx pgx.Tx,
  if err!=nil{return err}
  ntfsJSON,err:=json.Marshal(evidence);if err!=nil{return err}
  hashesJSON,err:=json.Marshal(p.Evidence.ContentHashes);if err!=nil{return err}
+ // pgx JSONB accepts the encoded byte slices directly. Avoid allocating
+ // equally sized strings and then converting them back to wire bytes.
+ // Retain the exact established typed JSON representation, including
+ // omissions, nulls and canonical field names.
  // The C1 Other handoff opts into bounded COPY only after the original
  // validation, identity lookup and evidence encoding above have succeeded.
  // All other callers retain the independent single-row projector.
  if state,ok:=ctx.Value(serverBaselineObservationCopyKey{}).(*serverBaselineObservationCopyState);ok {
   return state.add(ctx,tx,[]any{sourceRecordID,p.RunID,scope,p.Root,volumeID,objectID,
-   at,evidence.ObservationStatus,string(ntfsJSON),string(hashesJSON)},len(ntfsJSON)+len(hashesJSON)+len(p.RunID)+len(scope)+len(p.Root)+128)
+   at,evidence.ObservationStatus,ntfsJSON,hashesJSON},len(ntfsJSON)+len(hashesJSON)+len(p.RunID)+len(scope)+len(p.Root)+128)
  }
  _,err=tx.Exec(ctx,`
 INSERT INTO fi.server_baseline_observation
@@ -109,7 +113,7 @@ INSERT INTO fi.server_baseline_observation
   ntfs_object_id,observed_at,observation_status,ntfs_evidence,content_hash_evidence)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb)
 `,sourceRecordID,p.RunID,scope,p.Root,volumeID,objectID,
-  at,evidence.ObservationStatus,string(ntfsJSON),string(hashesJSON))
+  at,evidence.ObservationStatus,ntfsJSON,hashesJSON)
  if err!=nil{return fmt.Errorf("project independent server NTFS baseline: %w",err)}
  return nil
 }

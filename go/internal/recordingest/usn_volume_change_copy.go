@@ -39,6 +39,7 @@ type usnVolumeChangeCopyCandidate struct {
 }
 
 type usnVolumeChangeCopyState struct {
+    normalized func(context.Context,pgx.Tx,[]usnVolumeChangeCopyRow)(int64,error)
     rows []usnVolumeChangeCopyRow
     bytes int
     committed int64
@@ -106,8 +107,12 @@ func(s *usnVolumeChangeCopyState) flush(ctx context.Context,tx pgx.Tx)error{
     if len(s.rows)==0{return nil}
     n:=int64(len(s.rows))
     started:=time.Now()
-    copied,err:=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_volume_change"},
+    var copied int64
+    var err error
+    if s.normalized!=nil{copied,err=s.normalized(ctx,tx,s.rows)}else{
+    copied,err=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_volume_change"},
         usnVolumeChangeCopyColumns,&usnVolumeChangeCopySource{rows:s.rows})
+    }
     s.wall+=time.Since(started)
     if err!=nil{return fmt.Errorf("FI original USN volume change COPY: %w",err)}
     if copied!=n{return fmt.Errorf("FI original USN volume change COPY short write %d of %d",copied,n)}

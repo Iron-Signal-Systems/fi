@@ -33,13 +33,16 @@ func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
+    normalized,err:=c1NormalizedUSNLayout(ctx,tx)
+    if err!=nil{return err}
+    if normalized{if err:=c1NormalizedUSNWorkerPermissions(ctx,tx);err!=nil{return err}}
     var role string
     var tables,denied,seqDenied int64
     var journalWrite,schemaCreate bool
     err=tx.QueryRow(ctx,`SELECT current_user,
        count(*) FILTER (WHERE c.relkind IN ('r','p') AND NOT c.relispartition)::bigint,
        count(*) FILTER (WHERE c.relkind IN ('r','p') AND NOT c.relispartition
-           AND c.relname<>'ingest_journal'
+           AND c.relname NOT IN ('ingest_journal','usn_volume_change_rollback','usn_scoped_change_rollback')
            AND NOT (has_table_privilege(current_user,c.oid,'SELECT') AND
                     has_table_privilege(current_user,c.oid,'INSERT')
                     AND NOT has_table_privilege(current_user,c.oid,'UPDATE')
@@ -54,7 +57,7 @@ func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
     err=tx.QueryRow(ctx,`SELECT has_table_privilege(current_user,'fi.ingest_journal','INSERT'),
       has_schema_privilege(current_user,'fi','CREATE')`).Scan(&journalWrite,&schemaCreate)
     if err!=nil{return err}
-    if role!="fi_c1_writer"||tables!=int64(len(bootstrapSoRTables))||denied!=0||seqDenied!=0||journalWrite||schemaCreate {
+    if role!="fi_c1_writer"||tables!=int64(len(c1CanonicalPhysicalTables(normalized)))||denied!=0||seqDenied!=0||journalWrite||schemaCreate {
         return fmt.Errorf("C1 direct: canonical insert-only worker permissions missing/unsafe role=%s tables=%d denied=%d sequences_denied=%d journal_insert=%t schema_create=%t",
             role,tables,denied,seqDenied,journalWrite,schemaCreate)
     }
@@ -411,13 +414,14 @@ func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
     // Preserve the exact canonical relation allowlist. The normal fenced
     // path locks the journal alone, excluding competing acceptance INSERTs.
     // Explicit recovery still locks every canonical root table.
+    normalized,err:=c1NormalizedUSNLayout(ctx,tx)
+    if err!=nil{return err}
     rows,err:=tx.Query(ctx,`SELECT c.relname FROM pg_class c JOIN pg_namespace n
       ON n.oid=c.relnamespace
       WHERE n.nspname='fi' AND c.relkind IN ('r','p') AND NOT c.relispartition
       ORDER BY c.relname`)
     if err!=nil{return err}
-    allowed:=make(map[string]bool,len(bootstrapSoRTables))
-    for _,name:=range bootstrapSoRTables {allowed[name]=true}
+    allowed:=c1CanonicalPhysicalTables(normalized)
     names:=make([]string,0,len(allowed))
     seen:=make(map[string]bool,len(allowed))
     for rows.Next(){
