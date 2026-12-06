@@ -27,6 +27,9 @@ type ValidatedDescriptors struct {
     // zero-length sample is a non-nil empty slice.
     ContentPrefix []byte
     ContentPrefixValidated bool
+    RootPaths,FilePaths records.ValidatedPathBytes
+    StreamNames []records.ValidatedStreamNames
+    PathsAndStreamsValidated bool
 }
 
 func ValidateObservationWithDescriptors(observation Observation)(ValidatedDescriptors,error){
@@ -36,9 +39,8 @@ func ValidateObservationWithDescriptors(observation Observation)(ValidatedDescri
 }
 
 func validateObservation(observation Observation, descriptors *ValidatedDescriptors) error {
-	if err := records.ValidateGovernedRootIdentity(observation.GovernedRoot); err != nil {
-		return err
-	}
+    rootPaths,err:=records.ValidateGovernedRootIdentityRaw(observation.GovernedRoot)
+    if err!=nil{return err}
 	if err := records.ValidatePathContainment(observation.Containment); err != nil {
 		return err
 	}
@@ -54,9 +56,8 @@ func validateObservation(observation Observation, descriptors *ValidatedDescript
 	if err := records.ValidateSubjectKind(observation.SubjectKind); err != nil {
 		return err
 	}
-	if err := records.ValidatePathBinding(observation.PathBinding); err != nil {
-		return err
-	}
+    filePaths,err:=records.ValidatePathBindingRaw(observation.PathBinding)
+    if err!=nil{return err}
 	if err := records.ValidateObservedAt(observation.ObservedAt); err != nil {
 		return err
 	}
@@ -74,9 +75,14 @@ func validateObservation(observation Observation, descriptors *ValidatedDescript
 	if err := records.ValidateReparseObservation(observation.Reparse); err != nil {
 		return err
 	}
-	if err := records.ValidateStreamInventory(observation.StreamInventory); err != nil {
-		return err
-	}
+    if descriptors!=nil{
+        streams,err:=records.ValidateStreamInventoryRaw(observation.StreamInventory)
+        if err!=nil{return err}
+        descriptors.RootPaths=rootPaths
+        descriptors.FilePaths=filePaths
+        descriptors.StreamNames=streams
+        descriptors.PathsAndStreamsValidated=true
+    }else if err:=records.ValidateStreamInventory(observation.StreamInventory);err!=nil{return err}
 	if (observation.ContentHashes == nil) != (observation.ContentPrefix == nil) {
 		return &records.ValidationError{Code: "Conflict", Field: "content_observation"}
 	}
