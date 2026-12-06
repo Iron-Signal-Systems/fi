@@ -34,6 +34,7 @@ type boundedBaselineLane struct{
  producer ficustody.ProducerID
  capacity capturecapacity.Authority
  publication config.PublicationSettings
+ taskSpool *spool.AccountedLane
  acquireReadGuard func(context.Context)(io.Closer,error)
 }
 func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntimeLane,tuning ...config.PublicationSettings)(context.Context,error){
@@ -45,7 +46,7 @@ func withBoundedBaselineLane(ctx context.Context,l storagebroker.ProducerRuntime
  if paths.ID!=ficustody.ServerProducer&&paths.ID!=ficustody.GovernedProducer{return ctx,ficustody.ErrAccountingAccess}
  if !filepath.IsAbs(paths.State)||!filepath.IsAbs(paths.Spool)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.State)||!baselineStateContains(l.Witness.Lane.WorkingRoot,paths.Spool){return ctx,ficustody.ErrAccountingAccess}
  return context.WithValue(ctx,boundedBaselineLaneKey{},boundedBaselineLane{
-  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},publication:publication,acquireReadGuard:func(ctx context.Context)(io.Closer,error){return ficustody.AcquireBoundedCleanupReadGuard(ctx,l.Witness.Root,l.Writers)},
+  state:paths.State,spool:paths.Spool,volumeGUID:l.Witness.Root.VolumeGUID,producer:paths.ID,capacity:capturecapacity.Authority{Reserve:l.Capacity.Reserve,Poison:l.Capacity.Poison},publication:publication,taskSpool:l.Spool,acquireReadGuard:func(ctx context.Context)(io.Closer,error){return ficustody.AcquireBoundedCleanupReadGuard(ctx,l.Witness.Root,l.Writers)},
  }),nil
 }
 func baselineStateContains(root,path string)bool{

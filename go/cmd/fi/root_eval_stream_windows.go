@@ -229,6 +229,7 @@ func streamBaselineJournalWithInterval(
         }(observer)
     }
 
+    publication,_:=ctx.Value(baselinePublicationKey{}).(*baselinePublication)
     var uncommitted rooteval.Counters
     lastCommit:=time.Now()
     lane,bounded:=baselineLaneFromContext(ctx)
@@ -246,6 +247,11 @@ func streamBaselineJournalWithInterval(
         return nil
     }
 
+    ageTimer:=time.NewTimer(time.Hour)
+    ageTimer.Stop()
+    defer ageTimer.Stop()
+    var ageDeadline time.Time
+    var ageC <-chan time.Time
     for{
         if err:=ctx.Err();err!=nil{return err}
         // Release bounded completed work ahead of the five-minute sender
@@ -255,8 +261,26 @@ func streamBaselineJournalWithInterval(
         if uncommitted.Entries>0&&(time.Since(lastCommit)>=interval||pressure){
             if err:=checkpoint();err!=nil{return err}
         }
+        if publication!=nil{
+            reason,err:=publication.writer.TaskBatchClosure(time.Now(),publication.maxAge)
+            if err!=nil{return err}
+            if publication.split||reason!=spool.BatchRemainOpen{
+                if err:=checkpoint();err!=nil{return err}
+                if err:=publication.Seal();err!=nil{return err}
+            }
+            deadline,err:=publication.writer.TaskBatchDeadline(publication.maxAge)
+            if err!=nil{return err}
+            if deadline!=ageDeadline{
+                ageTimer.Stop()
+                select{case <-ageTimer.C:default:}
+                ageDeadline=deadline
+                ageC=nil
+                if !deadline.IsZero(){ageTimer.Reset(max(time.Until(deadline),0));ageC=ageTimer.C}
+            }
+        }
         if journal.CompletionHead()==view.Tail(){
             if err:=checkpoint();err!=nil{return err}
+            if publication!=nil{if err:=publication.Seal();err!=nil{return err}}
             if journal.Status().Head!=journal.Status().Tail||journal.Status().CompletionRanges!=""{
                 return errors.New("FI baseline completed without durable queue drain")
             }
@@ -267,13 +291,20 @@ func streamBaselineJournalWithInterval(
         case err:=<-dispatchErr:return fmt.Errorf("FI baseline dispatch: %w",err)
         case <-ticker.C:
             if err:=checkpoint();err!=nil{return err}
+        case <-ageC:
+            ageDeadline=time.Time{}
+            ageC=nil
         case item:=<-results:
             task:=item.job.task
             // Accept each completed result immediately. No map of results
             // waiting for an earlier task; only coalesced completion ranges.
-            counts,err:=publish(task,item.observation)
+            var counts rooteval.Counters
+            var err error
+            if publication!=nil{err=publication.BeginTask()}
+            if err==nil{counts,err=publish(task,item.observation)}
             if err==nil&&counts.Entries!=1{err=errors.New("baseline publisher must account for exactly one task")}
             if err==nil{err=ctx.Err()}
+            if err==nil&&publication!=nil{err=publication.AdmitTask(checkpoint)}
             if item.children!=nil{
                 if err==nil{err=journal.AppendChildStage(item.children)}
                 err=errors.Join(err,item.children.Close())

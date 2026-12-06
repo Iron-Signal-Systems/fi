@@ -122,6 +122,14 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
   ExecutablePath:exe.Path,ExecutableSHA256:exe.SHA256,
  })
  if err!=nil{return nil,nil,err}
+ if err:=replayBaselineReleases(dir,j);err!=nil{return nil,nil,err}
+ // Commit completed tasks, including sparse ranges beyond slow tasks, only
+ // after full manifest verification and queue synchronization.
+ commit:=func(counts rooteval.Counters)error{return commitBaselineFinalized(ctx,j,dir,writer,gate,counts)}
+ return writer,commit,nil
+}
+
+func replayBaselineReleases(dir string,j *rooteval.Journal)error{
  // A crash after checkpoint commit and before release is recovered from
  // the committed catalog, never from uncommitted writer artifacts.
  if spool.CheckpointReleaseEnabled(){
@@ -135,12 +143,13 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
     recovered=nil
    }
    return nil
-  });err!=nil{return nil,nil,err}
-  if err:=spool.CheckpointReleaseForSpool(dir,recovered);err!=nil{return nil,nil,err}
+  });err!=nil{return err}
+  if err:=spool.CheckpointReleaseForSpool(dir,recovered);err!=nil{return err}
  }
- // Commit completed tasks, including sparse ranges beyond slow tasks, only
- // after full manifest verification and queue synchronization.
- commit:=func(counts rooteval.Counters)error{
+ return nil
+}
+
+func commitBaselineFinalized(ctx context.Context,j *rooteval.Journal,dir string,writer *spool.Writer,gate func(context.Context)error,counts rooteval.Counters)error{
   if err:=writer.Flush();err!=nil{return err}
   all:=writer.FinalizedBatches()
   var batches []rooteval.Batch
@@ -171,8 +180,6 @@ func openBaselineCheckpoint(ctx context.Context,j *rooteval.Journal,gate func(co
   // Do not copy the entire baseline history on every future checkpoint.
   return writer.ForgetFinalizedBatches(len(all))
  }
- return writer,commit,nil
-}
 
 func baselineDirectoryDiscovery(j *rooteval.Journal,minFreeBytes uint64)baselineDiscover{
  return func(discoveryCtx context.Context,task baselineQueuedTask,result baselineTaskObservation)(*rooteval.ChildStage,int,error){
@@ -211,7 +218,7 @@ func runServerOnlyEvaluationQueue(ctx context.Context,root,scope string,
  configuredWorkers ...int)(rooteval.Progress,error){
  workers,err:=validatedBaselineWorkers(ctx,root,scope,j,gate,configuredWorkers)
  if err!=nil{return rooteval.Progress{},err}
- writer,commit,err:=openBaselineCheckpoint(ctx,j,gate)
+ writer,err:=openBaselinePublication(ctx,j,gate)
  if err!=nil{return j.Status(),err}
  finished:=false
  defer func(){if !finished{_ =writer.Abandon()}}()
@@ -226,7 +233,7 @@ func runServerOnlyEvaluationQueue(ctx context.Context,root,scope string,
    }
    return usnbroker.ReadServerBaselineSACL(readCtx,root,scope,runID,fileReference,sequence)
  }
- observationContext:=ntfs.WithBackgroundIOGate(ctx,gate)
+ observationContext:=ntfs.WithBackgroundIOGate(writer.Context(ctx),gate)
  // Independent observation and directory workers; the publisher accepts
  // completed evidence in arrival order and stages children in bulk.
  err=streamBaselineJournal(observationContext,j,workers,
@@ -318,7 +325,7 @@ func runServerOnlyEvaluationQueue(ctx context.Context,root,scope string,
    }
    return counts,nil
   },
-  commit,
+  writer.Commit,
   baselineDirectoryDiscovery(j,minFreeBytes),
  )
  if err!=nil{return j.Status(),err}
