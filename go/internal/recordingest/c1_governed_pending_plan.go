@@ -82,7 +82,7 @@ func C1GovernedPendingPlan() ([]C1GovernedPendingStatement, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(originals) != 15 {
+	if len(originals) != 16 {
 		return nil, errors.New("C1 pending: canonical migration count drift")
 	}
 	plan := make([]C1GovernedPendingStatement, 0, len(originals)+1)
