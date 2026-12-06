@@ -146,6 +146,7 @@ func(w *privateC1FiveSQL)sqlPoolSnapshot()map[string]int64{
             result["ntfs_committed_roots"]=roots
             result["ntfs_committed_hits"]=hits
             result["ntfs_committed_object_evictions"]=evictions
+            for k,v:=range cache.lookupCounts(){result[k]=v}
         }
         if b:=e.readyByteBudget;b!=nil{
             used,peak,waits:=b.snapshot()
