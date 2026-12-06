@@ -184,7 +184,14 @@ func visitFileChildRows(p fileObservationBulkRecord,stage int,emit func([]any)er
     switch stage{
     case 0:
 	if v.ContentPrefix != nil {
-		observed, prefix, err := prepareContentPrefixProjection(*v.ContentPrefix)
+        var observed any
+        var prefix []byte
+        var err error
+        if p.validatedSource!=nil&&p.validatedSource.descriptors!=nil&&p.validatedSource.descriptors.ContentPrefixValidated{
+            observed,prefix,err=prepareValidatedContentPrefixProjection(*v.ContentPrefix,p.validatedSource.descriptors.ContentPrefix)
+        }else{
+            observed,prefix,err=prepareContentPrefixProjection(*v.ContentPrefix)
+        }
 		if err != nil {
 			return err
 		}
