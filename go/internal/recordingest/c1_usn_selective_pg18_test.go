@@ -9,11 +9,14 @@ package recordingest
 import (
     "context"
     "crypto/sha256"
+    "encoding/json"
     "fmt"
     "testing"
     "time"
 
     "github.com/jackc/pgx/v5"
+    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
 // On REAL disposable PostgreSQL 18, project an independently scheduled
@@ -196,7 +199,32 @@ RETURNING source_record_id
     bulkCtx=context.WithValue(bulkCtx,fileObservationBulkBytesContextKey{},4096)
     bulkCtx=context.WithValue(bulkCtx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
     bulkCtx=context.WithValue(bulkCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
-    if err:=projectUSNSelectiveObservation(bulkCtx,tx,sourceID,observedRecordID,observed.GovernedScopeID,observed);err!=nil{
+    rawObserved,err:=json.Marshal(observed)
+    if err!=nil{t.Fatal(err)}
+    rawUnavailable,err:=json.Marshal(payload)
+    if err!=nil{t.Fatal(err)}
+    rows:=[]privateP6Record{
+        {prepared:SourceRecord{Record:spool.Record{RecordKind:"USNSelectiveObservation",ScopeID:observed.GovernedScopeID,Payload:rawObserved}}},
+        {prepared:SourceRecord{Record:spool.Record{RecordKind:"USNSelectiveObservation",ScopeID:payload.GovernedScopeID,Payload:rawUnavailable}}},
+    }
+    // Both demand the same root/File-ID. Preparation must deduplicate the
+    // natural keys without constructing an NTFS file for unavailable status.
+    coordinator:=&privateP6SQLCoordinator{tx:privateProjectionTx{Tx:tx,schema:"fi",canonicalDirect:true},sourceID:sourceID}
+    prepared,err:=coordinator.prepareSelectiveUSN(bulkCtx,rows,[]int64{observedRecordID,observedRecordID})
+    if err!=nil{t.Fatalf("selective prefetch: %v",err)}
+    if len(prepared)!=2||prepared[0].proof==nil||prepared[1].proof!=nil{
+        t.Fatal("selective identity prefetch fabricated or lost observation proof")
+    }
+    cache:=bulkCtx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache)
+    volumeID,err:=ensureNTFSVolume(bulkCtx,tx,sourceID,observed.VolumeIdentity)
+    if err!=nil{t.Fatal(err)}
+    for _,identity:=range []records.NTFSObjectIdentity{observed.RootIdentity,observed.FileIdentity}{
+        if id,found,err:=cache.lookup(volumeID,identity);err!=nil||!found||id<=0{
+            t.Fatalf("identity prefetch did not prime exact relational key: %d %t %v",id,found,err)
+        }
+    }
+    p:=prepared[0]
+    if err:=projectValidatedUSNSelectiveObservation(bulkCtx,tx,sourceID,observedRecordID,observed.GovernedScopeID,p.value,p.proof);err!=nil{
         t.Fatalf("valid observed selective source rejected: %v",err)
     }
     if len(bulk.records)!=1||bulk.records[0].sourceRecordID!=observedRecordID||
