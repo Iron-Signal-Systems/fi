@@ -23,10 +23,10 @@ import (
 )
 
 // Allows a 290-second window at 250ms capture cadence (1160 polls),
-// with headroom for multiple captured segments per poll. Existing raw byte
-// and original record ceilings remain unchanged and can flush sooner.
+// with headroom for multiple captured segments per poll. These are raw
+// source safety ceilings; the encoded transport policy can close sooner.
 const MaxPublicationGroupSegments=2048
-const MaxPublicationGroupRecords=65536
+const MaxPublicationGroupRecords=250000
 
 // PublicationInterval preserves the original immutable interval, including
 // independently derived governed projections. Grouping only changes FI spool

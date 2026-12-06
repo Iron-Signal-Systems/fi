@@ -38,7 +38,29 @@ func planReservedGroup(records []ReplayRecord, p Policy, maxBytes ...int64) ([]r
 	if limit <= 0 || limit > MaxReservedGroupDataBytes {
 		return nil, 0, ErrBatchCapacityAuthority
 	}
-	return planReservedGroupLimit(records,p,limit)
+	plan,peak,err:=planReservedGroupLimit(records,p,limit)
+	if err==nil&&len(plan)>MaxCheckpointReleaseMembers{return nil,0,ErrReservedGroupTooLarge}
+	return plan,peak,err
+}
+
+// ReservedRecordEncodedBytes measures the exact wire record size using
+// the same fixed-width timestamp and serialization as reserved preflight.
+// It does not create a writer, reserve capacity or publish evidence.
+func ReservedRecordEncodedBytes(r ReplayRecord,maxRecordBytes int64)(int64,error){
+	if r.Kind==""||r.ScopeID==""||!json.Valid(r.Payload)||maxRecordBytes<=0{return 0,ErrBatchCapacityAuthority}
+	raw,err:=json.Marshal(Record{Version:RecordVersion,RecordKind:r.Kind,ScopeID:r.ScopeID,WrittenAt:canonicalNow(),Payload:r.Payload})
+	if err!=nil{return 0,err}
+	n:=int64(len(raw))+1
+	if n>maxRecordBytes{return 0,ErrRecordTooLarge}
+	return n,nil
+}
+
+// AccountedPublicationLimitsForSpool returns only the policy of the
+// explicitly admitted producer lane, never a process default.
+func AccountedPublicationLimitsForSpool(dir string)(ReplayLimits,error){
+	lane,active:=configuredAccountedLane(dir)
+	if !active||lane==nil||!laneAdmitted(lane){return ReplayLimits{},ErrBatchCapacityAuthority}
+	return lane.ReplayLimits(),nil
 }
 
 // The observation transaction uses its already bounded source membership
@@ -69,23 +91,14 @@ func planReservedGroupLimit(records []ReplayRecord,p Policy,limit int64)([]reser
 		data = 0
 		return nil
 	}
-	at := canonicalNow()
+	boundary:=BatchBoundary{MaxRecords:p.MaxBatchRecords,TargetBytes:p.TargetBatchBytes}
 	for i, r := range records {
-		if r.Kind == "" || r.ScopeID == "" || !json.Valid(r.Payload) {
-			return nil, 0, errors.New("invalid FI reserved group record")
-		}
-		raw, err := json.Marshal(Record{Version: RecordVersion, RecordKind: r.Kind, ScopeID: r.ScopeID, WrittenAt: at, Payload: r.Payload})
-		if err != nil {
-			return nil, 0, err
-		}
-		n := int64(len(raw)) + 1
-		if n > p.MaxRecordBytes {
-			return nil, 0, ErrRecordTooLarge
-		}
+		n,err:=ReservedRecordEncodedBytes(r,p.MaxRecordBytes)
+		if err!=nil{return nil,0,err}
 		if n > limit-total {
 			return nil, 0, ErrReservedGroupTooLarge
 		}
-		if count > 0 && (count >= p.MaxBatchRecords || data > p.TargetBatchBytes-n) {
+		if boundary.BeforeAppend(count,data,n)!=BatchRemainOpen {
 			if err := flush(i); err != nil {
 				return nil, 0, err
 			}
