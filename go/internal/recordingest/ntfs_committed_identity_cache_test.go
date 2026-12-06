@@ -68,3 +68,29 @@ func TestNTFSCommittedCacheConcurrentReadersAndPromotion(t *testing.T){
     objects,_,_,_,_=c.snapshot()
     if objects!=0{t.Fatal("conflicted accelerator not invalidated")}
 }
+
+func TestNTFSCommittedPromotionRetainsInsertionOrder(t *testing.T){
+    c:=newNTFSCommittedIdentityCache()
+    ctx,local,_:=committedNTFSTestContext(c)
+    obj:=ntfsCacheTestIdentity("v1")
+    for i,frn:=range []string{"8","3","9","2","7"}{
+        obj.FileReferenceNumber=frn
+        local.remember(10,obj,int64(i+1))
+    }
+    if err:=c.promoteConfirmed(ctx);err!=nil{t.Fatal(err)}
+    if len(c.objects.order)!=len(local.order){t.Fatal("promotion dropped identity")}
+    for i,key:=range local.order{
+        if c.objects.order[i]!=key{t.Fatal("promotion randomized FIFO order")}
+    }
+    _,fresh,scopes:=committedNTFSTestContext(c)
+    obj.FileReferenceNumber="8"
+    if _,found,err:=fresh.lookup(10,obj);err!=nil||!found{t.Fatal("promoted object absent")}
+    obj.FileReferenceNumber="99"
+    if _,found,err:=fresh.lookup(10,obj);err!=nil||found{t.Fatal("unexpected object")}
+    if _,found,err:=scopes.lookupVolume("source-a",scopeCacheTestVolume("v1"));err!=nil||found{t.Fatal("unexpected volume")}
+    counts:=c.lookupCounts()
+    if counts["ntfs_committed_object_hits"]!=1||counts["ntfs_committed_object_misses"]!=1||
+        counts["ntfs_committed_volume_misses"]!=1||counts["ntfs_committed_root_misses"]!=0{
+        t.Fatalf("cache counters mixed identity types: %+v",counts)
+    }
+}

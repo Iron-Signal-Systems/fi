@@ -43,63 +43,75 @@ func (e *ValidationError) Error() string {
 
 // ValidateGovernedRootIdentity validates the established governed root.
 func ValidateGovernedRootIdentity(root GovernedRootIdentity) error {
+    _,err:=ValidateGovernedRootIdentityRaw(root)
+    return err
+}
+
+func ValidateGovernedRootIdentityRaw(root GovernedRootIdentity)(ValidatedPathBytes,error){
 	if err := require(root.ScopeID, "governed_root.scope_id"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
 	if err := require(root.RequestedPathUTF16LEBase64URL, "governed_root.requested_path_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	if err := validateUTF16LEBase64URL(root.RequestedPathUTF16LEBase64URL, "governed_root.requested_path_utf16le_base64url"); err != nil {
-		return err
+	 requested,err := decodeUTF16LEBase64URLBytes(root.RequestedPathUTF16LEBase64URL, "governed_root.requested_path_utf16le_base64url")
+	if err != nil {
+		return ValidatedPathBytes{},err
 	}
 	if err := require(root.ResolvedPathUTF16LEBase64URL, "governed_root.resolved_path_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	if err := validateUTF16LEBase64URL(root.ResolvedPathUTF16LEBase64URL, "governed_root.resolved_path_utf16le_base64url"); err != nil {
-		return err
+	 resolved,err := decodeUTF16LEBase64URLBytes(root.ResolvedPathUTF16LEBase64URL, "governed_root.resolved_path_utf16le_base64url")
+	if err != nil {
+		return ValidatedPathBytes{},err
 	}
 	if err := require(root.MethodVersion, "governed_root.method_version"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
 	if err := ValidateVolumeIdentity(root.VolumeIdentity); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	return ValidateNTFSObjectIdentity(root.ObjectIdentity)
+	if err:=ValidateNTFSObjectIdentity(root.ObjectIdentity);err!=nil{return ValidatedPathBytes{},err}
+    return ValidatedPathBytes{Requested:requested,Resolved:resolved},nil
 }
 
 // ValidateMetadataObservation validates canonical metadata values in a fixed
 // order so the first reported error is deterministic.
-func ValidateMetadataObservation(metadata MetadataObservation) error {
-	decimals := []struct {
-		field string
-		value string
-	}{
-		{"metadata.logical_size", metadata.LogicalSize},
-		{"metadata.allocated_size", metadata.AllocatedSize},
-		{"metadata.raw_attributes", metadata.RawAttributes},
-		{"metadata.link_count", metadata.LinkCount},
-	}
-	for _, item := range decimals {
-		if err := validateDecimal(item.value, item.field); err != nil {
-			return err
-		}
-	}
+func ValidateMetadataObservation(metadata MetadataObservation)error{
+    _,err:=ValidateMetadataObservationValues(metadata)
+    return err
+}
 
-	timestamps := []struct {
-		field string
-		value string
-	}{
-		{"metadata.creation_time", metadata.CreationTime},
-		{"metadata.last_write_time", metadata.LastWriteTime},
-		{"metadata.change_time", metadata.ChangeTime},
-		{"metadata.last_access_time", metadata.LastAccessTime},
-	}
-	for _, item := range timestamps {
-		if err := validateTimestamp(item.value, item.field); err != nil {
-			return err
-		}
-	}
-	return nil
+// ValidatedMetadataValues retains the original canonical numeric and UTC
+// values. SQL storage-width checks remain at the relational boundary.
+type ValidatedMetadataValues struct{
+    LogicalSize,AllocatedSize,RawAttributes,LinkCount uint64
+    CreationTime,LastWriteTime,ChangeTime,LastAccessTime time.Time
+}
+
+func ValidateMetadataObservationValues(metadata MetadataObservation)(ValidatedMetadataValues,error){
+    var v ValidatedMetadataValues
+    for _,item:=range []struct{field,value string; out *uint64}{
+        {"metadata.logical_size",metadata.LogicalSize,&v.LogicalSize},
+        {"metadata.allocated_size",metadata.AllocatedSize,&v.AllocatedSize},
+        {"metadata.raw_attributes",metadata.RawAttributes,&v.RawAttributes},
+        {"metadata.link_count",metadata.LinkCount,&v.LinkCount},
+    }{
+        n,err:=canonicalUnsigned(item.value)
+        if err!=nil{return ValidatedMetadataValues{},invalid("InvalidDecimal",item.field)}
+        *item.out=n
+    }
+    for _,item:=range []struct{field,value string; out *time.Time}{
+        {"metadata.creation_time",metadata.CreationTime,&v.CreationTime},
+        {"metadata.last_write_time",metadata.LastWriteTime,&v.LastWriteTime},
+        {"metadata.change_time",metadata.ChangeTime,&v.ChangeTime},
+        {"metadata.last_access_time",metadata.LastAccessTime,&v.LastAccessTime},
+    }{
+        parsed,err:=validatedTimestamp(item.value,item.field)
+        if err!=nil{return ValidatedMetadataValues{},err}
+        *item.out=parsed
+    }
+    return v,nil
 }
 
 // ValidateNTFSObjectIdentity validates a shared NTFS object identity.
@@ -115,8 +127,12 @@ func ValidateNTFSObjectIdentity(identity NTFSObjectIdentity) error {
 
 // ValidateObservedAt validates the canonical UTC time when FI completed the
 // source observation.
-func ValidateObservedAt(value string) error {
-	return validateTimestamp(value, "observed_at")
+func ValidateObservedAt(value string)error{
+    _,err:=ValidateObservedAtValue(value)
+    return err
+}
+func ValidateObservedAtValue(value string)(time.Time,error){
+    return validatedTimestamp(value,"observed_at")
 }
 
 // ValidateObservationStatus validates the statuses the current NTFS collector
@@ -149,16 +165,24 @@ func ValidateObservationWarnings(warnings []ObservationWarning) error {
 // ValidatePathBinding validates the exact requested and resolved UTF-16LE path
 // representations.
 func ValidatePathBinding(binding PathBinding) error {
+    _,err:=ValidatePathBindingRaw(binding)
+    return err
+}
+
+func ValidatePathBindingRaw(binding PathBinding)(ValidatedPathBytes,error){
 	if err := require(binding.RequestedPathUTF16LEBase64URL, "path_binding.requested_path_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	if err := validateUTF16LEBase64URL(binding.RequestedPathUTF16LEBase64URL, "path_binding.requested_path_utf16le_base64url"); err != nil {
-		return err
+	 requested,err := decodeUTF16LEBase64URLBytes(binding.RequestedPathUTF16LEBase64URL, "path_binding.requested_path_utf16le_base64url")
+	if err != nil {
+		return ValidatedPathBytes{},err
 	}
 	if err := require(binding.ResolvedPathUTF16LEBase64URL, "path_binding.resolved_path_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedPathBytes{},err
 	}
-	return validateUTF16LEBase64URL(binding.ResolvedPathUTF16LEBase64URL, "path_binding.resolved_path_utf16le_base64url")
+	resolved,err:=decodeUTF16LEBase64URLBytes(binding.ResolvedPathUTF16LEBase64URL, "path_binding.resolved_path_utf16le_base64url")
+    if err!=nil{return ValidatedPathBytes{},err}
+    return ValidatedPathBytes{Requested:requested,Resolved:resolved},nil
 }
 
 // ValidatePathContainment validates the recorded containment method.
@@ -267,42 +291,65 @@ func ValidateReparseObservation(reparse ReparseObservation) error {
 // that every interpreted field is the deterministic projection of the raw
 // UTF-16 stream name.
 func ValidateStreamIdentity(identity StreamIdentity) error {
+    _,err:=validateStreamIdentityRaw(identity)
+    return err
+}
+
+// ValidatedStreamNames are the exact signed binary stream names.
+type ValidatedStreamNames struct{ Name,RawName []byte }
+
+func validateStreamIdentityRaw(identity StreamIdentity)(ValidatedStreamNames,error){
+    var names ValidatedStreamNames
 	if err := require(identity.RawNameUTF16LEBase64URL, "stream_identity.raw_name_utf16le_base64url"); err != nil {
-		return err
+		return ValidatedStreamNames{},err
 	}
-	rawUnits, err := decodeUTF16LEBase64URLUnits(identity.RawNameUTF16LEBase64URL, "stream_identity.raw_name_utf16le_base64url")
+	raw,err:=decodeUTF16LEBase64URLBytes(identity.RawNameUTF16LEBase64URL,"stream_identity.raw_name_utf16le_base64url")
 	if err != nil {
-		return err
+		return ValidatedStreamNames{},err
 	}
 
+    names.RawName=raw
+    rawUnits:=make([]uint16,len(raw)/2)
+    for i:=range rawUnits{rawUnits[i]=binary.LittleEndian.Uint16(raw[i*2:])}
 	switch identity.Kind {
 	case StreamDefaultData:
 		if identity.NameUTF16LEBase64URL != "" || identity.StreamType != "$DATA" {
-			return invalid("Conflict", "stream_identity")
+			return ValidatedStreamNames{},invalid("Conflict", "stream_identity")
 		}
 	case StreamNamedData, StreamOther:
 		if err := require(identity.NameUTF16LEBase64URL, "stream_identity.name_utf16le_base64url"); err != nil {
-			return err
+			return ValidatedStreamNames{},err
 		}
-		if err := validateUTF16LEBase64URL(identity.NameUTF16LEBase64URL, "stream_identity.name_utf16le_base64url"); err != nil {
-			return err
+		names.Name,err=decodeUTF16LEBase64URLBytes(identity.NameUTF16LEBase64URL,"stream_identity.name_utf16le_base64url")
+        if err!=nil{
+			return ValidatedStreamNames{},err
 		}
 		if err := require(identity.StreamType, "stream_identity.stream_type"); err != nil {
-			return err
+			return ValidatedStreamNames{},err
 		}
 	default:
-		return invalid("UnsupportedValue", "stream_identity.kind")
+		return ValidatedStreamNames{},invalid("UnsupportedValue", "stream_identity.kind")
 	}
 
 	expected := StreamIdentityFromRawUTF16(rawUnits)
 	if identity != expected {
-		return invalid("Conflict", "stream_identity")
+		return ValidatedStreamNames{},invalid("Conflict", "stream_identity")
 	}
-	return nil
+	return names,nil
 }
 
 // ValidateStreamInventory validates stream-enumeration state and ordering.
 func ValidateStreamInventory(inventory StreamInventory) error {
+    return validateStreamInventory(inventory,nil)
+}
+
+func ValidateStreamInventoryRaw(inventory StreamInventory)([]ValidatedStreamNames,error){
+    var names []ValidatedStreamNames
+    if err:=validateStreamInventory(inventory,&names);err!=nil{return nil,err}
+    return names,nil
+}
+
+func validateStreamInventory(inventory StreamInventory,names *[]ValidatedStreamNames) error {
 	if err := validateObservationState(inventory.State, "stream_inventory.state"); err != nil {
 		return err
 	}
@@ -321,9 +368,9 @@ func ValidateStreamInventory(inventory StreamInventory) error {
 
 	previous := ""
 	for i, stream := range inventory.Streams {
-		if err := ValidateStreamIdentity(stream.Identity); err != nil {
-			return err
-		}
+		raw,err:=validateStreamIdentityRaw(stream.Identity)
+        if err!=nil{return err}
+        if names!=nil{*names=append(*names,raw)}
 		if err := validateDecimal(stream.LogicalSize, fmt.Sprintf("stream_inventory.streams[%d].logical_size", i)); err != nil {
 			return err
 		}
@@ -390,8 +437,18 @@ func decodeBase64URL(value, field string) ([]byte, error) {
 	return decoded, nil
 }
 
+// ValidatedPathBytes carries exact UTF-16LE bytes, not normalized strings.
+type ValidatedPathBytes struct { Requested,Resolved []byte }
+
+func decodeUTF16LEBase64URLBytes(value,field string)([]byte,error){
+    decoded,err:=decodeBase64URL(value,field)
+    if err!=nil{return nil,err}
+    if len(decoded)%2!=0{return nil,invalid("InvalidUTF16LE",field)}
+    return decoded,nil
+}
+
 func decodeUTF16LEBase64URLUnits(value, field string) ([]uint16, error) {
-	decoded, err := decodeBase64URL(value, field)
+    decoded, err := decodeUTF16LEBase64URLBytes(value, field)
 	if err != nil {
 		return nil, err
 	}
@@ -465,20 +522,20 @@ func validateReparseTag(value, field string) error {
 	return nil
 }
 
-func validateTimestamp(value, field string) error {
-	const layout = "2006-01-02T15:04:05.000000000Z"
-	if len(value) != len(layout) {
-		return invalid("InvalidTimestamp", field)
-	}
-	parsed, err := time.Parse(layout, value)
-	if err != nil || parsed.Format(layout) != value {
-		return invalid("InvalidTimestamp", field)
-	}
-	return nil
+func validateTimestamp(value,field string)error{
+    _,err:=validatedTimestamp(value,field)
+    return err
+}
+func validatedTimestamp(value,field string)(time.Time,error){
+    const layout="2006-01-02T15:04:05.000000000Z"
+    if len(value)!=len(layout){return time.Time{},invalid("InvalidTimestamp",field)}
+    parsed,err:=time.Parse(layout,value)
+    if err!=nil||parsed.Format(layout)!=value{return time.Time{},invalid("InvalidTimestamp",field)}
+    return parsed,nil
 }
 
 func validateUTF16LEBase64URL(value, field string) error {
-	_, err := decodeUTF16LEBase64URLUnits(value, field)
+	_, err := decodeUTF16LEBase64URLBytes(value, field)
 	return err
 }
 

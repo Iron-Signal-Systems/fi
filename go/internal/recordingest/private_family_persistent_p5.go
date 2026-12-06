@@ -17,6 +17,7 @@ import (
     "fmt"
     "os"
     "sync"
+    "sync/atomic"
     "time"
 )
 
@@ -39,30 +40,25 @@ type privateP5Session struct {
     wg sync.WaitGroup
     telemetry *privateFamilyP3Telemetry
     preparer privateHeaderPrepareFunc
-    stateMu sync.Mutex
-    active [spoolDispatchFamilyCount]int
-    peakBusy [spoolDispatchFamilyCount]int
-    peakPending [spoolDispatchFamilyCount]int
-    scaleUps [spoolDispatchFamilyCount]int
+    // Independent family counters: worker telemetry must not serialize
+    // preparation across all families of the same generation.
+    active [spoolDispatchFamilyCount]atomic.Int64
+    peakBusy [spoolDispatchFamilyCount]atomic.Int64
+    peakPending [spoolDispatchFamilyCount]atomic.Int64
+    scaleUps [spoolDispatchFamilyCount]atomic.Int64
 }
 
 func (s *privateP5Session) onAssign(f spoolDispatchFamily, scale bool, pending int) {
-    s.stateMu.Lock()
-    s.active[f]++
-    if s.active[f]>s.peakBusy[f] {s.peakBusy[f]=s.active[f]}
-    if pending>s.peakPending[f] {s.peakPending[f]=pending}
-    if scale {s.scaleUps[f]++}
-    s.stateMu.Unlock()
+    active:=s.active[f].Add(1)
+    c1P5RaisePeak(&s.peakBusy[f],active)
+    c1P5RaisePeak(&s.peakPending[f],int64(pending))
+    if scale {s.scaleUps[f].Add(1)}
 }
 func (s *privateP5Session) onFinished(f spoolDispatchFamily) {
-    s.stateMu.Lock()
-    s.active[f]--
-    if s.active[f]<0 {panic("FI P5: negative family task count")}
-    s.stateMu.Unlock()
+    if s.active[f].Add(-1)<0 {panic("FI P5: negative family task count")}
 }
 func (s *privateP5Session) afterClose() {
-    s.stateMu.Lock()
-    defer s.stateMu.Unlock()
+    // The session WaitGroup has joined every task before afterClose.
     for i:=range s.telemetry.Lanes {
         lane:=&s.telemetry.Lanes[i]
         if s.pool.shared!=nil{
@@ -74,9 +70,9 @@ func (s *privateP5Session) afterClose() {
         }else{
             lane.DynamicSpawned=s.pool.lanes[i].spawned()
         }
-        lane.DynamicScaleUps=s.scaleUps[i]
-        lane.DynamicPeakBusy=s.peakBusy[i]
-        lane.DynamicPeakPending=s.peakPending[i]
+        lane.DynamicScaleUps=int(s.scaleUps[i].Load())
+        lane.DynamicPeakBusy=int(s.peakBusy[i].Load())
+        lane.DynamicPeakPending=int(s.peakPending[i].Load())
         // Only successful job-channel sends are counted as assignments.
         lane.DynamicAssigned=int64(lane.DispatchCount)
     }
@@ -307,10 +303,8 @@ func (p *privateP5Pool) Close(){
             close(p.shared.tasks)
             p.wg.Wait()
             p.cancel()
-            p.shared.mu.Lock()
             fmt.Printf("FI C1 SHARED P5 STOP workers=%d peak_busy=%d processed=%d joined=true\n",
-                p.shared.live,p.shared.peakBusy,p.shared.processed)
-            p.shared.mu.Unlock()
+                p.shared.live.Load(),p.shared.peakBusy.Load(),p.shared.processed.Load())
             return
         }
         p.cancel()
@@ -382,10 +376,12 @@ func (p *privateP5Pool) newStream(
                 stat.DispatchBytes+=uint64(len(raw))
                 sess.telemetry.InputRecords++
                 sess.telemetry.InputBytes+=uint64(len(raw))
-                task:=&privateP5Task{line:row,stream:sess}
                 sess.wg.Add(1)
                 if p.shared!=nil{
+                    task:=p.shared.acquireTask(row,sess)
                     if err:=p.submitSharedP5(task);err!=nil{
+                        // Failed send never transferred wrapper ownership.
+                        p.shared.releaseTask(task)
                         sess.wg.Done()
                         s.privateFamilyBudget.release(int64(len(raw)))
                         return err
@@ -393,6 +389,7 @@ func (p *privateP5Pool) newStream(
                     if n:=len(p.shared.tasks);n>stat.PeakDepth{stat.PeakDepth=n}
                     return nil
                 }
+                task:=&privateP5Task{line:row,stream:sess}
                 select {
                 case <-sessionCtx.Done():
                     sess.wg.Done()

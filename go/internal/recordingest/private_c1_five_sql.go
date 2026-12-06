@@ -16,6 +16,7 @@ import (
     "errors"
     "fmt"
     "os"
+    "reflect"
     "strconv"
     "strings"
     "sync"
@@ -120,6 +121,7 @@ type privateC1FiveSQL struct {
     submittedWG sync.WaitGroup // only this generation's jobs on the shared executor
     sourceGatedJobs chan privateC1SQLJob // bounded generation-owned admission, no SQL connections
     sourceGateWG sync.WaitGroup
+    sourceGateSlots chan struct{} // total queued + held jobs, not an extra queue budget
     usnPending chan privateC1SQLJob // bounded, ordered, no dedicated SQL connection
     usnWG sync.WaitGroup
     usnPeakOutstanding int // signed-reader owned
@@ -133,6 +135,8 @@ type privateC1FiveSQL struct {
     scaleMu sync.Mutex // serialize admission-driven connection growth across reader and dispatcher
     workerCount int
     busyWorkers int
+    readyDemand int // shared: reserved, queued and executing SQL jobs
+    peakReadyDemand int
     activeSecuritySQL int
     peakSecuritySQL int
     completedJobs int64
@@ -307,6 +311,8 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
         w.jobs=shared.jobs
         w.usnPending=make(chan privateC1SQLJob,w.familyHandoffLimit(privateP6USN))
         w.sourceGatedJobs=make(chan privateC1SQLJob,privateC1SourceGateQueueLimit(max))
+        // Preserve the previous envelope: queued jobs plus one gate-owned job.
+        w.sourceGateSlots=make(chan struct{},cap(w.sourceGatedJobs)+1)
         w.sourceGateWG.Add(1)
         go w.runSourceGate()
         w.readyOwner,_=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
@@ -364,6 +370,11 @@ func (w *privateC1FiveSQL) growWorkersFor(ctx context.Context,incoming int)error
     for {
         w.mu.Lock()
         needed:=len(w.jobs)+incoming-(w.workerCount-w.busyWorkers)
+        if w.readyByteBudget!=nil{
+            // Reservations precede scaling and survive channel dequeue.
+            // Do not double-count incoming: it already owns a reservation.
+            needed=w.readyDemand-w.workerCount
+        }
         room:=w.workerCount<w.maxWorkers
         w.mu.Unlock()
         if !room||needed<=0{return nil}
@@ -443,6 +454,7 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
                 w.mu.Lock()
                 w.busyWorkers--
                 w.completedJobs++
+                w.releaseReadyDemandLocked()
                 w.mu.Unlock()
             }
             if job.reservedBytes>0{
@@ -459,7 +471,7 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
             timer.Reset(idleRetire)
         case <-timer.C:
             w.mu.Lock()
-            if w.workerCount>1&&len(w.jobs)==0{
+            if w.workerCount>1&&len(w.jobs)==0&&w.readyDemand==0{
                 w.workerCount--
                 w.scaleDowns++
                 retired=true
@@ -1040,7 +1052,14 @@ func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,ro
     if len(lane.outstanding)>=w.familyHandoffLimit(f){
         started:=time.Now()
         lane.backpressureWaits++
-        err:=w.waitNextFamily(ctx,f)
+        var err error
+        if w.sharedExecutor!=nil {
+            // Broadcast commit fences own dependencies. The reader's credit
+            // is not a signed-order dependency in any independent family.
+            err=w.waitAnyFamily(ctx,f)
+        }else{
+            err=w.waitNextFamily(ctx,f)
+        }
         waited:=time.Since(started)
         lane.backpressureWaitWall+=waited
         if waited>=300*time.Millisecond{
@@ -1101,9 +1120,17 @@ func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,ro
 // the source connection or releasing the generation custody/lock.
 func(w *privateC1FiveSQL) submitSQLJob(ctx context.Context,job privateC1SQLJob)error{
     if w.sourceGatedJobs!=nil{
+        if w.sourceGateSlots==nil||job.source==nil||job.source.done==nil{
+            return errors.New("FI C1: incomplete source-gated job or admission bound")
+        }
         select{
         case <-ctx.Done():return ctx.Err()
         case <-w.ctx.Done():return w.ctx.Err()
+        case w.sourceGateSlots<-struct{}{}:
+        }
+        select{
+        case <-ctx.Done():<-w.sourceGateSlots;return ctx.Err()
+        case <-w.ctx.Done():<-w.sourceGateSlots;return w.ctx.Err()
         case w.sourceGatedJobs<-job:return nil
         }
     }
@@ -1115,33 +1142,113 @@ func(w *privateC1FiveSQL) submitSQLJob(ctx context.Context,job privateC1SQLJob)e
 // A blocked generation cannot consume another generation's ready workers.
 func(w *privateC1FiveSQL) runSourceGate(){
     defer w.sourceGateWG.Done()
+    type waitingJob struct{
+        job privateC1SQLJob
+        arrived time.Time
+    }
+    input:=w.sourceGatedJobs
+    pending:=make([]waitingJob,0,cap(w.sourceGateSlots))
     var failed error
-    for job:=range w.sourceGatedJobs{
+    // Only this goroutine owns pending jobs and their failure state.
+    finish:=func(p waitingJob){
+        job:=p.job
+        defer func(){<-w.sourceGateSlots}()
+        lane:=w.lanes[job.family]
         if failed==nil{
-            started:=time.Now()
+            // The caller selected an already closed parent fence.
             failed=privateC1AwaitSource(w.ctx,job.source)
-            lane:=w.lanes[job.family]
             lane.mu.Lock()
-            lane.sourceParentWaitWall+=time.Since(started)
+            lane.sourceParentWaitWall+=time.Since(p.arrived)
             lane.mu.Unlock()
         }
         if failed==nil{
             failed=w.submitReadySQLJob(w.ctx,job)
-            if failed==nil{continue}
+            if failed==nil{return}
         }
-        lane:=w.lanes[job.family]
         lane.mu.Lock()
         if lane.err==nil{lane.err=failed}
         lane.mu.Unlock()
-        // No SQL job was submitted. Resolve both exact acknowledgments;
-        // do not count a failed source prerequisite as a SQL commit.
         job.committed.err=failed
         close(job.committed.done)
         job.done<-failed
         close(job.done)
     }
+    take:=func(i int)waitingJob{
+        p:=pending[i]
+        copy(pending[i:],pending[i+1:])
+        pending[len(pending)-1]=waitingJob{}
+        pending=pending[:len(pending)-1]
+        return p
+    }
+    for input!=nil||len(pending)>0{
+        if failed==nil{failed=w.ctx.Err()}
+        if failed!=nil{
+            // Resolve every held or subsequently queued job. Do not wait
+            // for source fences after cancellation or a failed admission.
+            if len(pending)>0{finish(take(0));continue}
+            job,ok:=<-input
+            if !ok{input=nil;continue}
+            finish(waitingJob{job:job,arrived:time.Now()})
+            continue
+        }
+        // Prefer a ready job already held, in arrival order among ready
+        // jobs. A newer uncommitted parent must not block an older durable
+        // parent submitted later by the independent USN dispatcher.
+        ready:=-1
+        for i,p:=range pending{
+            select{
+            case <-p.job.source.done:ready=i
+            default:
+            }
+            if ready>=0{break}
+        }
+        if ready>=0{finish(take(ready));continue}
+        if len(pending)==0{
+            select{
+            case <-w.ctx.Done():failed=w.ctx.Err()
+            case job,ok:=<-input:
+                if !ok{input=nil;continue}
+                pending=append(pending,waitingJob{job:job,arrived:time.Now()})
+            }
+            continue
+        }
+        // No held job is runnable. Sleep on the bounded set of exact
+        // parent fences, incoming admissions, or owner cancellation.
+        cases:=make([]reflect.SelectCase,0,len(pending)+2)
+        cases=append(cases,reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(w.ctx.Done())},
+            reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(input)})
+        for _,p:=range pending{
+            cases=append(cases,reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(p.job.source.done)})
+        }
+        i,v,ok:=reflect.Select(cases)
+        switch i{
+        case 0:failed=w.ctx.Err()
+        case 1:
+            if !ok{input=nil;continue}
+            pending=append(pending,waitingJob{job:v.Interface().(privateC1SQLJob),arrived:time.Now()})
+        default:finish(take(i-2))
+        }
+    }
 }
 
+// Exact demand includes each source-ready, byte-admitted job once, from
+// before scaling until SQL completion or failed submission. Dependency
+// blocked work never reaches this reservation.
+func(w *privateC1FiveSQL) reserveReadyDemand(){
+    w.mu.Lock()
+    defer w.mu.Unlock()
+    w.readyDemand++
+    if w.readyDemand>w.peakReadyDemand{w.peakReadyDemand=w.readyDemand}
+}
+func(w *privateC1FiveSQL) releaseReadyDemandLocked(){
+    if w.readyDemand<=0{panic("FI C1: unmatched shared SQL demand release")}
+    w.readyDemand--
+}
+func(w *privateC1FiveSQL) releaseReadyDemand(){
+    w.mu.Lock()
+    defer w.mu.Unlock()
+    w.releaseReadyDemandLocked()
+}
 func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQLJob)error{
     shared:=w.sharedExecutor!=nil
     if shared{
@@ -1154,8 +1261,10 @@ func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQL
             if err=budget.acquire(ctx,w.ctx,bytes);err!=nil{return err}
             job.reservedBytes=bytes
         }
+        w.sharedExecutor.reserveReadyDemand()
         if w.sourceGatedJobs!=nil{
             if err:=w.growWorkersFor(ctx,1);err!=nil{
+                w.sharedExecutor.releaseReadyDemand()
                 if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
                 return err
             }
@@ -1169,6 +1278,7 @@ func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQL
     case w.jobs<-job:return nil
     }
     if shared{
+        w.sharedExecutor.releaseReadyDemand()
         if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
         w.submittedWG.Done()
     }
@@ -1207,6 +1317,79 @@ func(w *privateC1FiveSQL) waitNextFamily(ctx context.Context,f privateP6Family)e
         }
         return nil
     }
+}
+
+// Only the signed reader owns these one-shot acknowledgments. Dependency
+// dispatch retains separate broadcast commit fences. Retire the matching
+// File fence only after its SQL ACK; retain every other unresolved fence.
+func(w *privateC1FiveSQL) waitAnyFamily(ctx context.Context,f privateP6Family)error{
+    if w==nil||ctx==nil||w.ctx==nil||f>=privateP6FamilyCount||w.lanes[f]==nil{
+        return errors.New("FI C1: invalid SQL family acknowledgment")
+    }
+    lane:=w.lanes[f]
+    if f==privateP6File&&len(lane.fileReceipts)!=len(lane.outstanding){
+        return errors.New("FI C1: mismatched File commit broadcast fences")
+    }
+    if len(lane.outstanding)==0{return nil}
+    retire:=func(i int,err error,ok bool)error{
+        if f==privateP6File{
+            // The worker publishes the broadcast receipt before its reader
+            // ACK. A missing or unclosed fence must never disappear.
+            fence:=lane.fileReceipts[i]
+            if fence==nil||fence.done==nil{
+                w.failed=errors.New("FI C1: missing File commit broadcast fence")
+                return w.failed
+            }
+            select{
+            case <-fence.done:
+                if fence.err!=nil&&err==nil{err=fence.err}
+            default:
+                w.failed=errors.New("FI C1: File ACK preceded commit broadcast fence")
+                return w.failed
+            }
+            copy(lane.fileReceipts[i:],lane.fileReceipts[i+1:])
+            lane.fileReceipts[len(lane.fileReceipts)-1]=nil
+            lane.fileReceipts=lane.fileReceipts[:len(lane.fileReceipts)-1]
+        }
+        copy(lane.outstanding[i:],lane.outstanding[i+1:])
+        last:=len(lane.outstanding)-1
+        lane.outstanding[last]=nil
+        lane.outstanding=lane.outstanding[:last]
+        if !ok&&err==nil{err=errors.New("missing SQL writer acknowledgment")}
+        if err!=nil{
+            w.failed=fmt.Errorf("FI C1: family %s SQL commit: %w",privateP6FamilyNames[f],err)
+            return w.failed
+        }
+        return nil
+    }
+    if err:=ctx.Err();err!=nil{return err}
+    if err:=w.ctx.Err();err!=nil{return err}
+    // Usually an existing commit is already available; no allocation or
+    // dynamic select is needed on that path.
+    for i,ack:=range lane.outstanding{
+        select{
+        case err,ok:=<-ack:return retire(i,err,ok)
+        default:
+        }
+    }
+    // No job has finished. Sleep until any exact ACK or cancellation.
+    // The select is bounded by the existing per-family credit limit.
+    cases:=make([]reflect.SelectCase,0,len(lane.outstanding)+2)
+    cases=append(cases,reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(ctx.Done())},
+        reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(w.ctx.Done())})
+    for _,ack:=range lane.outstanding{
+        cases=append(cases,reflect.SelectCase{Dir:reflect.SelectRecv,Chan:reflect.ValueOf(ack)})
+    }
+    i,v,ok:=reflect.Select(cases)
+    if i==0{return ctx.Err()}
+    if i==1{return w.ctx.Err()}
+    var err error
+    if ok&&!v.IsNil(){err=v.Interface().(error)}
+    return retire(i-2,err,ok)
+}
+
+func(w *privateC1FiveSQL) waitAnyUSNFamily(ctx context.Context)error{
+    return w.waitAnyFamily(ctx,privateP6USN)
 }
 
 func(w *privateC1FiveSQL) WaitFamily(ctx context.Context,f privateP6Family)error{

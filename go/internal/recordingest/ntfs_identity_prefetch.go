@@ -107,32 +107,11 @@ func prefetchNTFSIdentities(ctx context.Context,tx pgx.Tx,pending []ntfsIdentity
 		if err != nil {
 			return fmt.Errorf("FI NTFS identity prefetch source record %d volume: %w", p.sourceRecordID, err)
 		}
-		for _, object := range p.objects {
-            if _,hit,err:=cache.lookup(volumeID,object);err!=nil{
-                return err
-            }else if hit{continue}
-			// Prefetch every uncached identity. The bounded FIFO cache evicts
-			// older entries when full; saturation must never force this path
-			// back into one SQL round trip per source-record identity.
-			frn, err := canonicalNTFSIdentityNumber(object.FileReferenceNumber)
-			if err != nil {
-				return fmt.Errorf("FI NTFS identity prefetch source record %d FRN: %w", p.sourceRecordID, err)
-			}
-			sequence, err := canonicalNTFSIdentityNumber(object.SequenceNumber)
-			if err != nil {
-				return fmt.Errorf("FI NTFS identity prefetch source record %d sequence: %w", p.sourceRecordID, err)
-			}
-			key := ntfsIdentityPrefetchKey{volumeID: volumeID, frn: frn, sequence: sequence}
-			request, found := byKey[key]
-			if !found {
-				request = &ntfsIdentityPrefetchRequest{key: key, method: object.MethodVersion}
-				byKey[key] = request
-				requests = append(requests, request)
-			} else if request.method != object.MethodVersion {
-				return errors.New("FI NTFS object identity method conflicts with existing relational identity")
-			}
-			request.originals = append(request.originals, object)
-		}
+        for _,object:=range p.objects{
+            if err:=queueNTFSIdentityPrefetch(cache,volumeID,object,byKey,&requests);err!=nil{
+                return fmt.Errorf("FI NTFS identity prefetch source record %d: %w",p.sourceRecordID,err)
+            }
+        }
 	}
 	// A deterministic order prevents two otherwise independent transactions
 	// from locking the same set of new identities in opposite orders.
@@ -147,6 +126,36 @@ func prefetchNTFSIdentities(ctx context.Context,tx pgx.Tx,pending []ntfsIdentity
 		}
 	}
 	return nil
+}
+
+// During a cold scan thousands of observations can reference the same
+// parent/root before its first SQL lookup has completed. Consult the already
+// collected request before accessing the process cache again. Keep only
+// distinct original spellings for the transaction-local lookup contract.
+func queueNTFSIdentityPrefetch(cache *ntfsObjectCache,volumeID int64,
+    object records.NTFSObjectIdentity,byKey map[ntfsIdentityPrefetchKey]*ntfsIdentityPrefetchRequest,
+    requests *[]*ntfsIdentityPrefetchRequest)error{
+    frn,err:=canonicalNTFSIdentityNumber(object.FileReferenceNumber)
+    if err!=nil{return fmt.Errorf("FRN: %w",err)}
+    sequence,err:=canonicalNTFSIdentityNumber(object.SequenceNumber)
+    if err!=nil{return fmt.Errorf("sequence: %w",err)}
+    key:=ntfsIdentityPrefetchKey{volumeID:volumeID,frn:frn,sequence:sequence}
+    if request,found:=byKey[key];found{
+        if request.method!=object.MethodVersion{
+            return errors.New("FI NTFS object identity method conflicts with existing relational identity")
+        }
+        for _,original:=range request.originals{
+            if original==object{return nil}
+        }
+        request.originals=append(request.originals,object)
+        return nil
+    }
+    if _,hit,err:=cache.lookup(volumeID,object);err!=nil{return err}else if hit{return nil}
+    request:=&ntfsIdentityPrefetchRequest{key:key,method:object.MethodVersion,
+        originals:[]records.NTFSObjectIdentity{object}}
+    byKey[key]=request
+    *requests=append(*requests,request)
+    return nil
 }
 
 func prefetchNTFSObjectBatch(ctx context.Context, tx pgx.Tx, cache *ntfsObjectCache, requests []*ntfsIdentityPrefetchRequest) error {

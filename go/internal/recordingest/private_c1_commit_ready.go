@@ -96,35 +96,52 @@ func(t *privateC1CommitReady) committed(rows []privateP6Record,parent bool)error
     if t==nil||len(rows)==0{
         return errors.New("FI C1 committed readiness: empty durable SQL receipt")
     }
-    // A handoff normally contains consecutive records in one or a few
-    // signed groups. Cache the current group range and count only touched
-    // groups. Out-of-order rows still resolve against exact signed bounds.
-    counts:=make(map[int]int64)
-    var touched []int
+    // The common handoff is wholly within one signed group. Count its
+    // contiguous group runs without a hash operation per source record.
+    // Allocate a sparse map only if a second group actually appears.
     idx:=-1
-    for _,row:=range rows{
-        batch:=row.signedBatchIndex
-        if idx<0||batch<t.groups[idx].firstBatch||batch>=t.groups[idx].endBatch{
-            idx=sort.Search(len(t.groups),func(i int)bool{
-                return batch<t.groups[i].endBatch
-            })
-            if idx>=len(t.groups)||batch<t.groups[idx].firstBatch||batch>=t.groups[idx].endBatch{
-                return fmt.Errorf("FI C1 committed readiness: committed batch %d outside signed groups",batch)
-            }
+    var run int64
+    var counts map[int]int64
+    for i:=range rows{
+        batch:=rows[i].signedBatchIndex
+        if idx>=0&&batch>=t.groups[idx].firstBatch&&batch<t.groups[idx].endBatch{
+            run++
+            continue
         }
-        if counts[idx]==0{touched=append(touched,idx)}
-        counts[idx]++
+        next:=sort.Search(len(t.groups),func(i int)bool{
+            return batch<t.groups[i].endBatch
+        })
+        if next>=len(t.groups)||batch<t.groups[next].firstBatch||batch>=t.groups[next].endBatch{
+            return fmt.Errorf("FI C1 committed readiness: committed batch %d outside signed groups",batch)
+        }
+        if idx>=0{
+            if counts==nil{counts=make(map[int]int64)}
+            counts[idx]+=run
+        }
+        idx,run=next,1
     }
-    // Preserve deterministic signed-order notification within a transaction.
-    sort.Ints(touched)
+    if counts==nil{
+        // Stack-resident single receipt: no map, touched-list or sort.
+        return t.applyCommitted([]privateC1GroupDelta{{idx,run}},parent)
+    }
+    counts[idx]+=run
+    deltas:=make([]privateC1GroupDelta,0,len(counts))
+    for idx,n:=range counts{deltas=append(deltas,privateC1GroupDelta{idx,n})}
+    sort.Slice(deltas,func(i,j int)bool{return deltas[i].idx<deltas[j].idx})
+    return t.applyCommitted(deltas,parent)
+}
+
+type privateC1GroupDelta struct{idx int;n int64}
+
+func(t *privateC1CommitReady) applyCommitted(deltas []privateC1GroupDelta,parent bool)error{
     t.mu.Lock()
     defer t.mu.Unlock()
     if t.failed!=nil{return t.failed}
     if t.finished{return errors.New("FI C1 committed readiness: SQL commit after completion")}
     // Validate every delta before changing any group. A failed transaction
     // receipt cannot partially advance accounting or release a READY.
-    for _,idx:=range touched{
-        n:=counts[idx]
+    for _,d:=range deltas{
+        idx,n:=d.idx,d.n
         g:=&t.groups[idx]
         current:=g.typed
         if parent{current=g.source}
@@ -134,12 +151,12 @@ func(t *privateC1CommitReady) committed(rows []privateP6Record,parent bool)error
             return t.failed
         }
     }
-    for _,idx:=range touched{
-        g:=&t.groups[idx]
-        if parent{g.source+=counts[idx]}else{g.typed+=counts[idx]}
+    for _,d:=range deltas{
+        g:=&t.groups[d.idx]
+        if parent{g.source+=d.n}else{g.typed+=d.n}
     }
-    for _,idx:=range touched{
-        if err:=t.readyLocked(idx+t.start);err!=nil{return err}
+    for _,d:=range deltas{
+        if err:=t.readyLocked(d.idx+t.start);err!=nil{return err}
     }
     return nil
 }

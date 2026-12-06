@@ -48,7 +48,7 @@ func TestC1PreparedRAMSecuritySinglePassSurvivesJailBoundary(t *testing.T){
         eventRecordID:pgtype.Numeric{Int:big.NewInt(93016),Exp:0,Valid:true},
     }
     row:=privateP6Record{signedBatchIndex:0,sourceBatchID:9,ordinal:3,
-        prepared:source,selectedSinglePass:true,singlePassSecurity:prepared}
+        prepared:source,selectedSinglePass:true,singlePassSecurity:&prepared}
     blob,err:=encodeC1PreparedRAMRows([]privateP6Record{row})
     if err!=nil{t.Fatalf("Security gob codec: %v",err)}
     decoded,err:=decodeC1PreparedRAMRows(blob)
