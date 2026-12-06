@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+    "strconv"
 	"math/big"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/records"
@@ -217,52 +218,23 @@ INSERT INTO fi.content_hash_observation (
 	return nil
 }
 
-func prepareContentPrefixProjection(
-	value records.ContentPrefixObservation,
-) (
-	any,
-	[]byte,
-	error,
-) {
-	if err := records.ValidateContentPrefixObservation(value); err != nil {
-		return nil, nil, err
-	}
+func prepareContentPrefixProjection(value records.ContentPrefixObservation)(any,[]byte,error){
+    prefix,err:=records.ValidateContentPrefixObservationRaw(value)
+    if err!=nil{return nil,nil,err}
+    return prepareValidatedContentPrefixProjection(value,prefix)
+}
 
-	if value.State != records.ContentPrefixPresent {
-		return nil, nil, nil
-	}
-
-	parsed, err := parseUint(
-		value.BytesObserved,
-		8,
-		"content_prefix.bytes_observed",
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	prefix, err := decodeBase64URL(
-		value.PrefixBase64URL,
-		false,
-		"content_prefix.prefix",
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if uint64(len(prefix)) != parsed {
-		return nil, nil, fmt.Errorf(
-			"content_prefix.prefix byte count %d does not match content_prefix.bytes_observed %d",
-			len(prefix),
-			parsed,
-		)
-	}
-
-	if prefix == nil {
-		prefix = []byte{}
-	}
-
-	return int16(parsed), prefix, nil
+// The complete validator already proved length, canonical encoding and
+// state. Keep the SQL distinction between NULL and an observed empty sample.
+func prepareValidatedContentPrefixProjection(value records.ContentPrefixObservation,prefix []byte)(any,[]byte,error){
+    if value.State!=records.ContentPrefixPresent{
+        if prefix!=nil{return nil,nil,fmt.Errorf("FI content prefix: nonpresent observation has bytes")}
+        return nil,nil,nil
+    }
+    if prefix==nil||len(prefix)>records.ContentPrefixMaxBytes||value.BytesObserved!=strconv.Itoa(len(prefix)){
+        return nil,nil,fmt.Errorf("FI content prefix: invalid validated byte count")
+    }
+    return int16(len(prefix)),prefix,nil
 }
 
 func projectContentPrefix(
