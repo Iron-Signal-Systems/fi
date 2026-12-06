@@ -81,3 +81,39 @@ FROM fi.source_record sr
 JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
 WHERE sb.recorded_generation_id=$1 AND sb.batch_id=ANY($2::text[])
  AND ` + fiTypedRootMissingPredicateSQL
+
+// Aggregate signed source totals and typed-root coverage over the same
+// generation-scoped source stream. The shared CASE remains fail-closed.
+const c1GroupSourceAndRootProofSQL = `
+SELECT count(*),coalesce(sum(sr.record_bytes),0)::bigint,
+ count(*) FILTER (WHERE ` + fiTypedRootMissingPredicateSQL + `)
+FROM fi.source_record sr
+JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+WHERE sb.recorded_generation_id=$1 AND sb.batch_id=ANY($2::text[])
+`
+
+const c1FinalSourceAndRootProofSQL = `
+SELECT (SELECT count(*) FROM fi.source_batch WHERE recorded_generation_id=$1),
+ count(*),coalesce(sum(sr.record_bytes),0)::bigint,
+ count(*) FILTER (WHERE ` + fiTypedRootMissingPredicateSQL + `)
+FROM fi.source_record sr
+JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+WHERE sb.recorded_generation_id=$1
+`
+
+func verifyC1GroupSourceAndRoots(ctx context.Context,tx pgx.Tx,generationID int64,
+ batches []PreparedBatch,records,bytes int64)error{
+ if generationID<=0||len(batches)==0{return fmt.Errorf("FI C1 B: missing signed group identity")}
+ ids:=make([]string,len(batches))
+ for i,b:=range batches{
+  if b.BatchID==""{return fmt.Errorf("FI C1 B: empty signed batch identity")}
+  ids[i]=b.BatchID
+ }
+ var gotRecords,gotBytes,missing int64
+ if err:=tx.QueryRow(ctx,c1GroupSourceAndRootProofSQL,generationID,ids).Scan(&gotRecords,&gotBytes,&missing);err!=nil{return err}
+ if gotRecords!=records||gotBytes!=bytes{
+  return fmt.Errorf("FI typed window: projected source counts %d/%d differ from receipt %d/%d",gotRecords,gotBytes,records,bytes)
+ }
+ if missing!=0{return fmt.Errorf("%w: private window missing %d typed roots",ErrSourceRecordRejected,missing)}
+ return nil
+}

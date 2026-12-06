@@ -414,11 +414,9 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
         fmt.Fprintf(os.Stderr,"FI C1 NATIVE B TESTED FINAL RELATIONAL PROOF PASS source=%s generation=%s groups=%d receiver_authenticated=true read_only=true\n",
             p.Start.SourceID,p.Start.GenerationID,groupTotal)
     }
-    // Every committed group was independently audited above against the
-    // original signed JSONL, SourceParent identity and typed coverage.
-    // FINAL must not rescan 15M committed rows. Recheck only the bounded
-    // original generation and batch ledger; the canonical publisher runs
-    // whole-generation relational and USN checks under Pending table locks.
+    // Group proofs and the final fenced relational snapshot are complete.
+    // Only the bounded original generation/batch ledger is checked here;
+    // normal canonical publication does not repeat the USN proof.
     if err:=c1NativeBValidateStage(ctx,conn,p);err!=nil{return err}
     if _,err:=fmt.Fprintf(output,"FINAL PASS %s\n",hex.EncodeToString(commitment.Sum(nil)));err!=nil{return err}
     if scan.Scan(){return errors.New("C1 B: commands after final proof")}
@@ -482,13 +480,11 @@ func c1NativeBCompleteRelational(ctx context.Context,conn *pgx.Conn,
         p.Start.SourceID,p.Start.GenerationID,p.Transfer,p.Start.ReceiptSHA256)
     if err!=nil{return err}
     if !ok||id<=0{return errors.New("C1 B: final signed private generation unavailable")}
-    var batches,records,bytes int64
-    // The complete relational proof reads only the exact generation under
-    // the approved fixed SQL schema; no dynamic frame-controlled SQL names.
-    completeSQL:=strings.ReplaceAll("SELECT (SELECT count(*) FROM fi_recovery_projection.source_batch WHERE recorded_generation_id=$1),(SELECT count(*) FROM fi_recovery_projection.source_record r JOIN fi_recovery_projection.source_batch b USING(source_batch_id) WHERE b.recorded_generation_id=$1),(SELECT coalesce(sum(r.record_bytes),0)::bigint FROM fi_recovery_projection.source_record r JOIN fi_recovery_projection.source_batch b USING(source_batch_id) WHERE b.recorded_generation_id=$1)",
-        privateProjectionSchema+".",schema+".")
-    err=tx.QueryRow(ctx,completeSQL,id).
-        Scan(&batches,&records,&bytes)
+    var batches,records,bytes,missing int64
+    // The final fenced snapshot retains full independent coverage but
+    // computes counts, bytes and missing roots in one source traversal.
+    err=shadow.QueryRow(ctx,c1FinalSourceAndRootProofSQL,id).
+        Scan(&batches,&records,&bytes,&missing)
     if err!=nil{return err}
     var expectedRows,expectedBytes int64
     for _,batch:=range g.Batches{
@@ -498,7 +494,7 @@ func c1NativeBCompleteRelational(ctx context.Context,conn *pgx.Conn,
     if batches!=int64(len(g.Batches))||records!=expectedRows||bytes!=expectedBytes{
         return errors.New("C1 B: complete private relational source totals differ from signed manifests")
     }
-    if err=verifyGenerationProjectionCoverage(ctx,shadow,id);err!=nil{return err}
+    if missing!=0{return fmt.Errorf("%w: generation missing %d typed roots",ErrSourceRecordRejected,missing)}
     if schema=="fi"{
         err=verifyC1CanonicalUSNCaptures(ctx,tx,id)
     }else{

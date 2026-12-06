@@ -161,14 +161,10 @@ func privateC1AsyncVerifyGroup(ctx context.Context,conn *pgx.Conn,
         ds[0].SourceID,ds[0].GenerationID,g.Receipt.TransferSHA256,g.ReceiptSHA256)
     if err!=nil{return err}
     if !ok||id<=0{return errors.New("FI C1 commit-ready verifier: signed shadow generation missing")}
-    if err=verifyBacklogShadowWindowCounts(ctx,shadow,id,
+    if err=verifyC1GroupSourceAndRoots(ctx,shadow,id,
         g.Batches[d.StartBatch:d.EndBatch],
         int64(d.EndRecord-d.StartRecord),int64(d.DataBytes));err!=nil{
-        return fmt.Errorf("group %d source-count proof: %w",wi,err)
-    }
-    if err=verifyBacklogWindowProjectionCoverage(ctx,shadow,id,
-        g.Batches[d.StartBatch:d.EndBatch]);err!=nil{
-        return fmt.Errorf("group %d relational-coverage proof: %w",wi,err)
+        return fmt.Errorf("group %d combined source and relational-coverage proof: %w",wi,err)
     }
     return tx.Commit(ctx)
 }
