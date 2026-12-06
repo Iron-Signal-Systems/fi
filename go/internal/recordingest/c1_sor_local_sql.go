@@ -13,6 +13,7 @@ import (
     "context"
     "errors"
     "fmt"
+    "os"
     "path/filepath"
     "strings"
 
@@ -86,6 +87,8 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
     if ctx==nil||maxWorkers<1||maxWorkers>privateC1HardSQLWorkersMax||maxGenerations<1||maxGenerations>4{
         return nil,nil,errors.New("C1 fi-sor: invalid process SQL worker budget")
     }
+    target,err:=c1SQLCPUTarget(os.Getenv("FI_C1_SQL_CPU_TARGET_PERCENT"))
+    if err!=nil{return nil,nil,err}
     if ctx.Value(c1SharedSQLContextKey{})!=nil{return nil,nil,errors.New("C1 fi-sor: shared executor already installed")}
     if _,err:=c1SoRLocalConnectionConfig(dsn);err!=nil{return nil,nil,err}
     // Use the same advisory lock as explicit generation/recovery mode;
@@ -99,6 +102,7 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
         openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,maxWorkers),
         readyByteBudget:newC1SQLByteBudget(int64(maxWorkers)*(32<<20)),
         committedNTFS:newNTFSCommittedIdentityCache(),
+        cpuGrowth:newC1SQLCPUGrowth(target,c1ReadHostCPUTicks),
         pids:make(map[int64]bool),
     }
     if err:=executor.startWorker(owner);err!=nil{cancel();lockSession.Close();return nil,nil,err}
@@ -139,6 +143,7 @@ func(w *privateC1FiveSQL)sqlPoolSnapshot()map[string]int64{
         result["sql_ready_jobs_current"]=int64(e.readyDemand)
         result["sql_ready_jobs_peak"]=int64(e.peakReadyDemand)
         e.mu.Unlock()
+        if e.cpuGrowth!=nil{for k,v:=range e.cpuGrowth.snapshot(){result[k]=v}}
         if cache:=e.committedNTFS;cache!=nil{
             objects,volumes,roots,hits,evictions:=cache.snapshot()
             result["ntfs_committed_objects"]=objects

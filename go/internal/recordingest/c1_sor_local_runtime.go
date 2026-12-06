@@ -57,6 +57,7 @@ func validateC1SoRLocalConfig(c C1SoRLocalConfig) error {
         return errors.New("FI C1 local: exact source, original custody, local PostgreSQL roles and 1..32 workers required")
     }
     if _,err:=ntfsCommittedCacheLimit(os.Getenv("FI_C1_NTFS_COMMITTED_CACHE_BUDGET"));err!=nil{return err}
+    if _,err:=c1SQLCPUTarget(os.Getenv("FI_C1_SQL_CPU_TARGET_PERCENT"));err!=nil{return err}
     if _,err:=c1SoRLocalConnectionConfig(c.WorkerDSN);err!=nil{return err}
     return nil
 }
