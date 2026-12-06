@@ -35,6 +35,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_usn_attestation_view_0011.sh'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh'
+      - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_scoped_history_0017.sh'
       - 'go/internal/recordingest/c1_*.go'
       - 'go/internal/recordingest/projector_usn_scoped*.go'
       - 'go/internal/recordingest/usn_scoped_raw_equivalence.sql'
@@ -111,6 +112,8 @@ jobs:
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh --selftest
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh --selftest
+          sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_scoped_history_0017.sh
+          sh tools/deployment/freebsd/operations/fi_c1_c220_apply_scoped_history_0017.sh --selftest
       - name: Reject unsafe matched offline installation
         run: |
           gate=tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh
