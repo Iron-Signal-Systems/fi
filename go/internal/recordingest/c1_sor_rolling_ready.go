@@ -26,7 +26,7 @@ func RunC1SoRLocalReadyContinuous(ctx context.Context,c C1SoRLocalConfig,
         return errors.New("FI C1 rolling READY: incomplete scheduler input")
     }
     owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
-    if owner==nil||owner.maxGenerations<1||owner.maxGenerations>4{
+    if owner==nil||owner.maxGenerations<1||owner.maxGenerations>C1MaxReadyGenerations{
         return errors.New("FI C1 rolling READY: shared generation ownership required")
     }
     if c.Custody.ReceiverVerifiedCacheRoot==""||c.Custody.BenchmarkClone||c.Custody.VerifiedCacheRoot!=""{
@@ -81,7 +81,7 @@ func RunC1SoRLocalReadyContinuous(ctx context.Context,c C1SoRLocalConfig,
 func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
     scan func(map[c1RollingReadyKey]c1ReadyWork)([][]c1ReadyWork,error),
     run func(context.Context,c1ReadyWork)error)error{
-    if limit<1||limit>4||poll<=0{return errors.New("FI C1 rolling READY: invalid capacity")}
+    if limit<1||limit>C1MaxReadyGenerations||poll<=0{return errors.New("FI C1 rolling READY: invalid capacity")}
     active:=make(map[c1RollingReadyKey]c1ReadyWork)
     deferred:=make(map[c1RollingReadyKey]time.Time)
     results:=make(chan c1RollingReadyResult,limit)

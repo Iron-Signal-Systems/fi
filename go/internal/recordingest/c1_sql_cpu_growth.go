@@ -4,6 +4,7 @@
 package recordingest
 
 import (
+    "context"
     "fmt"
     "strconv"
     "sync"
@@ -77,5 +78,20 @@ func(c *c1SQLCPUGrowth)snapshot()map[string]int64{
         "sql_cpu_utilization_percent":int64(c.utilization),
         "sql_cpu_growth_holds":c.holds,
         "sql_cpu_samples_unavailable":c.unavailable,
+    }
+}
+
+// Recheck already reserved ready demand even when no new submitter can
+// reach the growth call. The owner joins this loop before closing jobs.
+func c1RunSQLGrowthTicker(ctx context.Context,interval time.Duration,grow func(context.Context)){
+    ticker:=time.NewTicker(interval)
+    defer ticker.Stop()
+    for{
+        select{
+        case <-ctx.Done():return
+        case <-ticker.C:
+            if ctx.Err()!=nil{return}
+            grow(ctx)
+        }
     }
 }

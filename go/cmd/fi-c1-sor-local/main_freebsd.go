@@ -46,7 +46,7 @@ func main() {
     db:=f.String("postgres-local","","fi-sor local Unix socket DSN, fi_c1_writer")
     publisher:=f.String("postgres-publisher-local","","fi-sor local canonical publisher Unix socket DSN")
     max:=f.Int("sql-workers-max",32,"process-wide adaptive shared family SQL pool maximum")
-    generations:=f.Int("generation-workers",4,"maximum concurrent READY generations (1..4)")
+    generations:=f.Int("generation-workers",4,"maximum concurrent READY generations (1..8)")
     replay:=f.Bool("reconcile-private-replay",false,"EXPLICIT Pending replay only; not direct canonical recovery")
     recoveryAudit:=f.Bool("reconcile-committed-audit",false,"read-only exact unaccepted canonical generation and typed SQL audit")
     recoveryAccept:=f.Bool("reconcile-committed-accept",false,"operator-approved reverify via separate B and journal-only Accepted; no SQL replay")
@@ -96,7 +96,7 @@ func main() {
             orderedSources=append(orderedSources,name)
         }
     }
-    if *ready!="" && (*batch==0||*generations<1||*generations>4){fatal(errors.New("FI C1 local: READY pass and 1..4 concurrent generations must be bounded"))}
+    if *ready!="" && (*batch==0||*generations<1||*generations>recordingest.C1MaxReadyGenerations){fatal(errors.New("FI C1 local: READY pass and 1..8 concurrent generations must be bounded"))}
     if *continuous && (*ready==""||*poll<=0){
         fatal(errors.New("FI C1 local: continuous mode requires READY and a positive poll interval"))
     }

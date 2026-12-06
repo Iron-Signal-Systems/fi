@@ -4,6 +4,7 @@
 package recordingest
 
 import (
+    "context"
     "errors"
     "testing"
     "time"
@@ -35,4 +36,22 @@ func TestC1SQLCPUGrowthThreshold(t *testing.T){
 func TestC1SQLCPUTargetValidation(t *testing.T){
     if n,err:=c1SQLCPUTarget("");err!=nil||n!=85{t.Fatal("default target")}
     for _,v:=range []string{"0","101","-5","garbage"}{if _,err:=c1SQLCPUTarget(v);err==nil{t.Fatalf("invalid target %q",v)}}
+}
+
+func TestC1SQLGrowthRechecksWithoutNewSubmissions(t *testing.T){
+    ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
+    defer cancel()
+    calls:=make(chan struct{},8)
+    done:=make(chan struct{})
+    go func(){
+        defer close(done)
+        c1RunSQLGrowthTicker(ctx,5*time.Millisecond,func(c context.Context){
+            select{case calls<-struct{}{}:case <-c.Done():}
+        })
+    }()
+    for i:=0;i<3;i++{
+        select{case <-calls:case <-ctx.Done():t.Fatal("growth stopped without a new submission")}
+    }
+    cancel()
+    select{case <-done:case <-time.After(time.Second):t.Fatal("growth loop did not stop")}
 }

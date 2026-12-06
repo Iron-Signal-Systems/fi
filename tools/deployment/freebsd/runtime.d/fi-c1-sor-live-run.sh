@@ -22,6 +22,11 @@ if [ -n "${fi_c1_sor_pgpass:-}" ]; then
     PGPASSFILE=$fi_c1_sor_pgpass
     export PGPASSFILE
 fi
+# Optional settings are read from the existing runtime configuration.
+# Preserve the old generation count until physical testing selects another.
+FI_C1_SQL_CPU_TARGET_PERCENT=${fi_c1_sor_live_cpu_target_percent:-85}
+FI_C1_NTFS_COMMITTED_CACHE_BUDGET=${fi_c1_sor_live_identity_cache_budget:-256m}
+export FI_C1_SQL_CPU_TARGET_PERCENT FI_C1_NTFS_COMMITTED_CACHE_BUDGET
 set -- -sources "$fi_c1_sor_live_sources" \
     -ready-root "$fi_c1_sor_live_ready_root" -ready-batch-size 16 \
     -custody-root "$fi_c1_sor_custody_root" \
@@ -29,7 +34,8 @@ set -- -sources "$fi_c1_sor_live_sources" \
     -receiver-verified-cache-root "$fi_c1_sor_live_cache_root" \
     -postgres-local "$fi_c1_sor_postgres_local" \
     -postgres-publisher-local "$fi_c1_sor_postgres_publisher_local" \
-    -sql-workers-max 32 -staging-root "$fi_c1_sor_live_staging_root"
+    -sql-workers-max "${fi_c1_sor_live_sql_workers_max:-32}" \
+    -generation-workers "${fi_c1_sor_live_generation_workers:-4}" -staging-root "$fi_c1_sor_live_staging_root"
 case "${fi_c1_sor_source_namespaces:-NO}" in
     YES) set -- "$@" -source-namespaces ;;
     NO) ;;

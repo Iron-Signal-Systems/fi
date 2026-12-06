@@ -96,3 +96,38 @@ func TestC1RollingReadyDeferredDoesNotSpin(t *testing.T){
     select{case second=<-attempts:case <-ctx.Done():t.Fatal("retry absent")}
     if second.Sub(first)<poll{t.Fatalf("deferred retry spun: %s",second.Sub(first))}
 }
+
+func TestC1RollingReadyExpandedCapacity(t *testing.T){
+    ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+    defer cancel()
+    items:=make([]c1ReadyWork,C1MaxReadyGenerations)
+    for i:=range items{
+        marker:=string(rune('a'+i))
+        items[i]=c1ReadyWork{source:marker,marker:marker,identity:c1ReadyReceiptIdentity{generationID:"1"}}
+    }
+    started:=make(chan string,C1MaxReadyGenerations)
+    scan:=func(active map[c1RollingReadyKey]c1ReadyWork)([][]c1ReadyWork,error){
+        queue:=make([]c1ReadyWork,0,len(items))
+        for _,item:=range items{
+            if _,ok:=active[c1RollingReadyKey{item.source,item.marker}];!ok{queue=append(queue,item)}
+        }
+        return [][]c1ReadyWork{queue},nil
+    }
+    run:=func(ctx context.Context,item c1ReadyWork)error{
+        started<-item.marker
+        <-ctx.Done()
+        return ctx.Err()
+    }
+    done:=make(chan error,1)
+    go func(){done<-c1RunRollingReady(ctx,C1MaxReadyGenerations,10*time.Millisecond,scan,run)}()
+    defer func(){cancel();select{case <-done:case <-time.After(time.Second):t.Error("expanded scheduler did not drain")}}()
+    seen:=make(map[string]bool)
+    for len(seen)<C1MaxReadyGenerations{
+        select{
+        case marker:=<-started:
+            if seen[marker]{t.Fatal("duplicate active generation")}
+            seen[marker]=true
+        case <-ctx.Done():t.Fatal("expanded capacity was not admitted")
+        }
+    }
+}
