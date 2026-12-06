@@ -119,7 +119,7 @@ func runTargetedWriterSequence(ctx context.Context,role string,ops targetedSCMOp
 }
 
 // coordinateProducerRecovery is an internal authority-owned coordinator.
-// It has no automatic caller yet. The bound reconciliation callback must
+// The bound reconciliation callback must
 // establish the authenticated session fence, native exclusive cleanup
 // guard, exact measurement, committed cleanup recovery and ledger proof
 // before returning success. It must invoke verifyStopped during that
@@ -149,33 +149,65 @@ func coordinateProducerRecovery(ctx context.Context,target producerRecoveryTarge
   defer service.Close()
   services[role]=service
  }
+ return runTargetedWriterSequence(ctx,target.role,nativeTargetedWriterOps(ctx,services,serviceStatus,func()error{return verifyAuthorityProcessState(windows.SERVICE_RUNNING)}),reconcile)
+}
+
+// Native operations shared by the installed coordinator and disposable SCM
+// acceptance fixture. A stopped SCM record alone is not process-exit proof:
+// pin the running process before issuing Stop and wait for that exact handle.
+func nativeTargetedWriterOps(ctx context.Context,services map[string]*mgr.Service,status func(string)(windows.SERVICE_STATUS_PROCESS,error),verifyAuthority func()error)targetedSCMOps{
  wait:=func(role string,state uint32)error{
   ticker:=time.NewTicker(250*time.Millisecond)
   defer ticker.Stop()
   for{
    if err:=ctx.Err();err!=nil{return err}
-   s,err:=serviceStatus(role)
+   s,err:=status(role)
    if err!=nil{return err}
    if s.CurrentState==state&&((state==windows.SERVICE_STOPPED&&s.ProcessId==0)||(state==windows.SERVICE_RUNNING&&s.ProcessId!=0)){return nil}
    if state==windows.SERVICE_RUNNING&&s.CurrentState==windows.SERVICE_STOPPED{return fmt.Errorf("%s stopped before readiness",role)}
    select{case <-ctx.Done():return ctx.Err();case <-ticker.C:}
   }
  }
- return runTargetedWriterSequence(ctx,target.role,targetedSCMOps{
-  status:serviceStatus,
-  verifyAuthority:func()error{return verifyAuthorityProcessState(windows.SERVICE_RUNNING)},
+ return targetedSCMOps{
+  status:status,
+  verifyAuthority:verifyAuthority,
   stop:func(role string)error{
-   status,err:=serviceStatus(role)
+   if err:=ctx.Err();err!=nil{return err}
+   before,err:=status(role)
    if err!=nil{return err}
-   if status.CurrentState!=windows.SERVICE_STOPPED{
-    if status.CurrentState!=windows.SERVICE_RUNNING{return ficustody.ErrAccountingRecoveryBusy}
-    if _,err:=services[role].Control(svc.Stop);err!=nil{return err}
+   if before.CurrentState!=windows.SERVICE_RUNNING||before.ProcessId==0{return ficustody.ErrAccountingRecoveryBusy}
+   service:=services[role]
+   if service==nil{return ficustody.ErrAccountingAccess}
+   process,err:=windows.OpenProcess(windows.SYNCHRONIZE,false,before.ProcessId)
+   if err!=nil{return fmt.Errorf("pin %s process: %w",role,err)}
+   defer windows.CloseHandle(process)
+   again,err:=status(role)
+   if err!=nil{return err}
+   if again.CurrentState!=windows.SERVICE_RUNNING||again.ProcessId!=before.ProcessId{return ficustody.ErrAccountingRecoveryBusy}
+   state,err:=windows.WaitForSingleObject(process,0)
+   if err!=nil{return err}
+   if state!=uint32(windows.WAIT_TIMEOUT){return ficustody.ErrAccountingRecoveryBusy}
+   if _,err:=service.Control(svc.Stop);err!=nil{return err}
+   if err:=wait(role,windows.SERVICE_STOPPED);err!=nil{return err}
+   for{
+    if err:=ctx.Err();err!=nil{return err}
+    state,err:=windows.WaitForSingleObject(process,100)
+    if err!=nil{return err}
+    if state==windows.WAIT_OBJECT_0{break}
+    if state!=uint32(windows.WAIT_TIMEOUT){return fmt.Errorf("unexpected %s process wait result: %d",role,state)}
    }
-   return wait(role,windows.SERVICE_STOPPED)
+   // A concurrent start must not pass the stopped-process boundary.
+   final,err:=status(role)
+   if err!=nil{return err}
+   if final.CurrentState!=windows.SERVICE_STOPPED||final.ProcessId!=0{return ficustody.ErrAccountingRecoveryBusy}
+   return nil
   },
   start:func(role string)error{
-   if err:=services[role].Start();err!=nil{return err}
+   if err:=ctx.Err();err!=nil{return err}
+   service:=services[role]
+   if service==nil{return ficustody.ErrAccountingAccess}
+   if err:=service.Start();err!=nil{return err}
    return wait(role,windows.SERVICE_RUNNING)
   },
- },reconcile)
+ }
 }
