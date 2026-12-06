@@ -21,6 +21,7 @@ func assignProducerCapacitySetting(p *ficustody.ProducerCapacityPolicies,key,raw
 	switch parts[2]{
 	case "collector":owner=&p.Collector
 	case "governed":owner=&p.Governed
+	case "governed_observation":owner=&p.GovernedObservation
 	case "usn":owner=&p.USN
 	case "security":owner=&p.Security
 	default:return true,fmt.Errorf("unknown FI producer capacity owner %q",parts[2])
@@ -45,6 +46,10 @@ func assignProducerCapacitySetting(p *ficustody.ProducerCapacityPolicies,key,raw
 
 func (b BoundedStorageSettings) IndependentProducerCapacityConfigured()bool{
 	return b.ProducerCapacity!=(ficustody.ProducerCapacityPolicies{})
+}
+
+func (b BoundedStorageSettings) FiveProducerConfigured()bool{
+ return b.ProducerCapacity.GovernedObservation!=(ficustody.ProducerCapacityPolicy{})
 }
 
 // Resolve exact independent allocations from the approved policies and

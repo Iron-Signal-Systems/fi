@@ -18,6 +18,7 @@ import (
 // account; it never authorizes a second runtime in the new plan.
 type IndependentFIIdentities struct {
  Server, Governed, Source, Sender, Security DesiredFIIdentity
+ GovernedObservation DesiredFIIdentity
  USNReader, ObjReader, CRLRefresher DesiredFIIdentity
 }
 
@@ -55,9 +56,26 @@ func DeriveIndependentFIIdentities(computer,domain string,four ...bool)(Independ
  return result,nil
 }
 
+// DeriveFiveProducerFIIdentities uses the same canonical host-token
+// naming and length bounds as every other installed FI account.
+func DeriveFiveProducerFIIdentities(computer,domain string)(IndependentFIIdentities,error){
+ i,err:=DeriveIndependentFIIdentities(computer,domain,true)
+ if err!=nil{return IndependentFIIdentities{},err}
+ i.GovernedObservation,err=desiredFIIdentity(strings.TrimSpace(domain),"FIGovernedObservationEngine","gFI-OBS-"+desiredFIHostToken(computer,domain)+"$")
+ if err!=nil{return IndependentFIIdentities{},err}
+ seen:=map[string]bool{}
+ for _,id:=range i.List(){
+  key:=strings.ToUpper(id.Account)
+  if key==""||seen[key]{return IndependentFIIdentities{},errors.New("FI independent account collision")}
+  seen[key]=true
+ }
+ return i,nil
+}
+
 func (i IndependentFIIdentities) List()[]DesiredFIIdentity{
  result:=[]DesiredFIIdentity{i.Server,i.Governed,i.Source,i.Sender,i.USNReader,i.ObjReader,i.CRLRefresher}
  if i.Security.Account!=""{result=append(result,i.Security)}
+ if i.GovernedObservation.Account!=""{result=append(result,i.GovernedObservation)}
  return result
 }
 
@@ -69,6 +87,10 @@ func BindIndependentFIIdentitySIDs(i IndependentFIIdentities, resolve func(Desir
  seen:=map[string]bool{}
  pointers:=[]*DesiredFIIdentity{&i.Server,&i.Governed,&i.Source,&i.Sender,&i.USNReader,&i.ObjReader,&i.CRLRefresher}
  if i.Security.Account!=""{pointers=append(pointers,&i.Security)}else if i.Security!=(DesiredFIIdentity{}){return IndependentFIIdentities{},errors.New("incomplete FI Security identity")}
+ if i.GovernedObservation.Account!=""{
+  if i.Security.Account==""||i.GovernedObservation.Role!="FIGovernedObservationEngine"{return IndependentFIIdentities{},errors.New("invalid FI governed observation role inventory")}
+  pointers=append(pointers,&i.GovernedObservation)
+ }else if i.GovernedObservation!=(DesiredFIIdentity{}){return IndependentFIIdentities{},errors.New("incomplete FI observation identity")}
  for _,p:=range pointers{
   if p.Account==""||p.SAMAccountName==""{return IndependentFIIdentities{},errors.New("missing FI role account")}
   sid,err:=resolve(*p)
@@ -83,7 +105,7 @@ func BindIndependentFIIdentitySIDs(i IndependentFIIdentities, resolve func(Desir
 }
 
 func (i IndependentFIIdentities) Writers()ficustody.IndependentWriterSIDs{
- return ficustody.IndependentWriterSIDs{Server:i.Server.SID,Governed:i.Governed.SID,USN:i.Source.SID,Sender:i.Sender.SID,Security:i.Security.SID}
+ return ficustody.IndependentWriterSIDs{Server:i.Server.SID,Governed:i.Governed.SID,USN:i.Source.SID,Sender:i.Sender.SID,Security:i.Security.SID,GovernedObservation:i.GovernedObservation.SID}
 }
 
 // Installed writer SIDs must remain identical to the authoritative AD

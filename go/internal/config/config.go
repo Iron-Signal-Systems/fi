@@ -126,12 +126,17 @@ type StorageSettings struct {
 type IndependentWriterSettings struct {
     Server, Governed, USN, Sender string
     Security string
+    GovernedObservation string
 }
 
 func (s IndependentWriterSettings) Validate() error {
     seen:=map[string]bool{}
     writers:=[]string{s.Server,s.Governed,s.USN,s.Sender}
     if s.Security!=""{writers=append(writers,s.Security)}
+    if s.GovernedObservation!=""{
+        if s.Security==""{return errors.New("FI observation SID requires bounded Security identity")}
+        writers=append(writers,s.GovernedObservation)
+    }
     for _,sid:=range writers{
         parts:=strings.Split(sid,"-")
         if len(parts)!=8||strings.Join(parts[:4],"-")!="S-1-5-21"||seen[sid]{
@@ -152,8 +157,17 @@ func (s IndependentWriterSettings) Validate() error {
 // treating an optional Security SID as implicit runtime activation.
 func(s IndependentWriterSettings)ValidateForProducers(four bool)error{
     if err:=s.Validate();err!=nil{return err}
+    if s.GovernedObservation!=""{return errors.New("FI five-producer identity inventory requires explicit validation")}
     if four!=(s.Security!=""){return errors.New("FI producer inventory and Security writer identity disagree")}
     return nil
+}
+
+// ValidateFiveProducers requires all six custody writer accounts (five
+// producers and sender), without an alias to another primary identity.
+func(s IndependentWriterSettings)ValidateFiveProducers()error{
+ if err:=s.Validate();err!=nil{return err}
+ if s.Security==""||s.GovernedObservation==""{return errors.New("FI five-producer writer inventory incomplete")}
+ return nil
 }
 
 // IndependentProducerLayout is the canonical role projection. The existing
@@ -390,6 +404,12 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
 			return Config{}, err
 		}
 	}
+    // Do not permit a partially integrated fifth producer to enter either
+    // installer mutation or runtime. Remove this gate only with complete
+    // native service, sender and retirement activation.
+    if value.ProducerResources.FiveProducerConfigured()||value.BoundedStorage.FiveProducerConfigured()||value.Storage.IndependentWriters.GovernedObservation!=""{
+        return Config{},errors.New("FI five-producer activation is not yet integrated")
+    }
     if err:=validateProducerResources(&value,seenSettings,deployment);err!=nil{return Config{},err}
     if err:=validateBoundedStorage(&value,deployment);err!=nil{return Config{},err}
     if deployment{
@@ -570,6 +590,8 @@ func assignSetting(value *Config, key string, rawValue string) error {
         value.Storage.IndependentWriters.Sender=rawValue
     case "storage.security_writer_sid":
         value.Storage.IndependentWriters.Security=rawValue
+    case "storage.governed_observation_writer_sid":
+        value.Storage.IndependentWriters.GovernedObservation=rawValue
     case "storage.retained_roots":
         if _,err:=DecodeRetainedInventory(rawValue);err!=nil{return fmt.Errorf("%s: %w",key,err)}
         value.Storage.RetainedInventory=rawValue
@@ -782,7 +804,7 @@ func validateVersion11(value *Config, seen map[string]struct{}, deployment ...bo
         if value.Storage.Layout==IndependentStorageLayout{
             proposal:=len(deployment)==1&&deployment[0]
             if proposal{
-                for _,key:=range []string{"storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid","storage.security_writer_sid"}{
+                for _,key:=range []string{"storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid","storage.security_writer_sid","storage.governed_observation_writer_sid"}{
                     if _,ok:=seen[key];ok{return errors.New("deployment proposal must not supply runtime writer SIDs")}
                 }
             }
