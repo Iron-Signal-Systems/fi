@@ -185,6 +185,9 @@ func projectUSNScopedCapture(ctx context.Context,tx pgx.Tx,sourceID string,sourc
 
 // The caller must validate the exact source digest and prefetch identities
 // in the same SQL transaction. Never bypass source ordinal or FK checks.
+type scopedUSNNormalizedProjectorKey struct{}
+type scopedUSNNormalizedProjector func(context.Context,pgx.Tx,string,[]scopedUSNProjection,[]int64)error
+
 type scopedUSNProjection struct {
     sourceRecordID int64
     scopeID string
@@ -237,6 +240,9 @@ func projectValidatedUSNScopedCaptures(ctx context.Context,tx pgx.Tx,sourceID st
     },pgx.CopyFromRows(parents))
     if err!=nil{return fmt.Errorf("COPY FI scoped USN captures: %w",err)}
     if n!=int64(len(parents)){return errors.New("FI scoped USN COPY lost capture parent rows")}
+    if project,ok:=ctx.Value(scopedUSNNormalizedProjectorKey{}).(scopedUSNNormalizedProjector);ok{
+        return project(ctx,tx,sourceID,captures,volumes)
+    }
 
     const maxRows=8192
     const maxBytes=8<<20

@@ -57,6 +57,7 @@ type normalizedUSNRow struct{
  event records.USNChangeObservation
  class,reason string
  raw bool
+ native *usnVolumeChangeCopyCandidate
 }
 type normalizedUSNCursor struct{
  rows []normalizedUSNRow
@@ -71,6 +72,10 @@ func(c *normalizedUSNCursor) number(i int,s string)pgtype.Numeric{
  c.numeric[i].SetUint64(n)
  return pgtype.Numeric{Int:&c.numeric[i],Valid:true}
 }
+func(c *normalizedUSNCursor) nativeNumber(i int,n uint64)pgtype.Numeric{
+ c.numeric[i].SetUint64(n)
+ return pgtype.Numeric{Int:&c.numeric[i],Valid:true}
+}
 func(c *normalizedUSNCursor) integer(s string)int64{
  n,e:=strictScopedDecimal(s)
  if e!=nil{c.err=e}
@@ -79,6 +84,13 @@ func(c *normalizedUSNCursor) integer(s string)int64{
 func(c *normalizedUSNCursor)Next()bool{
  if c.err!=nil||c.offset>=len(c.rows){return false}
  r:=c.rows[c.offset]
+ if p:=r.native;p!=nil{
+  c.values=[20]any{r.source,r.interval,r.ordinal,p.payload.Change.FileIdentity.MethodVersion,
+   c.nativeNumber(0,p.fileID),int32(p.fileSequence),p.payload.Change.ParentIdentity.MethodVersion,
+   c.nativeNumber(1,p.parentID),int32(p.parentSequence),c.nativeNumber(2,p.usn),p.observedAt,
+   int16(2),int16(p.minor),int64(p.reason),int64(p.sourceInfo),int64(p.securityID),int64(p.attributes),p.fileName,nil,nil}
+  c.offset++;return true
+ }
  e:=r.event
  at,err:=time.Parse(time.RFC3339Nano,e.Timestamp)
  if err!=nil{c.err=err;return false}
@@ -148,6 +160,7 @@ func (s normalizedUSNStore) flush(ctx context.Context,tx pgx.Tx,rows []normalize
  for _,r:=range rows{
   if r.source<=0||r.interval<=0||r.ordinal<0||r.raw!=raw{return errors.New("invalid normalized USN origin")}
   retained+=256+int64(len(r.event.FileNameUTF16LEBase64URL)+len(r.class)+len(r.reason))
+  if r.native!=nil{retained+=int64(len(r.native.fileName))}
   if retained>8<<20{return errors.New("normalized USN stage byte budget exceeded")}
  }
  copied,err:=tx.CopyFrom(ctx,pgx.Identifier{"pg_temp","fi_usn_normalized_stage"},normalizedUSNColumns,&normalizedUSNCursor{rows:rows})
@@ -219,3 +232,74 @@ SELECT EXISTS(
  return err
 }
 
+
+// Explicit transaction-local selection. Until the offline migration and
+// independent verifier are integrated no live caller installs this context.
+type normalizedUSNProjectionKey struct{}
+type normalizedUSNProjection struct{store normalizedUSNStore;stageReady bool}
+func(p *normalizedUSNProjection) stage(ctx context.Context,tx pgx.Tx)error{
+ if p.stageReady{return nil}
+ if _,err:=tx.Exec(ctx,normalizedUSNStageDDL);err!=nil{return err}
+ p.stageReady=true
+ return nil
+}
+func(p *normalizedUSNProjection) raw(ctx context.Context,tx pgx.Tx,rows []usnVolumeChangeCopyRow)(int64,error){
+ if len(rows)==0{return 0,nil}
+ if err:=p.stage(ctx,tx);err!=nil{return 0,err}
+ // Deduplicate exact interval descriptors before the SQL array binding.
+ type key struct{scope,journal,start,next,digest string;count int}
+ seen:=make(map[key]int)
+ keys:=make([]scopedUSNProjection,0)
+ positions:=make([]int,len(rows))
+ source:=rows[0].candidate.sourceID
+ for i:=range rows{
+  c:=&rows[i].candidate
+  if c.sourceID!=source{return 0,errors.New("normalized raw mixed source")}
+  v:=c.payload
+  k:=key{v.CaptureScopeID,v.JournalID,v.StartUSN,v.NextUSN,v.SourceBatchSHA256,v.SourceRecordCount}
+  pos,ok:=seen[k]
+  if !ok{
+   pos=len(keys);seen[k]=pos
+   keys=append(keys,scopedUSNProjection{value:usnScopedCapturePayload{
+    CaptureScopeID:k.scope,JournalID:k.journal,StartUSN:k.start,NextUSN:k.next,
+    SourceBatchSHA256:k.digest,SourceRecordCount:k.count,
+   }})
+  }
+  positions[i]=pos
+ }
+ ids,err:=p.store.resolve(ctx,tx,source,keys)
+ if err!=nil{return 0,err}
+ events:=make([]normalizedUSNRow,0,len(rows))
+ for i:=range rows{
+  c:=&rows[i].candidate
+  events=append(events,normalizedUSNRow{source:c.sourceRecordID,interval:ids[positions[i]],ordinal:c.payload.RecordOrdinal,raw:true,native:c})
+ }
+ if err:=p.store.flush(ctx,tx,events,true);err!=nil{return 0,err}
+ return int64(len(events)),nil
+}
+func(p *normalizedUSNProjection) scoped(ctx context.Context,tx pgx.Tx,source string,captures []scopedUSNProjection,volumes []int64)error{
+ if len(captures)!=len(volumes){return errors.New("normalized scoped volume binding missing")}
+ if err:=p.stage(ctx,tx);err!=nil{return err}
+ ids,err:=p.store.resolve(ctx,tx,source,captures)
+ if err!=nil{return err}
+ rows:=make([]normalizedUSNRow,0,8192)
+ var used int
+ flush:=func()error{
+  if err:=p.store.flush(ctx,tx,rows,false);err!=nil{return err}
+  clear(rows);rows=rows[:0];used=0
+  return nil
+ }
+ for i,c:=range captures{
+  for j,e:=range c.value.Included{
+   // Keep original volume-qualified identity existence checks. The view
+   // reconstructs the exact surrogate FKs from these natural keys.
+   if _,err:=ensureNTFSObject(ctx,tx,volumes[i],e.Source.FileIdentity);err!=nil{return err}
+   if _,err:=ensureNTFSObject(ctx,tx,volumes[i],e.Source.ParentIdentity);err!=nil{return err}
+   size:=256+len(e.Source.FileNameUTF16LEBase64URL)+len(e.Class)+len(e.Reason)
+   if len(rows)>0&&(len(rows)>=8192||used+size>8<<20){if err:=flush();err!=nil{return err}}
+   rows=append(rows,normalizedUSNRow{source:c.sourceRecordID,interval:ids[i],ordinal:j,event:e.Source,class:e.Class,reason:e.Reason})
+   used+=size
+  }
+ }
+ return flush()
+}

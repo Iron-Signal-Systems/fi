@@ -144,32 +144,46 @@ func proveCanonicalNormalizedUSNLayout(t *testing.T,ctx context.Context,tx pgx.T
  exec:=func(q string,args ...any){t.Helper();if _,err:=tx.Exec(ctx,q,args...);err!=nil{t.Fatal(err)}}
  exec("SAVEPOINT canonical_normalized_layout")
  exec(normalizedUSNSchemaCandidate,pgx.QueryExecModeSimpleProtocol)
- // The prototype stage already exists in this transaction. It is empty
- // following the previous rollback and shared by the exact Go writer.
- store:=normalizedUSNCanonical
- intervals,err:=store.resolve(ctx,tx,source,fixtures)
- if err!=nil{t.Fatal(err)}
- for _,raw:=range []bool{true,false}{
-  rows:=make([]normalizedUSNRow,0,4096)
-  cursor:=0
-  for i,f:=range fixtures{
-   for j,e:=range f.value.Included{
-    id:=f.sourceRecordID
-    if raw{id=rawIDs[cursor]}
-    rows=append(rows,normalizedUSNRow{source:id,interval:intervals[i],ordinal:j,event:e.Source,class:e.Class,reason:e.Reason,raw:raw})
-    cursor++
-    if len(rows)==cap(rows){if err:=store.flush(ctx,tx,rows,raw);err!=nil{t.Fatal(err)};clear(rows);rows=rows[:0]}
-   }
+ // Preserve original scoped rows in a transaction-local reference table
+ // and exercise the actual envelope projector, without dual writing.
+ exec("CREATE TEMP TABLE fi_normalized_reference_scoped ON COMMIT DROP AS SELECT * FROM fi.usn_scoped_change WHERE source_record_id=ANY($1::bigint[])",scopedIDs)
+ exec("DELETE FROM fi.usn_scoped_change WHERE source_record_id=ANY($1::bigint[])",scopedIDs)
+ exec("DELETE FROM fi.usn_scoped_capture WHERE source_record_id=ANY($1::bigint[])",scopedIDs)
+ p:=&normalizedUSNProjection{store:normalizedUSNCanonical,stageReady:true}
+ state:=&usnVolumeChangeCopyState{normalized:p.raw}
+ rawCtx:=context.WithValue(ctx,usnVolumeChangeCopyContextKey{},state)
+ started:=time.Now()
+ cursor:=0
+ for _,f:=range fixtures{
+  v:=f.value
+  for j,e:=range v.Included{
+   payload:=usnVolumeChangePayload{Version:usnOriginalVolumeVersion,CaptureScopeID:v.CaptureScopeID,
+    JournalID:v.JournalID,StartUSN:v.StartUSN,NextUSN:v.NextUSN,SourceBatchSHA256:v.SourceBatchSHA256,
+    SourceRecordCount:v.SourceRecordCount,RecordOrdinal:j,Change:e.Source}
+   if err:=projectValidatedUSNVolumeChange(rawCtx,tx,source,rawIDs[cursor],v.CaptureScopeID,payload);err!=nil{t.Fatal(err)}
+   cursor++
   }
-  if err:=store.flush(ctx,tx,rows,raw);err!=nil{t.Fatal(err)}
  }
+ if err:=state.flush(rawCtx,tx);err!=nil{t.Fatal(err)}
+ if state.committed!=want{t.Fatal("normalized raw projector lost rows")}
+ rawWall:=time.Since(started)
+ scopedCtx:=context.WithValue(ctx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
+ scopedCtx=context.WithValue(scopedCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
+ scopedCtx=context.WithValue(scopedCtx,scopedUSNNormalizedProjectorKey{},scopedUSNNormalizedProjector(p.scoped))
+ inputs:=make([]ntfsIdentityPrefetchInput,0,len(fixtures))
+ for _,f:=range fixtures{inputs=append(inputs,scopedUSNIdentityInput(source,f.sourceRecordID,f.value))}
+ started=time.Now()
+ if err:=prefetchNTFSIdentities(scopedCtx,tx,inputs);err!=nil{t.Fatal(err)}
+ if err:=projectValidatedUSNScopedCaptures(scopedCtx,tx,source,fixtures);err!=nil{t.Fatal(err)}
+ scopedWall:=time.Since(started)
+ t.Logf("FI NORMALIZED ACTUAL PROJECTORS raw_records=%d scoped_events=%d raw_wall=%s scoped_wall=%s scoped_envelope_included=true legacy_child_dual_write=false source_parents_excluded=true",want,want,rawWall,scopedWall)
  for _,check:=range []struct{legacy,readback string;ids []int64}{
-  {"usn_volume_change","usn_normalized_raw_readback",rawIDs},
-  {"usn_scoped_change","usn_normalized_scoped_readback",scopedIDs},
+  {"fi.usn_volume_change","usn_normalized_raw_readback",rawIDs},
+  {"pg_temp.fi_normalized_reference_scoped","usn_normalized_scoped_readback",scopedIDs},
  }{
   // Identifiers are fixed in the fixture. Both directions catch missing,
   // changed and additional rows including exact scoped surrogate FKs.
-  q:="WITH original AS (SELECT * FROM fi."+check.legacy+" WHERE source_record_id=ANY($1::bigint[])), projected AS (SELECT * FROM fi."+check.readback+") SELECT (SELECT count(*) FROM projected), (SELECT count(*) FROM ((SELECT * FROM original EXCEPT ALL SELECT * FROM projected) UNION ALL (SELECT * FROM projected EXCEPT ALL SELECT * FROM original)) d)"
+  q:="WITH original AS (SELECT * FROM "+check.legacy+" WHERE source_record_id=ANY($1::bigint[])), projected AS (SELECT * FROM fi."+check.readback+") SELECT (SELECT count(*) FROM projected), (SELECT count(*) FROM ((SELECT * FROM original EXCEPT ALL SELECT * FROM projected) UNION ALL (SELECT * FROM projected EXCEPT ALL SELECT * FROM original)) d)"
   var n,bad int64
   if err:=tx.QueryRow(ctx,q,check.ids).Scan(&n,&bad);err!=nil||n!=want||bad!=0{t.Fatalf("canonical normalized %s rows=%d/%d mismatch=%d error=%v",check.legacy,n,want,bad,err)}
  }

@@ -71,6 +71,11 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     // visibility. Accumulate validated exact signed rows in bounded COPY,
     // within this SAME USN transaction and before its SQL commit acknowledgment.
     copyState:=&usnVolumeChangeCopyState{}
+    if p,ok:=ctx.Value(normalizedUSNProjectionKey{}).(*normalizedUSNProjection);ok&&p!=nil{
+        if !w.tx.canonicalDirect||w.tx.schema!="fi"||p.store!=normalizedUSNCanonical{return errors.New("normalized USN projection requires canonical transaction")}
+        copyState.normalized=p.raw
+        ctx=context.WithValue(ctx,scopedUSNNormalizedProjectorKey{},scopedUSNNormalizedProjector(p.scoped))
+    }
     // Every row belongs to the same SQL transaction and COPY owner.
     // Bind that immutable context association once per handoff rather
     // than allocating a new context for each raw USN event.
