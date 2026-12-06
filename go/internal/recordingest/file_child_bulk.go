@@ -300,7 +300,12 @@ func copyC1LiveFileChildTables(ctx context.Context,tx pgx.Tx,pending []fileObser
         started:=time.Now()
         bytes:=0
         flush:=func()error{
-            if err:=table.copy(ctx,tx);err!=nil{return err}
+            // emit already enforced both live bounds. Do not rescan
+            // every value to recompute the exact same COPY partition.
+            if len(table.rows)==0{return nil}
+            copied,err:=tx.CopyFrom(ctx,pgx.Identifier{"fi",table.name},table.columns,pgx.CopyFromRows(table.rows))
+            if err!=nil{return fmt.Errorf("FI %s bounded child COPY: %w",table.name,err)}
+            if copied!=int64(len(table.rows)){return fmt.Errorf("FI %s bounded child COPY wrote %d of %d",table.name,copied,len(table.rows))}
             clear(table.rows)
             table.rows=table.rows[:0]
             bytes=0
