@@ -71,3 +71,31 @@ func TestC1NativeBDirectCanonicalSchemaIsExplicitlyWhitelisted(t *testing.T) {
     p.SQLSchema="other"
     if _,err:=c1NativeBSchema(p);err==nil{t.Fatal("unknown B proof schema admitted")}
 }
+
+func TestC1SourceProofFenceIsSourceLocal(t *testing.T){
+    owner:=&c1ReadyOwner{}
+    a:=owner.sourceFence("source-a")
+    if a!=owner.sourceFence("source-a"){t.Fatal("same source has multiple fences")}
+    b:=owner.sourceFence("source-b")
+    a.Lock()
+    defer a.Unlock()
+    if a.TryRLock(){a.RUnlock();t.Fatal("same-source SQL write admitted while B proof sealed")}
+    if !b.TryRLock(){t.Fatal("unrelated source blocked by proof fence")}
+    b.RUnlock()
+}
+
+func TestC1CommittedRosterCountsRejectChangedIdentity(t *testing.T){
+    g:=c1SoRLocalPlanFixture(2)
+    g.Receipt.TransferSHA256=strings.Repeat("b",64)
+    for i:=range g.Batches{
+        g.Batches[i].ManifestSHA256=strings.Repeat("c",64)
+        g.Batches[i].Manifest.DataSHA256=strings.Repeat("d",64)
+    }
+    start,_,_,err:=c1SoRLocalPlan(g,g.Receipt.Descriptor.SourceID)
+    if err!=nil{t.Fatal(err)}
+    counts,err:=c1CommittedRosterCounts(start,[]int64{1,2},g)
+    if err!=nil||len(counts)!=2||counts[0]!=100||counts[1]!=100{t.Fatalf("valid roster: %v %v",counts,err)}
+    if _,err=c1CommittedRosterCounts(start,[]int64{1,1},g);err==nil{t.Fatal("duplicate SQL batch admitted")}
+    g.Batches[1].Manifest.RecordCount--
+    if _,err=c1CommittedRosterCounts(start,[]int64{1,2},g);err==nil{t.Fatal("changed signed count admitted")}
+}

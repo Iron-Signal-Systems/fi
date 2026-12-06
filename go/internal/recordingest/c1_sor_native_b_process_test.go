@@ -6,8 +6,12 @@
 package recordingest
 
 import (
+    "bufio"
+    "bytes"
     "context"
+    "errors"
     "io"
+    "reflect"
     "strings"
     "testing"
 
@@ -102,4 +106,30 @@ func TestC1RealBRequiresReceiverCacheInsteadOfArchiveReplay(t *testing.T){
         c1NativeBCustodyConfig{},func(int,bool)error{return nil});err==nil{
         t.Fatal("missing authenticated receiver cache allowed in canonical B")
     }
+}
+
+func TestC1CanonicalBVerifiesReadyArrivalNotSignedOrder(t *testing.T){
+    scan:=bufio.NewScanner(strings.NewReader("READY 3\nREADY 2\nREADY 1\nFINAL\n"))
+    var output bytes.Buffer
+    var order []int
+    n,err:=c1NativeBVerifyReadyArrival(context.Background(),scan,&output,3,func(wi int)error{
+        order=append(order,wi)
+        return nil
+    })
+    if err!=nil||n!=3||!reflect.DeepEqual(order,[]int{3,2,1})||
+        output.String()!="PASS 3\nPASS 2\nPASS 1\n"{
+        t.Fatalf("arrival proof order=%v count=%d output=%q err=%v",order,n,output.String(),err)
+    }
+    if !scan.Scan()||scan.Text()!="FINAL"{t.Fatal("arrival proof consumed terminal fence")}
+}
+func TestC1CanonicalBArrivalFailsClosed(t *testing.T){
+    for _,input:=range []string{"FINAL\n","READY 2\nREADY 2\n","READY 4\n","READY 1\n"}{
+        var out bytes.Buffer
+        n,err:=c1NativeBVerifyReadyArrival(context.Background(),bufio.NewScanner(strings.NewReader(input)),&out,3,func(int)error{return nil})
+        if err==nil||n>=3{t.Fatalf("invalid arrival sequence %q accepted: %d %v",input,n,err)}
+    }
+    rejected:=errors.New("independent SQL proof failed")
+    var out bytes.Buffer
+    n,err:=c1NativeBVerifyReadyArrival(context.Background(),bufio.NewScanner(strings.NewReader("READY 2\nREADY 1\n")), &out,2,func(int)error{return rejected})
+    if n!=0||!errors.Is(err,rejected)||out.Len()!=0{t.Fatal("failed SQL proof emitted PASS")}
 }

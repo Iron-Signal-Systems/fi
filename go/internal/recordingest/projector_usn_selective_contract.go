@@ -19,6 +19,14 @@ import (
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/ntfs"
 )
 
+// The exact source-validated selective outcome, including decoded nested
+// descriptors when an observation is available. SQL dependencies are not
+// established by this preparation value.
+type c1PreparedSelective struct{
+    value usnSelectiveObservationPayload
+    proof *validatedSourceFileObservation
+}
+
 const usnSelectiveObservationVersion="fi-usn-selective-observation/1"
 
 // The eventual independently-scheduled Windows sender record. It references
@@ -46,6 +54,14 @@ type usnSelectiveObservationPayload struct {
     ContentHashes *records.ContentHashObservation `json:"content_hashes,omitempty"`
 }
 func validateUSNSelectiveObservation(scopeID string,v usnSelectiveObservationPayload)error{
+    return validateUSNSelectiveObservationWithProof(scopeID,v,nil)
+}
+
+// Optional proof contains the exact validated current observation and the
+// decoded descriptors. It never represents an unavailable outcome.
+func validateUSNSelectiveObservationWithProof(scopeID string,v usnSelectiveObservationPayload,
+    proof **validatedSourceFileObservation)error{
+    if proof!=nil{*proof=nil}
     if v.Version!=usnSelectiveObservationVersion || scopeID=="" ||
         v.GovernedScopeID!=scopeID || v.CaptureScopeID==""{
         return errors.New("FI independent USN observation version/scope mismatch")
@@ -98,9 +114,13 @@ func validateUSNSelectiveObservation(scopeID string,v usnSelectiveObservationPay
             return errors.New("FI independent NTFS snapshot differs from original source/root/object")
         }
         observed.ContentHashes=v.ContentHashes
-        if err:=ntfs.ValidateObservation(observed);err!=nil{return err}
+        descriptors,err:=ntfs.ValidateObservationWithDescriptors(observed)
+        if err!=nil{return err}
         if v.ContentHashes.State==records.ContentHashError{
             return errors.New("FI observed NTFS snapshot cannot claim successful hashing after error")
+        }
+        if proof!=nil{
+            *proof=&validatedSourceFileObservation{observation:observed,descriptors:&descriptors}
         }
     case "Unavailable","OutsideGovernedRoot","Error":
         if v.ReasonCode=="" || len(v.ReasonCode)>256 ||

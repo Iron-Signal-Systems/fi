@@ -87,12 +87,15 @@ func c1ReadOnlyPublisherPrivileges(ctx context.Context,tx pgx.Tx)error{
 }
 
 func c1PreflightLocalPublisher(ctx context.Context,dsn string)error{
-    conn,err:=openC1SoRLocalPublisherSQL(ctx,dsn)
+    conn,release,err:=leaseC1ControlSQL(ctx,dsn,true)
     if err!=nil{return err}
-    defer conn.Close(context.Background())
+    reusable:=false
+    defer func(){release(reusable)}()
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
     if err=c1ReadOnlyPublisherPrivileges(ctx,tx);err!=nil{return err}
-    return tx.Commit(ctx)
+    err=tx.Commit(ctx)
+    reusable=err==nil
+    return err
 }

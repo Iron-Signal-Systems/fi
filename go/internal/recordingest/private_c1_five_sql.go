@@ -31,6 +31,12 @@ const privateC1MaxFamilyHandoffsInFlight = 4
 const privateC1DefaultSQLWorkersMax = 5
 const privateC1HardSQLWorkersMax = 32
 const privateC1SQLWorkerIdleRetire = 30 * time.Second
+// The persistent READY executor serves five-minute sender releases. Keep
+// previously opened sessions across a normal release interval, then retire
+// excess sessions on real inactivity. Standalone/replay pools close with
+// their generation and retain the shorter historical idle timeout.
+const privateC1PersistentSQLWorkerIdleRetire = 6 * time.Minute
+const privateC1SourceGateMaxQueued = 8
 // The original shared SQL worker maximum bounds independent USN work.
 // Queue capacity remains bounded; only actual relational dependencies fence
 // execution. Signed source identity/order is preserved by SourceParent.
@@ -49,6 +55,7 @@ type privateC1SourceJob struct {
 }
 type privateC1SQLJob struct {
     owner *privateC1FiveSQL // exact generation owner when using the persistent executor
+    reservedBytes int64 // shared executor signed-byte reservation, released on completion
     family privateP6Family
     rows []privateP6Record
     source *privateC1SourceAck
@@ -106,9 +113,13 @@ type privateC1FiveSQL struct {
     lanes [privateP6FamilyCount]*privateC1SQLLane
     jobs chan privateC1SQLJob // ONE shared ready queue; no family owns a SQL worker
     sharedExecutor *privateC1FiveSQL // process-owned executor, no generation state
+    readyByteBudget *c1SQLByteBudget // process-wide admitted ready + executing signed bytes
+    committedNTFS *ntfsCommittedIdentityCache // canonical process-owned committed identity accelerator
     readyOwner *c1ReadyOwner
     readyTicket *c1ReadyTicket
     submittedWG sync.WaitGroup // only this generation's jobs on the shared executor
+    sourceGatedJobs chan privateC1SQLJob // bounded generation-owned admission, no SQL connections
+    sourceGateWG sync.WaitGroup
     usnPending chan privateC1SQLJob // bounded, ordered, no dedicated SQL connection
     usnWG sync.WaitGroup
     usnPeakOutstanding int // signed-reader owned
@@ -165,14 +176,25 @@ func (w *privateC1FiveSQL) familyLimit() int {
     }
     return w.maxWorkers
 }
-// All USN handoffs are bounded. Stateful evidence must commit serially;
-// volume-change-only handoffs can overlap after their SourceParent fences.
-// The 64-slot bound applies backpressure only when genuinely saturated.
+// Persistent READY uses a worker-sized outstanding USN envelope, rather
+// than 64 handoffs independently per generation. Standalone and clone
+// workloads retain their original profile.
 func (w *privateC1FiveSQL) familyHandoffLimit(f privateP6Family) int {
     if f==privateP6USN {
+        if w!=nil&&w.sharedExecutor!=nil{return w.familyLimit()}
         return privateC1MaxPendingUSNHandoffs
     }
     return w.familyLimit()
+}
+func privateC1SourceGateQueueLimit(workers int)int{
+    if workers<1{return 1}
+    if workers>privateC1SourceGateMaxQueued{return privateC1SourceGateMaxQueued}
+    return workers
+}
+func(w *privateC1FiveSQL) workerIdleRetire()time.Duration{
+    // Only the process-owned executor has a shared ready byte budget.
+    if w.readyByteBudget!=nil{return privateC1PersistentSQLWorkerIdleRetire}
+    return privateC1SQLWorkerIdleRetire
 }
 // Family buffers may defer File commit fencing to the ordered USN dispatcher.
 // Other SQL sinks preserve the original synchronous behavior.
@@ -283,6 +305,10 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
         }
         w.sharedExecutor=shared
         w.jobs=shared.jobs
+        w.usnPending=make(chan privateC1SQLJob,w.familyHandoffLimit(privateP6USN))
+        w.sourceGatedJobs=make(chan privateC1SQLJob,privateC1SourceGateQueueLimit(max))
+        w.sourceGateWG.Add(1)
+        go w.runSourceGate()
         w.readyOwner,_=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
         w.readyTicket,_=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket)
     }else if e=w.startWorker(ctx);e!=nil{
@@ -294,7 +320,8 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
     go w.runSource()
     w.usnWG.Add(1)
     go w.runUSNDispatcher()
-    fmt.Printf("FI C1 ASYNC USN DISPATCH START queue_max=%d volume_parallel_max=%d relational_dependency_fences=true legacy_file_dependencies=commit_fences shared_sql_workers=true extra_pg_connections=0\n",privateC1MaxPendingUSNHandoffs,privateC1MaxParallelUSNVolumeHandoffs)
+    fmt.Printf("FI C1 ASYNC USN DISPATCH START queue_max=%d volume_parallel_max=%d source_gate_queue_max=%d relational_dependency_fences=true legacy_file_dependencies=commit_fences shared_sql_workers=true extra_pg_connections=0\n",
+        cap(w.usnPending),max,cap(w.sourceGatedJobs))
     fmt.Printf("FI C1 P6 NATIVE SQL BACKENDS parent=1 workers_max=%d fi_sor_sql_phase=true clone_only=%t persistent_executor=%t\n",max,cloneOnly,w.sharedExecutor!=nil)
     return w,nil
 }
@@ -322,7 +349,7 @@ func (w *privateC1FiveSQL) startWorker(ctx context.Context)error{
 }
 
 // Scale up if queued buffers exceed the currently idle SQL workers. Idle
-// connections retire after 30 seconds, never below one live worker.
+// retirement uses the executor's lifetime policy, never below one worker.
 func (w *privateC1FiveSQL) growWorkers(ctx context.Context)error{
     return w.growWorkersFor(ctx,0)
 }
@@ -353,7 +380,8 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
         w.mu.Unlock()
         w.wg.Done()
     }()
-    timer:=time.NewTimer(privateC1SQLWorkerIdleRetire)
+    idleRetire:=w.workerIdleRetire()
+    timer:=time.NewTimer(idleRetire)
     defer timer.Stop()
     for {
         select {
@@ -417,6 +445,9 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
                 w.completedJobs++
                 w.mu.Unlock()
             }
+            if job.reservedBytes>0{
+                w.readyByteBudget.release(job.reservedBytes)
+            }
             if job.committed!=nil{
                 job.committed.err=err
                 close(job.committed.done)
@@ -425,7 +456,7 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
             close(job.done)
             if owner!=w{owner.submittedWG.Done()}
             if !timer.Stop(){select{case <-timer.C:default:}}
-            timer.Reset(privateC1SQLWorkerIdleRetire)
+            timer.Reset(idleRetire)
         case <-timer.C:
             w.mu.Lock()
             if w.workerCount>1&&len(w.jobs)==0{
@@ -436,7 +467,7 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
                 return
             }
             w.mu.Unlock()
-            timer.Reset(privateC1SQLWorkerIdleRetire)
+            timer.Reset(idleRetire)
         }
     }
 }
@@ -549,7 +580,7 @@ func (w *privateC1FiveSQL) runUSNDispatcher(){
             w.usnFileWaitWall+=time.Since(started)
             w.mu.Unlock()
         }
-        if failed==nil{
+        if failed==nil&&w.sourceGatedJobs==nil{
             if err:=w.growWorkersFor(w.ctx,1);err!=nil{
                 failed=fmt.Errorf("FI C1: adaptive USN SQL pool could not scale: %w",err)
             }
@@ -691,8 +722,9 @@ func(w *privateC1FiveSQL) writeFamily(ctx context.Context,lane *privateC1SQLLane
 
 func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1SQLLane,conn *pgx.Conn,rows []privateP6Record)(returnErr error){
     if w.readyOwner!=nil{
-        w.readyOwner.writes.RLock()
-        defer w.readyOwner.writes.RUnlock()
+        fence:=w.readyOwner.sourceFence(w.sourceID)
+        fence.RLock()
+        defer fence.RUnlock()
     }
     lane.mu.Lock()
     previous:=lane.err
@@ -715,6 +747,12 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
         w.sourceID,profile)
     if err!=nil{return err}
     writeCtx,hashCopy,aceCopy,usnCopy:=privateC1BoundedProjectorContext(ctx)
+    var committed *ntfsCommittedIdentityCache
+    if w.sharedExecutor!=nil&&w.projectionSchema=="fi"&&!w.cloneOnly{
+        writeCtx=withC1LiveFileBulkLimits(writeCtx)
+        committed=w.sharedExecutor.committedNTFS
+        if committed!=nil{committed.attach(writeCtx)}
+    }
     if lane.family==privateP6USN && !w.cloneOnly {
         // The C1 fi-sor worker reuses the original P6 USN projector, which
         // requires signed generation-scoped M6.1 capture state. The ordered
@@ -758,6 +796,11 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
     lane.commitWall+=time.Since(startedCommit)
     lane.mu.Unlock()
     if err!=nil{return err}
+    // Never promote on failed, uncertain or rolled-back COMMIT. Identities
+    // are immutable canonical rows, not generation acceptance decisions.
+    if committed!=nil{
+        if err:=committed.promoteConfirmed(writeCtx);err!=nil{return err}
+    }
     if lane.family==privateP6Security {
         // Aggregate successful committed COPY only; rolled back attempts
         // must not inflate the authoritative row or identity-reuse counters.
@@ -837,8 +880,9 @@ func privateC1PostCommitFailpoint(f privateP6Family) bool {
 // Only the source goroutine uses the ordered PostgreSQL parent connection.
 func(w *privateC1FiveSQL) writeSource(ctx context.Context,rows []privateP6Record)error{
     if w.readyOwner!=nil{
-        w.readyOwner.writes.RLock()
-        defer w.readyOwner.writes.RUnlock()
+        fence:=w.readyOwner.sourceFence(w.sourceID)
+        fence.RLock()
+        defer fence.RUnlock()
     }
     startedSource:=time.Now()
     tx,err:=w.parent.Begin(ctx)
@@ -946,10 +990,10 @@ func(w *privateC1FiveSQL) WaitSource(ctx context.Context)error{
 // Every fragment depends on the SAME original source fence and receives
 // its own commit acknowledgement. No extra workers, source flush or new
 // family is introduced. Historical isolated clone profiles remain intact.
-const privateC1NativeFileJobRows = 4096
-const privateC1NativeFileJobBytes = 16 << 20
-const privateC1NativeSecurityJobRows = 2048
-const privateC1NativeSecurityJobBytes = 8 << 20
+const privateC1NativeFileJobRows = 8192
+const privateC1NativeFileJobBytes = 32 << 20
+const privateC1NativeSecurityJobRows = 8192
+const privateC1NativeSecurityJobBytes = 32 << 20
 
 func privateC1NativeFileJobEnd(rows []privateP6Record) int {
     return privateC1NativeJobEnd(rows,privateC1NativeFileJobRows,privateC1NativeFileJobBytes)
@@ -1043,9 +1087,11 @@ func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,ro
     if f==privateP6File{
         lane.fileReceipts=append(lane.fileReceipts,job.committed)
     }
-    if err:=w.growWorkers(ctx);err!=nil{
-        w.failed=fmt.Errorf("FI C1: adaptive SQL pool could not scale: %w",err)
-        return w.failed
+    if w.sourceGatedJobs==nil{
+        if err:=w.growWorkers(ctx);err!=nil{
+            w.failed=fmt.Errorf("FI C1: adaptive SQL pool could not scale: %w",err)
+            return w.failed
+        }
     }
     return nil
 }
@@ -1054,9 +1100,66 @@ func(w *privateC1FiveSQL) enqueueFamily(ctx context.Context,f privateP6Family,ro
 // carries its exact owner, and the owner joins its own jobs before closing
 // the source connection or releasing the generation custody/lock.
 func(w *privateC1FiveSQL) submitSQLJob(ctx context.Context,job privateC1SQLJob)error{
+    if w.sourceGatedJobs!=nil{
+        select{
+        case <-ctx.Done():return ctx.Err()
+        case <-w.ctx.Done():return w.ctx.Err()
+        case w.sourceGatedJobs<-job:return nil
+        }
+    }
+    return w.submitReadySQLJob(ctx,job)
+}
+
+// A generation's ordered SourceParent writer is independent of the SQL
+// executor. Await its exact commit fence here, not on a pooled connection.
+// A blocked generation cannot consume another generation's ready workers.
+func(w *privateC1FiveSQL) runSourceGate(){
+    defer w.sourceGateWG.Done()
+    var failed error
+    for job:=range w.sourceGatedJobs{
+        if failed==nil{
+            started:=time.Now()
+            failed=privateC1AwaitSource(w.ctx,job.source)
+            lane:=w.lanes[job.family]
+            lane.mu.Lock()
+            lane.sourceParentWaitWall+=time.Since(started)
+            lane.mu.Unlock()
+        }
+        if failed==nil{
+            failed=w.submitReadySQLJob(w.ctx,job)
+            if failed==nil{continue}
+        }
+        lane:=w.lanes[job.family]
+        lane.mu.Lock()
+        if lane.err==nil{lane.err=failed}
+        lane.mu.Unlock()
+        // No SQL job was submitted. Resolve both exact acknowledgments;
+        // do not count a failed source prerequisite as a SQL commit.
+        job.committed.err=failed
+        close(job.committed.done)
+        job.done<-failed
+        close(job.done)
+    }
+}
+
+func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQLJob)error{
     shared:=w.sharedExecutor!=nil
     if shared{
         job.owner=w
+        // Dependency-blocked USN work never reaches this admission point.
+        // SourceParent has its own writer and does not need this budget.
+        if budget:=w.sharedExecutor.readyByteBudget;budget!=nil{
+            bytes,err:=c1SQLJobSignedBytes(job.rows)
+            if err!=nil{return err}
+            if err=budget.acquire(ctx,w.ctx,bytes);err!=nil{return err}
+            job.reservedBytes=bytes
+        }
+        if w.sourceGatedJobs!=nil{
+            if err:=w.growWorkersFor(ctx,1);err!=nil{
+                if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
+                return err
+            }
+        }
         w.submittedWG.Add(1)
     }
     var err error
@@ -1065,7 +1168,10 @@ func(w *privateC1FiveSQL) submitSQLJob(ctx context.Context,job privateC1SQLJob)e
     case <-w.ctx.Done():err=w.ctx.Err()
     case w.jobs<-job:return nil
     }
-    if shared{w.submittedWG.Done()}
+    if shared{
+        if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
+        w.submittedWG.Done()
+    }
     return err
 }
 
@@ -1171,7 +1277,7 @@ func(w *privateC1FiveSQL) Stats()(int64,int64,[privateP6FamilyCount]int64){
     }
     w.mu.Lock()
     fmt.Printf("FI C1 ASYNC USN DISPATCH COMPLETE queue_max=%d peak_outstanding=%d committed_handoffs=%d file_dependency_wait=%s sql_wait=%s reader_backpressure_waits=%d reader_backpressure_wall=%s relational_dependency_fences=true volume_parallel_peak=%d shared_sql=true\n",
-        privateC1MaxPendingUSNHandoffs,w.usnPeakOutstanding,
+        w.familyHandoffLimit(privateP6USN),w.usnPeakOutstanding,
         w.usnCompleted,w.usnFileWaitWall,w.usnSQLWaitWall,
         w.lanes[privateP6USN].backpressureWaits,
         w.lanes[privateP6USN].backpressureWaitWall,w.usnVolumeParallelPeak)
@@ -1209,6 +1315,10 @@ func(w *privateC1FiveSQL) Close(){
     if w.usnPending!=nil{
         close(w.usnPending)
         w.usnWG.Wait() // all queued USN work finished before closing shared jobs
+    }
+    if w.sourceGatedJobs!=nil{
+        close(w.sourceGatedJobs)
+        w.sourceGateWG.Wait() // all source-gated submissions and failures resolved
     }
     if w.sourceJobs!=nil {close(w.sourceJobs)}
     if w.jobs!=nil&&w.sharedExecutor==nil {close(w.jobs)}

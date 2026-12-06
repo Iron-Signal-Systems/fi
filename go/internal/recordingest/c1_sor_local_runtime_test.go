@@ -118,3 +118,78 @@ func TestC1SoRLocalMatchesProvenHeaderFirstSecurityBuffer(t *testing.T){
         t.Fatalf("C1 native Security buffer regressed: %+v",limit)
     }
 }
+
+func TestC1SoRLocalPrecheckedREADYIdentityCannotChange(t *testing.T){
+    g:=c1SoRLocalPlanFixture(1)
+    c:=C1SoRLocalConfig{
+        SourceID:g.Receipt.Descriptor.SourceID,
+        WorkerDSN:"host=/var/run/postgresql port=5432 user=fi_c1_writer dbname=fi",
+        PublisherDSN:"host=/var/run/postgresql port=5432 user=fi_c1_publisher dbname=fi",
+        SQLWorkersMax:32,
+        Custody:C1NativeBCustodyConfig{
+            CustodyRoot:"/receiver/generation",RecordedRoot:"/receiver/recorded",
+            MaxCanonicalBytes:75161927680,MaxEncodedBytes:68719476736,MaxManifestBytes:1048576,
+        },
+    }
+    for _,identity:=range []c1ReadyReceiptIdentity{
+        {generationID:"foreign",receiptSHA:g.ReceiptSHA256},
+        {generationID:g.Receipt.Descriptor.GenerationID,receiptSHA:strings.Repeat("b",64)},
+    }{
+        _,err:=runC1SoRLocalGeneration(context.Background(),c,g,&identity)
+        if err==nil||!strings.Contains(err.Error(),"prechecked READY identity differs"){
+            t.Fatalf("mismatched scheduled identity was not rejected before SQL: %v",err)
+        }
+    }
+}
+
+func TestC1ReadyInterleavePreservesSourceChronology(t *testing.T){
+    a1:=&c1ReadyTicket{done:make(chan struct{})}
+    a2:=&c1ReadyTicket{done:make(chan struct{}),previous:a1}
+    b1:=&c1ReadyTicket{done:make(chan struct{})}
+    work:=c1ReadyInterleave([][]c1ReadyWork{
+        {{source:"a",marker:"a1",ticket:a1},{source:"a",marker:"a2",ticket:a2}},
+        {},
+        {{source:"b",marker:"b1",ticket:b1}},
+    })
+    if len(work)!=3||work[0].marker!="a1"||work[1].marker!="b1"||work[2].marker!="a2"||
+        work[2].ticket.previous!=work[0].ticket||work[1].ticket.previous!=nil{
+        t.Fatal("READY interleave changed per-source chronology or added cross-source dependency")
+    }
+}
+
+func TestC1RawVolumeLaneUsesBoundedLargerHandoffs(t *testing.T){
+    buffers,err:=newC1NativeP6Buffers(1,c1SoRLocalNoopSink{})
+    if err!=nil{t.Fatal(err)}
+    if buffers.usnVolume.limit.rows!=8192||buffers.usnVolume.limit.bytes!=8<<20{
+        t.Fatalf("raw volume lane regressed: %+v",buffers.usnVolume.limit)
+    }
+    if buffers.lanes[privateP6USN].limit!=(privateP6Limits{rows:4096,bytes:16<<20}){
+        t.Fatal("stateful USN bound differs from approved development envelope")
+    }
+    if buffers.lanes[privateP6Coverage].limit!=(privateP6Limits{rows:8192,bytes:16<<20}){
+        t.Fatal("coverage bound differs from approved development envelope")
+    }
+    if buffers.lanes[privateP6Other].limit!=(privateP6Limits{rows:8192,bytes:32<<20}){
+        t.Fatal("Other bound differs from approved development envelope")
+    }
+}
+
+func TestC1NativeFullFamilyHandoffDoesNotFragment(t *testing.T){
+    ctx:=context.Background()
+    for _,f:=range []privateP6Family{privateP6File,privateP6Security,privateP6Coverage,privateP6Other}{
+        w:=&privateC1FiveSQL{ctx:ctx,maxWorkers:32,workerCount:32,
+            jobs:make(chan privateC1SQLJob,8),sourceLast:&privateC1SourceAck{done:make(chan struct{})}}
+        w.lanes[f]=&privateC1SQLLane{family:f}
+        rows:=make([]privateP6Record,8192)
+        kind:=map[privateP6Family]string{privateP6File:"FileObservation",privateP6Security:"WindowsSecurityEvent",privateP6Coverage:"WindowsSecurityCoverage",privateP6Other:"ServerBaselineObservation"}[f]
+        for i:=range rows{rows[i]=testC1P6USNRow(int64(i+1),kind)}
+        if err:=w.Family(ctx,f,rows);err!=nil{t.Fatal(err)}
+        if len(w.jobs)!=1||len(w.lanes[f].outstanding)!=1{
+            t.Fatalf("full %s handoff fragmented: jobs=%d",privateP6FamilyNames[f],len(w.jobs))
+        }
+        job:=<-w.jobs
+        if len(job.rows)!=len(rows)||job.source!=w.sourceLast||job.committed==nil||w.lanes[f].committed!=0{
+            t.Fatal("full handoff lost signed rows, source fence or commit gate")
+        }
+    }
+}

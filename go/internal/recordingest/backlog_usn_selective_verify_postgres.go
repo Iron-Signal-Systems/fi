@@ -10,6 +10,8 @@ import (
     "context"
     "errors"
     "fmt"
+    "os"
+    "time"
 
     "github.com/jackc/pgx/v5"
 )
@@ -21,9 +23,19 @@ import (
 func verifyUSNSelectiveObservationsComplete(
     ctx context.Context,tx pgx.Tx,generationID int64,
 )error{
-    if ctx==nil||tx==nil||generationID<=0{
+    return verifyUSNSelectiveWithTriggerProof(ctx,tx,generationID,verifyUSNSelectiveTriggerOccurrences)
+}
+
+// The supplied occurrence proof must check every requested File-ID/USN
+// multiplicity. Canonical callers use the stricter accepted-origin subset,
+// so a second unrestricted count of the same original rows is unnecessary.
+func verifyUSNSelectiveWithTriggerProof(ctx context.Context,tx pgx.Tx,generationID int64,
+    triggerProof func(context.Context,pgx.Tx,int64)error)error{
+    if ctx==nil||tx==nil||generationID<=0||triggerProof==nil{
         return errors.New("FI verifier B: source-bound observation SQL context required")
     }
+    started:=time.Now()
+    defer func(){fmt.Fprintf(os.Stderr,"FI C1 USN SELECTIVE COMPLETENESS TIMING recorded_generation_id=%d elapsed_seconds=%.3f\n",generationID,time.Since(started).Seconds())}()
     var id int64
     err:=tx.QueryRow(ctx,`
 SELECT o.source_record_id
@@ -90,53 +102,7 @@ LIMIT 1
     if err==nil{return fmt.Errorf("FI verifier B: incomplete selective observation %d triggers=%d/%d",id,got,expected)}
     if !errors.Is(err,pgx.ErrNoRows){return err}
 
-    // Signed source events can legitimately repeat the same numeric USN.
-    // B must independently prove the COMPLETE per-(File-ID,USN) occurrence
-    // count against the original child rows, not use EXISTS (which could
-    // incorrectly let a single original event justify several claims).
-    err=tx.QueryRow(ctx,`
-WITH claimed AS (
- SELECT t.source_record_id,t.usn,count(*) AS occurrences
- FROM fi.usn_selective_observation_trigger t
- JOIN fi.usn_selective_observation o ON o.source_record_id=t.source_record_id
- JOIN fi.source_record sr ON sr.source_record_id=o.source_record_id
- JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
- WHERE sb.recorded_generation_id=$1
- GROUP BY t.source_record_id,t.usn
-)
-SELECT claimed.source_record_id
-FROM claimed
-JOIN fi.usn_selective_observation o ON o.source_record_id=claimed.source_record_id
-WHERE claimed.occurrences > (
- SELECT count(*)
- FROM fi.usn_volume_header h
- JOIN fi.ntfs_object obj ON obj.ntfs_object_id=o.file_ntfs_object_id
- JOIN fi.usn_volume_change original
-   ON original.source_id=h.source_id
-  AND original.capture_scope_id=h.capture_scope_id
-  AND original.journal_id=h.journal_id
-  AND original.start_usn=h.start_usn
-  AND original.next_usn=h.next_usn
-  AND original.source_batch_sha256=h.source_batch_sha256
-  AND original.source_record_count=h.source_record_count
-  AND original.file_identity_method=obj.identity_method_version
-  AND original.file_reference_number=obj.file_reference_number
-  AND original.file_sequence_number=obj.sequence_number
- JOIN fi.source_record sr ON sr.source_record_id=original.source_record_id
- JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
- JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
- WHERE h.source_record_id=o.original_capture_source_record_id
-   AND obj.ntfs_volume_id=h.ntfs_volume_id
-   AND rg.source_id=h.source_id
-   AND sr.record_kind='USNVolumeChange' AND sr.scope_id=h.capture_scope_id
-   AND original.usn=claimed.usn
-)
-LIMIT 1
-`,generationID).Scan(&id)
-    if err==nil{
-        return fmt.Errorf("FI verifier B: observation %d claims more USN events than original signed journal",id)
-    }
-    if !errors.Is(err,pgx.ErrNoRows){return err}
+    if err=triggerProof(ctx,tx,generationID);err!=nil{return err}
 
     // Child ordinals must also retain Windows' original nondecreasing
     // journal order. Swapping entries cannot become a plausible source.
@@ -182,5 +148,63 @@ LIMIT 1
 `,generationID).Scan(&id)
     if err==nil{return fmt.Errorf("FI verifier B: duplicate observed source interval/file identity %d",id)}
     if !errors.Is(err,pgx.ErrNoRows){return err}
+    return nil
+}
+
+func verifyUSNSelectiveTriggerOccurrences(ctx context.Context,tx pgx.Tx,generationID int64)error{
+    // Signed source events can legitimately repeat the same numeric USN.
+    // B must independently prove the COMPLETE per-(File-ID,USN) occurrence
+    // count against the original child rows, not use EXISTS (which could
+    // incorrectly let a single original event justify several claims).
+    var id int64
+    err:=tx.QueryRow(ctx,`
+WITH claimed AS (
+ SELECT t.source_record_id,t.usn,count(*) AS occurrences
+ FROM fi.usn_selective_observation_trigger t
+ JOIN fi.usn_selective_observation o ON o.source_record_id=t.source_record_id
+ JOIN fi.source_record sr ON sr.source_record_id=o.source_record_id
+ JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+ WHERE sb.recorded_generation_id=$1
+ GROUP BY t.source_record_id,t.usn
+)
+SELECT claimed.source_record_id
+FROM claimed
+JOIN fi.usn_selective_observation o ON o.source_record_id=claimed.source_record_id
+LEFT JOIN (
+ SELECT h.source_record_id AS header_id,obj.ntfs_object_id,
+        original.usn,count(*) AS occurrences
+ FROM (SELECT DISTINCT o.original_capture_source_record_id,o.file_ntfs_object_id,c.usn
+       FROM claimed c JOIN fi.usn_selective_observation o USING(source_record_id)) wanted
+ JOIN fi.usn_volume_header h ON h.source_record_id=wanted.original_capture_source_record_id
+ JOIN fi.ntfs_object obj ON obj.ntfs_object_id=wanted.file_ntfs_object_id
+ JOIN fi.usn_volume_change original
+   ON original.source_id=h.source_id
+  AND original.capture_scope_id=h.capture_scope_id
+  AND original.journal_id=h.journal_id
+  AND original.start_usn=h.start_usn
+  AND original.next_usn=h.next_usn
+  AND original.source_batch_sha256=h.source_batch_sha256
+  AND original.source_record_count=h.source_record_count
+  AND original.file_identity_method=obj.identity_method_version
+  AND original.file_reference_number=obj.file_reference_number
+  AND original.file_sequence_number=obj.sequence_number
+  AND original.usn=wanted.usn
+ JOIN fi.source_record sr ON sr.source_record_id=original.source_record_id
+ JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+ JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
+ WHERE obj.ntfs_volume_id=h.ntfs_volume_id
+   AND rg.source_id=h.source_id
+   AND sr.record_kind='USNVolumeChange' AND sr.scope_id=h.capture_scope_id
+ GROUP BY h.source_record_id,obj.ntfs_object_id,original.usn
+) original_counts ON original_counts.header_id=o.original_capture_source_record_id
+ AND original_counts.ntfs_object_id=o.file_ntfs_object_id AND original_counts.usn=claimed.usn
+WHERE claimed.occurrences>coalesce(original_counts.occurrences,0)
+LIMIT 1
+`,generationID).Scan(&id)
+    if err==nil{
+        return fmt.Errorf("FI verifier B: observation %d claims more USN events than original signed journal",id)
+    }
+    if !errors.Is(err,pgx.ErrNoRows){return err}
+
     return nil
 }

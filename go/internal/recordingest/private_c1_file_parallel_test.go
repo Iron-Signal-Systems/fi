@@ -16,7 +16,7 @@ func TestC1NativeFileHandoffSplitsWithoutAdditionalSourceFence(t *testing.T) {
     w:=&privateC1FiveSQL{ctx:ctx,maxWorkers:32,workerCount:32,
         jobs:make(chan privateC1SQLJob,8),sourceLast:source}
     w.lanes[privateP6File]=&privateC1SQLLane{family:privateP6File}
-    rows:=make([]privateP6Record,8192)
+    rows:=make([]privateP6Record,2*privateC1NativeFileJobRows)
     for i:=range rows{rows[i]=testC1P6USNRow(int64(i+1),"FileObservation")}
     if err:=w.Family(ctx,privateP6File,rows);err!=nil{t.Fatal(err)}
     lane:=w.lanes[privateP6File]
@@ -27,10 +27,10 @@ func TestC1NativeFileHandoffSplitsWithoutAdditionalSourceFence(t *testing.T) {
     for i:=0;i<2;i++{
         job:=<-w.jobs
         if job.source!=source||job.committed!=lane.fileReceipts[i]||
-            job.done!=lane.outstanding[i]||len(job.rows)!=4096||
+            job.done!=lane.outstanding[i]||len(job.rows)!=privateC1NativeFileJobRows||
             job.family!=privateP6File{t.Fatal("source/commit identity or bound changed")}
         for j,r:=range job.rows{
-            if r.ordinal!=int64(i*4096+j+1)||r.sourceBatchID!=456{t.Fatal("signed row changed")}
+            if r.ordinal!=int64(i*privateC1NativeFileJobRows+j+1)||r.sourceBatchID!=456{t.Fatal("signed row changed")}
         }
     }
     if lane.committed!=0||lane.handoffs!=0||lane.fileReceipts[0]==lane.fileReceipts[1]{

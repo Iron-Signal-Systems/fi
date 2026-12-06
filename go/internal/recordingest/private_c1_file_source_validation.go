@@ -47,6 +47,7 @@ func fileBulkRecordFromValidatedSource(
 }
 
 var c1FileEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"FileObservation","scope_id":`)
+var c1BaselineEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"ServerBaselineObservation","scope_id":`)
 
 // Canonical emitter header fields are short JSON strings. Only admit the
 // exact emitted order and unescaped strings here. Escaped or noncanonical
@@ -67,41 +68,81 @@ func c1FileHeaderString(raw []byte)(string,[]byte,bool){
 // no RawMessage allocation or second full-payload JSON traversal. On unusual
 // envelope layout retain the original strict decoder and acceptance semantics.
 func tryPrepareC1FileOnce(raw []byte)(SourceRecord,fileObservationPayload,bool){
-    var empty SourceRecord
     var value fileObservationPayload
-    if len(raw)<=len(c1FileEnvelopePrefix)+2||
-        !bytes.HasPrefix(raw,c1FileEnvelopePrefix)||raw[len(raw)-1]!='\n'||
+    source,ok:=tryPrepareC1TypedEnvelope(raw,c1FileEnvelopePrefix,"FileObservation",&value)
+    if !ok{return SourceRecord{},fileObservationPayload{},false}
+    return source,value,true
+}
+
+// Shared canonical envelope reader. The typed destination is owned by the
+// preparation worker. The raw payload aliases only the immutable signed
+// record, never the block reader's reusable buffer.
+func tryPrepareC1TypedEnvelope(raw,prefix []byte,kind string,value any)(SourceRecord,bool){
+    var empty SourceRecord
+    if len(raw)<=len(prefix)+2||
+        !bytes.HasPrefix(raw,prefix)||raw[len(raw)-1]!='\n'||
         raw[len(raw)-2]!='}'||bytes.IndexByte(raw[:len(raw)-1],'\n')>=0{
-        return empty,value,false
+        return empty,false
     }
-    scope,rest,ok:=c1FileHeaderString(raw[len(c1FileEnvelopePrefix):])
-    if !ok||scope==""||!bytes.HasPrefix(rest,securityWrittenAtKey){return empty,value,false}
+    scope,rest,ok:=c1FileHeaderString(raw[len(prefix):])
+    if !ok||scope==""||!bytes.HasPrefix(rest,securityWrittenAtKey){return empty,false}
     written,rest,ok:=c1FileHeaderString(rest[len(securityWrittenAtKey):])
-    if !ok||written==""||!bytes.HasPrefix(rest,securityPayloadKey){return empty,value,false}
+    if !ok||written==""||!bytes.HasPrefix(rest,securityPayloadKey){return empty,false}
     rest=rest[len(securityPayloadKey):]
-    if len(rest)<4||rest[0]!='{'||rest[len(rest)-3]!='}'{return empty,value,false}
+    if len(rest)<4||rest[0]!='{'||rest[len(rest)-3]!='}'{return empty,false}
     payload:=rest[:len(rest)-2]
-    // Decoding the entire remaining object (not a guessed closing brace)
-    // rejects extra envelope members, trailing values and malformed payload.
-    // A failed fast-path decode defers to the original decoder; no invalid
-    // record is accepted and normal canonical records decode only once.
-    if err:=decodeStrictPayload(json.RawMessage(payload),&value);err!=nil{return empty,fileObservationPayload{},false}
+    if err:=decodeStrictPayload(json.RawMessage(payload),value);err!=nil{return empty,false}
     at,err:=time.Parse(time.RFC3339Nano,written)
-    if err!=nil{return empty,fileObservationPayload{},false}
+    if err!=nil{return empty,false}
     digest:=sha256.Sum256(raw)
     return SourceRecord{
-        Record:spool.Record{Version:SpoolRecordVersion,RecordKind:"FileObservation",
+        Record:spool.Record{Version:SpoolRecordVersion,RecordKind:kind,
             ScopeID:scope,WrittenAt:written,Payload:json.RawMessage(payload)},
         RawRecordBytes:raw,RecordBytes:len(raw),RecordDigest:digest,
         RecordSHA256:hex.EncodeToString(digest[:]),WrittenAtUTC:at.UTC(),
-    },value,true
+    },true
+}
+
+func privateC1PrepareBaselineOnce(raw []byte)(SourceRecord,error){
+    var value serverBaselineObservationPayload
+    source,fast:=tryPrepareC1TypedEnvelope(raw,c1BaselineEnvelopePrefix,"ServerBaselineObservation",&value)
+    if !fast{
+        var err error
+        source,err=prepareOwnedSourceRecord(raw)
+        if err!=nil{return SourceRecord{},err}
+        if source.Record.RecordKind!="ServerBaselineObservation"{
+            return SourceRecord{},errors.New("FI C1 baseline kind changed after decode")
+        }
+        // A declined fast-path decode may have partially populated value.
+        // Start fresh before the original strict fallback.
+        value=serverBaselineObservationPayload{}
+        if err=decodeStrictPayload(source.Record.Payload,&value);err!=nil{
+            return SourceRecord{},projectionDecodeError(source.Record.RecordKind,err)
+        }
+    }
+    if err:=validateServerBaselineObservation(source.Record.ScopeID,value);err!=nil{
+        return SourceRecord{},projectionValidationError(source.Record.RecordKind,err)
+    }
+    source.privateC1ValidatedBaseline=&value
+    return source,nil
 }
 
 // Prepare on the existing adaptive P5 lane, before a SQL job or transaction
-// is admitted. Security and all other families retain their established path.
+// is admitted. File and ServerBaseline use one typed decode; other kinds retain their existing path.
 func privateC1PrepareFileOnce(raw []byte,kind string,family spoolDispatchFamily)(
     SourceRecord,securityBulkRecord,bool,error,
 ){
+    if family==spoolDispatchUSN{
+        switch kind{
+        case "USNVolumeHeader","USNVolumeChange","USNSelectiveObservation":
+            source,err:=privateC1PrepareUSNOnce(raw,kind)
+            return source,securityBulkRecord{},false,err
+        }
+    }
+    if kind=="ServerBaselineObservation"&&family==spoolDispatchOther{
+        source,err:=privateC1PrepareBaselineOnce(raw)
+        return source,securityBulkRecord{},false,err
+    }
     if kind!="FileObservation"||family!=spoolDispatchFile{
         return privateHeaderFirstPrepare(raw,kind,family)
     }

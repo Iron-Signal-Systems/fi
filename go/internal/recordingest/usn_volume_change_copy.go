@@ -21,7 +21,10 @@ import (
 
 type usnVolumeChangeCopyContextKey struct{}
 
-const usnVolumeChangeCopyMaxRows = 512
+const (
+    usnVolumeChangeCopyMaxRows = 8192
+    usnVolumeChangeCopyMaxBytes = 8 << 20
+)
 
 type usnVolumeChangeCopyCandidate struct {
     sourceRecordID int64
@@ -34,7 +37,8 @@ type usnVolumeChangeCopyCandidate struct {
 }
 
 type usnVolumeChangeCopyState struct {
-    rows [][]any
+    rows []usnVolumeChangeCopyRow
+    bytes int
     committed int64
     calls int64
     wall time.Duration
@@ -68,22 +72,26 @@ func(s *usnVolumeChangeCopyState) add(ctx context.Context,tx pgx.Tx,c usnVolumeC
     if c.fileSequence>math.MaxInt32||c.parentSequence>math.MaxInt32{
         return errors.New("FI USN volume COPY: NTFS sequence exceeds SQL integer bounds")
     }
-    journal,err:=usnVolumeNumericString(c.payload.JournalID);if err!=nil{return err}
-    start,err:=usnVolumeNumericString(c.payload.StartUSN);if err!=nil{return err}
-    next,err:=usnVolumeNumericString(c.payload.NextUSN);if err!=nil{return err}
-    if len(s.rows)>=usnVolumeChangeCopyMaxRows {
+    journal,err:=strictScopedDecimal(c.payload.JournalID);if err!=nil{return err}
+    start,err:=strictScopedDecimal(c.payload.StartUSN);if err!=nil{return err}
+    next,err:=strictScopedDecimal(c.payload.NextUSN);if err!=nil{return err}
+    // Conservative retained-value accounting includes interface slots,
+    // numeric objects, fixed fields and variable text/byte values. Keep
+    // the SQL COPY buffer bounded independently of the signed P6 lane.
+    size:=1024+len(c.sourceID)+len(c.scope)+len(c.fileName)+len(c.digest)+
+        len(c.payload.Change.FileIdentity.MethodVersion)+len(c.payload.Change.ParentIdentity.MethodVersion)
+    if size>usnVolumeChangeCopyMaxBytes{
+        return errors.New("FI USN volume COPY: row exceeds byte limit")
+    }
+    if len(s.rows)>0&&(len(s.rows)>=usnVolumeChangeCopyMaxRows||
+        size>usnVolumeChangeCopyMaxBytes-s.bytes){
         if err=s.flush(ctx,tx);err!=nil{return err}
     }
-    s.rows=append(s.rows,[]any{
-        c.sourceRecordID,c.sourceID,c.scope,journal,start,next,
-        c.digest,c.payload.SourceRecordCount,c.payload.RecordOrdinal,
-        c.payload.Change.FileIdentity.MethodVersion,usnVolumeNumeric(c.fileID),
-        int32(c.fileSequence),c.payload.Change.ParentIdentity.MethodVersion,
-        usnVolumeNumeric(c.parentID),int32(c.parentSequence),usnVolumeNumeric(c.usn),
-        c.observedAt,int16(2),int16(c.minor),int64(c.reason),
-        int64(c.sourceInfo),int64(c.securityID),int64(c.attributes),c.fileName,
+    s.rows=append(s.rows,usnVolumeChangeCopyRow{
+        candidate:c,journal:journal,start:start,next:next,
     })
-    if len(s.rows)==usnVolumeChangeCopyMaxRows{return s.flush(ctx,tx)}
+    s.bytes+=size
+    if len(s.rows)>=usnVolumeChangeCopyMaxRows||s.bytes>=usnVolumeChangeCopyMaxBytes{return s.flush(ctx,tx)}
     return nil
 }
 
@@ -93,12 +101,58 @@ func(s *usnVolumeChangeCopyState) flush(ctx context.Context,tx pgx.Tx)error{
     n:=int64(len(s.rows))
     started:=time.Now()
     copied,err:=tx.CopyFrom(ctx,pgx.Identifier{"fi","usn_volume_change"},
-        usnVolumeChangeCopyColumns,pgx.CopyFromRows(s.rows))
+        usnVolumeChangeCopyColumns,&usnVolumeChangeCopySource{rows:s.rows})
     s.wall+=time.Since(started)
     if err!=nil{return fmt.Errorf("FI original USN volume change COPY: %w",err)}
     if copied!=n{return fmt.Errorf("FI original USN volume change COPY short write %d of %d",copied,n)}
     s.committed+=copied
     s.calls++
-    s.rows=nil
+    clear(s.rows)
+    s.rows=s.rows[:0]
+    s.bytes=0
     return nil
 }
+
+// Keep exact validated native values, not a materialized interface matrix.
+// pgx encodes each Values result before calling Next again. The six big
+// integers and 24-column interface vector belong only to this synchronous
+// cursor and may be reused without retaining per-row numeric allocations.
+type usnVolumeChangeCopyRow struct{
+    candidate usnVolumeChangeCopyCandidate
+    journal,start,next uint64
+}
+type usnVolumeChangeCopySource struct{
+    rows []usnVolumeChangeCopyRow
+    index int
+    ready bool
+    values [24]any
+    numbers [6]big.Int
+}
+func(s *usnVolumeChangeCopySource)numeric(i int,n uint64)pgtype.Numeric{
+    s.numbers[i].SetUint64(n)
+    return pgtype.Numeric{Int:&s.numbers[i],Exp:0,Valid:true}
+}
+func(s *usnVolumeChangeCopySource)Next()bool{
+    s.ready=false
+    if s.index>=len(s.rows){return false}
+    r:=&s.rows[s.index]
+    c:=&r.candidate
+    s.values=[24]any{
+        c.sourceRecordID,c.sourceID,c.scope,
+        s.numeric(0,r.journal),s.numeric(1,r.start),s.numeric(2,r.next),
+        c.digest,c.payload.SourceRecordCount,c.payload.RecordOrdinal,
+        c.payload.Change.FileIdentity.MethodVersion,s.numeric(3,c.fileID),
+        int32(c.fileSequence),c.payload.Change.ParentIdentity.MethodVersion,
+        s.numeric(4,c.parentID),int32(c.parentSequence),s.numeric(5,c.usn),
+        c.observedAt,int16(2),int16(c.minor),int64(c.reason),
+        int64(c.sourceInfo),int64(c.securityID),int64(c.attributes),c.fileName,
+    }
+    s.index++
+    s.ready=true
+    return true
+}
+func(s *usnVolumeChangeCopySource)Values()([]any,error){
+    if !s.ready{return nil,errors.New("FI USN volume COPY: Values called without active row")}
+    return s.values[:],nil
+}
+func(s *usnVolumeChangeCopySource)Err()error{return nil}

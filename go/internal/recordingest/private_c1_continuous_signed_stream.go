@@ -208,7 +208,7 @@ func privateC1ConsumeContinuousSigned(ctx context.Context,pool *privateP5Pool,
     }()
     ticker:=time.NewTicker(privateC1FamilyIdlePollInterval)
     defer ticker.Stop()
-    fmt.Printf("FI C1 FAMILY PROCESSING INACTIVITY TIMER timeout=%s poll=%s per_family=true resets_on=received_record no_input_required=true owner=ordered_consumer no_batch_flush=true no_group_flush=true\n",
+    fmt.Printf("FI C1 FAMILY PROCESSING INACTIVITY TIMER timeout=%s poll=%s per_family=true resets_on=received_record prepared_input_priority=true no_input_required=true owner=ordered_consumer no_batch_flush=true no_group_flush=true\n",
         buffers.idleTimeout,privateC1FamilyIdlePollInterval)
     rows:=make([]int64,windowCount)
     sizes:=make([]int64,windowCount)
@@ -222,12 +222,19 @@ func privateC1ConsumeContinuousSigned(ctx context.Context,pool *privateP5Pool,
         case <-ctx.Done():
             return nil,nil,ctx.Err()
         case <-ticker.C:
-            if err:=buffers.flushIdleFamilies(ctx,time.Now());err!=nil{
-                return nil,nil,fmt.Errorf("FI C1: 30-second Family Processing inactivity flush: %w",err)
+            // An elapsed wall-clock tick may have accumulated while Add
+            // was blocked on SQL admission. Prefer an immediately available
+            // prepared record (or EOF) over a speculative partial flush.
+            // Capacity/dependency limits and the final drain remain exact.
+            var ready bool
+            line,ok,ready=privateC1PreparedInputReady(incoming)
+            if !ready{
+                if err:=buffers.flushIdleFamilies(ctx,time.Now());err!=nil{
+                    return nil,nil,fmt.Errorf("FI C1: Family Processing inactivity flush: %w",err)
+                }
+                continue
             }
-            continue
         case line,ok=<-incoming:
-            if !ok{break}
         }
         if !ok{break}
         if line.readErr!=nil{return nil,nil,fmt.Errorf("FI C1 continuous: reader: %w",line.readErr)}
@@ -277,4 +284,12 @@ func privateC1ConsumeContinuousSigned(ctx context.Context,pool *privateP5Pool,
     fmt.Printf("FI C1 P5 CONTINUOUS SIGNED STREAM PASS batches=%d sessions=1 records=%d sealed_batches=%d custody_sha256=receiver_verified per_batch_manifest=true exact_ordinals=true buffers=bounded\n",
         batchCursor,globalOrdinal,source.completed)
     return rows,sizes,nil
+}
+
+// A closed input is ready too: its actual EOF drain owns remaining rows.
+func privateC1PreparedInputReady(incoming <-chan privateParallelLine)(privateParallelLine,bool,bool){
+    select{
+    case line,ok:=<-incoming:return line,ok,true
+    default:return privateParallelLine{},false,false
+    }
 }

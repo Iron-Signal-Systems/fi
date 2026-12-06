@@ -3,6 +3,7 @@ package generationrecorder
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -30,10 +31,19 @@ func TestReceiverVerifiedBatchCachePublishesOnlyAfterReceipt(t *testing.T){
 	dest:=filepath.Join(root,"receipt-"+receipt.ReceiptSHA256)
 	if _,err=os.Stat(dest);!os.IsNotExist(err){t.Fatal("provisional cache published before durable receipt")}
 	if err=writer.Publish(receipt);err!=nil{t.Fatal(err)}
-	for _,file:=range []string{"batch-00000000.data","batch-00000000.manifest","verified.json"}{
+	for _,file:=range []string{"batch-00000000.data","batch-00000000.manifest","verified.json",ReceiverUSNKindIndexName}{
 		if _,err=os.Stat(filepath.Join(dest,file));err!=nil{t.Fatal(err)}
 	}
-	writer.Discard()
+	raw,err:=os.ReadFile(filepath.Join(dest,ReceiverUSNKindIndexName))
+    if err!=nil{t.Fatal(err)}
+    var index ReceiverUSNKindIndex
+    if err=json.Unmarshal(raw,&index);err!=nil{t.Fatal(err)}
+    if index.ReceiptSHA256!=receipt.ReceiptSHA256||index.TransferSHA256!=receipt.Receipt.TransferSHA256||
+        len(index.Batches)!=1||index.Batches[0].Records!=1||index.Batches[0].Bytes!=uint64(len(body))||
+        index.Batches[0].Flags&ReceiverUSNKindUnknown==0{
+        t.Fatalf("noncanonical inventory must remain inconclusive: %+v",index)
+    }
+    writer.Discard()
 	retry,err:=newReceiverVerifiedBatchWriter(root)
 	if err!=nil{t.Fatal(err)}
 	if err=retry.Consume("batch-a.jsonl",bytes.NewReader(body),validate);err!=nil{t.Fatal(err)}
@@ -59,7 +69,7 @@ func TestReceiverVerifiedBatchSharedGroupPermissions(t *testing.T) {
 	if info.Mode().Perm()!=0750||info.Mode()&os.ModeSetgid==0{
 		t.Fatalf("receiver cache directory lost shared setgid permissions: %v",info.Mode())
 	}
-	for _,name:=range []string{"batch-00000000.data","batch-00000000.manifest","verified.json"}{
+	for _,name:=range []string{"batch-00000000.data","batch-00000000.manifest","verified.json",ReceiverUSNKindIndexName}{
 		st,err:=os.Stat(filepath.Join(dest,name))
 		if err!=nil{t.Fatal(err)}
 		if st.Mode().Perm()!=0640{

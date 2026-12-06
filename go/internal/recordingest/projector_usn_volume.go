@@ -101,6 +101,11 @@ func validateUSNVolumeChange(scope string,p usnVolumeChangePayload)error{
 func projectUSNVolumeHeader(ctx context.Context,tx pgx.Tx,sourceID string,
  sourceRecordID int64,scope string,p usnVolumeHeaderPayload)error{
  if err:=validateUSNVolumeHeader(scope,p);err!=nil{return err}
+ return projectValidatedUSNVolumeHeader(ctx,tx,sourceID,sourceRecordID,scope,p)
+}
+func projectValidatedUSNVolumeHeader(ctx context.Context,tx pgx.Tx,sourceID string,
+ sourceRecordID int64,scope string,p usnVolumeHeaderPayload)error{
+ if sourceRecordID<=0||sourceID==""||scope==""||p.CaptureScopeID!=scope{return errors.New("FI USN: prepared header identity mismatch")}
  volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,p.VolumeIdentity)
  if err!=nil{return err}
  at,err:=time.Parse(time.RFC3339Nano,p.ObservedAt)
@@ -120,6 +125,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7::numeric,$8::numeric,$9::numeric,$10,$11,$12)
 func projectUSNVolumeChange(ctx context.Context,tx pgx.Tx,sourceID string,
  sourceRecordID int64,scope string,p usnVolumeChangePayload)error{
  if err:=validateUSNVolumeChange(scope,p);err!=nil{return err}
+ return projectValidatedUSNVolumeChange(ctx,tx,sourceID,sourceRecordID,scope,p)
+}
+func projectValidatedUSNVolumeChange(ctx context.Context,tx pgx.Tx,sourceID string,
+ sourceRecordID int64,scope string,p usnVolumeChangePayload)error{
+ if sourceRecordID<=0||sourceID==""||scope==""||p.CaptureScopeID!=scope{return errors.New("FI USN: prepared event identity mismatch")}
  // Changes are independent signed records. The earlier source header may
  // be committed in a DIFFERENT generation. Never require a private C1
  // transaction to see an unavailable canonical header; a relational view

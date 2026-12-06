@@ -30,12 +30,15 @@ type C1SoRService struct {
     // from original signed custody. Never set for live SoR until accepted.
     NativeBCustody c1NativeBCustodyConfig
     AllowC1Replay bool
+    localReceiverPlan *PreparedGeneration // local READY only; not supplied by a remote START
+    stagedReceiverPlan *PreparedGeneration // original roster after successful ledger COMMIT
     replayMode bool
     replayRead *pgx.Conn
     pendingSession *pgx.Conn // exclusive legacy/explicit session or process-owned READY lock
     readyOwner *c1ReadyOwner
     readyKey c1ReadyGenerationKey
     readyRegistered,readyAccepted bool
+    finalSourceFence *sync.RWMutex // exclusive source proof fence, released by Close
     mu sync.Mutex
     session *c1SoRCommitHandler
     pool *privateC1FiveSQL
@@ -244,6 +247,18 @@ func(s *C1SoRService) Commit(ctx context.Context,f c1handoff.Frame)error{
     if f.Kind==c1handoff.Drain{
         // A's final SQL drain is complete. B has been verifying committed
         // groups in parallel; only final publication waits for its proof.
+        if s.DirectCanonical&&s.readyOwner!=nil{
+            // No pending A jobs remain. Take the source-local fence before
+            // sending FINAL to B, and keep it through the journal commit.
+            // Never take it while waiting on this generation's own workers.
+            if s.finalSourceFence!=nil{
+                s.failed=errors.New("C1 direct: duplicate final source fence")
+                return s.failed
+            }
+            fence:=s.readyOwner.sourceFence(s.session.sourceID)
+            fence.Lock()
+            s.finalSourceFence=fence
+        }
         if err:=s.commitReady.FinishCommitted();err!=nil{
             s.failed=err;return err
         }
@@ -340,6 +355,10 @@ func(s *C1SoRService)Close(){
     s.mu.Lock()
     defer s.mu.Unlock()
     if s.verifier!=nil{s.verifier.Stop();s.verifier=nil}
+    if s.finalSourceFence!=nil{
+        s.finalSourceFence.Unlock()
+        s.finalSourceFence=nil
+    }
     if s.pool!=nil{s.pool.Close();s.pool=nil}
     if s.replayRead!=nil{
         _=s.replayRead.Close(context.Background())

@@ -54,6 +54,7 @@ type PreparedGeneration struct {
 	ReceiptBytes    int
 	ReceiptRawBytes []byte
 	ReceiptSHA256   string
+    receiverUSNKindIndex []generationrecorder.ReceiverUSNBatchKinds // optional authenticated receiver cache metadata
 	stagedDirectory string
 	stageLease      *os.File
 }

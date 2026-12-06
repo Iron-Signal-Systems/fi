@@ -23,6 +23,7 @@ import (
     "os/exec"
     "strconv"
     "strings"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
     "github.com/jackc/pgx/v5"
@@ -326,11 +327,9 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
     proved:=make([]bool,groupTotal+1)
     passed:=0
     fmt.Fprintf(os.Stderr,"FI C1 NATIVE B CHILD START pid=%d pg_pid=%d groups=%d signed_custody=single_pass_parallel_to_ingest\n",os.Getpid(),pid,groupTotal)
-    // The independent B child consumes SQL durability notifications in any
-    // arrival order. Original receiver custody is streamed in SIGNED batch
-    // order, never restarted from the beginning for each READY notification.
-    // The queued READY instruction is not a proof; original JSONL + SQL
-    // identity checks take place only after that group's durable SQL fence.
+    // Private/clone row-commitment paths retain original signed stream
+    // order. Live canonical B has no serial custody replay; it independently
+    // authenticates the roster and proves groups as durable READY arrives.
     onGroup:=func(wi int,complete bool)error{
         if wi<1||wi>groupTotal{return errors.New("C1 B: unknown signed group")}
         if !complete{
@@ -360,11 +359,6 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
         if err:=privateC1AsyncVerifyGroup(ctx,conn,g,p.Descriptors,wi,p.SQLSchema);err!=nil{
             return fmt.Errorf("C1 B: committed signed group %d: %w",wi,err)
         }
-        if p.SQLSchema=="fi"{
-            // Bind the COMPLETED independent group relational proof to
-            // receiver-authenticated batch metadata. No original row scan.
-            c1NativeBCommitReadyProofGroup(commitment,wi,groups[wi-1])
-        }
         proved[wi]=true
         passed++
         _,err:=fmt.Fprintf(output,"PASS %d\n",wi)
@@ -376,29 +370,23 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
             return fmt.Errorf("C1 B: original verified-cache/SQL group replay: %w",err)
         }
     } else if p.SQLSchema=="fi" {
-        // The receiver's verified cache is the already-authenticated
-        // integration boundary. B independently verifies the same tested
-        // commit-ready reporting groups against its own read-only SQL
-        // session, not another serial 15M-record archive reader.
-        if err:=c1NativeBVerifyReceiverCommitReadyGroups(ctx,p,custody,onGroup);err!=nil{
-            return fmt.Errorf("C1 B: receiver-authenticated commit-ready relational verification: %w",err)
+        if err:=c1NativeBValidateReceiverPlan(ctx,p,custody);err!=nil{return err}
+        // One read-only SQL connection, no head-of-line wait for group 1.
+        // The proof callback must succeed before a PASS is emitted.
+        passed,err=c1NativeBVerifyReadyArrival(ctx,scan,output,groupTotal,func(wi int)error{
+            return privateC1AsyncVerifyGroup(ctx,conn,g,p.Descriptors,wi,p.SQLSchema)
+        })
+        if err!=nil{return err}
+        // All distinct groups passed. Serialize their proof commitment in
+        // original signed order, independent of SQL completion order.
+        for i,group:=range groups{
+            c1NativeBCommitReadyProofGroup(commitment,i+1,group)
         }
     } else if err:=c1NativeBVerifySignedCustodyGroupsWithTrust(ctx,conn,p,custody,resolve,onGroup,commitment);err!=nil{
         return fmt.Errorf("C1 B: independent original signed custody/SQL streaming: %w",err)
     }
     if passed!=groupTotal{
         return errors.New("C1 B: complete signed transfer lacks exact durable group proofs")
-    }
-    if p.SQLSchema=="fi" {
-        // This is the SAME tested C1 final generation relational/USN
-        // proof. Its group coverage runs from commit-ready notifications;
-        // there is no second original-source streaming verification and
-        // no row-by-row SHA publication pass.
-        if err:=c1NativeBCompleteRelational(ctx,conn,g,p);err!=nil{
-            return fmt.Errorf("C1 B: tested final whole-generation relational/USN proof: %w",err)
-        }
-        fmt.Fprintf(os.Stderr,"FI C1 NATIVE B TESTED FINAL RELATIONAL PROOF PASS source=%s generation=%s groups=%d receiver_authenticated=true read_only=true\n",
-            p.Start.SourceID,p.Start.GenerationID,groupTotal)
     }
     // FINAL is only a terminal authorization gate, not a second 15M-row
     // signed-custody replay. No FINAL PASS may precede original transfer
@@ -408,11 +396,25 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
         return errors.New("C1 B: final completion instruction missing")
     }
     if scan.Text()!="FINAL"{return errors.New("C1 B: duplicate READY or unexpected final command")}
-    // Every committed group was independently audited above against the
-    // original signed JSONL, SourceParent identity and typed coverage.
-    // FINAL must not rescan 15M committed rows. Recheck only the bounded
-    // original generation and batch ledger; the canonical publisher runs
-    // whole-generation relational and USN checks under Pending table locks.
+    // The parent sends FINAL only after A drains and the READY source fence
+    // is held. Final relational proof must not predate this boundary.
+    if p.SQLSchema=="fi" {
+        // This is the SAME tested C1 final generation relational/USN
+        // proof. Its group coverage runs from commit-ready notifications;
+        // there is no second original-source streaming verification and
+        // no row-by-row SHA publication pass.
+        finalStarted:=time.Now()
+        if err:=c1NativeBCompleteRelational(ctx,conn,g,p);err!=nil{
+            return fmt.Errorf("C1 B: tested final whole-generation relational/USN proof: %w",err)
+        }
+        c1NativeBCommitString(commitment,c1NativeBFinalRelationalProofMarker)
+        fmt.Fprintf(os.Stderr,"FI C1 B FINAL RELATIONAL TIMING source=%s generation=%s elapsed_seconds=%.3f\n",p.Start.SourceID,p.Start.GenerationID,time.Since(finalStarted).Seconds())
+        fmt.Fprintf(os.Stderr,"FI C1 NATIVE B TESTED FINAL RELATIONAL PROOF PASS source=%s generation=%s groups=%d receiver_authenticated=true read_only=true\n",
+            p.Start.SourceID,p.Start.GenerationID,groupTotal)
+    }
+    // Group proofs and the final fenced relational snapshot are complete.
+    // Only the bounded original generation/batch ledger is checked here;
+    // normal canonical publication does not repeat the USN proof.
     if err:=c1NativeBValidateStage(ctx,conn,p);err!=nil{return err}
     if _,err:=fmt.Fprintf(output,"FINAL PASS %s\n",hex.EncodeToString(commitment.Sum(nil)));err!=nil{return err}
     if scan.Scan(){return errors.New("C1 B: commands after final proof")}
@@ -476,13 +478,11 @@ func c1NativeBCompleteRelational(ctx context.Context,conn *pgx.Conn,
         p.Start.SourceID,p.Start.GenerationID,p.Transfer,p.Start.ReceiptSHA256)
     if err!=nil{return err}
     if !ok||id<=0{return errors.New("C1 B: final signed private generation unavailable")}
-    var batches,records,bytes int64
-    // The complete relational proof reads only the exact generation under
-    // the approved fixed SQL schema; no dynamic frame-controlled SQL names.
-    completeSQL:=strings.ReplaceAll("SELECT (SELECT count(*) FROM fi_recovery_projection.source_batch WHERE recorded_generation_id=$1),(SELECT count(*) FROM fi_recovery_projection.source_record r JOIN fi_recovery_projection.source_batch b USING(source_batch_id) WHERE b.recorded_generation_id=$1),(SELECT coalesce(sum(r.record_bytes),0)::bigint FROM fi_recovery_projection.source_record r JOIN fi_recovery_projection.source_batch b USING(source_batch_id) WHERE b.recorded_generation_id=$1)",
-        privateProjectionSchema+".",schema+".")
-    err=tx.QueryRow(ctx,completeSQL,id).
-        Scan(&batches,&records,&bytes)
+    var batches,records,bytes,missing int64
+    // The final fenced snapshot retains full independent coverage but
+    // computes counts, bytes and missing roots in one source traversal.
+    err=shadow.QueryRow(ctx,c1FinalSourceAndRootProofSQL,id).
+        Scan(&batches,&records,&bytes,&missing)
     if err!=nil{return err}
     var expectedRows,expectedBytes int64
     for _,batch:=range g.Batches{
@@ -492,12 +492,14 @@ func c1NativeBCompleteRelational(ctx context.Context,conn *pgx.Conn,
     if batches!=int64(len(g.Batches))||records!=expectedRows||bytes!=expectedBytes{
         return errors.New("C1 B: complete private relational source totals differ from signed manifests")
     }
-    if err=verifyGenerationProjectionCoverage(ctx,shadow,id);err!=nil{return err}
-    if err=verifyBacklogUSNCapturesComplete(ctx,shadow,id);err!=nil{
-        return fmt.Errorf("C1 B: original signed USN capture dependency proof: %w",err)
-    }
+    if missing!=0{return fmt.Errorf("%w: generation missing %d typed roots",ErrSourceRecordRejected,missing)}
     if schema=="fi"{
-        if err=verifyC1V1AcceptedOrigins(ctx,tx,id);err!=nil{return err}
+        err=verifyC1CanonicalUSNCaptures(ctx,tx,id)
+    }else{
+        err=verifyBacklogUSNCapturesComplete(ctx,shadow,id)
+    }
+    if err!=nil{
+        return fmt.Errorf("C1 B: original signed USN capture dependency proof: %w",err)
     }
     var authoritative bool
     if err=tx.QueryRow(ctx,"SELECT EXISTS(SELECT 1 FROM fi.recorded_generation WHERE source_id=$1 AND generation_id=$2)",
@@ -511,4 +513,34 @@ func c1NativeBCompleteRelational(ctx context.Context,conn *pgx.Conn,
         if accepted!=0{return errors.New("C1 B: canonical Accepted preceded independent B proof")}
     }else if authoritative{return errors.New("C1 B: generation already canonical; do not republish")}
     return tx.Commit(ctx)
+}
+
+// Consume exactly one durable notification for each group. FINAL remains
+// the caller's separate terminal fence; duplicates after all groups pass
+// are rejected there. No proof or acceptance follows an unsuccessful check.
+func c1NativeBVerifyReadyArrival(ctx context.Context,scan *bufio.Scanner,output io.Writer,
+    total int,check func(int)error)(int,error){
+    if ctx==nil||scan==nil||output==nil||total<1||check==nil{
+        return 0,errors.New("C1 B: invalid arrival-order group verifier")
+    }
+    seen:=make([]bool,total+1)
+    for passed:=0;passed<total;passed++{
+        if err:=ctx.Err();err!=nil{return passed,err}
+        if !scan.Scan(){
+            if err:=scan.Err();err!=nil{return passed,err}
+            return passed,errors.New("C1 B: missing durable SQL READY")
+        }
+        line:=scan.Text()
+        if !strings.HasPrefix(line,"READY "){
+            return passed,errors.New("C1 B: premature FINAL or unrecognized group instruction")
+        }
+        wi,err:=strconv.Atoi(strings.TrimPrefix(line,"READY "))
+        if err!=nil||wi<1||wi>total||seen[wi]{
+            return passed,errors.New("C1 B: duplicate or invalid durable SQL group")
+        }
+        if err=check(wi);err!=nil{return passed,fmt.Errorf("C1 B: committed signed group %d: %w",wi,err)}
+        seen[wi]=true
+        if _,err=fmt.Fprintf(output,"PASS %d\n",wi);err!=nil{return passed,err}
+    }
+    return total,nil
 }

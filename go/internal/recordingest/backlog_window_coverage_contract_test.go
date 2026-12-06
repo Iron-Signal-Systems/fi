@@ -81,3 +81,17 @@ func TestC1BGroupAndFinalProofShareTypedRootMap(t *testing.T) {
         t.Fatal("unrecognized signed record kinds must fail closed")
     }
 }
+
+func TestC1CombinedSourceAndRootProofUsesExactSharedPredicate(t *testing.T){
+ for _,query:=range []string{c1GroupSourceAndRootProofSQL,c1FinalSourceAndRootProofSQL}{
+  if strings.Count(query,fiTypedRootMissingPredicateSQL)!=1||
+     strings.Count(query,"FROM fi.source_record sr")!=1||
+     !strings.Contains(query,"coalesce(sum(sr.record_bytes),0)::bigint")||
+     !strings.Contains(query,"sb.recorded_generation_id=$1"){
+   t.Fatal("combined proof lost exact source totals, scope or typed-root mapping")
+  }
+ }
+ if !strings.Contains(c1GroupSourceAndRootProofSQL,"sb.batch_id=ANY($2::text[])"){
+  t.Fatal("combined group proof is not bounded to original signed batches")
+ }
+}

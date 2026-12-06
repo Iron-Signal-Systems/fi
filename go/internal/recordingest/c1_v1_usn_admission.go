@@ -15,6 +15,7 @@ import (
     "os"
     "sort"
 
+    "github.com/Iron-Signal-Systems/fi/go/internal/generationrecorder"
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/jackc/pgx/v5"
@@ -74,9 +75,18 @@ func c1V1ScanBatch(ctx context.Context,b PreparedBatch,fn func([]byte,string)err
 func c1V1ScanAdmission(ctx context.Context,g *PreparedGeneration)(*c1V1Plan,error){
     p:=&c1V1Plan{local:make(map[c1V1Interval]*c1V1Proof)}
     var rawBatches []int
-    // One cheap header scan per authenticated generation. Decode only
-    // selective outcomes; raw-only and unrelated generations keep no index.
+    // A complete receiver-side kind inventory can prove a batch has no
+    // selective outcomes without opening its data again. Unknown, old and
+    // noncanonical batches retain the original full scan and SHA check.
     for i,b:=range g.Batches{
+        if len(g.receiverUSNKindIndex)==len(g.Batches){
+            entry:=g.receiverUSNKindIndex[i]
+            if entry.Valid()&&entry.Flags&generationrecorder.ReceiverUSNKindUnknown==0&&
+                entry.Flags&generationrecorder.ReceiverUSNKindSelective==0{
+                if entry.Flags&generationrecorder.ReceiverUSNKindRaw!=0{rawBatches=append(rawBatches,i)}
+                continue
+            }
+        }
         hasRaw:=false
         err:=c1V1ScanBatch(ctx,b,func(raw []byte,kind string)error{
             if kind=="USNVolumeHeader"||kind=="USNVolumeChange"{hasRaw=true}
@@ -150,8 +160,35 @@ func c1V1ScanAdmission(ctx context.Context,g *PreparedGeneration)(*c1V1Plan,erro
 // in-flight SQL. The same generation's raw evidence is proved from the
 // authenticated signed cache above and is committed first by P6.
 func c1V1AcceptedProof(ctx context.Context,tx pgx.Tx,source string,d c1V1Demand)(c1V1Proof,error){
+    return c1V1AcceptedIntervalProof(ctx,tx,source,[]c1V1Demand{d})
+}
+
+// All demands in an interval share one header and one complete event count.
+// Deduplicate requested File-ID/USN keys, not occurrences in original evidence.
+func c1V1AcceptedIntervalProof(ctx context.Context,tx pgx.Tx,source string,demands []c1V1Demand)(c1V1Proof,error){
     q:=c1V1Proof{triggers:make(map[c1V1Event]int64)}
+    if len(demands)==0{return q,errors.New("FI v1 admission: empty interval demand")}
+    d:=demands[0]
     k:=d.interval
+    type requestedEvent struct{
+        Method string `json:"method"`
+        Reference string `json:"reference"`
+        Sequence string `json:"sequence"`
+        USN string `json:"usn"`
+    }
+    var keys []c1V1Event
+    requests:=make([]requestedEvent,0)
+    for _,demand:=range demands{
+        if demand.interval!=k||demand.volume!=d.volume{return q,errors.New("FI v1 admission: conflicting interval proof demand")}
+        for _,u:=range demand.triggers{
+            key:=c1V1Event{demand.identity,u}
+            if _,exists:=q.triggers[key];exists{continue}
+            q.triggers[key]=0
+            keys=append(keys,key)
+            requests=append(requests,requestedEvent{demand.identity.MethodVersion,demand.identity.FileReferenceNumber,demand.identity.SequenceNumber,u})
+        }
+    }
+    encoded,err:=json.Marshal(requests);if err!=nil{return q,err}
     sha,err:=hex.DecodeString(k.digest);if err!=nil{return q,err}
     err=tx.QueryRow(ctx,`
 SELECT count(*),coalesce(max(h.source_record_count),0)::bigint,
@@ -171,8 +208,9 @@ WHERE h.source_id=$1 AND g.source_id=$1 AND h.capture_scope_id=$2
     if err!=nil{return q,err}
     var counts []int64
     err=tx.QueryRow(ctx,`
-WITH events AS (
- SELECT c.source_record_count,c.usn,c.file_identity_method,c.file_reference_number,c.file_sequence_number
+WITH interval_events AS MATERIALIZED (
+ SELECT c.source_record_count,c.usn,c.file_identity_method,c.file_reference_number,c.file_sequence_number,
+        g.recorded_generation_id
  FROM fi.usn_volume_change c
  JOIN fi.source_record sr ON sr.source_record_id=c.source_record_id
  JOIN fi.source_batch sb USING(source_batch_id)
@@ -180,24 +218,41 @@ WITH events AS (
  WHERE c.source_id=$1 AND g.source_id=$1 AND c.capture_scope_id=$2
  AND sr.record_kind='USNVolumeChange' AND sr.scope_id=$2
  AND c.journal_id=$3::text::numeric AND c.start_usn=$4::text::numeric AND c.next_usn=$5::text::numeric AND c.source_batch_sha256=$6
- AND (SELECT count(*) FROM fi.ingest_journal j WHERE j.source_id=g.source_id AND j.generation_id=g.generation_id AND j.outcome='Accepted')=1
- AND EXISTS(SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=g.source_id AND j.generation_id=g.generation_id
-  AND j.outcome='Accepted' AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)
+), accepted_origins AS MATERIALIZED (
+ SELECT g.recorded_generation_id
+ FROM (SELECT DISTINCT recorded_generation_id FROM interval_events) needed
+ JOIN fi.recorded_generation g USING(recorded_generation_id)
+ JOIN fi.ingest_journal j ON j.source_id=g.source_id AND j.generation_id=g.generation_id
+   AND j.outcome='Accepted'
+ GROUP BY g.recorded_generation_id,g.transfer_sha256,g.record_count
+ HAVING count(*)=1 AND count(*) FILTER (
+   WHERE j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count
+ )=1
+), events AS MATERIALIZED (
+ SELECT e.* FROM interval_events e
+ JOIN accepted_origins a USING(recorded_generation_id)
+), requested AS MATERIALIZED (
+ SELECT value->>'method' AS method,(value->>'reference')::numeric AS reference_number,
+   (value->>'sequence')::numeric AS sequence_number,(value->>'usn')::numeric AS usn,ordinal
+ FROM jsonb_array_elements($7::jsonb) WITH ORDINALITY x(value,ordinal)
 ), triggers AS (
- SELECT usn,count(*) AS n FROM events
- WHERE file_identity_method=$7 AND file_reference_number=$8::text::numeric AND file_sequence_number=$9::text::numeric
- GROUP BY usn
-), requested AS (
- SELECT usn,ordinal FROM unnest($10::text[]) WITH ORDINALITY x(usn,ordinal)
+ SELECT r.ordinal,count(*) AS n
+ FROM requested r JOIN events e ON e.file_identity_method=r.method
+   AND e.file_reference_number=r.reference_number AND e.file_sequence_number=r.sequence_number AND e.usn=r.usn
+ GROUP BY r.ordinal
 )
-SELECT (SELECT count(*) FROM events),
- (SELECT coalesce(min(source_record_count),0)::bigint FROM events),
- (SELECT coalesce(max(source_record_count),0)::bigint FROM events),
- ARRAY(SELECT coalesce(t.n,0)::bigint FROM requested r LEFT JOIN triggers t ON t.usn=r.usn::numeric ORDER BY r.ordinal)
-`,source,k.scope,k.journal,k.start,k.next,sha,d.identity.MethodVersion,d.identity.FileReferenceNumber,d.identity.SequenceNumber,d.triggers).Scan(&q.events,&q.minCount,&q.maxCount,&counts)
+SELECT stats.event_count,stats.min_count,stats.max_count,
+ ARRAY(SELECT coalesce(t.n,0)::bigint FROM requested r LEFT JOIN triggers t USING(ordinal) ORDER BY r.ordinal)
+FROM (
+ SELECT count(*) AS event_count,
+   coalesce(min(source_record_count),0)::bigint AS min_count,
+   coalesce(max(source_record_count),0)::bigint AS max_count
+ FROM events
+) stats
+`,source,k.scope,k.journal,k.start,k.next,sha,string(encoded)).Scan(&q.events,&q.minCount,&q.maxCount,&counts)
     if err!=nil{return q,err}
-    if len(counts)!=len(d.triggers){return q,errors.New("FI v1 admission: incomplete SQL trigger proof")}
-    for i,u:=range d.triggers{q.triggers[c1V1Event{d.identity,u}]=counts[i]}
+    if len(counts)!=len(keys){return q,errors.New("FI v1 admission: incomplete SQL trigger proof")}
+    for i,key:=range keys{q.triggers[key]=counts[i]}
     return q,nil
 }
 
@@ -236,19 +291,31 @@ func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGenera
     var err error
     if p==nil{p,err=c1V1ScanAdmission(ctx,g);if err!=nil{return false,err}}
     if len(p.demands)==0{return false,nil}
-    conn,_,err:=openC1SoRLocalSQL(ctx,c.WorkerDSN,"")
+    conn,release,err:=leaseC1ControlSQL(ctx,c.WorkerDSN,false)
     if err!=nil{return false,err}
-    defer conn.Close(context.Background())
+    defer release(false)
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return false,err}
     defer tx.Rollback(context.Background())
     local,ready:=false,true
+    byInterval:=make(map[c1V1Interval][]c1V1Demand)
+    var intervals []c1V1Interval
     for _,d:=range p.demands{
-        a,err:=c1V1AcceptedProof(ctx,tx,c.SourceID,d);if err!=nil{return false,err}
-        ok,usesLocal,err:=c1V1Decide(d,a,*p.local[d.interval]);if err!=nil{return false,err}
-        ready=ready&&ok;local=local||usesLocal
+        if _,exists:=byInterval[d.interval];!exists{intervals=append(intervals,d.interval)}
+        byInterval[d.interval]=append(byInterval[d.interval],d)
+    }
+    for _,interval:=range intervals{
+        demands:=byInterval[interval]
+        a,err:=c1V1AcceptedIntervalProof(ctx,tx,c.SourceID,demands);if err!=nil{return false,err}
+        for _,d:=range demands{
+            ok,usesLocal,err:=c1V1Decide(d,a,*p.local[d.interval]);if err!=nil{return false,err}
+            ready=ready&&ok;local=local||usesLocal
+        }
     }
     if err=tx.Commit(ctx);err!=nil{return false,err}
+    // Release before taking the READY registry mutex, avoiding lock/pool
+    // inversion with ledger staging. The deferred release is idempotent.
+    release(true)
     if owner!=nil{
         owner.mu.Lock()
         if ready{delete(owner.deferredPlans,key)}else if len(owner.deferredPlans)<c1V1DeferredPlanCache{

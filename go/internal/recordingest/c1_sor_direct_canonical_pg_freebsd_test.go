@@ -17,6 +17,7 @@ import (
     "path/filepath"
     "strings"
     "testing"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
     "github.com/jackc/pgx/v5"
@@ -103,6 +104,7 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
     if err:=c1PreflightDirectCanonicalSQL(ctx,workerDSN);err!=nil{
         t.Fatalf("C1 direct role preflight on real disposable canonical SQL: %v",err)
     }
+    c1TestControlSQLReuse(t,ctx,workerDSN,publisherDSN)
     root:=t.TempDir()
     source:="c1-direct-signed-fixture.iss.local"
     for _,name:=range []string{
@@ -274,9 +276,24 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
         strings.Repeat("0",64),plan);err==nil{
         t.Fatal("C1 direct: fabricated B digest accepted without locked signed row proof")
     }
-    if err=c1DirectWriteAccepted(ctx,publisherDSN,drain,1,1,proof,plan);err!=nil{
-        t.Fatalf("C1 direct: B-gated locked canonical journal-only Accepted: %v",err)
-    }
+    // Exercise the normal READY publisher while a different transaction
+    // holds the same table lock mode as an in-flight SourceParent INSERT.
+    // No unrelated data writes should be blocked by journal publication.
+    func(){
+        other,err:=admin.Begin(ctx)
+        if err!=nil{t.Fatal(err)}
+        defer other.Rollback(context.Background())
+        if _,err=other.Exec(ctx,"LOCK TABLE fi.source_record IN ROW EXCLUSIVE MODE");err!=nil{t.Fatal(err)}
+        owner:=&c1ReadyOwner{}
+        fence:=owner.sourceFence(source)
+        fence.Lock()
+        defer fence.Unlock()
+        bounded,cancel:=context.WithTimeout(ctx,5*time.Second)
+        defer cancel()
+        if err=c1DirectWriteAcceptedWithScope(bounded,publisherDSN,drain,1,1,proof,plan,true);err!=nil{
+            t.Fatalf("C1 direct: journal-only publication blocked by unrelated SQL write: %v",err)
+        }
+    }()
     if err=c1DirectWriteAccepted(ctx,publisherDSN,drain,1,1,proof,plan);err==nil{
         t.Fatal("C1 direct: duplicate Accepted journal was written")
     }
@@ -301,4 +318,34 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
         t.Fatal("C1 direct committed recovery accepted duplicate generation")
     }
     t.Logf("PASS: original receiver-signed custody -> original direct canonical P6 SourceParent/family -> distinct process B -> ONE Accepted journal without 49-table republish; preserved prior %d Accepted; fixture system=%s",historical,sid)
+}
+
+func c1TestControlSQLReuse(t *testing.T,ctx context.Context,workerDSN,publisherDSN string){
+    t.Helper()
+    pools:=newC1ControlSQLPools(1,workerDSN)
+    defer pools.close()
+    ctx=context.WithValue(ctx,c1ControlSQLContextKey{},pools)
+    if err:=c1PreflightDirectCanonicalSQL(ctx,workerDSN);err!=nil{t.Fatal(err)}
+    if err:=c1PreflightLocalPublisher(ctx,publisherDSN);err!=nil{t.Fatal(err)}
+    if err:=c1PreflightDirectCanonicalSQL(ctx,workerDSN);err!=nil{t.Fatal(err)}
+    if err:=c1PreflightLocalPublisher(ctx,publisherDSN);err!=nil{t.Fatal(err)}
+    if pools.worker.opened!=1||pools.publisher.opened!=1||pools.worker.reused!=1||pools.publisher.reused!=1{
+        t.Fatal("control roles did not reuse distinct authenticated sessions")
+    }
+    conn,release,err:=leaseC1ControlSQL(ctx,workerDSN,false)
+    if err!=nil{t.Fatal(err)}
+    pid:=conn.PgConn().PID()
+    release(false)
+    release(true) // failure cannot be undone by a duplicate release
+    conn,release,err=leaseC1ControlSQL(ctx,workerDSN,false)
+    if err!=nil{t.Fatal(err)}
+    defer release(false)
+    if conn.PgConn().PID()==pid||pools.worker.discarded!=1{t.Fatal("discarded session reused")}
+    if _,_,err:=leaseC1ControlSQL(ctx,publisherDSN,false);err==nil{t.Fatal("publisher DSN entered worker pool")}
+    tx,err:=conn.Begin(ctx)
+    if err!=nil{t.Fatal(err)}
+    // Even a success flag cannot recycle a connection with an active tx.
+    release(true)
+    if !conn.IsClosed(){t.Fatal("active transaction returned to pool")}
+    _=tx.Rollback(context.Background())
 }

@@ -65,7 +65,15 @@ func (s *privateP5Session) afterClose() {
     defer s.stateMu.Unlock()
     for i:=range s.telemetry.Lanes {
         lane:=&s.telemetry.Lanes[i]
-        lane.DynamicSpawned=s.pool.lanes[i].spawned()
+        if s.pool.shared!=nil{
+            // Worker IDs are process-wide; family telemetry reports
+            // assignments and busy peaks, not a separate worker population.
+            for _,worker:=range lane.WorkersStats{
+                if worker.Records>0{lane.DynamicSpawned++}
+            }
+        }else{
+            lane.DynamicSpawned=s.pool.lanes[i].spawned()
+        }
         lane.DynamicScaleUps=s.scaleUps[i]
         lane.DynamicPeakBusy=s.peakBusy[i]
         lane.DynamicPeakPending=s.peakPending[i]
@@ -83,6 +91,7 @@ type privateP5Pool struct {
     windowIndex int
     wg sync.WaitGroup
     lanes [spoolDispatchFamilyCount]*privateP5Lane
+    shared *c1SharedP5Executor
     closeOnce sync.Once
 }
 
@@ -292,6 +301,18 @@ func newC1P5RuntimePool(ctx context.Context,windowIndex int)(*privateP5Pool,erro
 func (p *privateP5Pool) Close(){
     if p==nil{return}
     p.closeOnce.Do(func(){
+        if p.shared!=nil{
+            // The READY owner joins all generation streams before Close.
+            // Join the FIFO workers rather than abandoning admitted tasks.
+            close(p.shared.tasks)
+            p.wg.Wait()
+            p.cancel()
+            p.shared.mu.Lock()
+            fmt.Printf("FI C1 SHARED P5 STOP workers=%d peak_busy=%d processed=%d joined=true\n",
+                p.shared.live,p.shared.peakBusy,p.shared.processed)
+            p.shared.mu.Unlock()
+            return
+        }
         p.cancel()
         p.wg.Wait()
         for i:=range p.lanes{
@@ -310,14 +331,17 @@ func (p *privateP5Pool) newStream(
         return nil,errors.New("FI P5: missing persistent active pool, parent context, reader or preparer")
     }
     sessionCtx,sessionCancel:=context.WithCancel(parent)
-    cfg:=privateFamilyP3Topology{Security:privateP5MaxWorkers,
-        General:4*privateP5MaxWorkers,Dynamic:true,
-        Min:privateDynamicMinWorkers,Max:privateP5MaxWorkers}
+    workerMax:=privateP5MaxWorkers
+    workerMin:=privateDynamicMinWorkers
+    if p.shared!=nil{workerMax=p.shared.max;workerMin=p.shared.min}
+    cfg:=privateFamilyP3Topology{Security:workerMax,
+        General:4*workerMax,Dynamic:true,
+        Min:workerMin,Max:workerMax}
     metrics:=&privateFamilyP3Telemetry{Topology:cfg}
     for f:=range metrics.Lanes{
-        cfg.Counts[f]=privateP5MaxWorkers
-        metrics.Lanes[f].Workers=privateP5MaxWorkers
-        metrics.Lanes[f].WorkersStats=make([]privateFamilyP3WorkerStat,privateP5MaxWorkers)
+        cfg.Counts[f]=workerMax
+        metrics.Lanes[f].Workers=workerMax
+        metrics.Lanes[f].WorkersStats=make([]privateFamilyP3WorkerStat,workerMax)
     }
     metrics.Topology=cfg
     sess:=&privateP5Session{ctx:sessionCtx,cancel:sessionCancel,
@@ -331,8 +355,13 @@ func (p *privateP5Pool) newStream(
         privateFamilyP3Telemetry:metrics,privateP5Session:sess,
     }
     for i:=0;i<privateFamilyP3Credits;i++ {s.credits<-struct{}{}}
-    fmt.Printf("FI FAMILY P3 SCHEDULER lanes=5 mode=persistent priority_fill=true min_workers=2 max_workers=32 max_worker_slots=160 credits=32 max_pending_bytes=%d sql_writers=1 atomic_window=true\n",
-        privateFamilyP3Bytes)
+    if p.shared!=nil{
+        fmt.Printf("FI C1 P5 SESSION mode=shared_cpu family_tags=5 process_workers_max=%d credits=%d max_pending_bytes=%d ordered_delivery=true\n",
+            workerMax,privateFamilyP3Credits,privateFamilyP3Bytes)
+    }else{
+        fmt.Printf("FI FAMILY P3 SCHEDULER lanes=5 mode=persistent priority_fill=true min_workers=2 max_workers=32 max_worker_slots=160 credits=32 max_pending_bytes=%d sql_writers=1 atomic_window=true\n",
+            privateFamilyP3Bytes)
+    }
     sess.wg.Add(1) // Reader exists before any worker task / waiter.
     go func(){
         defer sess.wg.Done()
@@ -355,6 +384,15 @@ func (p *privateP5Pool) newStream(
                 sess.telemetry.InputBytes+=uint64(len(raw))
                 task:=&privateP5Task{line:row,stream:sess}
                 sess.wg.Add(1)
+                if p.shared!=nil{
+                    if err:=p.submitSharedP5(task);err!=nil{
+                        sess.wg.Done()
+                        s.privateFamilyBudget.release(int64(len(raw)))
+                        return err
+                    }
+                    if n:=len(p.shared.tasks);n>stat.PeakDepth{stat.PeakDepth=n}
+                    return nil
+                }
                 select {
                 case <-sessionCtx.Done():
                     sess.wg.Done()

@@ -7,6 +7,7 @@ on:
       - 'dev-backend'
       - 'backend-usn'
       - 'backend-usn-fix-volume-selective-binding'
+      - 'dev/backend-usn-*'
       - 'main'
     paths:
       - '.github/workflows/fi-c1-freebsd-postgres-native.yml'
@@ -24,6 +25,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_binary_cutover.sh'
       - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_v1_evidence_safe_c1_cutover.sh'
+      - 'tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh'
       - 'go/internal/generationrecorder/**'
       - 'go/internal/transportreceiver/**'
       - 'go/cmd/fi-receiver/**'
@@ -32,6 +34,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_c1_c220_22b_usn_attestation_audit.sh'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_usn_attestation_view_0011.sh'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh'
+      - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh'
       - 'go/internal/recordingest/c1_*.go'
       - 'go/internal/recordingest/projector_usn_scoped*.go'
       - 'go/internal/recordingest/projector_usn_selective*.go'
@@ -96,6 +99,7 @@ jobs:
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_runtime_prepare.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_binary_cutover.sh
           sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_v1_evidence_safe_c1_cutover.sh
+          sh -n tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_receiver_sor_readiness_audit.sh --selftest
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_22b_usn_attestation_audit.sh
@@ -104,6 +108,30 @@ jobs:
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_usn_attestation_view_0011.sh --selftest
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh --selftest
+          sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh
+          sh tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh --selftest
+      - name: Reject unsafe matched offline installation
+        run: |
+          gate=tools/deployment/freebsd/operations/fi_backend_usn_c220_matched_offline_cutover.sh
+          grep -Fq 'INSTALL_REVIEWED_MATCHED_BACKEND_OFFLINE' "$gate"
+          grep -Fq 'independently approved binary digests mismatch' "$gate"
+          grep -Fq 'pre-install-inventory.txt' "$gate"
+          grep -Fq 'post-install-inventory.txt' "$gate"
+          grep -Fq 'services_started=false' "$gate"
+          grep -Fq 'trap finish 0' "$gate"
+          if grep -Eiq 'service[[:space:]]+(fi_receiver|fi_c1_sor_live)[[:space:]]+(start|onestart|restart|onerestart)|rm[[:space:]]+-rf|TRUNCATE[[:space:]]|DROP[[:space:]]+(TABLE|DATABASE|SCHEMA)' "$gate";then
+            echo 'FAIL: destructive operations or service activation forbidden' >&2
+            exit 1
+          fi
+          pin=0123456789012345678901234567890123456789
+          if sh "$gate" --audit "$pin";then
+            echo 'FAIL: physical C220 guard accepted Ubuntu' >&2
+            exit 1
+          fi
+          if sh "$gate" --install "$pin" "$pin" "$pin";then
+            echo 'FAIL: installation without explicit authorization accepted' >&2
+            exit 1
+          fi
       - name: Reject FI-only backup archive verification regressions
         run: |
           reset=tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh

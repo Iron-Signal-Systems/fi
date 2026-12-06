@@ -17,6 +17,7 @@ import (
     "errors"
     "fmt"
     "strings"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
     "github.com/jackc/pgx/v5"
@@ -25,9 +26,10 @@ import (
 // Fail closed if the dedicated C1 worker has not been intentionally granted
 // insert-only access to canonical fi. No GRANT or schema mutation here.
 func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
-    conn,_,err:=openC1SoRLocalSQL(ctx,dsn,"")
+    conn,release,err:=leaseC1ControlSQL(ctx,dsn,false)
     if err!=nil{return err}
-    defer conn.Close(context.Background())
+    reusable:=false
+    defer func(){release(reusable)}()
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
@@ -76,7 +78,9 @@ SELECT EXISTS (
 `).Scan(&binding)
     if err!=nil{return err}
     if !binding{return errors.New("FI v1 C1 direct: selective volume binding migration 0015 required before admission")}
-    return tx.Commit(ctx)
+    err=tx.Commit(ctx)
+    reusable=err==nil
+    return err
 }
 
 func(s *C1SoRService)bootstrapDirectCanonical(ctx context.Context,
@@ -100,7 +104,9 @@ func(s *C1SoRService)bootstrapDirectCanonical(ctx context.Context,
     }
     ids,err:=s.stageOriginalCanonicalLedger(ctx,start)
     if err!=nil{s.failed=err;return nil,fmt.Errorf("C1 direct: original signed canonical ledger: %w",err)}
-    counts,err:=s.loadSignedBatchRecordCounts(ctx,ids)
+    staged:=s.stagedReceiverPlan
+    s.stagedReceiverPlan=nil
+    counts,err:=c1CommittedRosterCounts(start,ids,staged)
     if err!=nil{s.failed=err;return nil,err}
     pool,err:=newC1SoRSQLPool(ctx,s.DSN,start.SourceID,start.GenerationID,s.MaxSQLWorkers,true)
     if err!=nil{s.failed=err;return nil,err}
@@ -112,7 +118,7 @@ func(s *C1SoRService)bootstrapDirectCanonical(ctx context.Context,
         if e!=nil{pool.Close();s.failed=e;return nil,e}
         handler.sharedRAM=ram
     }
-    tracker,verifier,err:=startC1SoRParallelB(ctx,s.DSN,start,ids,pool,s.NativeBCustody)
+    tracker,verifier,err:=startC1SoRParallelBFromRoster(ctx,s.DSN,start,ids,pool,s.NativeBCustody,staged)
     if err!=nil{pool.Close();s.failed=err;return nil,err}
     s.pool=pool
     s.session=handler
@@ -167,8 +173,13 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     // Independent B reopens and cryptographically validates original signed
     // custody in parallel with the P5/P6 SQL stream; Accepted remains
     // impossible unless that separate original-custody proof passes.
-    original,err:=c1DirectCanonicalReceiverPlan(ctx,start,s.NativeBCustody)
-    if err!=nil{return nil,err}
+    original:=s.localReceiverPlan
+    s.localReceiverPlan=nil // single use; no cross-generation plan state
+    var err error
+    if original==nil{
+        original,err=c1DirectCanonicalReceiverPlan(ctx,start,s.NativeBCustody)
+        if err!=nil{return nil,err}
+    }
     if original.Receipt.Descriptor.SourceID!=start.SourceID||
         original.Receipt.Descriptor.GenerationID!=start.GenerationID||
         original.ReceiptSHA256!=start.ReceiptSHA256||
@@ -184,6 +195,10 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     owner:=s.readyOwner
     key:=c1ReadyGenerationKey{source:start.SourceID,generation:start.GenerationID}
     if owner!=nil{
+        // Match SQL writer lock order: source, then owner.
+        fence:=owner.sourceFence(start.SourceID)
+        fence.RLock()
+        defer fence.RUnlock()
         owner.mu.Lock()
         defer owner.mu.Unlock()
         if owner.failed!=nil{return nil,owner.failed}
@@ -191,12 +206,11 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
         if _,exists:=owner.active[key];exists||len(owner.active)>=owner.maxGenerations{
             return nil,errors.New("C1 READY: duplicate generation or admission capacity exceeded")
         }
-        owner.writes.RLock()
-        defer owner.writes.RUnlock()
     }
-    conn,_,err:=openC1SoRLocalSQL(ctx,s.DSN,"")
+    conn,release,err:=leaseC1ControlSQL(ctx,s.DSN,false)
     if err!=nil{return nil,err}
-    defer conn.Close(context.Background())
+    reusable:=false
+    defer func(){release(reusable)}()
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
     if err!=nil{return nil,err}
     defer tx.Rollback(context.Background())
@@ -210,31 +224,14 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     if prior!=0||pending!=0{
         return nil,fmt.Errorf("C1 direct: conflicting generation requires operator reconciliation prior=%d pending=%d",prior,pending)
     }
-    {
-        // Every unfinished ledger must correspond to an exact live
-        // generation owned by this process. Never adopt stale/dirty SQL.
-        rows,e:=tx.Query(ctx,`SELECT g.source_id,g.generation_id,encode(g.receipt_sha256,'hex')
-          FROM fi.recorded_generation g WHERE NOT EXISTS (
-            SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=g.source_id
-            AND j.generation_id=g.generation_id AND j.outcome='Accepted'
-            AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)`)
-        if e!=nil{return nil,e}
-        for rows.Next(){
-            var k c1ReadyGenerationKey
-            var receipt string
-            if e=rows.Scan(&k.source,&k.generation,&receipt);e!=nil{break}
-            if owner==nil{
-                e=fmt.Errorf("C1 direct: unfinished generation %s/%s requires operator reconciliation",k.source,k.generation)
-                break
-            }
-            if expected,ok:=owner.active[k];!ok||expected!=receipt{
-                e=fmt.Errorf("C1 READY: unfinished generation %s/%s is not owned by this process; reconciliation required",k.source,k.generation)
-                break
-            }
-        }
-        if e==nil{e=rows.Err()}
-        rows.Close()
-        if e!=nil{if owner!=nil{owner.failed=e};return nil,e}
+    // The singleton excludes other C1 writers. Reconcile historical SQL
+    // once before the first new ledger under this ownership lifetime.
+    // All later ledger mutations are tracked by the bounded active roster;
+    // uncertain commits and unaccepted retirement poison that owner.
+    // Standalone operation continues to reconcile on every invocation.
+    if err:=c1VerifyInitialCanonicalLedger(ctx,tx,owner);err!=nil{
+        if owner!=nil{owner.failed=err}
+        return nil,err
     }
     ids,err:=c1StageOriginalCanonicalLedgerTx(ctx,tx,original)
     if err!=nil{return nil,err}
@@ -243,7 +240,15 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
         if owner!=nil{owner.failed=err}
         return nil,err
     }
+    reusable=true
+    // The signed ledger transaction committed the exact roster in order.
+    // Retain it for A counts and B's parent plan, not another SQL round trip.
+    s.stagedReceiverPlan=original
     if owner!=nil{
+        if !owner.initialLedgerReconciled{
+            owner.initialLedgerReconciled=true
+            fmt.Printf("FI C1 READY HISTORICAL LEDGER RECONCILED singleton_lifetime=true active_before=%d\n",len(owner.active))
+        }
         owner.active[key]=start.ReceiptSHA256
         if len(owner.active)>owner.peakActive{owner.peakActive=len(owner.active)}
         if ticket,ok:=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket);ok&&ticket!=nil{
@@ -277,26 +282,33 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     s.publishing=true
     expected,batches,publisher,worker:=s.session.expectedRecords,len(s.session.sourceBatches),s.PublisherDSN,s.DSN
     plan:=s.verifier.plan
+    fenced:=s.readyOwner!=nil&&s.finalSourceFence==s.readyOwner.sourceFence(f.SourceID)
+    if s.readyOwner!=nil&&!fenced{
+        s.failed=errors.New("C1 direct: final independent proof lacks exclusive source fence")
+        s.publishing=false
+        s.mu.Unlock()
+        return c1handoff.FinalNone,s.failed
+    }
     s.mu.Unlock()
 
-    // The independently signed B result is necessary but not sufficient
-    // for the newly introduced source-bound USN family. Require a fresh,
-    // read-only relational completion check before publishing Accepted.
-    // This uses the confined fi_c1_writer SQL worker role, not the privileged
-    // publisher role. Nothing here mutates canonical tables or custody.
-    err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)
+    // Normal READY A writes are insert-only and all same-source writes are
+    // excluded from before B's final snapshot through Accepted. B is the
+    // sole relational verifier. Explicit non-READY/recovery paths retain
+    // their old check until separately moved to the fenced protocol.
+    verifyStarted:=time.Now()
+    if !fenced{err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)}
+    fmt.Printf("FI C1 PUBLISHER USN TIMING source=%s generation=%s elapsed_seconds=%.3f independent_b_only=%t\n",f.SourceID,f.GenerationID,time.Since(verifyStarted).Seconds(),fenced)
+    journalStarted:=time.Now()
     if err==nil{
-        // Existing all-table SHARE locks are retained. Stop admitting
-        // write transactions only for this compact publication, avoiding
-        // a lock-order conflict with another generation's in-flight COPY.
-        if owner:=s.readyOwner;owner!=nil{
-            owner.writes.Lock()
-            err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
-            owner.writes.Unlock()
+        // The exclusive source fence is held through this transaction.
+        // Serialize only acceptance journal writers, not unrelated COPY.
+        if fenced{
+            err=c1DirectWriteAcceptedWithScope(ctx,publisher,f,expected,batches,proof,plan,true)
         }else{
             err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
         }
     }
+    fmt.Printf("FI C1 PUBLISHER JOURNAL TIMING source=%s generation=%s elapsed_seconds=%.3f\n",f.SourceID,f.GenerationID,time.Since(journalStarted).Seconds())
     var status c1handoff.FinalStatus
     if err==nil {status,err=c1PostPublicationReadback(ctx,worker,f.SourceID,f.GenerationID,f.ReceiptSHA256)}
     s.mu.Lock()
@@ -353,10 +365,10 @@ WHERE source_id=$1 AND generation_id=$2
 `,sourceID,generationID).Scan(&id);err!=nil{
         return fmt.Errorf("C1 direct USN proof: original signed SQL generation missing: %w",err)
     }
-    if err:=verifyBacklogUSNCapturesComplete(ctx,tx,id);err!=nil{
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,id);err!=nil{
         return fmt.Errorf("C1 direct USN proof: refuse Accepted on incomplete source or selective NTFS evidence: %w",err)
     }
-    return verifyC1V1AcceptedOrigins(ctx,tx,id)
+    return nil
 }
 
 // The publisher writes ONLY a compact journal row. All approved canonical tables
@@ -365,6 +377,15 @@ WHERE source_id=$1 AND generation_id=$2
 func c1DirectWriteAccepted(ctx context.Context,dsn string,
     f c1handoff.Frame,expected int64,batches int,independentB string,
     plan c1NativeBPlan)error{
+    return c1DirectWriteAcceptedWithScope(ctx,dsn,f,expected,batches,independentB,plan,false)
+}
+
+// sourceFenced is internal: only FinalProof after acquiring the exclusive
+// READY source fence may select the journal-only lock scope. Explicit
+// recovery retains the original full-table locking contract.
+func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
+    f c1handoff.Frame,expected int64,batches int,independentB string,
+    plan c1NativeBPlan,sourceFenced bool)error{
     if ctx==nil||f.Kind!=c1handoff.Drain||expected<=0||batches<=0||
         !canonicalDigest(independentB)||!canonicalDigest(f.ReceiptSHA256)||
         plan.SQLSchema!="fi"||plan.Start.Kind!=c1handoff.Start||
@@ -375,16 +396,21 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
         len(plan.SQLIDs)!=batches {
         return errors.New("C1 direct: exact independent B plan, receipt, SQL counts and commitment required")
     }
-    if err:=c1ValidateNativeBPlan(plan);err!=nil{return err}
-    conn,err:=openC1SoRLocalPublisherSQL(ctx,dsn)
+    expectedProof,err:=c1NativeBExpectedCommitReadyGroupProof(plan)
     if err!=nil{return err}
-    defer conn.Close(context.Background())
+    if expectedProof!=independentB{
+        return errors.New("C1 direct: B's independent committed-group proof differs from signed batch plan")
+    }
+    conn,release,err:=leaseC1ControlSQL(ctx,dsn,true)
+    if err!=nil{return err}
+    reusable:=false
+    defer func(){release(reusable)}()
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
-    // The publisher's MAINTAIN grant is intentionally separate from the
-    // canonical insert-only SQL worker. Lock all root tables, including the
-    // journal. Unexpected privilege or blocking aborts, never bypasses.
+    // Preserve the exact canonical relation allowlist. The normal fenced
+    // path locks the journal alone, excluding competing acceptance INSERTs.
+    // Explicit recovery still locks every canonical root table.
     rows,err:=tx.Query(ctx,`SELECT c.relname FROM pg_class c JOIN pg_namespace n
       ON n.oid=c.relnamespace
       WHERE n.nspname='fi' AND c.relkind IN ('r','p') AND NOT c.relispartition
@@ -410,9 +436,13 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
     if len(names)!=len(allowed){
         return errors.New("C1 direct: canonical relation set changed")
     }
-    if _,err=tx.Exec(ctx,"LOCK TABLE "+strings.Join(names,",")+" IN SHARE MODE");err!=nil{return err}
+    if sourceFenced{
+        if _,err=tx.Exec(ctx,"LOCK TABLE fi.ingest_journal IN SHARE ROW EXCLUSIVE MODE");err!=nil{return err}
+    }else{
+        if _,err=tx.Exec(ctx,"LOCK TABLE "+strings.Join(names,",")+" IN SHARE MODE");err!=nil{return err}
+    }
 
-    var id,count,batchCount,persisted,accepted int64
+    var id,count,batchCount,accepted int64
     var receipt,transfer []byte
     err=tx.QueryRow(ctx,`SELECT recorded_generation_id,record_count,batch_count,
        receipt_sha256,transfer_sha256 FROM fi.recorded_generation
@@ -424,14 +454,8 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
         hex.EncodeToString(transfer)!=plan.Transfer {
         return errors.New("C1 direct: signed canonical identity changed after B proof")
     }
-    err=tx.QueryRow(ctx,`SELECT count(*) FROM fi.source_batch
-       WHERE recorded_generation_id=$1`,id).Scan(&persisted)
-    if err!=nil{return err}
-    if persisted!=batchCount{return errors.New("C1 direct: canonical signed batch count mismatch")}
-    // Compare the entire signed per-batch ledger under the SAME table locks
-    // as the source-row hash and Accepted journal. B's plan binds each SHA,
-    // count and SQL identity; a changed source_batch must never survive
-    // publication merely because its parent rows were unchanged.
+    // The single exact ledger traversal proves both coverage and count.
+    // No separate COUNT(*) or source-row rehash is necessary.
     index:=make(map[int64]int,len(plan.SQLIDs))
     for i,signedID:=range plan.SQLIDs{
         if signedID<=0{return errors.New("C1 direct: nonpositive signed SQL batch ID")}
@@ -473,16 +497,8 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
         f.SourceID,f.GenerationID).Scan(&accepted)
     if err!=nil{return err}
     if accepted!=0{return errors.New("C1 direct: duplicate canonical Accepted journal rejected")}
-    // B is the SAME tested independent commit-ready relational verifier.
-    // Its completed proof binds all durable groups and receiver-signed
-    // batch metadata. The canonical tables are SHARE-locked and the
-    // entire batch ledger was compared above. A second 15M-row ordered
-    // source hash here would be an untested serial verification stage.
-    expectedProof,err:=c1NativeBExpectedCommitReadyGroupProof(plan)
-    if err!=nil{return err}
-    if expectedProof!=independentB{
-        return errors.New("C1 direct: B's independent committed-group proof differs from locked original signed batch ledger")
-    }
+    // B's completed proof has already been checked against the exact
+    // signed plan; the persisted ledger above matches that same plan.
 
     var attempt [16]byte
     if _,err=rand.Read(attempt[:]);err!=nil{return err}
@@ -499,5 +515,34 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
     if err=tx.Commit(ctx);err!=nil{
         return fmt.Errorf("C1 direct: Accepted COMMIT uncertain; reconcile read-only before any retry: %w",err)
     }
+    reusable=true
     return nil
+}
+
+// The caller holds the original singleton and, for shared READY, owner.mu.
+// A new process never inherits this result. Do not adopt an unfinished
+// ledger, even if its source/generation matches the incoming READY marker.
+// Administrative maintenance that changes canonical evidence requires
+// stopping C1; the application role is strictly insert-only.
+func c1VerifyInitialCanonicalLedger(ctx context.Context,tx pgx.Tx,owner *c1ReadyOwner)error{
+    if ctx==nil||tx==nil{return errors.New("C1 direct: ledger reconciliation requires a transaction")}
+    if owner!=nil{
+        if owner.failed!=nil{return owner.failed}
+        if owner.initialLedgerReconciled{return nil}
+        if len(owner.active)!=0{return errors.New("C1 READY: active ledger before initial reconciliation")}
+    }
+    var source,generation string
+    err:=tx.QueryRow(ctx,`
+SELECT g.source_id,g.generation_id
+FROM fi.recorded_generation g
+WHERE NOT EXISTS (
+    SELECT 1 FROM fi.ingest_journal j
+    WHERE j.source_id=g.source_id
+      AND j.generation_id=g.generation_id AND j.outcome='Accepted'
+      AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)
+LIMIT 1
+`).Scan(&source,&generation)
+    if errors.Is(err,pgx.ErrNoRows){return nil}
+    if err!=nil{return fmt.Errorf("C1 direct: initial ledger reconciliation: %w",err)}
+    return fmt.Errorf("C1 direct: unfinished generation %s/%s requires operator reconciliation",source,generation)
 }

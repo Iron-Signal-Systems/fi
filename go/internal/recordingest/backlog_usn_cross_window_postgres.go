@@ -101,6 +101,12 @@ SELECT
 // incomplete at the final private typed-window commit. Both checks are made
 // against durable SQL, not only the current process's in-memory capture map.
 func verifyBacklogUSNCapturesComplete(ctx context.Context, tx pgx.Tx, shadowGenerationID int64) error {
+    return verifyBacklogUSNCapturesWithSelective(ctx,tx,shadowGenerationID,verifyUSNSelectiveObservationsComplete)
+}
+
+// The canonical path supplies the stronger accepted-origin selective verifier;
+// isolated projection paths retain their original verification contract.
+func verifyBacklogUSNCapturesWithSelective(ctx context.Context, tx pgx.Tx, shadowGenerationID int64, selective func(context.Context,pgx.Tx,int64)error) error {
 	if shadowGenerationID <= 0 {
 		return errors.New("FI backlog USN: invalid shadow generation")
 	}
@@ -126,25 +132,30 @@ HAVING count(*)<>1 LIMIT 1
 	var expectedObjects, expectedChanges int
 	var gotObjects, gotChanges int64
 	err = tx.QueryRow(ctx, `
-SELECT b.source_record_id,b.source_distinct_object_count,b.source_record_count,
-  (SELECT count(*) FROM fi.usn_object_observation AS ob
-   WHERE ob.usn_read_boundary_source_record_id=b.source_record_id) AS objects,
-  (SELECT count(*) FROM fi.usn_object_change AS ch
-   JOIN fi.usn_object_observation AS ob ON ob.source_record_id=ch.source_record_id
-   WHERE ob.usn_read_boundary_source_record_id=b.source_record_id) AS changes
-FROM fi.usn_read_boundary AS b
-JOIN fi.source_record AS sr ON sr.source_record_id=b.source_record_id
-JOIN fi.source_batch AS sb ON sb.source_batch_id=sr.source_batch_id
-WHERE sb.recorded_generation_id=$1 AND b.source_batch_sha256 IS NOT NULL
-AND (
-  b.source_distinct_object_count <> (
-    SELECT count(*) FROM fi.usn_object_observation AS ob
-    WHERE ob.usn_read_boundary_source_record_id=b.source_record_id)
-  OR b.source_record_count <> (
-    SELECT count(*) FROM fi.usn_object_change AS ch
-    JOIN fi.usn_object_observation AS ob ON ob.source_record_id=ch.source_record_id
-    WHERE ob.usn_read_boundary_source_record_id=b.source_record_id)
+WITH boundaries AS MATERIALIZED (
+ SELECT b.source_record_id,b.source_distinct_object_count,b.source_record_count
+ FROM fi.usn_read_boundary b
+ JOIN fi.source_record sr USING(source_record_id)
+ JOIN fi.source_batch sb USING(source_batch_id)
+ WHERE sb.recorded_generation_id=$1 AND b.source_batch_sha256 IS NOT NULL
+), objects AS MATERIALIZED (
+ SELECT ob.source_record_id,ob.usn_read_boundary_source_record_id AS boundary_id
+ FROM boundaries b
+ JOIN fi.usn_object_observation ob ON ob.usn_read_boundary_source_record_id=b.source_record_id
+), object_counts AS (
+ SELECT boundary_id,count(*) AS n FROM objects GROUP BY boundary_id
+), change_counts AS (
+ SELECT o.boundary_id,count(*) AS n
+ FROM objects o JOIN fi.usn_object_change ch USING(source_record_id)
+ GROUP BY o.boundary_id
 )
+SELECT b.source_record_id,b.source_distinct_object_count,b.source_record_count,
+ coalesce(o.n,0),coalesce(c.n,0)
+FROM boundaries b
+LEFT JOIN object_counts o ON o.boundary_id=b.source_record_id
+LEFT JOIN change_counts c ON c.boundary_id=b.source_record_id
+WHERE b.source_distinct_object_count<>coalesce(o.n,0)
+   OR b.source_record_count<>coalesce(c.n,0)
 LIMIT 1
 `, shadowGenerationID).Scan(&boundaryID, &expectedObjects, &expectedChanges, &gotObjects, &gotChanges)
 	if err == nil {
@@ -152,7 +163,7 @@ LIMIT 1
 			boundaryID, gotObjects, expectedObjects, gotChanges, expectedChanges)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-        return verifyScopedUSNCapturesComplete(ctx,tx,shadowGenerationID)
+        return verifyScopedUSNCapturesWithSelective(ctx,tx,shadowGenerationID,selective)
     }
     return err
 }
@@ -161,7 +172,11 @@ LIMIT 1
 // family in durable SQL, not the Windows publisher's in-memory counters.
 // C1 B invokes this through the same read-only snapshot as the old USN proof.
 func verifyScopedUSNCapturesComplete(ctx context.Context, tx pgx.Tx, generationID int64) error {
-    if ctx==nil || tx==nil || generationID<=0 {
+    return verifyScopedUSNCapturesWithSelective(ctx,tx,generationID,verifyUSNSelectiveObservationsComplete)
+}
+
+func verifyScopedUSNCapturesWithSelective(ctx context.Context, tx pgx.Tx, generationID int64, selective func(context.Context,pgx.Tx,int64)error) error {
+    if ctx==nil || tx==nil || generationID<=0 || selective==nil {
         return errors.New("FI scoped USN: invalid independent SQL verification context")
     }
     var duplicateScope,digest string
@@ -264,7 +279,7 @@ LIMIT 1`,generationID).Scan(&id,&expected,&got,&governed,&unresolved)
         return fmt.Errorf("FI scoped USN: incomplete source capture record=%d events=%d/%d governed=%d unresolved=%d",id,got,expected,governed,unresolved)
     }
     if errors.Is(err,pgx.ErrNoRows){
-        return verifyUSNSelectiveObservationsComplete(ctx,tx,generationID)
+        return selective(ctx,tx,generationID)
     }
     return err
 }

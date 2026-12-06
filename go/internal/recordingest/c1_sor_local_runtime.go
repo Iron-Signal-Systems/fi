@@ -191,6 +191,13 @@ func c1SoRLocalBenchmarkedPrepare()privateHeaderPrepareFunc{
 
 func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     g *PreparedGeneration)(C1SoRLocalResult,error){
+    return runC1SoRLocalGeneration(ctx,c,g,nil)
+}
+
+// A READY worker has already read canonical status for the exact immutable
+// receipt. Explicit generation calls retain their own independent lookup.
+func runC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
+    g *PreparedGeneration,readyIdentity *c1ReadyReceiptIdentity)(C1SoRLocalResult,error){
     var result C1SoRLocalResult
     if ctx==nil{return result,errors.New("FI C1 local: context required")}
     if err:=validateC1SoRLocalConfig(c);err!=nil{return result,err}
@@ -201,9 +208,16 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
         ReceiptSHA256:start.ReceiptSHA256,
         Records:start.ExpectedRecords,Batches:len(signed),Groups:groups,
     }
-    status,err:=c1ReadCanonicalAcceptanceAfterB(ctx,c.WorkerDSN,
-        start.SourceID,start.GenerationID,start.ReceiptSHA256)
-    if err!=nil{return result,fmt.Errorf("FI C1 local: read-only canonical status: %w",err)}
+    status:=c1handoff.FinalVerified
+    if readyIdentity!=nil{
+        if readyIdentity.generationID!=start.GenerationID||readyIdentity.receiptSHA!=start.ReceiptSHA256{
+            return result,errors.New("FI C1 local: prechecked READY identity differs from signed plan")
+        }
+    }else{
+        status,err=c1ReadCanonicalAcceptanceAfterB(ctx,c.WorkerDSN,
+            start.SourceID,start.GenerationID,start.ReceiptSHA256)
+        if err!=nil{return result,fmt.Errorf("FI C1 local: read-only canonical status: %w",err)}
+    }
     if status==c1handoff.FinalAccepted{
         result.PreviouslyAccepted=true
         result.CanonicalAccepted=true
@@ -213,12 +227,15 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     if status!=c1handoff.FinalVerified{
         return result,errors.New("FI C1 local: unrecognized canonical status")
     }
+    admissionStart:=time.Now()
     // Missing v1 evidence is detected before Bootstrap can stage any SQL.
     deferLocalSelective:=false
     if !c.Custody.BenchmarkClone{
         deferLocalSelective,err=c1V1CheckAdmission(ctx,c,g)
         if err!=nil{return result,err}
     }
+    admissionElapsed:=time.Since(admissionStart)
+    bootstrapStart:=time.Now()
     service,err:=NewC1SoRService(c.WorkerDSN,c.SQLWorkersMax)
     if err!=nil{return result,err}
     defer service.Close()
@@ -226,6 +243,9 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     service.PublisherDSN=c.PublisherDSN
     service.NativeBCustody=c.Custody
     service.AllowC1Replay=c.AllowReplay
+    // Only the local receiver-cache loader supplies this already validated
+    // manifest roster. Independent B still loads its own receiver evidence.
+    if service.DirectCanonical && readyIdentity!=nil{service.localReceiverPlan=g}
     ids,err:=service.Bootstrap(ctx,start)
     if err!=nil{return result,fmt.Errorf("FI C1 local: signed Pending bootstrap: %w",err)}
     if len(ids)!=len(signed){return result,errors.New("FI C1 local: exact source batch SQL identity count changed")}
@@ -233,6 +253,8 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
         if ids[i]<=0{return result,fmt.Errorf("FI C1 local: signed batch %d has no SQL identity",i)}
         signed[i].SourceBatchID=ids[i]
     }
+    bootstrapElapsed:=time.Since(bootstrapStart)
+    prepStart:=time.Now()
     prep,_:=ctx.Value(c1SharedPrepContextKey{}).(*privateP5Pool)
     if prep==nil{
         prep,err=newC1P5RuntimePool(ctx,1)
@@ -246,6 +268,8 @@ func RunC1SoRLocalGeneration(ctx context.Context,c C1SoRLocalConfig,
     fmt.Printf("FI C1 SOR LOCAL INGEST CLOCK START utc=%s source=%s generation=%s sql_workers_max=%d direct=true shared_ram=false mtls_handoff=false original_p5=true original_p6=true\n",
         time.Now().UTC().Format(time.RFC3339Nano),
         start.SourceID,start.GenerationID,c.SQLWorkersMax)
+    fmt.Printf("FI C1 LOCAL ADMISSION TIMING source=%s generation=%s dependency_seconds=%.3f bootstrap_seconds=%.3f preparation_seconds=%.3f\n",
+        start.SourceID,start.GenerationID,admissionElapsed.Seconds(),bootstrapElapsed.Seconds(),time.Since(prepStart).Seconds())
     ingestStart:=time.Now()
     var totals privateC1PrepTotals
     groupRows,groupSizes,err:=privateC1ConsumeContinuousSigned(

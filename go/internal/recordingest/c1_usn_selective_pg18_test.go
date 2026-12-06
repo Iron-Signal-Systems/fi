@@ -9,11 +9,14 @@ package recordingest
 import (
     "context"
     "crypto/sha256"
+    "encoding/json"
     "fmt"
     "testing"
     "time"
 
     "github.com/jackc/pgx/v5"
+    "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
 // On REAL disposable PostgreSQL 18, project an independently scheduled
@@ -141,6 +144,20 @@ VALUES ('ci-v1-volume-accepted',1,$1,'ci-disposable-usn-volume-origin',$2,
     if ready,local,e:=c1V1Decide(demand,accepted,c1V1Proof{});e!=nil||!ready||local{
         t.Fatalf("accepted external raw evidence not admitted: %t %t %v",ready,local,e)
     }
+    // An interval with several observations must count original occurrences
+    // once, while proving each distinct requested File-ID/USN independently.
+    absent:=demand
+    absent.identity.FileReferenceNumber="0"
+    combined,err:=c1V1AcceptedIntervalProof(ctx,tx,sourceID,[]c1V1Demand{demand,demand,absent})
+    if err!=nil{t.Fatalf("real PG18 grouped admission: %v",err)}
+    if combined.events!=accepted.events||combined.headers!=accepted.headers||
+        combined.triggers[c1V1Event{demand.identity,demand.triggers[0]}]!=2||
+        combined.triggers[c1V1Event{absent.identity,absent.triggers[0]}]!=0{
+        t.Fatalf("grouped proof changed original counts: %+v",combined)
+    }
+    if ready,_,e:=c1V1Decide(absent,combined,c1V1Proof{});ready||e==nil{
+        t.Fatalf("grouped proof admitted absent File-ID: %t %v",ready,e)
+    }
     digest:=sha256.Sum256([]byte("fi real postgres18 independently observed outcome fixture"))
     var observedRecordID int64
     err=tx.QueryRow(ctx,`
@@ -160,6 +177,82 @@ RETURNING source_record_id
         t.Fatal("v1 A accepted selective observation without exact volume digest")
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_wrong_digest");err!=nil{t.Fatal(err)}
+    // Use the common production-shaped File fixture and bind its current
+    // snapshot to the exact original USN volume/root/File-ID. Exercise the
+    // native bulk path before restoring the original unavailable fixture.
+    if _,err:=tx.Exec(ctx,"SAVEPOINT fi_selective_observed_bulk");err!=nil{t.Fatal(err)}
+    file,err:=backlogFileObservation(1,payload.ObservedAt)
+    if err!=nil{t.Fatal(err)}
+    file.NTFS.VolumeIdentity=payload.VolumeIdentity
+    file.NTFS.ObjectIdentity=payload.FileIdentity
+    file.NTFS.GovernedRoot.ScopeID=payload.GovernedScopeID
+    file.NTFS.GovernedRoot.VolumeIdentity=payload.VolumeIdentity
+    file.NTFS.GovernedRoot.ObjectIdentity=payload.RootIdentity
+    file.NTFS.ParentBinding.ObjectIdentity=&file.NTFS.GovernedRoot.ObjectIdentity
+    observed:=payload
+    observed.Status="Observed"
+    observed.ReasonCode=""
+    observed.NTFS=&file.NTFS
+    observed.ContentHashes=&file.ContentHashes
+    bulk:=newFileObservationBulkState()
+    bulkCtx:=context.WithValue(ctx,fileObservationBulkContextKey{},bulk)
+    bulkCtx=context.WithValue(bulkCtx,fileObservationBulkBytesContextKey{},4096)
+    bulkCtx=context.WithValue(bulkCtx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
+    bulkCtx=context.WithValue(bulkCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
+    rawObserved,err:=json.Marshal(observed)
+    if err!=nil{t.Fatal(err)}
+    rawUnavailable,err:=json.Marshal(payload)
+    if err!=nil{t.Fatal(err)}
+    rows:=[]privateP6Record{
+        {prepared:SourceRecord{Record:spool.Record{RecordKind:"USNSelectiveObservation",ScopeID:observed.GovernedScopeID,Payload:rawObserved}}},
+        {prepared:SourceRecord{Record:spool.Record{RecordKind:"USNSelectiveObservation",ScopeID:payload.GovernedScopeID,Payload:rawUnavailable}}},
+    }
+    // Both demand the same root/File-ID. Preparation must deduplicate the
+    // natural keys without constructing an NTFS file for unavailable status.
+    coordinator:=&privateP6SQLCoordinator{tx:privateProjectionTx{Tx:tx,schema:"fi",canonicalDirect:true},sourceID:sourceID}
+    prepared,err:=coordinator.prepareSelectiveUSN(bulkCtx,rows,[]int64{observedRecordID,observedRecordID})
+    if err!=nil{t.Fatalf("selective prefetch: %v",err)}
+    if len(prepared)!=2||prepared[0].proof==nil||prepared[1].proof!=nil{
+        t.Fatal("selective identity prefetch fabricated or lost observation proof")
+    }
+    cache:=bulkCtx.Value(ntfsObjectCacheContextKey{}).(*ntfsObjectCache)
+    volumeID,err:=ensureNTFSVolume(bulkCtx,tx,sourceID,observed.VolumeIdentity)
+    if err!=nil{t.Fatal(err)}
+    for _,identity:=range []records.NTFSObjectIdentity{observed.RootIdentity,observed.FileIdentity}{
+        if id,found,err:=cache.lookup(volumeID,identity);err!=nil||!found||id<=0{
+            t.Fatalf("identity prefetch did not prime exact relational key: %d %t %v",id,found,err)
+        }
+    }
+    p:=prepared[0]
+    if err:=projectValidatedUSNSelectiveObservation(bulkCtx,tx,sourceID,observedRecordID,observed.GovernedScopeID,p.value,p.proof);err!=nil{
+        t.Fatalf("valid observed selective source rejected: %v",err)
+    }
+    if len(bulk.records)!=1||bulk.records[0].sourceRecordID!=observedRecordID||
+        bulk.records[0].validatedSource==nil||bulk.records[0].validatedSource.descriptors==nil{
+        t.Fatal("selective bulk lost signed source identity or original descriptor proof")
+    }
+    var fileRows int64
+    if err:=tx.QueryRow(ctx,"SELECT count(*) FROM fi.file_observation WHERE source_record_id=$1",observedRecordID).Scan(&fileRows);err!=nil||fileRows!=0{
+        t.Fatalf("nested file not deferred to bulk: count=%d err=%v",fileRows,err)
+    }
+    if err:=bulk.flush(bulkCtx,tx);err!=nil{t.Fatalf("selective nested bulk flush: %v",err)}
+    var metadata,security,sacl,streams int64
+    if err:=tx.QueryRow(ctx,`SELECT
+        (SELECT count(*) FROM fi.file_observation WHERE source_record_id=$1),
+        (SELECT count(*) FROM fi.file_metadata_observation WHERE source_record_id=$1),
+        (SELECT count(*) FROM fi.security_observation WHERE source_record_id=$1),
+        (SELECT count(*) FROM fi.sacl_observation WHERE source_record_id=$1),
+        (SELECT count(*) FROM fi.stream_observation WHERE source_record_id=$1)
+    `,observedRecordID).Scan(&fileRows,&metadata,&security,&sacl,&streams);err!=nil{
+        t.Fatal(err)
+    }
+    if fileRows!=1||metadata!=1||security!=1||sacl!=1||streams!=1{
+        t.Fatalf("selective bulk child coverage incomplete: %d %d %d %d %d",fileRows,metadata,security,sacl,streams)
+    }
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err!=nil{
+        t.Fatalf("B rejected successful selective bulk evidence: %v",err)
+    }
+    if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_observed_bulk");err!=nil{t.Fatal(err)}
     if err:=projectUSNSelectiveObservation(ctx,tx,sourceID,
         observedRecordID,payload.GovernedScopeID,payload);err!=nil{
         t.Fatalf("real postgres18 source-bound selective outcome rejected: %v",err)
@@ -218,6 +311,16 @@ RETURNING source_record_id
     if err:=projectUSNSelectiveObservation(ctx,tx,sourceID,
         rejectedRecordID,missing.GovernedScopeID,missing);err==nil{
         t.Fatal("set-based SQL admitted an original USN trigger absent from signed source")
+    }
+    // The one-statement parent/trigger insertion must not leave a
+    // partial observation even before the caller rolls back its savepoint.
+    var rejectedParents,rejectedTriggers int64
+    if err:=tx.QueryRow(ctx,`SELECT
+      (SELECT count(*) FROM fi.usn_selective_observation WHERE source_record_id=$1),
+      (SELECT count(*) FROM fi.usn_selective_observation_trigger WHERE source_record_id=$1)
+    `,rejectedRecordID).Scan(&rejectedParents,&rejectedTriggers);err!=nil{t.Fatal(err)}
+    if rejectedParents!=0||rejectedTriggers!=0{
+        t.Fatalf("unproven trigger left partial evidence: parents=%d triggers=%d",rejectedParents,rejectedTriggers)
     }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_missing_trigger");err!=nil{t.Fatal(err)}
     var remaining int64
@@ -279,6 +382,9 @@ WHERE source_record_id=$1
     if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err==nil{
         t.Fatal("independent B accepted repeated original USN trigger with forged count/ordinals")
     }
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err==nil{
+        t.Fatal("combined accepted-origin proof admitted repeated original USN trigger")
+    }
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_trigger_duplicate");err!=nil{t.Fatal(err)}
 
     // Database CHECK permits an observed row with booleans; B must require
@@ -296,5 +402,8 @@ WHERE source_record_id=$1
     if _,err:=tx.Exec(ctx,"ROLLBACK TO SAVEPOINT fi_selective_snapshot_tamper");err!=nil{t.Fatal(err)}
     if err:=verifyUSNSelectiveObservationsComplete(ctx,tx,observationGenerationID);err!=nil{
         t.Fatalf("valid original outcome not restored after injection: %v",err)
+    }
+    if err:=verifyC1CanonicalUSNCaptures(ctx,tx,observationGenerationID);err!=nil{
+        t.Fatalf("combined accepted-origin proof rejected restored valid evidence: %v",err)
     }
 }

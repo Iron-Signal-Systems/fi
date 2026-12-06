@@ -15,6 +15,7 @@ import (
     "context"
     "crypto/sha256"
     "encoding/hex"
+    "encoding/json"
     "errors"
     "fmt"
     "hash"
@@ -131,8 +132,12 @@ func c1SoRVerifiedCacheGeneration(ctx context.Context,source,generation string,
     }
     fmt.Fprintf(os.Stderr,"FI C1 SOR VERIFIED CACHE INPUT PASS batches=%d records=%d data_bytes=%d original_custody_present=true independent_b_required=true cache_mode=%s\n",
         len(batches),totalRows,totalBytes,mode)
-    return &PreparedGeneration{Batches:batches,Receipt:receipt,ReceiptSHA256:receiptSHA,
-        ReceiptBytes:len(raw),ReceiptRawBytes:raw},nil
+    prepared:=&PreparedGeneration{Batches:batches,Receipt:receipt,ReceiptSHA256:receiptSHA,
+        ReceiptBytes:len(raw),ReceiptRawBytes:raw}
+    if mode=="receiver"{
+        prepared.receiverUSNKindIndex=c1LoadReceiverUSNKindIndex(dir,prepared)
+    }
+    return prepared,nil
 }
 
 // The isolated benchmark-cache B below remains available ONLY to clone
@@ -210,7 +215,23 @@ func c1NativeBVerifyCachedGroups(ctx context.Context,conn *pgx.Conn,
 func c1NativeBVerifyReceiverCommitReadyGroups(ctx context.Context,
     p c1NativeBPlan,cfg c1NativeBCustodyConfig,
     onGroup func(int,bool)error)error{
-    if ctx==nil||onGroup==nil||p.SQLSchema!="fi"||
+    if onGroup==nil{return errors.New("C1 B: missing group callback")}
+    if err:=c1NativeBValidateReceiverPlan(ctx,p,cfg);err!=nil{return err}
+    groups,err:=c1SoRGroupPlan(p.Batches,int(p.Start.StartBatchIndex))
+    if err!=nil{return err}
+    for i:=range groups{
+        if err:=ctx.Err();err!=nil{return err}
+        if err:=onGroup(i+1,false);err!=nil{return err}
+        if err:=onGroup(i+1,true);err!=nil{return err}
+    }
+    return nil
+}
+
+// Independently bind the entire original receiver roster before accepting
+// any commit notification. Canonical groups may then be proved in arrival
+// order, because no sequential original-data stream remains to consume.
+func c1NativeBValidateReceiverPlan(ctx context.Context,p c1NativeBPlan,cfg c1NativeBCustodyConfig)error{
+    if ctx==nil||p.SQLSchema!="fi"||
         cfg.BenchmarkClone||cfg.VerifiedCacheRoot!=""||
         cfg.ReceiverVerifiedCacheRoot==""{
         return errors.New("C1 B: receiver-authenticated live commit-ready group verification required")
@@ -234,14 +255,22 @@ func c1NativeBVerifyReceiverCommitReadyGroups(ctx context.Context,
             return fmt.Errorf("C1 B: receiver authenticated batch %d differs from canonical SQL ledger",i)
         }
     }
-    groups,err:=c1SoRGroupPlan(p.Batches,int(p.Start.StartBatchIndex))
-    if err!=nil{return err}
-    for i:=range groups{
-        if err:=ctx.Err();err!=nil{return err}
-        // B never controls P5, P6 or SQL. Original C1 commit-ready
-        // notifications and per-group SQL coverage gate each PASS.
-        if err:=onGroup(i+1,false);err!=nil{return err}
-        if err:=onGroup(i+1,true);err!=nil{return err}
-    }
     return nil
+}
+
+// Missing, malformed or mismatched metadata is never negative evidence.
+// Fall back to the original complete admission scan in all such cases.
+func c1LoadReceiverUSNKindIndex(dir string,g *PreparedGeneration)[]generationrecorder.ReceiverUSNBatchKinds{
+    raw,err:=c1ReadReceiverVerifiedCacheFile(filepath.Join(dir,generationrecorder.ReceiverUSNKindIndexName),8<<20)
+    if err!=nil{return nil}
+    var index generationrecorder.ReceiverUSNKindIndex
+    if json.Unmarshal(raw,&index)!=nil||index.Version!=generationrecorder.ReceiverUSNKindIndexVersion||
+        index.ReceiptSHA256!=g.ReceiptSHA256||index.TransferSHA256!=g.Receipt.TransferSHA256||
+        len(index.Batches)!=len(g.Batches){return nil}
+    for i,entry:=range index.Batches{
+        m:=g.Batches[i].Manifest
+        if entry.Records!=uint64(m.RecordCount)||entry.Bytes!=uint64(m.DataBytes)||
+            !entry.Valid(){return nil}
+    }
+    return index.Batches
 }

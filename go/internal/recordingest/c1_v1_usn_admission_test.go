@@ -5,6 +5,7 @@ package recordingest
 import (
  "context"
  "testing"
+ "github.com/Iron-Signal-Systems/fi/go/internal/generationrecorder"
 )
 
 func TestC1V1DependencyDecisions(t *testing.T){
@@ -40,4 +41,23 @@ func TestC1V1LaterLocalVolumeParentsBeforeSelective(t *testing.T){
     sink.groups[2][0].ordinal!=1||sink.sourceCount!=3||b.total!=3{
    t.Fatal("same-generation dependency reordered source identity or typed parents")
  }
+}
+
+func TestC1V1ReceiverInventorySkipsNonselectiveDataOnly(t *testing.T){
+ ctx:=context.Background()
+ // The nonexistent file proves this is a genuine no-read fast path.
+ g:=&PreparedGeneration{
+   Batches:[]PreparedBatch{{DataPath:"/nonexistent-fi-admission-fixture"}},
+   receiverUSNKindIndex:[]generationrecorder.ReceiverUSNBatchKinds{
+     {Records:1,Bytes:100,Flags:generationrecorder.ReceiverUSNKindRaw},
+   },
+ }
+ p,err:=c1V1ScanAdmission(ctx,g)
+ if err!=nil||len(p.demands)!=0{t.Fatalf("raw-only authenticated index did not skip admission read: %v",err)}
+ for _,flags:=range []uint8{generationrecorder.ReceiverUSNKindUnknown,generationrecorder.ReceiverUSNKindSelective}{
+   g.receiverUSNKindIndex[0].Flags=flags
+   if _,err=c1V1ScanAdmission(ctx,g);err==nil{t.Fatal("inconclusive/selective index bypassed original scan")}
+ }
+ g.receiverUSNKindIndex=nil
+ if _,err=c1V1ScanAdmission(ctx,g);err==nil{t.Fatal("old cache bypassed original scan")}
 }

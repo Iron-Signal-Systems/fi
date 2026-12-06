@@ -149,7 +149,8 @@ func c1NativeBLockedSQLRowCommitmentQuery(ctx context.Context,conn c1NativeBRowQ
 // This domain-separated commitment binds B's completed group proofs to the
 // immutable receiver receipt and the exact canonical batch identities.
 // It never iterates over 15M original records or executes per-chunk SQL.
-const c1NativeBCommitReadyProofVersion = "FI-C1-RECEIVER-VERIFIED-GROUP-RELATIONAL-V1"
+const c1NativeBCommitReadyProofVersion = "FI-C1-RECEIVER-VERIFIED-GROUP-RELATIONAL-V2"
+const c1NativeBFinalRelationalProofMarker = "FINAL-RELATIONAL-PROOF-COMPLETE"
 
 func c1NativeBNewCommitReadyGroupProof(p c1NativeBPlan)(hash.Hash,error){
     if err:=c1ValidateNativeBPlan(p);err!=nil{return nil,err}
@@ -189,5 +190,6 @@ func c1NativeBExpectedCommitReadyGroupProof(p c1NativeBPlan)(string,error){
     for i,g:=range groups{
         c1NativeBCommitReadyProofGroup(h,i+1,g)
     }
+    c1NativeBCommitString(h,c1NativeBFinalRelationalProofMarker)
     return hex.EncodeToString(h.Sum(nil)),nil
 }
