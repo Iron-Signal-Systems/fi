@@ -122,3 +122,30 @@ func BenchmarkCanonicalNTFSIdentityNumber(b *testing.B){
         })
     }
 }
+
+func TestNTFSPrefetchAvoidsRepeatedPendingCacheMisses(t *testing.T){
+    committed:=newNTFSCommittedIdentityCache()
+    _,cache,_:=committedNTFSTestContext(committed)
+    byKey:=make(map[ntfsIdentityPrefetchKey]*ntfsIdentityPrefetchRequest)
+    var requests []*ntfsIdentityPrefetchRequest
+    identity:=ntfsCacheTestIdentity("v1")
+    for i:=0;i<8192;i++{
+        if err:=queueNTFSIdentityPrefetch(cache,10,identity,byKey,&requests);err!=nil{t.Fatal(err)}
+    }
+    if len(requests)!=1||len(requests[0].originals)!=1||cache.misses!=1||
+        committed.lookupCounts()["ntfs_committed_object_misses"]!=1{
+        t.Fatal("repeated pending identity repeated the cache miss or alias allocation")
+    }
+    alias:=identity
+    alias.FileReferenceNumber="000"+identity.FileReferenceNumber
+    if err:=queueNTFSIdentityPrefetch(cache,10,alias,byKey,&requests);err!=nil{t.Fatal(err)}
+    if len(requests)!=1||len(requests[0].originals)!=2{
+        t.Fatal("numeric alias lost or duplicated SQL request")
+    }
+    alias.MethodVersion="conflicting"
+    if err:=queueNTFSIdentityPrefetch(cache,10,alias,byKey,&requests);err==nil{
+        t.Fatal("pending identity method conflict ignored")
+    }
+    if err:=queueNTFSIdentityPrefetch(cache,11,identity,byKey,&requests);err!=nil{t.Fatal(err)}
+    if len(requests)!=2{t.Fatal("distinct volume identity collapsed")}
+}
