@@ -16,6 +16,7 @@ import (
     "errors"
     "fmt"
     "math"
+    "os"
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
@@ -55,6 +56,7 @@ func validateC1SoRLocalConfig(c C1SoRLocalConfig) error {
        c.Custody.MaxManifestBytes==0||c.SQLWorkersMax<1||c.SQLWorkersMax>32{
         return errors.New("FI C1 local: exact source, original custody, local PostgreSQL roles and 1..32 workers required")
     }
+    if _,err:=ntfsCommittedCacheLimit(os.Getenv("FI_C1_NTFS_COMMITTED_CACHE_BUDGET"));err!=nil{return err}
     if _,err:=c1SoRLocalConnectionConfig(c.WorkerDSN);err!=nil{return err}
     return nil
 }

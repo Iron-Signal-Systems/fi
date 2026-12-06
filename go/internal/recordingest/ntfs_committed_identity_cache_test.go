@@ -94,3 +94,33 @@ func TestNTFSCommittedPromotionRetainsInsertionOrder(t *testing.T){
         t.Fatalf("cache counters mixed identity types: %+v",counts)
     }
 }
+
+func TestNTFSCommittedCacheBudgetAndEviction(t *testing.T){
+    for _,tc:=range []struct{raw string;entries int}{
+        {"",1048576},{"64m",262144},{"512m",2097152},{"1g",4194304},{"4G",16777216},
+    }{
+        got,err:=ntfsCommittedCacheLimit(tc.raw)
+        if err!=nil||got!=tc.entries{t.Fatalf("budget %q: %d %v",tc.raw,got,err)}
+    }
+    for _,raw:=range []string{"0m","-1g","5g","1t","99","9223372036854775807g","garbage"}{
+        if _,err:=ntfsCommittedCacheLimit(raw);err==nil{t.Fatalf("invalid budget accepted: %q",raw)}
+    }
+    t.Setenv("FI_C1_NTFS_COMMITTED_CACHE_BUDGET","512m")
+    configured:=newNTFSCommittedIdentityCache()
+    if configured.objects.maxEntries!=2097152||len(configured.objects.objects)!=0{t.Fatal("configured budget not lazy")}
+    c:=newNTFSCommittedIdentityCacheWithLimit(2)
+    ctx,local,_:=committedNTFSTestContext(c)
+    obj:=ntfsCacheTestIdentity("v1")
+    for i,frn:=range []string{"1","2","3"}{
+        obj.FileReferenceNumber=frn
+        local.remember(10,obj,int64(i+1))
+    }
+    if err:=c.promoteConfirmed(ctx);err!=nil{t.Fatal(err)}
+    if len(c.objects.objects)!=2||c.objects.evictions!=1{t.Fatal("shared capacity not enforced")}
+    _,fresh,_:=committedNTFSTestContext(c)
+    obj.FileReferenceNumber="1"
+    if _,hit,_:=fresh.lookup(10,obj);hit{t.Fatal("old identity not evicted")}
+    obj.FileReferenceNumber="3"
+    if id,hit,err:=fresh.lookup(10,obj);!hit||id!=3||err!=nil{t.Fatal("recent identity lost")}
+    if fresh.maxEntries!=ntfsObjectCacheMaxEntries{t.Fatal("global budget multiplied into transaction cache")}
+}
