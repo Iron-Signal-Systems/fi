@@ -50,6 +50,9 @@ func currentBatchCapacity()*BatchCapacityAuthority{
 type batchAllocation struct{
  id string
  reserved uint64
+ // precharged is the existing measured footprint on recovery. Never
+ // grant a shrink credit through writer settlement.
+ precharged uint64
  finish func(uint64)error
 }
 
@@ -125,8 +128,10 @@ func(w *Writer) settleBatchAllocation()error{
   if !info.Mode().IsRegular()||info.Size()<0||uint64(info.Size())>^uint64(0)-used{return w.capacityFailure(errors.New("FI batch footprint invalid"))}
   used+=uint64(info.Size())
  }
- if used>a.reserved{return w.capacityFailure(fmt.Errorf("FI batch used %d bytes beyond %d reserved",used,a.reserved))}
- if err:=a.finish(used);err!=nil{return w.capacityFailure(err)}
+ growth:=uint64(0)
+ if used>a.precharged{growth=used-a.precharged}
+ if growth>a.reserved{return w.capacityFailure(fmt.Errorf("FI batch growth %d bytes beyond %d reserved",growth,a.reserved))}
+ if err:=a.finish(growth);err!=nil{return w.capacityFailure(err)}
  w.allocation=nil
  return nil
 }
