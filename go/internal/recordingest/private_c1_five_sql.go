@@ -49,6 +49,7 @@ type privateC1SourceJob struct {
 }
 type privateC1SQLJob struct {
     owner *privateC1FiveSQL // exact generation owner when using the persistent executor
+    reservedBytes int64 // shared executor signed-byte reservation, released on completion
     family privateP6Family
     rows []privateP6Record
     source *privateC1SourceAck
@@ -106,6 +107,7 @@ type privateC1FiveSQL struct {
     lanes [privateP6FamilyCount]*privateC1SQLLane
     jobs chan privateC1SQLJob // ONE shared ready queue; no family owns a SQL worker
     sharedExecutor *privateC1FiveSQL // process-owned executor, no generation state
+    readyByteBudget *c1SQLByteBudget // process-wide admitted ready + executing signed bytes
     readyOwner *c1ReadyOwner
     readyTicket *c1ReadyTicket
     submittedWG sync.WaitGroup // only this generation's jobs on the shared executor
@@ -416,6 +418,9 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
                 w.busyWorkers--
                 w.completedJobs++
                 w.mu.Unlock()
+            }
+            if job.reservedBytes>0{
+                w.readyByteBudget.release(job.reservedBytes)
             }
             if job.committed!=nil{
                 job.committed.err=err
@@ -1059,6 +1064,14 @@ func(w *privateC1FiveSQL) submitSQLJob(ctx context.Context,job privateC1SQLJob)e
     shared:=w.sharedExecutor!=nil
     if shared{
         job.owner=w
+        // Dependency-blocked USN work never reaches this admission point.
+        // SourceParent has its own writer and does not need this budget.
+        if budget:=w.sharedExecutor.readyByteBudget;budget!=nil{
+            bytes,err:=c1SQLJobSignedBytes(job.rows)
+            if err!=nil{return err}
+            if err=budget.acquire(ctx,w.ctx,bytes);err!=nil{return err}
+            job.reservedBytes=bytes
+        }
         w.submittedWG.Add(1)
     }
     var err error
@@ -1067,7 +1080,10 @@ func(w *privateC1FiveSQL) submitSQLJob(ctx context.Context,job privateC1SQLJob)e
     case <-w.ctx.Done():err=w.ctx.Err()
     case w.jobs<-job:return nil
     }
-    if shared{w.submittedWG.Done()}
+    if shared{
+        if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
+        w.submittedWG.Done()
+    }
     return err
 }
 

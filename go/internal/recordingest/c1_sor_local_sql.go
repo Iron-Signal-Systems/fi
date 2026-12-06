@@ -96,13 +96,15 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
     owner,cancel:=context.WithCancel(ctx)
     executor:=&privateC1FiveSQL{
         ctx:owner,cancel:cancel,dsn:dsn,maxWorkers:maxWorkers,
-        openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,maxWorkers*2),
+        openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,maxWorkers),
+        readyByteBudget:newC1SQLByteBudget(int64(maxWorkers)*(32<<20)),
         pids:make(map[int64]bool),
     }
     if err:=executor.startWorker(owner);err!=nil{cancel();lockSession.Close();return nil,nil,err}
     prep,err:=newC1P5RuntimePool(ctx,1)
     if err!=nil{executor.Close();lockSession.Close();return nil,nil,err}
-    fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d persistent=true generation_state=false\n",maxWorkers)
+    fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d ready_queue_max=%d admitted_signed_bytes_max=%d persistent=true generation_state=false\n",
+        maxWorkers,cap(executor.jobs),executor.readyByteBudget.limit)
     shared:=context.WithValue(ctx,c1SharedSQLContextKey{},executor)
     shared=context.WithValue(shared,c1SharedPrepContextKey{},prep)
     shared=context.WithValue(shared,c1ReadyOwnerContextKey{},ownership)
@@ -132,6 +134,13 @@ func(w *privateC1FiveSQL)sqlPoolSnapshot()map[string]int64{
         result["scale_downs"]=int64(e.scaleDowns)
         result["persistent_executor"]=1
         e.mu.Unlock()
+        if b:=e.readyByteBudget;b!=nil{
+            used,peak,waits:=b.snapshot()
+            result["sql_ready_signed_bytes_limit"]=b.limit
+            result["sql_ready_signed_bytes_current"]=used
+            result["sql_ready_signed_bytes_peak"]=peak
+            result["sql_ready_byte_waits"]=waits
+        }
     }
     if owner:=w.readyOwner;owner!=nil{
         owner.mu.Lock()
