@@ -74,3 +74,33 @@ func BenchmarkC1SparseCommitReadySingleGroup(b *testing.B){
         })
     }
 }
+
+func TestC1SingleGroupCommitReceiptAvoidsAllocation(t *testing.T){
+    tracker:=c1SparseReadyTestTracker(16)
+    rows:=make([]privateP6Record,8192)
+    for i:=range rows{rows[i].signedBatchIndex=30+i%2}
+    tracker.groups[15].expected=int64(len(rows))
+    allocs:=testing.AllocsPerRun(50,func(){
+        tracker.groups[15].source=0
+        if err:=tracker.CommitSource(rows);err!=nil{t.Fatal(err)}
+    })
+    if allocs!=0{t.Fatalf("single-group receipt allocates %.2f times",allocs)}
+    if tracker.groups[15].source!=8192{t.Fatal("receipt count changed")}
+    if err:=tracker.Seal(1);err!=nil{t.Fatal(err)}
+    if len(tracker.notifications)!=0{t.Fatal("uncommitted family announced")}
+}
+
+func TestC1CommitReceiptRevisitedGroupRuns(t *testing.T){
+    tracker:=c1SparseReadyTestTracker(3)
+    tracker.groups[0].expected=5
+    tracker.groups[2].expected=3
+    rows:=c1SparseReadyRows(0,1,4,5,1,0,1,4)
+    if err:=tracker.CommitSource(rows);err!=nil{t.Fatal(err)}
+    if tracker.groups[0].source!=5||tracker.groups[2].source!=3||tracker.groups[1].source!=0{
+        t.Fatal("revisited group run counts changed")
+    }
+    if err:=tracker.CommitFamily(c1SparseReadyRows(0,1,6));err==nil{
+        t.Fatal("invalid later group accepted")
+    }
+    if tracker.groups[0].typed!=0{t.Fatal("invalid receipt partially advanced group")}
+}
