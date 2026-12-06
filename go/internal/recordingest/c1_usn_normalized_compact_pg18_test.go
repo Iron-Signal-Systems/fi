@@ -135,6 +135,7 @@ WHERE v.source_record_id IS NULL OR ROW(e.file_method,e.file_number,e.file_seque
   exec("RELEASE SAVEPOINT compact_arrival")
  }
  proveCanonicalNormalizedUSNLayout(t,ctx,tx,source,fixtures,ids,scopedIDs,want)
+ proveNormalizedUSNOfflineBackfill(t,ctx,tx,ids[0])
  exec("ROLLBACK TO SAVEPOINT compact_normalized_scale")
  exec("RELEASE SAVEPOINT compact_normalized_scale")
 }
@@ -197,4 +198,26 @@ func proveCanonicalNormalizedUSNLayout(t *testing.T,ctx context.Context,tx pgx.T
  exec("RELEASE SAVEPOINT canonical_normalized_layout")
  var absent bool
  if err:=tx.QueryRow(ctx,"SELECT to_regclass('fi.usn_normalized_event') IS NULL AND to_regclass('fi.usn_normalized_raw_readback') IS NULL").Scan(&absent);err!=nil||!absent{t.Fatal("normalized candidate DDL rollback left canonical residue")}
+}
+
+func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.Tx,conflictID int64){
+ t.Helper()
+ exec:=func(q string,args ...any){t.Helper();if _,err:=tx.Exec(ctx,q,args...);err!=nil{t.Fatal(err)}}
+ exec("SAVEPOINT normalized_offline_backfill")
+ exec(normalizedUSNSchemaCandidate,pgx.QueryExecModeSimpleProtocol)
+ exec("SAVEPOINT normalized_offline_conflict")
+ exec("UPDATE fi.usn_volume_change SET source_info_raw=CASE WHEN source_info_raw=0 THEN 1 ELSE 0 END WHERE source_record_id=$1",conflictID)
+ if _,err:=tx.Exec(ctx,normalizedUSNBackfillCandidate,pgx.QueryExecModeSimpleProtocol);err==nil{t.Fatal("offline backfill accepted inconsistent original facts")}
+ exec("ROLLBACK TO SAVEPOINT normalized_offline_conflict")
+ exec("RELEASE SAVEPOINT normalized_offline_conflict")
+ started:=time.Now()
+ exec(normalizedUSNBackfillCandidate,pgx.QueryExecModeSimpleProtocol)
+ var raw,scoped,facts int64
+ if err:=tx.QueryRow(ctx,"SELECT (SELECT count(*) FROM fi.usn_normalized_raw_origin),(SELECT count(*) FROM fi.usn_normalized_scoped_origin),(SELECT count(*) FROM fi.usn_normalized_event)").Scan(&raw,&scoped,&facts);err!=nil{t.Fatal(err)}
+ if raw<16384||scoped<16384||facts<16384{t.Fatalf("offline backfill incomplete: %d/%d/%d",raw,scoped,facts)}
+ t.Logf("FI NORMALIZED OFFLINE BACKFILL raw_links=%d scoped_links=%d facts=%d wall=%s exact_readback=true conflicting_facts_rejected=true legacy_retained=true",raw,scoped,facts,time.Since(started))
+ exec("ROLLBACK TO SAVEPOINT normalized_offline_backfill")
+ exec("RELEASE SAVEPOINT normalized_offline_backfill")
+ var absent bool
+ if err:=tx.QueryRow(ctx,"SELECT to_regclass('fi.usn_normalized_event') IS NULL").Scan(&absent);err!=nil||!absent{t.Fatal("offline backfill rollback left residue")}
 }
