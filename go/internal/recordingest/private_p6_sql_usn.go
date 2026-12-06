@@ -44,6 +44,17 @@ func(w *privateP6SQLCoordinator) prepareSelectiveUSN(ctx context.Context,rows []
 func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     rows []privateP6Record,ids []int64)error{
     if len(rows)!=len(ids){return errors.New("FI P6 USN: source IDs mismatch")}
+    // Live SQL reports the complete module interval, including buffer
+    // drains and identity prefetch. Preserve historical clone timings.
+    liveTiming:=w.tx.canonicalDirect&&w.tx.schema=="fi"
+    if liveTiming{
+        started:=time.Now()
+        defer func(){
+            elapsed:=time.Since(started)
+            w.profile.Projection+=elapsed
+            w.profile.OtherProjection+=elapsed
+        }()
+    }
     // Volume changes need no per-event NTFS identity UPSERT or prior header
     // visibility. Accumulate validated exact signed rows in bounded COPY,
     // within this SAME USN transaction and before its SQL commit acknowledgment.
@@ -56,11 +67,14 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     // as FileObservation, but keeps its original USN source-record FK.
     // Use a transaction-local bulk state, never a cross-generation queue.
     nested:=newFileObservationBulkState()
-    startedPrepare:=time.Now()
+    var startedPrepare time.Time
+    if !liveTiming{startedPrepare=time.Now()}
     prepared,err:=w.prepareSelectiveUSN(ctx,rows,ids)
-    elapsedPrepare:=time.Since(startedPrepare)
-    w.profile.Projection+=elapsedPrepare
-    w.profile.OtherProjection+=elapsedPrepare
+    if !liveTiming{
+        elapsedPrepare:=time.Since(startedPrepare)
+        w.profile.Projection+=elapsedPrepare
+        w.profile.OtherProjection+=elapsedPrepare
+    }
     if err!=nil{return err}
     // Preserve the historical clone and noncanonical projector paths.
     bulkEnabled:=w.tx.canonicalDirect&&w.tx.schema=="fi"
@@ -79,8 +93,7 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
         if err:=c1ProjectSelectiveBulkWithLimits(ctx,w.tx,w.sourceID,pending,nested,limits);err!=nil{return err}
         elapsed:=time.Since(started)
         bulkWall+=elapsed
-        w.profile.Projection+=elapsed
-        w.profile.OtherProjection+=elapsed
+        if !liveTiming{w.profile.Projection+=elapsed;w.profile.OtherProjection+=elapsed}
         bulkCalls++
         bulkRows+=len(pending)
         clear(pending)
@@ -140,7 +153,8 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
             r.prepared.Record.RecordKind!="USNCustodyExclusion" {
             if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
         }
-        started:=time.Now()
+        var started time.Time
+        if !liveTiming{started=time.Now()}
         var err error
         if r.prepared.Record.RecordKind=="USNSelectiveObservation"{
             p,ok:=prepared[i]
@@ -155,9 +169,11 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
         }else{
             err=ProjectSourceRecord(rowCtx,w.tx,w.sourceID,ids[i],r.prepared)
         }
-        elapsed:=time.Since(started)
-        w.profile.Projection+=elapsed
-        w.profile.OtherProjection+=elapsed
+        if !liveTiming{
+            elapsed:=time.Since(started)
+            w.profile.Projection+=elapsed
+            w.profile.OtherProjection+=elapsed
+        }
         if err!=nil{return err}
     }
     if err:=copyState.flush(ctx,w.tx);err!=nil{return err}
