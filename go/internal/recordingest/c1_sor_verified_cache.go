@@ -215,7 +215,23 @@ func c1NativeBVerifyCachedGroups(ctx context.Context,conn *pgx.Conn,
 func c1NativeBVerifyReceiverCommitReadyGroups(ctx context.Context,
     p c1NativeBPlan,cfg c1NativeBCustodyConfig,
     onGroup func(int,bool)error)error{
-    if ctx==nil||onGroup==nil||p.SQLSchema!="fi"||
+    if onGroup==nil{return errors.New("C1 B: missing group callback")}
+    if err:=c1NativeBValidateReceiverPlan(ctx,p,cfg);err!=nil{return err}
+    groups,err:=c1SoRGroupPlan(p.Batches,int(p.Start.StartBatchIndex))
+    if err!=nil{return err}
+    for i:=range groups{
+        if err:=ctx.Err();err!=nil{return err}
+        if err:=onGroup(i+1,false);err!=nil{return err}
+        if err:=onGroup(i+1,true);err!=nil{return err}
+    }
+    return nil
+}
+
+// Independently bind the entire original receiver roster before accepting
+// any commit notification. Canonical groups may then be proved in arrival
+// order, because no sequential original-data stream remains to consume.
+func c1NativeBValidateReceiverPlan(ctx context.Context,p c1NativeBPlan,cfg c1NativeBCustodyConfig)error{
+    if ctx==nil||p.SQLSchema!="fi"||
         cfg.BenchmarkClone||cfg.VerifiedCacheRoot!=""||
         cfg.ReceiverVerifiedCacheRoot==""{
         return errors.New("C1 B: receiver-authenticated live commit-ready group verification required")
@@ -238,15 +254,6 @@ func c1NativeBVerifyReceiverCommitReadyGroups(ctx context.Context,
             b.Manifest.DataBytes!=signed.Manifest.DataBytes{
             return fmt.Errorf("C1 B: receiver authenticated batch %d differs from canonical SQL ledger",i)
         }
-    }
-    groups,err:=c1SoRGroupPlan(p.Batches,int(p.Start.StartBatchIndex))
-    if err!=nil{return err}
-    for i:=range groups{
-        if err:=ctx.Err();err!=nil{return err}
-        // B never controls P5, P6 or SQL. Original C1 commit-ready
-        // notifications and per-group SQL coverage gate each PASS.
-        if err:=onGroup(i+1,false);err!=nil{return err}
-        if err:=onGroup(i+1,true);err!=nil{return err}
     }
     return nil
 }
