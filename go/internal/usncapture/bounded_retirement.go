@@ -142,6 +142,12 @@ func RemainingBoundedRetirementFiles(source string,r BoundedRetirementRecord)([]
  s,err:=boundedRetirementStore(source)
  if err!=nil{return nil,err}
  if err:=validateBoundedRetirement(s,r,false);err!=nil{return nil,err}
+ return remainingVerifiedRetirementFiles(source,r)
+}
+
+// Only called after validateBoundedRetirement in the same guarded
+// authority operation. Still independently checks every surviving file.
+func remainingVerifiedRetirementFiles(source string,r BoundedRetirementRecord)([]RetirementFile,error){
  var out []RetirementFile
  for _,f:=range r.Files(){
   if filepath.Base(f.Name)!=f.Name||strings.ContainsAny(f.Name,":/\\"){return nil,ErrCorrupt}
@@ -174,7 +180,7 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
  var priorBytes uint64
  if prior!=nil{
   if err:=validateBoundedRetirement(s,*prior,false);err!=nil{return zero,false,err}
-  remaining,err:=RemainingBoundedRetirementFiles(source,*prior)
+  remaining,err:=remainingVerifiedRetirementFiles(source,*prior)
   if err!=nil||len(remaining)!=0{return zero,false,errors.Join(err,ErrRetentionNotAuthorized)}
   before,chain=prior.Floor.After,prior.Floor.SourceChainSHA256
   previous,previousHistory=&prior.Floor,&prior.History
@@ -202,7 +208,7 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
  r.SHA256,err=boundedRetirementDigest(r)
  if err!=nil{return zero,false,err}
  if err:=validateBoundedRetirement(s,r,false);err!=nil{return zero,false,err}
- remaining,err:=RemainingBoundedRetirementFiles(source,r)
+ remaining,err:=remainingVerifiedRetirementFiles(source,r)
  if err!=nil||!reflect.DeepEqual(remaining,r.Files()){return zero,false,errors.Join(err,ErrCorrupt)}
  if err:=ctx.Err();err!=nil{return zero,false,err}
  return r,true,nil
@@ -302,4 +308,19 @@ func(s *Store)AdoptCompletedWorkingCleanup(r BoundedRetirementRecord)error{
  s.authorityRawPrefixBytes=r.ReclaimedRawPrefixBytes
  s.authorityFloorSHA256=r.SHA256
  return nil
+}
+
+
+// RetirementSourceCaughtUp is a scheduling hint ONLY. A caller supplies
+// a boundary established by a complete, guarded authority pass. The
+// cursor snapshot is read with the normal native replacement protection;
+// neither equality nor this helper authorizes retirement or credit.
+// A different source identity or regressed cursor is an error, not idle.
+func RetirementSourceCaughtUp(source string,before Cursor)(bool,error){
+ if !filepath.IsAbs(source)||filepath.Base(source)!=before.ScopeID{return false,ErrConflict}
+ if err:=validateCursor(before);err!=nil{return false,err}
+ processed,err:=readCursor(filepath.Join(source,processedName))
+ if err!=nil{return false,err}
+ if !sameIdentity(before,processed)||!cursorAtOrBefore(before.NextUSN,processed.NextUSN){return false,ErrConflict}
+ return processed==before,nil
 }

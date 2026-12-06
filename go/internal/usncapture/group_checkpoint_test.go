@@ -160,3 +160,31 @@ func TestGroupCommitAfterRestartRetainsFullSourceVerification(t *testing.T){
  if err:=reopened.CommitPublicationGroup(proof);err!=nil{t.Fatal(err)}
  if reopened.ProcessingCursor().NextUSN!=intervals[1].Segment.Batch.NextUSN{t.Fatal("restart did not commit group")}
 }
+
+
+func TestRetirementSourceCaughtUpDoesNotConfusePendingCustodyWithIdle(t *testing.T){
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ dir:=filepath.Join(t.TempDir(),first.ScopeID)
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+ if idle,err:=RetirementSourceCaughtUp(dir,anchor);err!=nil||!idle{t.Fatalf("initial idle: %v %v",idle,err)}
+ store,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ for _,x:=range intervals{if err:=store.Append(x.Segment.Batch);err!=nil{t.Fatal(err)}}
+ // Captured but unprocessed data cannot yet be retired.
+ if idle,err:=RetirementSourceCaughtUp(dir,anchor);err!=nil||!idle{t.Fatalf("capture-only: %v %v",idle,err)}
+ selected,_,err:=store.NextPublicationGroup()
+ if err!=nil{t.Fatal(err)}
+ if err:=store.BeginPublicationGroup(selected);err!=nil{t.Fatal(err)}
+ proof,err:=VerifyVolumePublicationGroup(context.Background(),intervals,writeGroupFixture(t,intervals,false))
+ if err!=nil{t.Fatal(err)}
+ if err:=store.CommitPublicationGroup(proof);err!=nil{t.Fatal(err)}
+ if idle,err:=RetirementSourceCaughtUp(dir,anchor);err!=nil||idle{t.Fatalf("processed data awaiting retirement: %v %v",idle,err)}
+ current:=store.ProcessingCursor()
+ if idle,err:=RetirementSourceCaughtUp(dir,current);err!=nil||!idle{t.Fatalf("caught up: %v %v",idle,err)}
+ wrong:=current;wrong.JournalID="999"
+ if _,err:=RetirementSourceCaughtUp(dir,wrong);!errors.Is(err,ErrConflict){t.Fatalf("changed journal accepted: %v",err)}
+ if err:=atomicWrite(filepath.Join(dir,processedName),mustJSON(anchor));err!=nil{t.Fatal(err)}
+ if _,err:=RetirementSourceCaughtUp(dir,current);!errors.Is(err,ErrConflict){t.Fatalf("regressed cursor accepted: %v",err)}
+}

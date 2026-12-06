@@ -37,6 +37,9 @@ type usnRetirementTransaction struct{
  scope,source,state string
  accountingID string
  verify usncapture.RetentionCustodyVerifier
+ original usncapture.Cursor
+ idleBoundary usncapture.Cursor
+ idleUntil time.Time
 }
 func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness,drive string)(*usnRetirementTransaction,error){
  if a==nil||c.SourceScopes[drive]==""{return nil,ficustody.ErrAccountingAccess}
@@ -58,7 +61,7 @@ func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,
  verify,err:=newUSNRetentionCoverageForPolicy(c,roots,drive,sourceOnly)
  if err!=nil{return nil,err}
  if _,err:=ficustody.InspectBoundedRetirementState(working,c.Writers);err!=nil{return nil,err}
- return &usnRetirementTransaction{a:a,working:working,writers:c.Writers,scope:scope,source:source,state:state,accountingID:scopes[usncapture.RetentionSourceLane].workingRootID(),verify:verify},nil
+ return &usnRetirementTransaction{a:a,working:working,writers:c.Writers,scope:scope,source:source,state:state,accountingID:scopes[usncapture.RetentionSourceLane].workingRootID(),verify:verify,original:seed.Source},nil
 }
 func(t *usnRetirementTransaction)rootID()string{if t.accountingID!=""{return t.accountingID};return t.metadataRootID()}
 func(t *usnRetirementTransaction)metadataRootID()string{return strings.ToLower(t.working.Identity.FinalPath)}
@@ -149,10 +152,27 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
  if t==nil||ctx==nil{return 0,false,ficustody.ErrAccountingAccess}
  t.mu.Lock()
  defer t.mu.Unlock()
+ // No cache of a custody or deletion proof. Skip only when the last
+ // successful guarded pass exhausted the committed source and its
+ // exact durable cursor has not moved. Periodically revalidate even
+ // unchanged state. Sender/observation backpressure is NOT idle.
+ if time.Now().Before(t.idleUntil){
+  caught,readErr:=usncapture.RetirementSourceCaughtUp(t.source,t.idleBoundary)
+  if readErr==nil&&caught{return 0,false,nil}
+ }
+ t.idleUntil=time.Time{}
+ t.idleBoundary=usncapture.Cursor{}
+ var idle usncapture.Cursor
  guard,err:=ficustody.TryBoundedCleanupGuard(t.working,t.writers,true)
  if errors.Is(err,ficustody.ErrCleanupBusy){return 0,false,nil}
  if err!=nil{return 0,false,err}
- defer func(){err=errors.Join(err,guard.Close())}()
+ defer func(){
+  err=errors.Join(err,guard.Close())
+  if err==nil&&idle!=(usncapture.Cursor{}){
+   t.idleBoundary=idle
+   t.idleUntil=time.Now().Add(time.Minute)
+  }
+ }()
  err=ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
   prior,old,err:=t.readFloor(dir)
   if err!=nil{return err}
@@ -162,7 +182,15 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
    if err!=nil{return err}
   }
   next,ok,err:=usncapture.PrepareBoundedRetirement(ctx,t.source,t.state,prior,t.verify)
-  if err!=nil||!ok{return err}
+  if err!=nil{return err}
+  if !ok{
+   before:=t.original
+   if prior!=nil{before=prior.After()}
+   caught,err:=usncapture.RetirementSourceCaughtUp(t.source,before)
+   if err!=nil{return err}
+   if caught{idle=before}
+   return nil
+  }
   if err:=t.publishFloor(dir,old,next);err!=nil{return err}
   advanced=true
   n,err:=t.cleanup(ctx,next)
