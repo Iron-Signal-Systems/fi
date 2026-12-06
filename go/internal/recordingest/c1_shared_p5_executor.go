@@ -72,11 +72,7 @@ func(p *privateP5Pool)spawnSharedP5Locked(){
                 stat.Prepare+=task.line.prepareTime
                 stat.Records++
                 stat.Bytes+=uint64(len(task.line.raw))
-                outputStarted:=time.Now()
-                select{
-                case <-s.ctx.Done():
-                case s.output<-task.line:stat.OutputWait+=time.Since(outputStarted)
-                }
+                stat.OutputWait+=c1P5DeliverPrepared(s.ctx,s.output,task.line)
             }
             s.onFinished(family)
             e.busy.Add(-1)
@@ -133,4 +129,20 @@ func(e *c1SharedP5Executor) releaseTask(task *privateP5Task){
     // idle wrappers cannot retain a completed generation's evidence.
     *task=privateP5Task{}
     e.taskPool.Put(task)
+}
+
+// An immediately available output channel has no backpressure interval.
+// Measure only a genuinely blocked delivery; retain exact cancellation
+// and ordered-consumer semantics without timing every successful send.
+func c1P5DeliverPrepared(ctx context.Context,output chan<- privateParallelLine,line privateParallelLine)time.Duration{
+    select{
+    case <-ctx.Done():return 0
+    case output<-line:return 0
+    default:
+    }
+    started:=time.Now()
+    select{
+    case <-ctx.Done():return 0
+    case output<-line:return time.Since(started)
+    }
 }
