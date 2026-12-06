@@ -156,3 +156,14 @@ func TestC1ReadyInterleavePreservesSourceChronology(t *testing.T){
         t.Fatal("READY interleave changed per-source chronology or added cross-source dependency")
     }
 }
+
+func TestC1RawVolumeLaneUsesBoundedLargerHandoffs(t *testing.T){
+    buffers,err:=newC1NativeP6Buffers(1,c1SoRLocalNoopSink{})
+    if err!=nil{t.Fatal(err)}
+    if buffers.usnVolume.limit.rows!=8192||buffers.usnVolume.limit.bytes!=8<<20{
+        t.Fatalf("raw volume lane regressed: %+v",buffers.usnVolume.limit)
+    }
+    if buffers.lanes[privateP6USN].limit.rows!=512{
+        t.Fatal("stateful USN dependency lane unexpectedly changed")
+    }
+}

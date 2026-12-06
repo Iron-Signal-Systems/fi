@@ -21,7 +21,10 @@ import (
 
 type usnVolumeChangeCopyContextKey struct{}
 
-const usnVolumeChangeCopyMaxRows = 512
+const (
+    usnVolumeChangeCopyMaxRows = 8192
+    usnVolumeChangeCopyMaxBytes = 8 << 20
+)
 
 type usnVolumeChangeCopyCandidate struct {
     sourceRecordID int64
@@ -35,6 +38,7 @@ type usnVolumeChangeCopyCandidate struct {
 
 type usnVolumeChangeCopyState struct {
     rows [][]any
+    bytes int
     committed int64
     calls int64
     wall time.Duration
@@ -71,7 +75,16 @@ func(s *usnVolumeChangeCopyState) add(ctx context.Context,tx pgx.Tx,c usnVolumeC
     journal,err:=usnVolumeNumericString(c.payload.JournalID);if err!=nil{return err}
     start,err:=usnVolumeNumericString(c.payload.StartUSN);if err!=nil{return err}
     next,err:=usnVolumeNumericString(c.payload.NextUSN);if err!=nil{return err}
-    if len(s.rows)>=usnVolumeChangeCopyMaxRows {
+    // Conservative retained-value accounting includes interface slots,
+    // numeric objects, fixed fields and variable text/byte values. Keep
+    // the SQL COPY buffer bounded independently of the signed P6 lane.
+    size:=1024+len(c.sourceID)+len(c.scope)+len(c.fileName)+len(c.digest)+
+        len(c.payload.Change.FileIdentity.MethodVersion)+len(c.payload.Change.ParentIdentity.MethodVersion)
+    if size>usnVolumeChangeCopyMaxBytes{
+        return errors.New("FI USN volume COPY: row exceeds byte limit")
+    }
+    if len(s.rows)>0&&(len(s.rows)>=usnVolumeChangeCopyMaxRows||
+        size>usnVolumeChangeCopyMaxBytes-s.bytes){
         if err=s.flush(ctx,tx);err!=nil{return err}
     }
     s.rows=append(s.rows,[]any{
@@ -83,7 +96,8 @@ func(s *usnVolumeChangeCopyState) add(ctx context.Context,tx pgx.Tx,c usnVolumeC
         c.observedAt,int16(2),int16(c.minor),int64(c.reason),
         int64(c.sourceInfo),int64(c.securityID),int64(c.attributes),c.fileName,
     })
-    if len(s.rows)==usnVolumeChangeCopyMaxRows{return s.flush(ctx,tx)}
+    s.bytes+=size
+    if len(s.rows)>=usnVolumeChangeCopyMaxRows||s.bytes>=usnVolumeChangeCopyMaxBytes{return s.flush(ctx,tx)}
     return nil
 }
 
@@ -99,6 +113,8 @@ func(s *usnVolumeChangeCopyState) flush(ctx context.Context,tx pgx.Tx)error{
     if copied!=n{return fmt.Errorf("FI original USN volume change COPY short write %d of %d",copied,n)}
     s.committed+=copied
     s.calls++
-    s.rows=nil
+    clear(s.rows)
+    s.rows=s.rows[:0]
+    s.bytes=0
     return nil
 }

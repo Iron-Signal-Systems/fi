@@ -180,7 +180,7 @@ func newPrivateP6Buffers(window int,sink privateP6SQLHandoff)(*privateP6Buffers,
     b.lanes[privateP6File].limit=privateP6Limits{rows:8192,bytes:32<<20}
     b.lanes[privateP6Coverage].limit=privateP6Limits{rows:512,bytes:8<<20}
     b.lanes[privateP6USN].limit=privateP6Limits{rows:512,bytes:8<<20}
-    b.usnVolume.limit=privateP6Limits{rows:512,bytes:8<<20}
+    b.usnVolume.limit=privateP6Limits{rows:usnVolumeChangeCopyMaxRows,bytes:usnVolumeChangeCopyMaxBytes}
     b.lanes[privateP6Other].limit=privateP6Limits{rows:512,bytes:8<<20}
     return b,nil
 }
