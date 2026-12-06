@@ -728,6 +728,16 @@ func (s *Store) recoverLocked() error {
 		return err
 	}
 	position := processed
+    // A bounded authority floor was independently verified and all its
+    // retired objects proved absent before this call. Validate the entire
+    // surviving suffix here rather than reading it once at adoption and
+    // again for capture-cursor recovery.
+    var floorPosition uint64
+    boundedFloor:=s.authorityFloorSHA256!=""&&s.retention!=nil
+    if boundedFloor{
+        floorPosition,_=strconv.ParseUint(s.retention.After.NextUSN,10,64)
+        if floorPosition>processed{return ErrConflict}
+    }
 	for _, name := range items {
 		seg, err := s.loadSegmentLocked(name)
 		if err != nil {
@@ -735,6 +745,10 @@ func (s *Store) recoverLocked() error {
 		}
 		start, _ := strconv.ParseUint(seg.Batch.StartUSN, 10, 64)
 		end, _ := strconv.ParseUint(seg.Batch.NextUSN, 10, 64)
+        if boundedFloor{
+            if start!=floorPosition{return fmt.Errorf("%w: expected surviving interval %d, got %d",ErrGap,floorPosition,start)}
+            floorPosition=end
+        }
 		if end <= processed {
 			continue
 		}
@@ -743,6 +757,9 @@ func (s *Store) recoverLocked() error {
 		}
 		position = end
 	}
+    if boundedFloor&&floorPosition<position{
+        return fmt.Errorf("%w: retired suffix ends at %d before committed boundary %d",ErrGap,floorPosition,position)
+    }
 	if position < capture {
 		return fmt.Errorf("%w: capture cursor outran durable segments", ErrGap)
 	}

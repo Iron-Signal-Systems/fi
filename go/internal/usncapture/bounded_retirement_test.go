@@ -77,4 +77,14 @@ func TestBoundedRetirementBindsNativeHistoryAndSenderCustody(t *testing.T){
   if err!=nil||h.readOnly!=readOnly||len(h.transitions)!=1{t.Fatal("retired directory history restart",err)}
  }
  if _,err:=OpenBoundedAccounted(source,seed,DefaultMaxPendingBytes,a);err==nil{t.Fatal("raw absence without authority floor accepted")}
+ // Exercise the combined recovery traversal with a surviving native
+ // interval, then with an artificial gap in its committed suffix.
+ next:=exampleBatch(reopened.CaptureCursor(),200,300)
+ raw,err=json.Marshal(next);if err!=nil{t.Fatal(err)}
+ nextReceipt:=records.USNCustodyExclusionReceipt{Version:records.USNCustodyExclusionVersion,ObservedAt:next.ObservedAt,CaptureScopeID:next.ScopeID,JournalID:next.JournalID,VolumeIdentity:next.VolumeIdentity,StartUSN:next.StartUSN,NextUSN:next.NextUSN,OriginalReadSHA256:retentionHash(raw),RetainedBatchSHA256:retentionHash(raw),ExcludedRecordsSHA256:retentionHash(nil),OriginalRecordCount:len(next.Records),RetainedRecordCount:len(next.Records),Policy:records.USNCustodyExclusionNone}
+ if err:=reopened.AppendNativeAttested(next,nextReceipt,seed.InitialState,retentionHash(seed.InitialState));err!=nil{t.Fatal(err)}
+ again,err:=OpenBoundedAccountedAtRetirement(source,seed,DefaultMaxPendingBytes,a,&got)
+ if err!=nil||again.CaptureCursor().NextUSN!="300"||again.ProcessingCursor()!=r.After(){t.Fatal("surviving suffix recovery",err)}
+ if err:=os.Remove(filepath.Join(source,segmentNameMust("200")));err!=nil{t.Fatal(err)}
+ if _,err:=OpenBoundedAccountedAtRetirement(source,seed,DefaultMaxPendingBytes,a,&got);err==nil{t.Fatal("missing surviving suffix accepted")}
 }

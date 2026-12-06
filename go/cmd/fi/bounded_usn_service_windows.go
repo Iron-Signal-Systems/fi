@@ -65,6 +65,13 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  if err:=config.ResolvePublicationSettings(&base);err!=nil{return err}
  if ctx==nil||report==nil||ready==nil||snapshot.USNCaptureEvery<=0||snapshot.USNProcessingEvery<=0||
   snapshot.USNCaptureMaxBytes==0||base.Collector.USNMode!="volume-source-v1"{return ficustody.ErrAccountingAccess}
+ started:=time.Now()
+ phase:=started
+ mark:=func(name,scope string){
+  now:=time.Now()
+  _,_=fmt.Fprintf(os.Stderr,"FI_USN_STARTUP phase=%s scope=%s duration_ms=%d elapsed_ms=%d\n",name,scope,now.Sub(phase).Milliseconds(),now.Sub(started).Milliseconds())
+  phase=now
+ }
  settings:=base.ProducerResources.USN
  if err:=settings.Validate();err!=nil{return err}
  inventory,err:=volumeinventory.Discover(ctx)
@@ -78,6 +85,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  if err:=appendHostVolumeCoverageGaps(gaps,report);err!=nil{return err}
  routes,err:=planBoundedUSNSources(startup,groups)
  if err!=nil{return err}
+ mark("source-discovery","all")
  capacityCtx,cancel:=context.WithCancel(context.WithoutCancel(ctx))
  defer cancel()
  runtime,err:=storagebroker.OpenProducerRuntime(capacityCtx,startup,ficustody.USNProducer,spool.ReplayLimits{
@@ -90,6 +98,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  if err!=nil{return err}
  native,err:=ficustody.VerifyBoundedInstalledPlacement(startup.Placement,startup.Writers,startup.SourceGUIDs)
  if err!=nil{return err}
+ mark("runtime-admission","all")
  var guards []io.Closer
  defer func(){for _,g:=range guards{retErr=errors.Join(retErr,g.Close())}}()
  var owners []io.Closer
@@ -118,6 +127,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   owners=append(owners,captureOwner)
   bundles=append(bundles,boundedUSNRuntimeBundle{route:route,lane:lane,seed:seed,auditWitness:auditWitness})
  }
+ mark("source-ownership","all")
  if err:=process.InstallProducerCPUJob(settings.MaxCPUPercent);err!=nil{return err}
  sampler,err:=process.NewProducerCPUSampler(settings.MaxCPUPercent)
  if err!=nil{return err}
@@ -130,6 +140,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  // Recover through the exact native volume capability, not a global
  // default spool. No observation ownership is acquired by FIUSNEngine:
  // governed NTFS observation remains an independent collector lane.
+ mark("resource-admission","all")
  for i:=range bundles{
   b:=&bundles[i]
   g:=b.route.Group
@@ -152,6 +163,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   }
   if _,err:=b.lane.Spool.RecoverPrepared();err!=nil{return err}
   if err:=b.store.ReplayCommittedCheckpointReleases(b.lane.Spool.PublishRelease);err!=nil{return err}
+  mark("source-recovery",g.CaptureScopeID)
  }
  // Repeat installed native identity checks after all recovery work.
  // Historical directory classification comes solely from the original
@@ -169,6 +181,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   a:=capturecapacity.Authority{Reserve:b.lane.Capacity.Reserve,Poison:b.lane.Capacity.Poison}
   if err:=usncapture.PublishBoundedSenderProof(filepath.Join(b.route.Lane.Producer.Release,usncapture.BoundedSenderProofName),b.store,g.VolumeIdentity.VolumeGUID,b.seed.WorkingRootSHA256,b.seed.PoolRootSHA256,a);err!=nil{return err}
  }
+ mark("post-recovery-native-verification","all")
  // Release recovery guards only after every source has opened its
  // verified floor, replayed releases and published its sender proof.
  for len(guards)>0{
@@ -215,6 +228,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  // The existing supervisor joins all workers on cancellation. If it
  // exits early because reporting failed, cancel and join the remaining
  // workers before closing capacity and native ownership handles.
+ mark("workers-ready","all")
  ready()
  return superviseBoundedUSNWorkers(workers,stop,count,exits,report)
 }

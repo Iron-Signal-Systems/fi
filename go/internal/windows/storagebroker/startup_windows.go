@@ -12,6 +12,7 @@ import (
  "os"
  "strings"
  "sync"
+ "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "golang.org/x/sys/windows"
@@ -142,9 +143,17 @@ func verifyAuthorityProcess()error{
 // publishes a ready listener or creates a fallback ledger.
 func Start(ctx context.Context,c StartupConfig,ready func())error{
  if ctx==nil||ready==nil||c.MaxInventoryNodes==0||strings.TrimSpace(c.SourceID)==""||strings.TrimSpace(c.SourceID)!=c.SourceID{return ficustody.ErrAccountingAccess}
+ started:=time.Now()
+ phase:=started
+ mark:=func(name string){
+  now:=time.Now()
+  _,_=fmt.Fprintf(os.Stderr,"FI_STORAGE_STARTUP phase=%s duration_ms=%d elapsed_ms=%d\n",name,now.Sub(phase).Milliseconds(),now.Sub(started).Milliseconds())
+  phase=now
+ }
  if err:=verifyAuthorityProcess();err!=nil{return err}
  if err:=VerifyStorageSCMContracts();err!=nil{return err}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ mark("scm-admission")
  // Fresh installer readback is not appropriate for rotated spool ACLs.
  // Startup validates the stable root witnesses; runtime lane admission
  // and the native exclusion seed must separately admit rotated objects.
@@ -159,9 +168,11 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   if c.SourceGUIDs[lane.Drive]==""||!strings.EqualFold(c.SourceGUIDs[lane.Drive],sourceByDrive[lane.Drive]){return ficustody.ErrAccountingAccess}
  }
  if len(seen)!=len(c.SourceGUIDs){return ficustody.ErrAccountingAccess}
+ mark("native-root-admission")
  var inventory []ficustody.AccountedRoot
  if c.independentCapacity(){inventory,err=ficustody.MeasureIndependentProducerInventory(ctx,c.Placement,roots,c.ProducerCapacity,c.MaxInventoryNodes)}else{inventory,err=ficustody.MeasureBoundedRootInventory(ctx,roots,c.MaxInventoryNodes)}
  if err!=nil{return err}
+ mark("measured-inventory")
  // Recheck quiescence after potentially lengthy inventory. SCM
  // dependency enforcement is still required to close the start race.
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
@@ -186,6 +197,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if err:=verifyAuthorityProcess();err!=nil{return err}
  if err:=VerifyStorageSCMContracts();err!=nil{return err}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ mark("accounting-session-admission")
  // Root inventory verified the bounded pool ACL, and the current SCM
  // token contains the exact authority SID. The installed source identity
  // and sender SID are the only inputs to the native policy factory.
@@ -202,17 +214,21 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   if err:=t.recoverCommitted(ctx);err!=nil{return err}
   cleanup=append(cleanup,t)
  }
+ mark("usn-retirement-recovery")
  securityCleanup,err:=newSecurityWorkingCleanup(a,c,roots)
  if err!=nil{return err}
  if err:=securityCleanup.step(ctx,true);err!=nil{return err}
+ mark("security-cleanup-recovery")
  baselineCleanup,err:=newBaselineWorkingCleanup(a,c,roots)
  if err!=nil{return err}
  for _,b:=range baselineCleanup{if err:=b.step(ctx,true);err!=nil{return err}}
  if err:=requireStoppedWriters(serviceStatus);err!=nil{return err}
+ mark("baseline-cleanup-recovery")
  child,cancel:=context.WithCancel(ctx)
  var joined sync.WaitGroup
  defer func(){cancel();joined.Wait()}()
  err=serveWithReclamation(child,sessions,storageWriterRoles[:],func(){
+  mark("listener-ready")
   ready()
   joined.Add(1)
   go func(){defer joined.Done();securityCleanup.run(child)}()

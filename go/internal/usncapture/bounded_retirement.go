@@ -221,18 +221,11 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
 func(s *Store)adoptStartupRetirement(r BoundedRetirementRecord)error{
  if err:=validateBoundedRetirement(s,r,true);err!=nil{return err}
  if _,err:=os.Lstat(filepath.Join(s.dir,retentionFloorName));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrRetentionNotAuthorized)}
- remaining,err:=RemainingBoundedRetirementFiles(s.dir,r)
+ remaining,err:=remainingVerifiedRetirementFiles(s.dir,r)
  if err!=nil||len(remaining)!=0{return errors.Join(err,ErrRetentionNotAuthorized)}
- names,err:=s.listLocked()
- if err!=nil{return err}
- expected:=r.After().NextUSN
- for _,name:=range names{
-  seg,err:=loadSegmentAt(s.dir,name,s.capture)
-  if err!=nil{return err}
-  if seg.Batch.StartUSN!=expected{return ErrGap}
-  expected=seg.Batch.NextUSN
- }
- if !cursorAtOrBefore(s.capture.NextUSN,expected){return ErrGap}
+ // openStoreWithRetirement immediately runs recoverLocked before
+ // exposing the Store. That traversal verifies the entire surviving
+ // suffix from this floor, including the processed/capture boundaries.
  s.retention=&r.Floor
  s.authorityRawPrefixBytes=r.ReclaimedRawPrefixBytes
  s.authorityFloorSHA256=r.SHA256
@@ -254,7 +247,7 @@ func OpenBoundedDirectoryHistoryAtRetirement(source string,seed BoundedSourceSee
  if err!=nil{return nil,err}
  if s.boundedOriginal.WitnessSHA256!=seed.WitnessSHA256{return nil,ErrConflict}
  if err:=validateBoundedRetirement(s,*retired,true);err!=nil{return nil,err}
- remaining,err:=RemainingBoundedRetirementFiles(source,*retired)
+ remaining,err:=remainingVerifiedRetirementFiles(source,*retired)
  if err!=nil||len(remaining)!=0{return nil,errors.Join(err,ErrRetentionNotAuthorized)}
  h,err:=openDirectoryHistoryAtFloor(source,seed.Source,retired.History)
  if err!=nil{return nil,err}
