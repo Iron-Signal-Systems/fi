@@ -19,6 +19,7 @@ import (
 // still select the exact preparer and telemetry; they do not own workers.
 type c1SharedP5Executor struct{
     tasks chan *privateP5Task
+    taskPool sync.Pool // wrapper only; never recycles signed bytes or decoded payload
     mu sync.Mutex // worker creation only; never acquired per completed record
     min,max int
     live,outstanding,busy,peakBusy atomic.Int64
@@ -81,6 +82,7 @@ func(p *privateP5Pool)spawnSharedP5Locked(){
             e.busy.Add(-1)
             e.outstanding.Add(-1)
             e.processed.Add(1)
+            e.releaseTask(task)
             s.wg.Done()
         }
     }()
@@ -113,4 +115,22 @@ func c1P5RaisePeak(peak *atomic.Int64,value int64){
     for old:=peak.Load();value>old;old=peak.Load(){
         if peak.CompareAndSwap(old,value){return}
     }
+}
+
+// The worker transfers a value copy of privateParallelLine to the output
+// channel. Only the task wrapper is reusable; all referenced evidence
+// stays immutable and owned by the downstream preparation/SQL pipeline.
+func(e *c1SharedP5Executor) acquireTask(line privateParallelLine,s *privateP5Session)*privateP5Task{
+    task,ok:=e.taskPool.Get().(*privateP5Task)
+    if !ok{task=&privateP5Task{}}
+    task.line=line
+    task.stream=s
+    return task
+}
+
+func(e *c1SharedP5Executor) releaseTask(task *privateP5Task){
+    // Clear every reference, including raw bytes and typed payloads, so
+    // idle wrappers cannot retain a completed generation's evidence.
+    *task=privateP5Task{}
+    e.taskPool.Put(task)
 }
