@@ -493,7 +493,7 @@ func assignSetting(value *Config, key string, rawValue string) error {
 		}
 		value.Receiver.Timeout = duration
 	case "sender.generation_interval":
-		duration, err := time.ParseDuration(rawValue)
+		duration, err := ParseOperationalDuration(rawValue)
 		if err != nil {
 			return fmt.Errorf("%s: %w", key, err)
 		}
@@ -666,7 +666,7 @@ func parseBool(name string, value string) (bool, error) {
 }
 
 func parsePositiveDuration(name string, value string) (time.Duration, error) {
-	duration, err := time.ParseDuration(value)
+	duration, err := ParseOperationalDuration(value)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", name, err)
 	}

@@ -6,6 +6,7 @@
 package storagebroker
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "context"
  "errors"
  "fmt"
@@ -101,6 +102,7 @@ func placementGrants(p ficustody.BoundedPlacement,roots []ficustody.BoundedRootW
 }
 
 type StartupConfig struct{
+ Retirement config.RetirementSettings
  StreamingTargetBatchBytes int64
  ProducerCapacity ficustody.ProducerCapacityPolicies
  SourceID string

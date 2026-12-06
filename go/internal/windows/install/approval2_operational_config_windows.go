@@ -974,6 +974,8 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
     if value.ProducerResources.Configured(){
         p:=value.ProducerResources
         if value.BoundedStorage.Configured(){
+            r:=p.Retirement
+            fmt.Fprintf(&builder,"storage_authority.retirement.idle_poll_interval = %s\nstorage_authority.retirement.max_groups_per_turn = %d\nstorage_authority.retirement.max_bytes_per_turn = %s\nstorage_authority.retirement.max_time_per_turn = %s\n",r.IdlePollInterval,r.MaxGroupsPerTurn,config.FormatStorageSize(r.MaxBytesPerTurn),r.MaxTimePerTurn)
             t:=p.Publication
             fmt.Fprintf(&builder,"spool.streaming_target_batch_bytes = %s\nspool.batch_max_age = %s\nbaseline.checkpoint_every = %s\nbaseline.checkpoint_entries = %d\nusn.publication_every = %s\nusn.publication_group_max_bytes = %s\n",config.FormatStorageSize(uint64(t.StreamingTargetBatchBytes)),t.BatchMaxAge,t.BaselineCheckpointEvery,t.BaselineCheckpointEntries,t.USNPublicationEvery,config.FormatStorageSize(uint64(t.USNGroupMaxBytes)))
         }

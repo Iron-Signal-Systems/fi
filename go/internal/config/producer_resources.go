@@ -21,6 +21,7 @@ type ProducerResourceSettings struct {
 	USN adaptivework.Settings
 	Security adaptivework.Settings
     Publication PublicationSettings
+    Retirement RetirementSettings
 }
 
 func (p ProducerResourceSettings) Configured() bool {return p!=(ProducerResourceSettings{})}
@@ -36,6 +37,7 @@ func (p *ProducerResourceSettings) lane(prefix string)*adaptivework.Settings{
 }
 
 func assignProducerResourceSetting(p *ProducerResourceSettings,key,raw string)(bool,error){
+    if handled,err:=assignRetirementSetting(&p.Retirement,key,raw);handled{return true,err}
     if handled,err:=assignPublicationSetting(&p.Publication,key,raw);handled{return true,err}
 	prefix,field,ok:=strings.Cut(key,".")
 	if !ok{return false,nil}

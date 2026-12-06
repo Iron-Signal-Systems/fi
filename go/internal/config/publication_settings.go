@@ -69,11 +69,12 @@ func ResolvePublicationSettings(c *Config) error {
 	}
 	p := &c.ProducerResources.Publication
 	if !c.BoundedStorage.Configured() {
-		if *p != (PublicationSettings{}) {
+		if *p != (PublicationSettings{}) || c.ProducerResources.Retirement != (RetirementSettings{}) {
 			return errors.New("FI publication tuning requires bounded storage")
 		}
 		return nil
 	}
+	if err:=c.ProducerResources.Retirement.Resolve();err!=nil{return err}
 	if !c.ProducerResources.Configured() || c.Spool.TargetBatchBytes <= 0 || c.Spool.MaxRecordBytes <= 0 {
 		return errors.New("FI bounded publication requires explicit producer resources and spool limits")
 	}
