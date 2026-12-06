@@ -41,7 +41,7 @@ var serverPID=windows.NewLazySystemDLL("kernel32.dll").NewProc("GetNamedPipeServ
 // supply the subset with configured roots, not names received over IPC.
 func validClientService(name string)bool{
  switch name{
- case "FICollector","FIGovernedRootCollector","FIUSNEngine","FISecurityEngine","FISender":return true
+ case "FICollector","FIGovernedRootCollector","FIUSNEngine","FISecurityEngine","FISender",observationWriterRole:return true
  default:return false
  }
 }
@@ -61,7 +61,7 @@ func serviceStatus(name string)(windows.SERVICE_STATUS_PROCESS,error){
 }
 
 func resolveClients(names []string)(map[string]*windows.SID,error){
- if len(names)==0||len(names)>5{return nil,ficustody.ErrAccountingAccess}
+ if len(names)==0||len(names)>len(storageWriterRoles)+1{return nil,ficustody.ErrAccountingAccess}
  out:=map[string]*windows.SID{}
  for _,name:=range names{
   if !validClientService(name){return nil,ficustody.ErrAccountingAccess}
@@ -77,7 +77,7 @@ func resolveClients(names []string)(map[string]*windows.SID,error){
 // FILE_APPEND_DATA is also FILE_CREATE_PIPE_INSTANCE. Never grant clients
 // GENERIC_WRITE, which includes that bit. Only SY and BA manage instances.
 func pipeSecurity(clients map[string]*windows.SID)(*windows.SecurityAttributes,error){
- if len(clients)==0||len(clients)>5{return nil,ficustody.ErrAccountingAccess}
+ if len(clients)==0||len(clients)>len(storageWriterRoles)+1{return nil,ficustody.ErrAccountingAccess}
  sddl:="D:P(A;;GA;;;SY)(A;;GA;;;BA)"
  for key,sid:=range clients{
   if sid==nil||!sid.IsValid()||key!=sid.String(){return nil,ficustody.ErrAccountingAccess}

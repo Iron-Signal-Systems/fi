@@ -46,13 +46,17 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
   if len(root)<3||root[1:3]!=`:\`{return zero,errors.New("FI storage authority invalid governed root")}
   governedDrives=append(governedDrives,strings.ToUpper(root[:1]))
  }
+ five:=c.ProducerResources.FiveProducerConfigured()
+ if five!=c.BoundedStorage.FiveProducerConfigured(){return zero,ficustody.ErrAccountingAccess}
  placement,err:=ficustody.PlanBoundedPlacement(c.Storage.CustodyRoot,working,pool,sourceDrives,governedDrives)
+ if five{placement,err=ficustody.PlanFiveProducerBoundedPlacement(c.Storage.CustodyRoot,working,pool,sourceDrives,governedDrives)}
  if err!=nil{return zero,err}
  if c.BoundedStorage.IndependentProducerCapacityConfigured(){
   if err:=config.ValidateIndependentCapacityForPlacement(c,placement);err!=nil{return zero,err}
  }
  w:=c.Storage.IndependentWriters
- if err:=w.ValidateForProducers(true);err!=nil{return zero,err}
+ if five{err=w.ValidateFiveProducers()}else{err=w.ValidateForProducers(true)}
+ if err!=nil{return zero,err}
  if strings.TrimSpace(c.Source.ID)==""||strings.TrimSpace(c.Source.ID)!=c.Source.ID{return zero,errors.New("FI storage authority requires installed source identity")}
  headroom:=map[string]uint64{}
  for _,v:=range c.BoundedStorage.Volumes{
@@ -68,6 +72,6 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
   if err!=nil{return zero,err}
   if len(auditPath)<3||guids[strings.ToUpper(auditPath[:1])]==""{return zero,errors.New("FI configured audit path is outside admitted source inventory")}
  }
- return StartupConfig{Retirement:c.ProducerResources.Retirement,PrivilegedAuditPath:auditPath,RetainedInventory:c.Storage.RetainedInventory,RetainedInventorySHA256:retainedDigest,ProducerCapacity:c.BoundedStorage.ProducerCapacity,StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}},nil
+ return StartupConfig{Retirement:c.ProducerResources.Retirement,PrivilegedAuditPath:auditPath,RetainedInventory:c.Storage.RetainedInventory,RetainedInventorySHA256:retainedDigest,ProducerCapacity:c.BoundedStorage.ProducerCapacity,StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security,GovernedObservation:w.GovernedObservation}},nil
 }
 

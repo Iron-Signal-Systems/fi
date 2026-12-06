@@ -106,3 +106,25 @@ func TestIndependentLaneBindingRejectsWrongLimitAndHeadroom(t *testing.T){
  fake.usage.TransactionHeadroomBytes++
  if _,err:=s.bindAdmittedLane(c,witness);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("wrong transaction headroom accepted",err)}
 }
+
+func TestFiveProducerGrantsRequireDistinctObservationPrincipal(t *testing.T){
+ c,roots:=independentCapacityFixture(t)
+ p,err:=ficustody.PlanFiveProducerBoundedPlacement(c.Placement.Anchor,c.Placement.Working,c.Placement.SenderPool,[]string{"C","G"},[]string{"G"})
+ if err!=nil{t.Fatal(err)}
+ c.Placement=p;c.ProducerCapacity.GovernedObservation=c.ProducerCapacity.Governed
+ principals:=map[string]string{}
+ for _,role:=range storageWriterRoles{principals[role]=role}
+ if _,err:=independentPlacementGrants(c,roots,principals);err==nil{t.Fatal("missing observation principal admitted")}
+ principals[observationWriterRole]=principals["FIGovernedRootCollector"]
+ if _,err:=independentPlacementGrants(c,roots,principals);err==nil{t.Fatal("shared principal admitted")}
+ principals[observationWriterRole]=observationWriterRole
+ grants,err:=independentPlacementGrants(c,roots,principals);if err!=nil{t.Fatal(err)}
+ if len(grants)!=6{t.Fatalf("wrong writer inventory: %d",len(grants))}
+ own,err:=ficustody.ProducerAccountingRootID(roots[1].Identity.FinalPath,ficustody.GovernedObservationProducer);if err!=nil{t.Fatal(err)}
+ for _,g:=range grants{
+  found:=false
+  for _,id:=range g.Roots{if id==own{found=true}}
+  if found!=(g.Principal==observationWriterRole||g.Principal=="FISender"){t.Fatalf("unexpected observation grant: %+v",g)}
+  if g.Principal==observationWriterRole&&(len(g.Roots)!=1||len(g.ProcessingRoots)!=0||len(g.TransactionRoots)!=0){t.Fatal("observation has unrelated quota authority")}
+ }
+}

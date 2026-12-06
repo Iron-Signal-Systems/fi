@@ -24,7 +24,8 @@ func(c StartupConfig) laneCapacity(lane ficustody.BoundedProducerLane)(ficustody
 // capability for verified reclamation and metadata authority on each native
 // volume plus the single pool. OS ACLs independently govern evidence.
 func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWitness,principals map[string]string)([]ficustody.AccountingGrant,error){
- if !c.independentCapacity()||len(principals)!=len(storageWriterRoles)||len(roots)!=len(c.Placement.Working)+1{return nil,ficustody.ErrAccountingAccess}
+ roles:=writerRolesForPlacement(c.Placement)
+ if !c.independentCapacity()||len(principals)!=len(roles)||len(roots)!=len(c.Placement.Working)+1{return nil,ficustody.ErrAccountingAccess}
  plan,err:=ficustody.PlanProducerCapacity(c.Placement,c.ProducerCapacity)
  if err!=nil{return nil,err}
  byPath:=map[string]ficustody.BoundedRootWitness{}
@@ -36,7 +37,7 @@ func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWit
  }
  grants:=map[string]*ficustody.AccountingGrant{}
  seenSID:=map[string]bool{}
- for _,role:=range storageWriterRoles{
+ for _,role:=range roles{
   sid:=principals[role]
   if sid==""||seenSID[sid]{return nil,ficustody.ErrAccountingAccess}
   seenSID[sid]=true;grants[role]=&ficustody.AccountingGrant{Principal:sid}
@@ -71,7 +72,7 @@ func independentPlacementGrants(c StartupConfig,roots []ficustody.BoundedRootWit
   sender.Roots=append(sender.Roots,id)
  }
  var out []ficustody.AccountingGrant
- for _,role:=range storageWriterRoles{
+ for _,role:=range roles{
   g:=grants[role];if len(g.Roots)==0{return nil,ficustody.ErrAccountingAccess}
   out=append(out,*g)
  }
