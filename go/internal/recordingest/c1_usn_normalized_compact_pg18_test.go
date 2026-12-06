@@ -181,6 +181,46 @@ func proveCompactNormalizedUSNScale(t *testing.T,ctx context.Context,tx pgx.Tx,s
  err=rs.Err();rs.Close()
  if err!=nil||int64(len(ids))!=want{t.Fatalf("compact source parent count=%d/%d: %v",len(ids),want,err)}
  for i:=1;i<len(fixtures);i++{if fixtures[i-1].sourceRecordID>=fixtures[i].sourceRecordID{t.Fatal("unordered compact fixture parent IDs")}}
+ // Compare the existing live Go/COPY event path against compact COPY
+ // on the same fixture and already present source parents. Include the
+ // existing scoped capture envelope and prefetch in BOTH paths separately.
+ // Retain exact legacy data for independent readback after rollback.
+ exec("SAVEPOINT compact_legacy_direct")
+ scopedIDs:=make([]int64,0,len(fixtures))
+ inputs:=make([]ntfsIdentityPrefetchInput,0,len(fixtures))
+ for _,f:=range fixtures{
+  scopedIDs=append(scopedIDs,f.sourceRecordID)
+  inputs=append(inputs,scopedUSNIdentityInput(source,f.sourceRecordID,f.value))
+ }
+ exec("DELETE FROM fi.usn_volume_change WHERE source_record_id=ANY($1::bigint[])",ids)
+ exec("DELETE FROM fi.usn_scoped_change WHERE source_record_id=ANY($1::bigint[])",scopedIDs)
+ exec("DELETE FROM fi.usn_scoped_capture WHERE source_record_id=ANY($1::bigint[])",scopedIDs)
+ startedLegacy:=time.Now()
+ state:=&usnVolumeChangeCopyState{}
+ rawCtx:=context.WithValue(ctx,usnVolumeChangeCopyContextKey{},state)
+ ordinal:=0
+ for _,f:=range fixtures{
+  v:=f.value
+  for j,e:=range v.Included{
+   p:=usnVolumeChangePayload{Version:usnOriginalVolumeVersion,CaptureScopeID:v.CaptureScopeID,
+    JournalID:v.JournalID,StartUSN:v.StartUSN,NextUSN:v.NextUSN,
+    SourceBatchSHA256:v.SourceBatchSHA256,SourceRecordCount:v.SourceRecordCount,RecordOrdinal:j,Change:e.Source}
+   if err:=projectValidatedUSNVolumeChange(rawCtx,tx,source,ids[ordinal],v.CaptureScopeID,p);err!=nil{t.Fatal(err)}
+   ordinal++
+  }
+ }
+ if err:=state.flush(ctx,tx);err!=nil{t.Fatal(err)}
+ if state.committed!=want{t.Fatal("legacy direct raw COPY count changed")}
+ legacyRawWall:=time.Since(startedLegacy)
+ identityCtx:=context.WithValue(ctx,ntfsObjectCacheContextKey{},newNTFSObjectCache())
+ identityCtx=context.WithValue(identityCtx,ntfsScopeIdentityCacheContextKey{},newNTFSScopeIdentityCache())
+ startedLegacy=time.Now()
+ if err:=prefetchNTFSIdentities(identityCtx,tx,inputs);err!=nil{t.Fatal(err)}
+ if err:=projectValidatedUSNScopedCaptures(identityCtx,tx,source,fixtures);err!=nil{t.Fatal(err)}
+ legacyScopedWall:=time.Since(startedLegacy)
+ exec("ROLLBACK TO SAVEPOINT compact_legacy_direct")
+ exec("RELEASE SAVEPOINT compact_legacy_direct")
+ t.Logf("FI LEGACY DIRECT USN COPY facts=%d raw_wall=%s scoped_wall=%s warm_identity_tables=true typed_go_input=true source_parents_excluded=true scoped_envelope_included=true",want,legacyRawWall,legacyScopedWall)
  for _,rawFirst:=range []bool{true,false}{
   exec("SAVEPOINT compact_arrival")
   started:=time.Now()
@@ -231,7 +271,7 @@ WHERE v.source_record_id IS NULL OR ROW(e.file_method,e.file_number,e.file_seque
  e.major_version,e.minor_version,e.reason_raw,e.source_info_raw,e.security_id,e.attributes,e.filename,o.scope_class,o.scope_reason)
  IS DISTINCT FROM ROW(f.identity_method_version,f.file_reference_number,f.sequence_number,p.identity_method_version,p.file_reference_number,p.sequence_number,v.usn,v.event_timestamp,
  v.major_version,v.minor_version,v.reason_raw,v.source_info_raw,v.security_id,v.file_attributes_raw,v.file_name_utf16le,v.scope_class,v.scope_reason)`).Scan(&mismatch);err!=nil||mismatch!=0{t.Fatalf("compact scoped exact readback mismatch=%d err=%v",mismatch,err)}
-  t.Logf("FI COMPACT NORMALIZED DIRECT COPY facts=%d raw_first=%t resolve_wall=%s first_wall=%s second_wall=%s exact_facts=true typed_go_input=true source_parents_excluded=true prototype_only=true",facts,rawFirst,resolveWall,first,second)
+  t.Logf("FI COMPACT NORMALIZED DIRECT COPY facts=%d raw_first=%t resolve_wall=%s first_wall=%s second_wall=%s exact_facts=true typed_go_input=true source_parents_excluded=true scoped_envelope_excluded=true prototype_only=true",facts,rawFirst,resolveWall,first,second)
   exec("ROLLBACK TO SAVEPOINT compact_arrival")
   exec("RELEASE SAVEPOINT compact_arrival")
  }
