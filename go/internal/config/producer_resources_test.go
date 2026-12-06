@@ -44,3 +44,22 @@ func TestIndependentProducerResourceBounds(t *testing.T){
 	}
 	if _,err:=Parse(strings.NewReader(validVersion11OperationalConfiguration()+"collector.workers_max = 16\n"));err==nil{t.Fatal("legacy runtime accepted adaptive setting")}
 }
+
+func TestServiceCPUSettingsIndependentOfProducerActivation(t *testing.T){
+ base:=validVersion11OperationalConfiguration()
+ keys:=[]string{"sender","storage_authority","usn_reader","obj_reader","crl_refresher","root_config_updater"}
+ raw:=base+"\n"
+ for i,key:=range keys{raw+=key+".max_cpu_percent = "+string(rune('1'+i))+"\n"}
+ v,err:=Parse(strings.NewReader(raw))
+ if err!=nil{t.Fatal(err)}
+ if v.ProducerResources.Configured(){t.Fatal("support CPU settings activated producer custody")}
+ for i,entry:=range v.ProducerResources.ServiceCPU.Entries(){
+  if entry.Prefix!=keys[i]||entry.Percent!=i+1{t.Fatalf("wrong service CPU assignment %+v",entry)}
+ }
+ for _,key:=range keys{
+  for _,bad:=range []string{"0","101","-1","2m"}{
+   if _,err:=Parse(strings.NewReader(base+"\n"+key+".max_cpu_percent = "+bad+"\n"));err==nil{t.Fatalf("invalid %s cap %s accepted",key,bad)}
+  }
+ }
+ if _,err:=Parse(strings.NewReader(raw+"sender.max_cpu_percent = 50\n"));err==nil{t.Fatal("duplicate service setting accepted")}
+}

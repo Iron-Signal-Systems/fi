@@ -23,9 +23,14 @@ type ProducerResourceSettings struct {
 	Security adaptivework.Settings
     Publication PublicationSettings
     Retirement RetirementSettings
+    ServiceCPU ServiceCPUSettings
 }
 
-func (p ProducerResourceSettings) Configured() bool {return p!=(ProducerResourceSettings{})}
+// Non-producer service limits do not activate a new custody inventory.
+func (p ProducerResourceSettings) Configured() bool {
+ p.ServiceCPU=ServiceCPUSettings{}
+ return p!=(ProducerResourceSettings{})
+}
 
 func (p ProducerResourceSettings) FiveProducerConfigured()bool{return p.GovernedObservation!=(adaptivework.Settings{})}
 
@@ -51,6 +56,7 @@ func (p *ProducerResourceSettings) lane(prefix string)*adaptivework.Settings{
 }
 
 func assignProducerResourceSetting(p *ProducerResourceSettings,key,raw string)(bool,error){
+    if handled,err:=assignServiceCPUSetting(&p.ServiceCPU,key,raw);handled{return true,err}
     if handled,err:=assignRetirementSetting(&p.Retirement,key,raw);handled{return true,err}
     if handled,err:=assignPublicationSetting(&p.Publication,key,raw);handled{return true,err}
 	prefix,field,ok:=strings.Cut(key,".")

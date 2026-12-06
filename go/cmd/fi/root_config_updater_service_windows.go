@@ -20,6 +20,7 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/rooteval"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
@@ -37,6 +38,9 @@ func runRootConfigUpdaterService()error{
 func (w *fiRootConfigUpdater)Execute(_ []string,changes <-chan svc.ChangeRequest,
  statuses chan<- svc.Status)(bool,uint32){
  statuses<-svc.Status{State:svc.StartPending}
+ value,_,err:=config.LoadDefault()
+ if err!=nil{return false,1}
+ if err:=process.InstallConfiguredServiceCPUJob(value.ProducerResources.ServiceCPU.RootConfigUpdater);err!=nil{recordRootConfigPublisherError(err);return false,1}
  ctx,cancel:=context.WithCancel(context.Background())
  defer cancel()
  statuses<-svc.Status{State:svc.Running,Accepts:svc.AcceptStop|svc.AcceptShutdown}

@@ -38,6 +38,7 @@ func parseSenderConfig() (senderConfig, error) {
 	}
 
 	value := senderConfig{
+        MaxCPUPercent: operational.ProducerResources.ServiceCPU.Sender,
         IndependentCustody: operational.Storage.Layout==config.IndependentStorageLayout,
         BoundedCustody: operational.BoundedStorage.Configured(),
 		BatchSigningCertificateSHA256: trust.BatchSigningCertificateSHA256,

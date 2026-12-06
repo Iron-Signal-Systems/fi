@@ -410,6 +410,8 @@ func parse(reader io.Reader,deployment bool) (Config, error) {
     if value.ProducerResources.FiveProducerConfigured()||value.BoundedStorage.FiveProducerConfigured()||value.Storage.IndependentWriters.GovernedObservation!=""{
         return Config{},errors.New("FI five-producer activation is not yet integrated")
     }
+    if err:=value.ProducerResources.ServiceCPU.Validate();err!=nil{return Config{},err}
+    if value.ProducerResources.ServiceCPU!=(ServiceCPUSettings{})&&value.VersionID!=Version11{return Config{},errors.New("FI service CPU controls require configuration version 1.1")}
     if err:=validateProducerResources(&value,seenSettings,deployment);err!=nil{return Config{},err}
     if err:=validateBoundedStorage(&value,deployment);err!=nil{return Config{},err}
     if deployment{

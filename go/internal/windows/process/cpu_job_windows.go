@@ -79,3 +79,11 @@ func InstallProducerCPUJob(percent int) error {
 	// the job persists until its last process terminates.
 	return nil
 }
+
+// InstallConfiguredServiceCPUJob applies an explicit service-local cap.
+// Omitted legacy settings preserve the existing behavior. Even an
+// explicit 100 establishes a distinct native job/accounting boundary.
+func InstallConfiguredServiceCPUJob(percent int)error{
+ if percent==0{return nil}
+ return InstallProducerCPUJob(percent)
+}

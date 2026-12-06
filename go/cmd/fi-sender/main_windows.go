@@ -28,6 +28,7 @@ import (
 const receiverTransportOrganizationalUnit = "FI Receiver Transport"
 
 type senderConfig struct {
+    MaxCPUPercent int
     IndependentCustody bool
     BoundedCustody bool
 	BatchSigningCertificateSHA256 string

@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/objbroker"
 	"golang.org/x/sys/windows/svc"
 )
@@ -37,6 +38,7 @@ func (service *fiObjReaderService) Execute(
 	if err != nil || value.VersionID != config.Version11 {
 		return false, 1
 	}
+	if err:=process.InstallConfiguredServiceCPUJob(value.ProducerResources.ServiceCPU.ObjReader);err!=nil{return false,1}
 	governedRoots := append([]string(nil), value.GovernedRoots...)
 
 	ctx, cancel := context.WithCancel(context.Background())

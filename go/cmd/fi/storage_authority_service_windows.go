@@ -14,6 +14,7 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/config"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
  "github.com/Iron-Signal-Systems/fi/go/internal/volumecoverage"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/storagebroker"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/volumeinventory"
@@ -25,6 +26,7 @@ func runStorageAuthority(ctx context.Context,ready func())error{
  // Read the installed configuration, not a deployment proposal.
  c,_,err:=config.LoadDefault()
  if err!=nil{return err}
+ if err:=process.InstallConfiguredServiceCPUJob(c.ProducerResources.ServiceCPU.StorageAuthority);err!=nil{return err}
  inventory,err:=volumeinventory.Discover(ctx)
  if err!=nil{return err}
  plan,err:=volumecoverage.Build(inventory)

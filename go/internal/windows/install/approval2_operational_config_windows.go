@@ -971,6 +971,10 @@ func renderOperationalConfig(value config.Config,deployment bool)([]byte,error){
             fmt.Fprintf(&builder,"storage.server_writer_sid = %s\nstorage.governed_writer_sid = %s\nstorage.usn_writer_sid = %s\nstorage.sender_writer_sid = %s\n",w.Server,w.Governed,w.USN,w.Sender)
         }
     }
+    if err:=value.ProducerResources.ServiceCPU.Validate();err!=nil{return nil,err}
+    for _,entry:=range value.ProducerResources.ServiceCPU.Entries(){
+        if entry.Percent!=0{fmt.Fprintf(&builder,"%s.max_cpu_percent = %d\n",entry.Prefix,entry.Percent)}
+    }
     if value.ProducerResources.Configured(){
         p:=value.ProducerResources
         if value.BoundedStorage.Configured(){
