@@ -33,6 +33,7 @@ on:
       - 'tools/deployment/freebsd/operations/fi_c1_c220_22b_usn_attestation_audit.sh'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_usn_attestation_view_0011.sh'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh'
+      - 'tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh'
       - 'go/internal/recordingest/c1_*.go'
       - 'go/internal/recordingest/projector_usn_scoped*.go'
       - 'go/internal/recordingest/projector_usn_selective*.go'
@@ -105,6 +106,8 @@ jobs:
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_usn_attestation_view_0011.sh --selftest
           sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh
           sh tools/deployment/freebsd/operations/fi_c1_c220_apply_baseline_delegation_view_0012.sh --selftest
+          sh -n tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh
+          sh tools/deployment/freebsd/operations/fi_c1_c220_apply_redundant_ingest_indexes_0016.sh --selftest
       - name: Reject FI-only backup archive verification regressions
         run: |
           reset=tools/deployment/freebsd/operations/fi_backend_usn_reset_dev_sor.sh
