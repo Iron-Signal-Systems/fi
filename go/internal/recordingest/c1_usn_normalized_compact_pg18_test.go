@@ -216,6 +216,42 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
  if err:=tx.QueryRow(ctx,"SELECT (SELECT count(*) FROM fi.usn_normalized_raw_origin),(SELECT count(*) FROM fi.usn_normalized_scoped_origin),(SELECT count(*) FROM fi.usn_normalized_event)").Scan(&raw,&scoped,&facts);err!=nil{t.Fatal(err)}
  if raw<16384||scoped<16384||facts<16384{t.Fatalf("offline backfill incomplete: %d/%d/%d",raw,scoped,facts)}
  t.Logf("FI NORMALIZED OFFLINE BACKFILL raw_links=%d scoped_links=%d facts=%d wall=%s exact_readback=true conflicting_facts_rejected=true legacy_retained=true",raw,scoped,facts,time.Since(started))
+ exec("CREATE TEMP TABLE fi_cutover_reference_raw ON COMMIT DROP AS SELECT * FROM fi.usn_volume_change")
+ exec("CREATE TEMP TABLE fi_cutover_reference_scoped ON COMMIT DROP AS SELECT * FROM fi.usn_scoped_change")
+ exec("CREATE TEMP TABLE fi_cutover_reference_coverage ON COMMIT DROP AS SELECT * FROM fi.usn_volume_interval_coverage")
+ exec("CREATE TEMP TABLE fi_cutover_reference_unmatched ON COMMIT DROP AS SELECT * FROM fi.usn_volume_unmatched_changes")
+ exact:=func(){
+  t.Helper()
+  for _,pair:=range [][2]string{
+   {"fi.usn_volume_change","pg_temp.fi_cutover_reference_raw"},
+   {"fi.usn_scoped_change","pg_temp.fi_cutover_reference_scoped"},
+   {"fi.usn_volume_interval_coverage","pg_temp.fi_cutover_reference_coverage"},
+   {"fi.usn_volume_unmatched_changes","pg_temp.fi_cutover_reference_unmatched"},
+  }{
+   var bad bool
+   q:="SELECT EXISTS((SELECT * FROM "+pair[0]+" EXCEPT ALL SELECT * FROM "+pair[1]+") UNION ALL (SELECT * FROM "+pair[1]+" EXCEPT ALL SELECT * FROM "+pair[0]+"))"
+   if err:=tx.QueryRow(ctx,q).Scan(&bad);err!=nil||bad{t.Fatalf("normalized cutover %s changed: %v",pair[0],err)}
+  }
+ }
+ exec(normalizedUSNCutoverCandidate,pgx.QueryExecModeSimpleProtocol)
+ exact()
+ var oldRows int64
+ if err:=tx.QueryRow(ctx,"SELECT (SELECT count(*) FROM fi.usn_volume_change_rollback)+(SELECT count(*) FROM fi.usn_scoped_change_rollback)").Scan(&oldRows);err!=nil||oldRows!=0{t.Fatal("normalized cutover retains duplicate physical event rows")}
+ // Test reversal against changed origin state in this disposable fixture.
+ // The rollback table must reconstruct current data, not a snapshot.
+ exec("DELETE FROM fi.usn_normalized_raw_origin WHERE source_record_id=$1",conflictID)
+ var missing int64
+ if err:=tx.QueryRow(ctx,"SELECT count(*) FROM fi.usn_volume_change WHERE source_record_id=$1",conflictID).Scan(&missing);err!=nil||missing!=0{t.Fatal("legacy compatibility view ignored current normalized origin")}
+ exec("DELETE FROM pg_temp.fi_cutover_reference_raw WHERE source_record_id=$1",conflictID)
+ // Recompute only derived reference coverage for the deliberately absent
+ // origin. Exact raw/scoped reconstruction is still compared separately.
+ exec("TRUNCATE pg_temp.fi_cutover_reference_coverage,pg_temp.fi_cutover_reference_unmatched")
+ exec("INSERT INTO pg_temp.fi_cutover_reference_coverage SELECT * FROM fi.usn_volume_interval_coverage")
+ exec("INSERT INTO pg_temp.fi_cutover_reference_unmatched SELECT * FROM fi.usn_volume_unmatched_changes")
+ exec(normalizedUSNRollbackCandidate,pgx.QueryExecModeSimpleProtocol)
+ exact()
+ t.Log("FI NORMALIZED CUTOVER ROUNDTRIP PASS exact_rows=true coverage_views_rebound=true legacy_duplicate_rows=0 current_origin_state_restored=true")
+
  exec("ROLLBACK TO SAVEPOINT normalized_offline_backfill")
  exec("RELEASE SAVEPOINT normalized_offline_backfill")
  var absent bool

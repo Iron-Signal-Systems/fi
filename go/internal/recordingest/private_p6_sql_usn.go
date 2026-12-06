@@ -12,6 +12,7 @@ import (
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
+    "github.com/jackc/pgx/v5"
 )
 
 // Decode and validate exactly once, then resolve the distinct identities
@@ -73,8 +74,16 @@ func(w *privateP6SQLCoordinator) usn(ctx context.Context,
     copyState:=&usnVolumeChangeCopyState{}
     if p,ok:=ctx.Value(normalizedUSNProjectionKey{}).(*normalizedUSNProjection);ok&&p!=nil{
         if !w.tx.canonicalDirect||w.tx.schema!="fi"||p.store!=normalizedUSNCanonical{return errors.New("normalized USN projection requires canonical transaction")}
-        copyState.normalized=p.raw
-        ctx=context.WithValue(ctx,scopedUSNNormalizedProjectorKey{},scopedUSNNormalizedProjector(p.scoped))
+        // The ordinary projector wrapper intentionally rejects temporary
+        // DDL/COPY. Only these two fixed normalized writer callbacks may
+        // use the underlying canonical transaction; no arbitrary SQL escapes.
+        copyState.normalized=func(c context.Context,_ pgx.Tx,rows []usnVolumeChangeCopyRow)(int64,error){
+            return p.raw(c,w.tx.Tx,rows)
+        }
+        ctx=context.WithValue(ctx,scopedUSNNormalizedProjectorKey{},scopedUSNNormalizedProjector(
+            func(c context.Context,_ pgx.Tx,source string,rows []scopedUSNProjection,volumes []int64)error{
+                return p.scoped(c,w.tx.Tx,source,rows,volumes)
+            }))
     }
     // Every row belongs to the same SQL transaction and COPY owner.
     // Bind that immutable context association once per handoff rather
