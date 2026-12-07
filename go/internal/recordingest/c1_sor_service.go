@@ -15,6 +15,7 @@ import (
     "errors"
     "fmt"
     "sync"
+    "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
     "github.com/jackc/pgx/v5"
@@ -248,16 +249,29 @@ func(s *C1SoRService) Commit(ctx context.Context,f c1handoff.Frame)error{
         // A's final SQL drain is complete. B has been verifying committed
         // groups in parallel; only final publication waits for its proof.
         if s.DirectCanonical&&s.readyOwner!=nil{
-            // No pending A jobs remain. Take the source-local fence before
-            // sending FINAL to B, and keep it through the journal commit.
-            // Never take it while waiting on this generation's own workers.
+            // Group readback may dominate the tail on small signed
+            // generations. Do not block any same-source writers while B
+            // is still proving already committed groups. FINAL remains
+            // withheld until the exclusive source fence is acquired.
+            if err:=s.commitReady.ValidateDrained();err!=nil{
+                s.failed=err;return err
+            }
+            started:=time.Now()
+            if err:=s.verifier.WaitGroups(ctx);err!=nil{
+                s.failed=err;return fmt.Errorf("C1 fi-sor: independent B groups: %w",err)
+            }
+            fmt.Printf("FI C1 B GROUP TAIL TIMING source=%s generation=%s elapsed_seconds=%.3f source_fence_held=false\n",f.SourceID,f.GenerationID,time.Since(started).Seconds())
+            // A is drained and all B groups passed. The final relational
+            // snapshot and journal commit retain the original fence.
             if s.finalSourceFence!=nil{
                 s.failed=errors.New("C1 direct: duplicate final source fence")
                 return s.failed
             }
             fence:=s.readyOwner.sourceFence(s.session.sourceID)
+            started=time.Now()
             fence.Lock()
             s.finalSourceFence=fence
+            fmt.Printf("FI C1 B SOURCE FENCE TIMING source=%s generation=%s acquire_seconds=%.3f\n",f.SourceID,f.GenerationID,time.Since(started).Seconds())
         }
         if err:=s.commitReady.FinishCommitted();err!=nil{
             s.failed=err;return err

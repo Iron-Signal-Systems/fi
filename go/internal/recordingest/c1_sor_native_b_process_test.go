@@ -133,3 +133,20 @@ func TestC1CanonicalBArrivalFailsClosed(t *testing.T){
     n,err:=c1NativeBVerifyReadyArrival(context.Background(),bufio.NewScanner(strings.NewReader("READY 2\nREADY 1\n")), &out,2,func(int)error{return rejected})
     if n!=0||!errors.Is(err,rejected)||out.Len()!=0{t.Fatal("failed SQL proof emitted PASS")}
 }
+
+func TestC1NativeBWaitGroupsFailClosed(t *testing.T){
+    ctx:=context.Background()
+    v:=&c1SoRNativeB{done:make(chan struct{}),groupsProved:make(chan struct{})}
+    canceled,cancel:=context.WithCancel(ctx)
+    cancel()
+    if err:=v.WaitGroups(canceled);!errors.Is(err,context.Canceled){t.Fatalf("cancel: %v",err)}
+    close(v.groupsProved)
+    if err:=v.WaitGroups(ctx);err!=nil{t.Fatal(err)}
+    if _,err:=v.Commitment();err==nil{t.Fatal("group proof is not final proof")}
+    bad:=&c1SoRNativeB{done:make(chan struct{}),groupsProved:make(chan struct{}),err:errors.New("child rejected evidence")}
+    close(bad.done)
+    if err:=bad.WaitGroups(ctx);err!=bad.err{t.Fatalf("failure: %v",err)}
+    premature:=&c1SoRNativeB{done:make(chan struct{}),groupsProved:make(chan struct{})}
+    close(premature.done)
+    if err:=premature.WaitGroups(ctx);err==nil{t.Fatal("missing group proof accepted")}
+}

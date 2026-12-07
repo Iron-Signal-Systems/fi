@@ -104,3 +104,25 @@ func TestC1CommitReceiptRevisitedGroupRuns(t *testing.T){
     }
     if tracker.groups[0].typed!=0{t.Fatal("invalid receipt partially advanced group")}
 }
+
+func TestC1ValidateDrainedDoesNotReleaseFinalOrWaitOnMissingGroup(t *testing.T){
+    tracker:=c1SparseReadyTestTracker(1)
+    if err:=tracker.ValidateDrained();err==nil{t.Fatal("unsealed group validated")}
+    if err:=tracker.Seal(1);err!=nil{t.Fatal(err)}
+    if err:=tracker.CommitSource(c1SparseReadyRows(0,0,1));err!=nil{t.Fatal(err)}
+    if err:=tracker.ValidateDrained();err==nil{t.Fatal("missing typed receipt validated")}
+    if err:=tracker.CommitFamily(c1SparseReadyRows(0,0,1));err!=nil{t.Fatal(err)}
+    if err:=tracker.ValidateDrained();err!=nil{t.Fatal(err)}
+    select{
+    case got,ok:=<-tracker.notifications:
+        if !ok||got!=1{t.Fatalf("group notification: %d %t",got,ok)}
+    default:t.Fatal("missing durable group notification")
+    }
+    select{
+    case <-tracker.notifications:t.Fatal("validation released FINAL before fence")
+    default:
+    }
+    if err:=tracker.FinishCommitted();err!=nil{t.Fatal(err)}
+    if _,ok:=<-tracker.notifications;ok{t.Fatal("terminal drain did not close notifications")}
+    if err:=tracker.ValidateDrained();err==nil{t.Fatal("completed tracker validated again")}
+}
