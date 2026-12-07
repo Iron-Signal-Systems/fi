@@ -76,9 +76,21 @@ func provisionBoundedFreshCustodyWithSeed(p ficustody.BoundedPlacement,identitie
  return provisionBoundedFreshCustodyWithNativeSeeds(p,identities,source,sourceGUIDs,seed,nil)
 }
 func provisionBoundedFreshCustodyWithNativeSeeds(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string,seed *supportingstate.State,native *freshNativeSeedInstall)([]ficustody.IndependentObjectWitness,func()error,error){
+    return provisionBoundedFreshCustodyTransaction(p,identities,source,sourceGUIDs,seed,native,false)
+}
+
+// The shared-pool candidate reuses the same multi-root transaction and
+// rollback. Do not select it from production configuration until native
+// seed boundary hashes, authority startup and all runtime routes agree.
+func provisionBoundedFreshCustodyTransaction(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string,seed *supportingstate.State,native *freshNativeSeedInstall,spillover bool)([]ficustody.IndependentObjectWitness,func()error,error){
+    // Reject a half-integrated native seed rather than seal an incomplete
+    // static boundary hash. The next integration must remove this guard
+    // only when both fresh seed and runtime verification include partitions.
+    if spillover&&native!=nil{return nil,nil,errors.New("FI shared spillover native seed activation is not yet admitted")}
     if strings.TrimSpace(source)==""||strings.TrimSpace(source)!=source{return nil,nil,errors.New("FI bounded Security requires approved source identity")}
     sids:=identities.Writers()
     entries,err:=ficustody.BoundedInstallPlan(p,sids)
+    if spillover{entries,err=ficustody.SharedPoolInstallPlan(p,sids)}
     if err!=nil{return nil,nil,err}
     // Check the source inventory before any filesystem mutation. Native
     // readback below independently verifies the actual root volume GUIDs.
@@ -102,7 +114,10 @@ func provisionBoundedFreshCustodyWithNativeSeeds(p ficustody.BoundedPlacement,id
         seeds=append(seeds,entry)
     }
     return provisionFreshCustodyObjectsWithNativeSeeds(plan,roots,sids,lane.Producer.Capture,source,
-        func()([]ficustody.IndependentObjectWitness,error){return ficustody.VerifyBoundedInstalledPlacement(p,sids,sourceGUIDs)},native,seeds...)
+        func()([]ficustody.IndependentObjectWitness,error){
+            if spillover{return ficustody.VerifySharedPoolInstalledPlacement(p,sids,sourceGUIDs)}
+            return ficustody.VerifyBoundedInstalledPlacement(p,sids,sourceGUIDs)
+        },native,seeds...)
 }
 
 // Shared transaction: preflight EVERY root before creating any object.
