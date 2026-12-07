@@ -253,6 +253,9 @@ func(s *C1SoRService) Commit(ctx context.Context,f c1handoff.Frame)error{
             // generations. Do not block any same-source writers while B
             // is still proving already committed groups. FINAL remains
             // withheld until the exclusive source fence is acquired.
+            if err:=s.commitReady.ValidateDrained();err!=nil{
+                s.failed=err;return err
+            }
             started:=time.Now()
             if err:=s.verifier.WaitGroups(ctx);err!=nil{
                 s.failed=err;return fmt.Errorf("C1 fi-sor: independent B groups: %w",err)

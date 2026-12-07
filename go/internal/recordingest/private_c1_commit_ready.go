@@ -185,6 +185,21 @@ func(t *privateC1CommitReady) FinishCommitted()error{
     if t==nil{return errors.New("FI C1 committed readiness: missing tracker")}
     t.mu.Lock()
     defer t.mu.Unlock()
+    if err:=t.validateDrainedLocked();err!=nil{return err}
+    t.finished=true
+    close(t.notifications)
+    return nil
+}
+
+// Validate all durable group notifications before waiting for the B tail.
+// FINAL must remain withheld until the exclusive source fence is acquired.
+func(t *privateC1CommitReady) ValidateDrained()error{
+    if t==nil{return errors.New("FI C1 committed readiness: missing tracker")}
+    t.mu.Lock()
+    defer t.mu.Unlock()
+    return t.validateDrainedLocked()
+}
+func(t *privateC1CommitReady) validateDrainedLocked()error{
     if t.failed!=nil{return t.failed}
     if t.finished{return errors.New("FI C1 committed readiness: duplicate final drain")}
     if t.lastSeal!=t.start+len(t.groups){
@@ -196,7 +211,5 @@ func(t *privateC1CommitReady) FinishCommitted()error{
                 t.start+i,g.source,g.typed,g.expected,g.sealed)
         }
     }
-    t.finished=true
-    close(t.notifications)
     return nil
 }
