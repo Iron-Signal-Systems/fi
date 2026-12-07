@@ -23,6 +23,17 @@ import (
 // configured volume limit is retained ONLY as a metadata safety bound.
 // Caller must quiesce every writer before invoking this measurement.
 func MeasureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,roots []BoundedRootWitness,policies ProducerCapacityPolicies,maxNodes uint64)([]AccountedRoot,error){
+ return measureIndependentProducerInventory(ctx,p,roots,policies,IndependentWriterSIDs{},false,maxNodes)
+}
+
+// MeasureSharedProducerInventory replaces the normal single pool scan
+// with one partitioned scan. Working domains and metadata are measured
+// by the original implementation, never charged a second time.
+func MeasureSharedProducerInventory(ctx context.Context,p BoundedPlacement,roots []BoundedRootWitness,policies ProducerCapacityPolicies,s IndependentWriterSIDs,maxNodes uint64)([]AccountedRoot,error){
+ return measureIndependentProducerInventory(ctx,p,roots,policies,s,true,maxNodes)
+}
+
+func measureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,roots []BoundedRootWitness,policies ProducerCapacityPolicies,s IndependentWriterSIDs,shared bool,maxNodes uint64)([]AccountedRoot,error){
  if ctx==nil||maxNodes==0||len(roots)!=len(p.Working)+1{return nil,ErrAccountingAccess}
  if err:=validateBoundedPlacement(p);err!=nil{return nil,err}
  plan,err:=PlanProducerCapacity(p,policies)
@@ -40,7 +51,19 @@ func MeasureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,
   seen[key]=true
   if w.Spec.Role==BoundedSenderPool{
    if w.Spec!=p.SenderPool{return nil,ErrAccountingAccess}
-   items,err:=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{w},maxNodes)
+   var items []AccountedRoot
+   var err error
+   if shared{
+    items,err=MeasureSharedPoolInventory(ctx,p,w,s,maxNodes)
+   }else{
+    // An older ledger must never collapse installed spillover into
+    // sender-owned delivery or silently adopt the newer layout.
+    if _,e:=os.Lstat(filepath.Join(w.Spec.Path,SpilloverDirectoryName));!errors.Is(e,os.ErrNotExist){
+     if e!=nil{return nil,e}
+     return nil,ErrAccountingAccess
+    }
+    items,err=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{w},maxNodes)
+   }
    if err!=nil{return nil,err}
    out=append(out,items...)
    continue
@@ -53,7 +76,9 @@ func MeasureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,
   if err!=nil{return nil,fmt.Errorf("FI independent inventory %s: %w",w.Spec.Path,err)}
   out=append(out,items...)
  }
- if len(out)!=len(plan)+len(roots)+1{return nil,ErrAccountingAccess}
+ expected:=len(plan)+len(roots)+1
+ if shared{expected+=len(p.Lanes)}
+ if len(out)!=expected{return nil,ErrAccountingAccess}
  return out,nil
 }
 

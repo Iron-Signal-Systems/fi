@@ -176,6 +176,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  }
  roles:=writerRolesForPlacement(c.Placement)
  if len(roles)>len(storageWriterRoles)&&!c.independentCapacity(){return ficustody.ErrAccountingAccess}
+ if c.SharedSpillover&&(!c.independentCapacity()||len(roles)!=6){return ficustody.ErrAccountingAccess}
  if err:=verifyAuthorityProcess();err!=nil{return err}
  if err:=verifyInstalledStorageSCMRoles(roles);err!=nil{return err}
  if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
@@ -183,7 +184,7 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  // Fresh installer readback is not appropriate for rotated spool ACLs.
  // Startup validates the stable root witnesses; runtime lane admission
  // and the native exclusion seed must separately admit rotated objects.
- if _,err:=ficustody.BoundedInstallPlan(c.Placement,c.Writers);err!=nil{return err}
+ if _,err:=ficustody.SelectedPoolInstallPlan(c.Placement,c.Writers,c.SharedSpillover);err!=nil{return err}
  roots,err:=ficustody.InspectBoundedRootInventory(c.Placement.Working,c.Placement.SenderPool,c.Writers)
  if err!=nil{return err}
  sourceByDrive:=map[string]string{}
@@ -196,7 +197,9 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if len(seen)!=len(c.SourceGUIDs){return ficustody.ErrAccountingAccess}
  mark("native-root-admission")
  var inventory []ficustody.AccountedRoot
- if c.independentCapacity(){inventory,err=ficustody.MeasureIndependentProducerInventory(ctx,c.Placement,roots,c.ProducerCapacity,c.MaxInventoryNodes)}else{inventory,err=ficustody.MeasureBoundedRootInventory(ctx,roots,c.MaxInventoryNodes)}
+ if c.SharedSpillover{
+  inventory,err=ficustody.MeasureSharedProducerInventory(ctx,c.Placement,roots,c.ProducerCapacity,c.Writers,c.MaxInventoryNodes)
+ }else if c.independentCapacity(){inventory,err=ficustody.MeasureIndependentProducerInventory(ctx,c.Placement,roots,c.ProducerCapacity,c.MaxInventoryNodes)}else{inventory,err=ficustody.MeasureBoundedRootInventory(ctx,roots,c.MaxInventoryNodes)}
  if err!=nil{return err}
  mark("measured-inventory")
  // Recheck quiescence after potentially lengthy inventory. SCM
@@ -216,7 +219,9 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   principals[role]=sid.String()
  }
  var grants []ficustody.AccountingGrant
- if c.independentCapacity(){grants,err=independentPlacementGrants(c,roots,principals)}else{grants,err=placementGrants(c.Placement,roots,principals)}
+ if c.SharedSpillover{
+  grants,err=sharedSpilloverStartupGrants(c,roots,principals,inventory)
+ }else if c.independentCapacity(){grants,err=independentPlacementGrants(c,roots,principals)}else{grants,err=placementGrants(c.Placement,roots,principals)}
  if err!=nil{return err}
  sessions,err:=ficustody.NewAccountingSessions(a,grants)
  if err!=nil{return err}
@@ -224,6 +229,10 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if err:=verifyInstalledStorageSCMRoles(roles);err!=nil{return err}
  if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
  mark("accounting-session-admission")
+ // The candidate ledger is fully constructed, but until spillover
+ // handoff and targeted recovery are connected no listener can admit
+ // real writers. Never fall through to legacy cleanup or readiness.
+ if c.SharedSpillover{return errors.New("FI shared spillover handoff and recovery activation not yet admitted")}
  // Root inventory verified the bounded pool ACL, and the current SCM
  // token contains the exact authority SID. The installed source identity
  // and sender SID are the only inputs to the native policy factory.

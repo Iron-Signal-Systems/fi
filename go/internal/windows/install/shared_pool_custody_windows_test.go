@@ -44,6 +44,14 @@ func TestSharedPoolFreshNativeTransactionAndRollback(t *testing.T){
  if err!=nil{t.Fatal(err)}
  if len(inv)!=len(p.Lanes)+1{t.Fatal("incomplete measured pool")}
  for _,r:=range inv{if r.UsedBytes!=0||r.SharedPoolID==""||r.LimitBytes!=p.SenderPool.MaxBytes{t.Fatal(r)}}
+ policy:=ficustody.ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3}
+ policies:=ficustody.ProducerCapacityPolicies{Collector:policy,Governed:policy,USN:policy,Security:policy,GovernedObservation:policy}
+ all,err:=ficustody.MeasureSharedProducerInventory(context.Background(),p,roots,policies,ids.Writers(),1024)
+ if err!=nil{t.Fatal(err)}
+ poolCount:=0
+ for _,r:=range all{if r.SharedPoolID!=""{poolCount++}}
+ if poolCount!=len(inv){t.Fatal("partition inventory duplicated or omitted",poolCount)}
+ if _,err:=ficustody.MeasureIndependentProducerInventory(context.Background(),p,roots,policies,1024);err==nil{t.Fatal("legacy accounting adopted shared pool")}
  if _,err:=ficustody.VerifySharedPoolInstalledPlacement(p,ids.Writers(),guids);err!=nil{t.Fatal(err)}
 }
 
