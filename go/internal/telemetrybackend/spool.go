@@ -16,7 +16,6 @@ import (
  "sort"
  "strings"
  "syscall"
- "time"
 )
 const MaxEntryBytes = 1 << 20
 const MaxQueuedEntries = 20000
