@@ -134,6 +134,41 @@ func proveCompactNormalizedUSNScale(t *testing.T,ctx context.Context,tx pgx.Tx,s
   exec("ROLLBACK TO SAVEPOINT compact_grouped_origin_proof")
   exec("RELEASE SAVEPOINT compact_grouped_origin_proof")
   t.Log("FI NORMALIZED GROUPED ORIGIN PROOF PASS exact_origin=true child_ordinal_bound=true child_null_scope_rejected=true")
+  // Exercise raw ledger grouping with many distinct source parents in
+  // the same source batch, including a missing signed origin and a bad
+  // per-event scope field. This is proof-only timing, not throughput.
+  exec("SAVEPOINT compact_raw_batch_proof")
+  rawSample:=make([]normalizedUSNRow,0,4096)
+  for i,f:=range fixtures{
+   for j,e:=range f.value.Included{
+    if len(rawSample)==cap(rawSample){break}
+    rawSample=append(rawSample,normalizedUSNRow{source:ids[len(rawSample)],interval:intervalIDs[i],ordinal:j,event:e.Source,raw:true})
+   }
+   if len(rawSample)==cap(rawSample){break}
+  }
+  if len(rawSample)<2{t.Fatal("raw batch proof fixture too small")}
+  if n,err:=tx.CopyFrom(ctx,pgx.Identifier{"pg_temp","fi_usn_normalized_stage"},normalizedUSNColumns,&normalizedUSNCursor{rows:rawSample});err!=nil||n!=int64(len(rawSample)){t.Fatalf("raw batch proof stage: %d %v",n,err)}
+  checkRaw:=func(want bool){
+   t.Helper()
+   if bad,err:=store.originConflict(ctx,tx,true);err!=nil||bad!=want{t.Fatalf("raw batch origin conflict=%t want=%t err=%v",bad,want,err)}
+  }
+  rawProofStart:=time.Now()
+  checkRaw(false)
+  t.Logf("FI NORMALIZED RAW BATCH ORIGIN PROOF rows=%d wall=%s proof_only=true",len(rawSample),time.Since(rawProofStart))
+  exec("SAVEPOINT compact_raw_missing")
+  exec("UPDATE pg_temp.fi_usn_normalized_stage SET source_record_id=-1 WHERE source_record_id=$1",rawSample[0].source)
+  checkRaw(true)
+  exec("ROLLBACK TO SAVEPOINT compact_raw_missing")
+  exec("RELEASE SAVEPOINT compact_raw_missing")
+  exec("SAVEPOINT compact_raw_bad_scope")
+  exec("UPDATE pg_temp.fi_usn_normalized_stage SET scope_class='unexpected' WHERE source_record_id=$1",rawSample[0].source)
+  checkRaw(true)
+  exec("ROLLBACK TO SAVEPOINT compact_raw_bad_scope")
+  exec("RELEASE SAVEPOINT compact_raw_bad_scope")
+  exec("UPDATE pg_temp.fi_usn_normalized_stage SET source_record_id=$1 WHERE source_record_id=$2",fixtures[0].sourceRecordID,rawSample[0].source)
+  checkRaw(true)
+  exec("ROLLBACK TO SAVEPOINT compact_raw_batch_proof")
+  exec("RELEASE SAVEPOINT compact_raw_batch_proof")
   second:=load(!rawFirst)
   var facts,raw,scoped int64
   if err:=tx.QueryRow(ctx,`SELECT (SELECT count(*) FROM fi_ci_usn_normalized.event),(SELECT count(*) FROM fi_ci_usn_normalized.raw_origin),(SELECT count(*) FROM fi_ci_usn_normalized.scoped_origin)`).Scan(&facts,&raw,&scoped);err!=nil{t.Fatal(err)}

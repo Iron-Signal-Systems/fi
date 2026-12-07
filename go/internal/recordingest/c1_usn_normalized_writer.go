@@ -204,22 +204,39 @@ ON CONFLICT DO NOTHING`));err!=nil{return err}
 }
 
  
-// Raw origins have a distinct signed source record for each event. Keep
-// indexed point probes for these bounded rows; no scoped-envelope join.
+// Raw origins have a distinct signed source record per event, but many
+// share one immutable source batch. Resolve the source record by its
+// indexed ID, then prove the batch/generation only once per distinct
+// batch. Missing ledger rows still fail the exact per-event predicates.
 const normalizedUSNRawOriginProofSQL = `
+WITH origin_ids AS MATERIALIZED (
+ SELECT DISTINCT source_record_id FROM pg_temp.fi_usn_normalized_stage
+), ledger AS MATERIALIZED (
+ SELECT o.source_record_id,sr.record_kind,sr.scope_id,sr.source_batch_id
+ FROM origin_ids o
+ LEFT JOIN LATERAL (
+  SELECT r.record_kind,r.scope_id,r.source_batch_id
+  FROM fi.source_record r WHERE r.source_record_id=o.source_record_id OFFSET 0
+ ) sr ON true
+), batch_ids AS MATERIALIZED (
+ SELECT DISTINCT source_batch_id FROM ledger WHERE source_batch_id IS NOT NULL
+), batches AS MATERIALIZED (
+ SELECT k.source_batch_id,g.source_id
+ FROM batch_ids k
+ LEFT JOIN LATERAL (
+  SELECT gen.source_id FROM fi.source_batch b
+  JOIN fi.recorded_generation gen ON gen.recorded_generation_id=b.recorded_generation_id
+  WHERE b.source_batch_id=k.source_batch_id OFFSET 0
+ ) g ON true
+)
 SELECT EXISTS(
  SELECT 1 FROM pg_temp.fi_usn_normalized_stage s
  JOIN fi_ci_usn_normalized.interval i ON i.id=s.interval_id
- LEFT JOIN LATERAL (
-  SELECT sr.record_kind,sr.scope_id,g.source_id
-  FROM fi.source_record sr
-  JOIN fi.source_batch b ON b.source_batch_id=sr.source_batch_id
-  JOIN fi.recorded_generation g ON g.recorded_generation_id=b.recorded_generation_id
-  WHERE sr.source_record_id=s.source_record_id OFFSET 0
- ) ledger ON true
- WHERE ledger.source_id IS DISTINCT FROM i.source_id
- OR ledger.record_kind IS DISTINCT FROM 'USNVolumeChange'
- OR ledger.scope_id IS DISTINCT FROM i.capture_scope_id
+ LEFT JOIN ledger l ON l.source_record_id=s.source_record_id
+ LEFT JOIN batches b ON b.source_batch_id=l.source_batch_id
+ WHERE b.source_id IS DISTINCT FROM i.source_id
+ OR l.record_kind IS DISTINCT FROM 'USNVolumeChange'
+ OR l.scope_id IS DISTINCT FROM i.capture_scope_id
  OR s.scope_class IS NOT NULL OR s.scope_reason IS NOT NULL
 )`
 
