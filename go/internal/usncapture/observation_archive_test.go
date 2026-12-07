@@ -39,6 +39,15 @@ func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t
  if err!=nil||otherKey==key{t.Fatal("different interval key collision",err)}
  got,err:=DecodeObservationArchive(ctx,raw,w,anchor)
  if err!=nil||!reflect.DeepEqual(group,got.Segments)||len(got.history)!=len(group){t.Fatalf("decode: %v",err)}
+ verified,err:=VerifyObservationArchiveAgainstSource(ctx,dir,anchor,raw)
+ if err!=nil||verified!=w{t.Fatal("independent original verification",err)}
+ // Even a valid gzip archive with equivalent JSON records must retain
+ // the exact original envelope and directory history bytes.
+ historyName:=historyPath(dir,group[0])
+ originalHistory,err:=os.ReadFile(historyName);if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(historyName,append(append([]byte(nil),originalHistory...), ' '),0600);err!=nil{t.Fatal(err)}
+ if _,err:=VerifyObservationArchiveAgainstSource(ctx,dir,anchor,raw);err==nil{t.Fatal("changed original history accepted")}
+ if err:=os.WriteFile(historyName,originalHistory,0600);err!=nil{t.Fatal(err)}
  // Simulate exact original working objects already retired after a future
  // authority-owned transfer. No source path is required for archive replay.
  for _,seg:=range group{

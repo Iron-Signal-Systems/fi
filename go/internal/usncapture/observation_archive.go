@@ -106,6 +106,12 @@ func PrepareObservationArchive(ctx context.Context,dir string,before Cursor)([]b
 // the authority witness, for the requested original source cursor. No
 // filesystem extraction, arbitrary filenames or synthetic intervals.
 func DecodeObservationArchive(ctx context.Context,payload []byte,w ObservationArchiveWitness,before Cursor)(ArchivedObservationGroup,error){
+ return decodeObservationArchive(ctx,payload,w,before,nil)
+}
+
+// Independent verification can compare each decompressed original byte
+// sequence while decoding; no second compression pass is necessary.
+func decodeObservationArchive(ctx context.Context,payload []byte,w ObservationArchiveWitness,before Cursor,verify func(Segment,observationArchiveEntry)error)(ArchivedObservationGroup,error){
  var zero ArchivedObservationGroup
  if ctx==nil||w.Version!=observationArchiveVersion||w.Before!=before||
   w.Bytes!=uint64(len(payload))||w.Bytes==0||w.Bytes>maxObservationArchiveEncodedBytes||
@@ -148,8 +154,12 @@ func DecodeObservationArchive(ctx context.Context,payload []byte,w ObservationAr
   totalRecords+=len(seg.Batch.Records)
   history,err:=decodeDirectoryHistory(entry.History)
   if err!=nil||!archiveHistoryValid(before,seg,history){return zero,errors.Join(err,ErrCorrupt)}
-  result.Segments=append(result.Segments,seg)
-  result.history=append(result.history,history)
+  if verify!=nil{
+   if err:=verify(seg,entry);err!=nil{return zero,err}
+  }else{
+   result.Segments=append(result.Segments,seg)
+   result.history=append(result.history,history)
+  }
  }
  // Reaching gzip EOF verifies the checksum. Reject trailing members, data,
  // excess expansion, or unexpected JSON objects.
@@ -168,4 +178,40 @@ func ObservationArchiveKey(before Cursor)(string,error){
  raw,err:=json.Marshal(struct{Version string; Before Cursor}{"fi-usn-observation-archive-key/1",before})
  if err!=nil{return "",err}
  return retentionHash(raw),nil
+}
+
+// VerifyObservationArchiveAgainstSource derives the witness from the
+// original committed source receipt and independently read archive bytes.
+// The caller must hold native cleanup exclusion and pin the pool file.
+// Compare the original envelope AND history bytes, not just retained
+// record digests; those alone do not bind native exclusion history.
+// This function neither creates a retirement record nor grants deletion.
+func VerifyObservationArchiveAgainstSource(ctx context.Context,dir string,before Cursor,payload []byte)(ObservationArchiveWitness,error){
+ var zero ObservationArchiveWitness
+ if ctx==nil||len(payload)==0||len(payload)>maxObservationArchiveEncodedBytes{return zero,ErrCorrupt}
+ if err:=ctx.Err();err!=nil{return zero,err}
+ group,err:=ReadCommittedObservationGroup(dir,before)
+ if err!=nil||len(group)==0{return zero,errors.Join(err,ErrConflict)}
+ var receipt groupReceipt
+ if err:=readGroupJSON(groupReceiptPath(dir,before.NextUSN),&receipt);err!=nil{return zero,err}
+ if err:=validateGroupReceipt(receipt,before);err!=nil{return zero,err}
+ if !reflect.DeepEqual(receipt.Intent.Intervals,groupIDs(group)){return zero,ErrCorrupt}
+ after:=before
+ after.NextUSN=group[len(group)-1].Batch.NextUSN
+ w:=ObservationArchiveWitness{observationArchiveVersion,before,after,receipt.SHA256,retentionHash(payload),uint64(len(payload))}
+ at:=0
+ _,err=decodeObservationArchive(ctx,payload,w,before,func(seg Segment,entry observationArchiveEntry)error{
+  if at>=len(group)||!reflect.DeepEqual(seg,group[at]){return ErrCorrupt}
+  at++
+  for _,item:=range []struct{path string;raw []byte}{
+   {filepath.Join(dir,seg.Name),entry.Envelope},
+   {historyPath(dir,seg),entry.History},
+  }{
+   original,err:=readNativeProofFile(item.path,maxEnvelopeBytes)
+   if err!=nil||!bytes.Equal(original,item.raw){return errors.Join(err,ErrCorrupt)}
+  }
+  return nil
+ })
+ if err!=nil||at!=len(group){return zero,errors.Join(err,ErrCorrupt)}
+ return w,nil
 }
