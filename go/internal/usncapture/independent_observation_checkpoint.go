@@ -170,6 +170,7 @@ type IndependentObservationCheckpoint struct {
  // A live committed group owns exactly one outstanding release. Startup
  // recovery uses the durable receipt; the live path never scans history.
  pendingRelease []spool.ReleasedBatch
+ committedReader func(Cursor)([]Segment,error)
 }
 
 func OpenIndependentObservationCheckpoint(state,source string,anchor Cursor) (*IndependentObservationCheckpoint,error) {
@@ -220,6 +221,20 @@ func openIndependentObservationCheckpoint(state,source string,anchor Cursor,a *c
 
 func (l *IndependentObservationCheckpoint) Cursor() Cursor { return l.cursor }
 
+// BindCommittedGroupReader is a startup-only source selection hook for
+// an independently admitted archive reader. All live and receipt-ahead
+// checks use the same reader. It never changes the private cursor or
+// release membership, and cannot replace a previously bound reader.
+func(l *IndependentObservationCheckpoint)BindCommittedGroupReader(read func(Cursor)([]Segment,error))error{
+ if l==nil||read==nil||l.committedReader!=nil||len(l.pendingRelease)!=0||l.capacityFailed{return ErrConflict}
+ l.committedReader=read
+ return nil
+}
+func(l *IndependentObservationCheckpoint)readCommittedGroup()([]Segment,error){
+ if l.committedReader!=nil{return l.committedReader(l.cursor)}
+ return ReadCommittedObservationGroup(l.source,l.cursor)
+}
+
 func(l *IndependentObservationCheckpoint) writeMetadata(path string,raw []byte)error{
  if l.capacityFailed{return capturecapacity.ErrAuthority}
  err:=writeAccountedUSNMetadata(path,raw,l.capacity)
@@ -234,7 +249,7 @@ func (l *IndependentObservationCheckpoint) Next() ([]Segment,error) {
  if len(l.pendingRelease)!=0{return nil,ErrReleasePending}
 	if _,err:=os.Lstat(l.intentPath(l.cursor.NextUSN));err==nil { return nil,ErrAmbiguousObservation
 	} else if !errors.Is(err,os.ErrNotExist) { return nil,err }
-	return ReadCommittedObservationGroup(l.source,l.cursor)
+	return l.readCommittedGroup()
 }
 
 func (l *IndependentObservationCheckpoint) Begin(segments []Segment) error {
@@ -326,7 +341,7 @@ func (l *IndependentObservationCheckpoint) RecoverAndRelease(publish func([]spoo
 		var intent groupIntent
 		if err:=readGroupJSON(l.intentPath(l.cursor.NextUSN),&intent);err!=nil{return err}
 		if !reflect.DeepEqual(intent,r.Intent){return ErrCorrupt}
-		actual,err:=ReadCommittedObservationGroup(l.source,l.cursor)
+		actual,err:=l.readCommittedGroup()
 		if err!=nil{return err}
 		if !reflect.DeepEqual(groupIDs(actual),intent.Intervals){return ErrCorrupt}
 		if err:=l.advance(r);err!=nil{return err}

@@ -52,8 +52,8 @@ func SpilloverParentACL(s IndependentWriterSIDs)(CustodyACLWitness,error){
 // SpilloverPartitionACL admits only the owning producer to create and
 // mutate its children, not to remove or replace the partition itself.
 // USN retains the existing peer read-only custody witness capability.
-// Sender and downstream consumers get no raw payload grant here; later
-// explicit release/capture child contracts must admit those separately.
+// Only the independent observation owner receives read-only USN archive
+// access. Sender release/handoff permissions remain a separate contract.
 func SpilloverPartitionACL(s IndependentWriterSIDs,id ProducerID)(CustodyACLWitness,error){
  if s.Security==""||s.GovernedObservation==""{return CustodyACLWitness{},ErrAccountingAccess}
  writer,err:=s.forProducer(id)
@@ -65,6 +65,10 @@ func SpilloverPartitionACL(s IndependentWriterSIDs,id ProducerID)(CustodyACLWitn
  add(localAdminSID,producerReadMask,producerInheritFlags)
  add(localSystemSID,producerReadMask,producerInheritFlags)
  if writer!=s.USN{add(s.USN,producerReadMask,producerInheritFlags)}
+ // The independent observation owner already reads the original USN
+ // capture. Admit the same read-only evidence in the USN spillover
+ // partition, but no sender or other producer partition access.
+ if id==USNProducer{add(s.GovernedObservation,producerReadMask,producerInheritFlags)}
  add(writer,producerModifyMask &^ uint32(0x00010000),0)
  add(writer,producerModifyMask,producerInheritFlags|windows.INHERIT_ONLY_ACE)
  add(rotatingOwnerRightsSID,producerOwnerRightsMask,producerInheritFlags)

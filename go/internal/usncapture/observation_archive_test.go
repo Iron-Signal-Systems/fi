@@ -9,6 +9,8 @@ import (
  "path/filepath"
  "reflect"
  "testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
 func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t *testing.T){
@@ -48,6 +50,9 @@ func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t
  if err:=os.WriteFile(historyName,append(append([]byte(nil),originalHistory...), ' '),0600);err!=nil{t.Fatal(err)}
  if _,err:=VerifyObservationArchiveAgainstSource(ctx,dir,anchor,raw);err==nil{t.Fatal("changed original history accepted")}
  if err:=os.WriteFile(historyName,originalHistory,0600);err!=nil{t.Fatal(err)}
+ // Open a separate read-only history index before original files are
+ // retired. The archive path must also work with an empty index.
+ observer:=&DirectoryHistoryIndex{anchor:anchor,readOnly:true,seen:make(map[string]string),readWitnesses:make(map[string]string),transitions:make(map[records.NTFSObjectIdentity][]indexedDirectoryTransition)}
  // Simulate exact original working objects already retired after a future
  // authority-owned transfer. No source path is required for archive replay.
  for _,seg:=range group{
@@ -56,6 +61,14 @@ func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t
  }
  replay,err:=DecodeObservationArchive(ctx,raw,w,anchor)
  if err!=nil||!reflect.DeepEqual(got,replay){t.Fatalf("archive replay changed: %v",err)}
+ for _,seg:=range replay.Segments{
+  if err:=observer.AcceptArchivedSegment(replay,seg);err!=nil{t.Fatal("archive history",err)}
+  if err:=observer.AcceptArchivedSegment(replay,seg);err!=nil{t.Fatal("idempotent archive history",err)}
+ }
+ if !reflect.DeepEqual(observer.transitions,history.transitions){t.Fatal("archive history differs from original")}
+ badGroup:=replay;badGroup.history=append([]directorySegmentHistory(nil),replay.history...)
+ badGroup.history[0].SourceBatchSHA256=retentionHash([]byte("changed"))
+ if err:=observer.AcceptArchivedSegment(badGroup,replay.Segments[0]);err==nil{t.Fatal("changed archive history accepted")}
  bad:=append([]byte(nil),raw...);bad[len(bad)/2]^=1
  if _,err:=DecodeObservationArchive(ctx,bad,w,anchor);err==nil{t.Fatal("altered archive accepted")}
  foreign:=anchor;foreign.NextUSN=w.After.NextUSN

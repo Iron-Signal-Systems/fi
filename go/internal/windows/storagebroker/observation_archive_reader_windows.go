@@ -1,0 +1,70 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import(
+ "bytes"
+ "context"
+ "encoding/json"
+ "errors"
+ "os"
+ "path/filepath"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
+)
+
+// ReadVerifiedObservationArchive is the independent governed reader's
+// read-only alternative to original working files. Missing protected
+// receipt is the only clean absence. An existing receipt with missing,
+// changed or inaccessible payload is a fault, never a raw fallback.
+// The caller retains its own observation cursor and release contract.
+func ReadVerifiedObservationArchive(ctx context.Context,c StartupConfig,working ficustody.BoundedRootWitness,before usncapture.Cursor)(group usncapture.ArchivedObservationGroup,ok bool,retErr error){
+ var zero usncapture.ArchivedObservationGroup
+ if ctx==nil||!c.SharedSpillover||working.Spec.Role!=ficustody.BoundedWorkingRoot||c.SourceScopes[working.Spec.Drive]!=before.ScopeID||
+  !strings.EqualFold(working.VolumeGUID,before.VolumeIdentity.VolumeGUID)||!strings.EqualFold(c.SourceGUIDs[working.Spec.Drive],working.VolumeGUID){return zero,false,ficustody.ErrAccountingAccess}
+ if err:=ficustody.VerifyIndependentWriterIdentity(c.Writers,ficustody.GovernedObservationProducer,false);err!=nil{return zero,false,err}
+ own,err:=c.Placement.Lane(working.Spec.Drive,ficustody.GovernedObservationProducer)
+ if err!=nil||own.WorkingRoot!=working.Spec.Path{return zero,false,errors.Join(err,ficustody.ErrAccountingAccess)}
+ peer,err:=c.Placement.Lane(working.Spec.Drive,ficustody.USNProducer)
+ if err!=nil||peer.WorkingRoot!=working.Spec.Path{return zero,false,errors.Join(err,ficustody.ErrAccountingAccess)}
+ guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,working,c.Writers)
+ if err!=nil{return zero,false,err}
+ defer func(){if err:=guard.Close();err!=nil{group=zero;ok=false;retErr=errors.Join(retErr,err)}}()
+ source:=filepath.Join(peer.Producer.Capture,before.ScopeID)
+ seed,err:=usncapture.ReadBoundedSourceSeed(source)
+ if err!=nil{return zero,false,err}
+ if seed.Source.ScopeID!=before.ScopeID||seed.Source.JournalID!=before.JournalID||seed.Source.VolumeIdentity!=before.VolumeIdentity||len(seed.MonitoredRoots)<2{return zero,false,ficustody.ErrReclamationProof}
+ err=ficustody.WithPinnedBoundedRetirementState(working,c.Writers,func(dir string)error{
+  receipt,err:=readArchiveReceipt(dir,before,seed.WitnessSHA256)
+  if errors.Is(err,os.ErrNotExist){
+   key,e:=usncapture.ObservationArchiveKey(before)
+   if e!=nil{return e}
+   if _,e:=os.Lstat(archiveReceiptPath(dir,key));errors.Is(e,os.ErrNotExist){return nil}
+  }
+  if err!=nil{return errors.Join(err,ficustody.ErrReclamationProof)}
+  err=ficustody.WithPinnedSpilloverEvidence(ctx,c.Placement,c.Writers,peer,c.SourceGUIDs[c.Placement.SenderPool.Drive],receipt.Key,func(intent,payload []byte,native ficustody.IndependentObjectWitness)error{
+   var e error
+   group,e=decodeReceiptedObservationArchive(ctx,before,seed.WitnessSHA256,receipt,intent,payload,native)
+   return e
+  })
+  if err!=nil{return errors.Join(err,ficustody.ErrReclamationProof)}
+  ok=true
+  return nil
+ })
+ if err!=nil{return zero,false,err}
+ return group,ok,nil
+}
+
+func decodeReceiptedObservationArchive(ctx context.Context,before usncapture.Cursor,seedSHA string,r ObservationArchiveReceipt,intent,payload []byte,native ficustody.IndependentObjectWitness)(usncapture.ArchivedObservationGroup,error){
+ var zero usncapture.ArchivedObservationGroup
+ if err:=validateArchiveReceipt(r,before,seedSHA);err!=nil{return zero,err}
+ if native!=r.Native{return zero,ficustody.ErrReclamationProof}
+ raw,err:=json.Marshal(custodyRouteIntent{custodyRouteVersion,r.Key,ficustody.SpilloverDestination,r.Archive.SHA256,r.Archive.Bytes})
+ if err!=nil||!bytes.Equal(raw,intent){return zero,errors.Join(err,ficustody.ErrReclamationProof)}
+ return usncapture.DecodeObservationArchive(ctx,payload,r.Archive,before)
+}

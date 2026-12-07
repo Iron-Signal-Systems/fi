@@ -37,6 +37,9 @@ func TestSpilloverInstallPlanExactLaneIsolation(t *testing.T){
   foundRoot,foundChildren:=false,false
   for _,ace:=range w.Entries{
    if ace.SID==s.Sender{t.Fatal("sender granted raw spillover access")}
+   if ace.SID==s.GovernedObservation&&owner!=s.GovernedObservation{
+    if lane.Producer.ID!=USNProducer||ace.Mask!=producerReadMask||ace.Flags!=producerInheritFlags{t.Fatal("observation peer access widened")}
+   }
    if ace.SID!=owner&&ace.Mask&0x00000002!=0{t.Fatal("peer granted write")}
    if ace.SID==owner{
     if ace.Flags==0&&ace.Mask&0x00010000==0{foundRoot=true}
