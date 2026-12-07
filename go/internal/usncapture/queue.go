@@ -41,6 +41,9 @@ const (
 
 var (
 	ErrCapacity = errors.New("FI USN capture queue capacity reached")
+	// ErrQueueTemporarilyFull is returned only before mutation, when an
+	// otherwise admissible envelope would exceed current raw occupancy.
+	ErrQueueTemporarilyFull = fmt.Errorf("%w: pending raw occupancy", ErrCapacity)
 	ErrConflict = errors.New("FI USN capture cursor or identity conflict")
 	ErrCorrupt  = errors.New("FI USN capture queue corruption")
 	ErrGap      = errors.New("FI USN capture queue is not contiguous")
@@ -392,8 +395,11 @@ func (s *Store) append(batch records.USNReadBatch,
 	if int64(len(encoded)) > maxEnvelopeBytes {
 		return errors.New("capture envelope exceeds maximum durable record size")
 	}
-	if uint64(len(encoded)) > s.maxBytes || s.bytesUsed > s.maxBytes-uint64(len(encoded)) {
-		return ErrCapacity
+	if uint64(len(encoded)) > s.maxBytes {
+		return ErrCapacity // one envelope cannot fit even in an empty queue
+	}
+	if s.bytesUsed > s.maxBytes-uint64(len(encoded)) {
+		return ErrQueueTemporarilyFull
 	}
     if s.freeBytes!=nil{
         free,err:=s.freeBytes(s.dir)

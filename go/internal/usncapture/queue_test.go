@@ -367,3 +367,23 @@ func TestCaptureCapacitySettlementFailureStopsOwner(t *testing.T){
  recovered,err:=Open(dir,DefaultMaxPendingBytes)
  if err!=nil||recovered.CaptureCursor().NextUSN!="200"{t.Fatalf("durable recovery: %v",err)}
 }
+
+func TestTemporaryRawOccupancyDenialPreservesCursorAndResumes(t *testing.T) {
+ s,dir:=exampleStore(t,DefaultMaxPendingBytes)
+ first:=exampleBatch(exampleAnchor(),100,150)
+ if err:=s.Append(first);err!=nil{t.Fatal(err)}
+ before:=s.CaptureCursor()
+ // Permit a single envelope but deny the second while the first is charged.
+ occupied:=s.PendingBytes()
+ s.maxBytes=occupied+64
+ second:=exampleBatch(exampleAnchor(),150,200)
+ if err:=s.Append(second);err!=ErrQueueTemporarilyFull||!errors.Is(err,ErrCapacity){
+  t.Fatalf("expected clean temporary occupancy denial: %v",err)
+ }
+ if s.CaptureCursor()!=before||s.PendingBytes()!=occupied{t.Fatal("denial changed durable state")}
+ if _,err:=os.Stat(filepath.Join(dir,segmentName(150)));!errors.Is(err,os.ErrNotExist){t.Fatalf("denial wrote segment: %v",err)}
+ // Simulate additional available capacity without changing source identity.
+ s.maxBytes=DefaultMaxPendingBytes
+ if err:=s.Append(second);err!=nil{t.Fatal(err)}
+ if s.CaptureCursor().NextUSN!="200"{t.Fatal("retry did not advance exact pending interval")}
+}
