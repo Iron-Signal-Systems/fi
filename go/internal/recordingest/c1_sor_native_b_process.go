@@ -41,6 +41,7 @@ type c1NativeBPlan struct {
 type c1SoRNativeB struct {
     cancel context.CancelFunc
     done chan struct{}
+    groupsProved chan struct{} // closed only after every independent group PASS, before FINAL
     err error // only written before closing done
     proofDigest string // immutable B signed SQL commitment; read only after done
     plan c1NativeBPlan // original B signed/SQL verification plan retained for publisher lock proof
@@ -159,7 +160,7 @@ func c1StartNativeBWithLauncher(ctx context.Context,dsn string,p c1NativeBPlan,
     stdout,err:=cmd.StdoutPipe()
     if err!=nil{cancel();_ =stdin.Close();return nil,err}
     if err=cmd.Start();err!=nil{cancel();_ =stdin.Close();return nil,err}
-    v:=&c1SoRNativeB{cancel:cancel,done:make(chan struct{}),plan:p}
+    v:=&c1SoRNativeB{cancel:cancel,done:make(chan struct{}),groupsProved:make(chan struct{}),plan:p}
     fmt.Printf("FI C1 NATIVE B OS PROCESS START pid=%d group_count=%d read_only=true\n",
         cmd.Process.Pid,len(p.Descriptors)-1)
     sent:=make(chan error,1)
@@ -198,6 +199,7 @@ func c1StartNativeBWithLauncher(ctx context.Context,dsn string,p c1NativeBPlan,
                     break
                 }
                 checked[wi]=true
+                if len(checked)==len(p.Descriptors)-1{close(v.groupsProved)}
                 fmt.Printf("FI C1 NATIVE B GROUP PROOF PASS group=%d separate_process=true read_only=true\n",wi)
             }else {
                 scanErr=fmt.Errorf("C1 B: unexpected proof reply %q",line)
@@ -223,6 +225,21 @@ func c1StartNativeBWithLauncher(ctx context.Context,dsn string,p c1NativeBPlan,
         close(v.done)
     }()
     return v,nil
+}
+// Wait for the independent child to prove all durable signed groups
+// without issuing FINAL or holding an exclusive source-wide writer fence.
+func(v *c1SoRNativeB)WaitGroups(ctx context.Context)error{
+    if v==nil||ctx==nil||v.groupsProved==nil{return errors.New("C1 B: group proof signal missing")}
+    select{
+    case <-ctx.Done():return ctx.Err()
+    case <-v.done:
+        if v.err!=nil{return v.err}
+        select{
+        case <-v.groupsProved:return nil
+        default:return errors.New("C1 B: exited before all group proofs")
+        }
+    case <-v.groupsProved:return nil
+    }
 }
 func(v *c1SoRNativeB)Finish(ctx context.Context)error{
     if v==nil||ctx==nil{return errors.New("C1 B: final verifier missing")}

@@ -151,6 +151,17 @@ func c1TestNativeBReadyProtocol(t *testing.T,ctx context.Context,
         })
     if err!=nil{t.Fatalf("C1 B real parent worker process could not start: %v",err)}
     ready<-1
+    // The parent must observe all real independent group proofs BEFORE
+    // closing notifications/sending FINAL. Otherwise same-source writers
+    // remain needlessly fenced during potentially expensive group reads.
+    if err=verifier.WaitGroups(ctx);err!=nil{
+        verifier.Stop()
+        t.Fatalf("C1 B group proofs before FINAL failed: %v",err)
+    }
+    if _,err=verifier.Commitment();err==nil{
+        verifier.Stop()
+        t.Fatal("group proof alone authorized a final commitment")
+    }
     close(ready)
     if err=verifier.Finish(ctx);err!=nil{
         verifier.Stop()
