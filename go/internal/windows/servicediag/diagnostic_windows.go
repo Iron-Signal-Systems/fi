@@ -25,7 +25,7 @@ const prefix="FI bounded service failure: "
 const maxMessage=4096
 func Supported(name string)bool{
  switch name{
- case "FICollector","FIGovernedRootCollector","FIUSNEngine","FISecurityEngine","FIStorageAuthority","FISender":return true
+ case "FICollector","FIGovernedRootCollector","FIGovernedObservationEngine","FIUSNEngine","FISecurityEngine","FIStorageAuthority","FISender":return true
  default:return false
  }
 }
