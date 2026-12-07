@@ -1,0 +1,106 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package ficustody
+
+import (
+ "fmt"
+ "strings"
+ "path/filepath"
+
+ "golang.org/x/sys/windows"
+)
+
+// SpilloverDirectoryName is an authority-installed, protected namespace
+// beneath the existing pool. Ordinary delivery remains at the pool root.
+const SpilloverDirectoryName = ".fi-spillover"
+
+type SpilloverPartition struct {
+ Lane BoundedProducerLane
+ Path string
+}
+
+// PlanSpilloverPartitions uses the complete installed source inventory,
+// not caller-provided paths or a new independent producer quota.
+func PlanSpilloverPartitions(p BoundedPlacement)([]SpilloverPartition,error){
+ if err:=validateBoundedPlacement(p);err!=nil{return nil,err}
+ parent:=filepath.Join(p.SenderPool.Path,SpilloverDirectoryName)
+ seen:=map[string]bool{}
+ out:=make([]SpilloverPartition,0,len(p.Lanes))
+ for _,lane:=range p.Lanes{
+  id,err:=ProducerLaneID(lane)
+  if err!=nil{return nil,err}
+  name:=strings.ToLower(id)
+  if seen[name]{return nil,ErrAccountingAccess}
+  seen[name]=true
+  out=append(out,SpilloverPartition{Lane:lane,Path:filepath.Join(parent,name)})
+ }
+ if len(out)==0{return nil,ErrAccountingAccess}
+ return out,nil
+}
+
+// The common parent is non-inheriting and read/traverse only. Its exact
+// protected DACL prevents the existing sender pool's modify ACE from
+// flowing into spillover. No producer may create sibling partitions.
+func SpilloverParentACL(s IndependentWriterSIDs)(CustodyACLWitness,error){
+ if s.Security==""||s.GovernedObservation==""{return CustodyACLWitness{},ErrAccountingAccess}
+ return IndependentParentACL(s,"",ACLAnchorParent)
+}
+
+// SpilloverPartitionACL admits only the owning producer to create and
+// mutate its children, not to remove or replace the partition itself.
+// USN retains the existing peer read-only custody witness capability.
+// Sender and downstream consumers get no raw payload grant here; later
+// explicit release/capture child contracts must admit those separately.
+func SpilloverPartitionACL(s IndependentWriterSIDs,id ProducerID)(CustodyACLWitness,error){
+ if s.Security==""||s.GovernedObservation==""{return CustodyACLWitness{},ErrAccountingAccess}
+ writer,err:=s.forProducer(id)
+ if err!=nil{return CustodyACLWitness{},err}
+ w:=CustodyACLWitness{OwnerSID:localAdminSID,Protected:true}
+ add:=func(sid string,mask uint32,flags uint8){
+  w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,SID:sid,Mask:mask,Flags:flags})
+ }
+ add(localAdminSID,producerReadMask,producerInheritFlags)
+ add(localSystemSID,producerReadMask,producerInheritFlags)
+ if writer!=s.USN{add(s.USN,producerReadMask,producerInheritFlags)}
+ add(writer,producerModifyMask &^ uint32(0x00010000),0)
+ add(writer,producerModifyMask,producerInheritFlags|windows.INHERIT_ONLY_ACE)
+ add(rotatingOwnerRightsSID,producerOwnerRightsMask,producerInheritFlags)
+ return w,nil
+}
+
+func spilloverSDDL(w CustodyACLWitness)string{
+ var out strings.Builder
+ out.WriteString("O:BAD:P")
+ for _,ace:=range w.Entries{
+  flags:=""
+  if ace.Flags&windows.OBJECT_INHERIT_ACE!=0{flags+="OI"}
+  if ace.Flags&windows.CONTAINER_INHERIT_ACE!=0{flags+="CI"}
+  if ace.Flags&windows.INHERIT_ONLY_ACE!=0{flags+="IO"}
+  fmt.Fprintf(&out,"(A;%s;0x%08X;;;%s)",flags,ace.Mask,ace.SID)
+ }
+ return out.String()
+}
+
+// SpilloverInstallPlan is staged separately from BoundedInstallPlan.
+// The installer must activate it together with exclusion, recovery,
+// authenticated grants and sender release handling, not independently.
+func SpilloverInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]BoundedInstallObject,error){
+ partitions,err:=PlanSpilloverPartitions(p)
+ if err!=nil{return nil,err}
+ parent,err:=SpilloverParentACL(s)
+ if err!=nil{return nil,err}
+ out:=[]BoundedInstallObject{{Root:p.SenderPool,Object:IndependentInstallObject{
+  Path:filepath.Join(p.SenderPool.Path,SpilloverDirectoryName),Directory:true,SDDL:spilloverSDDL(parent),
+ }}}
+ for _,partition:=range partitions{
+  acl,err:=SpilloverPartitionACL(s,partition.Lane.Producer.ID)
+  if err!=nil{return nil,err}
+  out=append(out,BoundedInstallObject{Root:p.SenderPool,Object:IndependentInstallObject{
+   Path:partition.Path,Directory:true,SDDL:spilloverSDDL(acl),Producer:partition.Lane.Producer.ID,
+  }})
+ }
+ return out,nil
+}
