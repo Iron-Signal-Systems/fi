@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-type server2016Approval2Backend struct{progress *installerProgress}
+type server2016Approval2Backend struct{progress *installerProgress;fiveProposal bool}
 
 var _ approval2ControllerBackend = (*server2016Approval2Backend)(nil)
 var _ approval2ExtendedControllerBackend = (*server2016Approval2Backend)(nil)
@@ -205,7 +205,7 @@ func (backend *server2016Approval2Backend) BuildPlan(
 }
 
 func (backend *server2016Approval2Backend) Rediscover() Report {
-	return Discover()
+ return DiscoverForFreshProposal(backend.fiveProposal)
 }
 
 func executeServer2016Approval2Controller(
@@ -220,7 +220,7 @@ func executeServer2016Approval2Controller(
 		)
 	}
 
-	backend := &server2016Approval2Backend{}
+	backend := &server2016Approval2Backend{fiveProposal:inputs.ProducerResources.FiveProducerConfigured()}
 
 	return executeRecordedApproval2Controller(
 		writer,

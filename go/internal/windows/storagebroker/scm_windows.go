@@ -9,6 +9,7 @@ import (
  "errors"
  "fmt"
  "strings"
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 
  "golang.org/x/sys/windows"
  "golang.org/x/sys/windows/svc/mgr"
@@ -29,7 +30,7 @@ func WriterSCMConfig(role string, prior mgr.Config)(mgr.Config,error){
   if dep==""||strings.TrimSpace(dep)!=dep||strings.HasPrefix(dep,"+")||strings.EqualFold(dep,role)||seen[key]{return mgr.Config{},errors.New("FI bounded SCM dependency invalid")}
   // Writers must not depend on one another. The storage authority is
   // a control-plane dependency only, not an evidence production barrier.
-  for _,peer:=range storageWriterRoles{if strings.EqualFold(dep,peer){return mgr.Config{},errors.New("FI custody writers cannot depend on each other")}}
+  for _,peer:=range append(append([]string(nil),storageWriterRoles[:]...),observationWriterRole){if strings.EqualFold(dep,peer){return mgr.Config{},errors.New("FI custody writers cannot depend on each other")}}
   seen[key]=true
   deps=append(deps,dep)
  }
@@ -59,10 +60,13 @@ func verifyAuthoritySCMConfig(c mgr.Config)error{
 }
 
 func verifyStorageSCMContracts(query func(string)(mgr.Config,error))error{
+ return verifyStorageSCMRoles(query,storageWriterRoles[:])
+}
+func verifyStorageSCMRoles(query func(string)(mgr.Config,error),roles []string)error{
  c,err:=query(AuthorityServiceName)
  if err!=nil{return err}
  if err:=verifyAuthoritySCMConfig(c);err!=nil{return err}
- for _,role:=range storageWriterRoles{
+ for _,role:=range roles{
   c,err:=query(role)
   if err!=nil{return err}
   if err:=verifyWriterSCMConfig(role,c);err!=nil{return err}
@@ -73,13 +77,20 @@ func verifyStorageSCMContracts(query func(string)(mgr.Config,error))error{
 // VerifyStorageSCMContracts reads the actual SCM configuration. It is
 // required before and after exclusive inventory, not just at installation.
 func VerifyStorageSCMContracts()error{
+ return verifyInstalledStorageSCMRoles(storageWriterRoles[:])
+}
+// Fresh activation must verify the entire installed writer inventory.
+func VerifyStorageSCMContractsForPlacement(p ficustody.BoundedPlacement)error{
+ return verifyInstalledStorageSCMRoles(writerRolesForPlacement(p))
+}
+func verifyInstalledStorageSCMRoles(roles []string)error{
  manager,err:=mgr.Connect()
  if err!=nil{return err}
  defer manager.Disconnect()
- return verifyStorageSCMContracts(func(name string)(mgr.Config,error){
+ return verifyStorageSCMRoles(func(name string)(mgr.Config,error){
   service,err:=manager.OpenService(name)
   if err!=nil{return mgr.Config{},err}
   c,err:=service.Config()
   return c,errors.Join(err,service.Close())
- })
+ },roles)
 }

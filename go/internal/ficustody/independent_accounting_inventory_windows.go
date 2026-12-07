@@ -7,7 +7,6 @@ package ficustody
 
 import (
  "context"
- "crypto/sha256"
  "errors"
  "fmt"
  "os"
@@ -24,6 +23,17 @@ import (
 // configured volume limit is retained ONLY as a metadata safety bound.
 // Caller must quiesce every writer before invoking this measurement.
 func MeasureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,roots []BoundedRootWitness,policies ProducerCapacityPolicies,maxNodes uint64)([]AccountedRoot,error){
+ return measureIndependentProducerInventory(ctx,p,roots,policies,IndependentWriterSIDs{},false,maxNodes)
+}
+
+// MeasureSharedProducerInventory replaces the normal single pool scan
+// with one partitioned scan. Working domains and metadata are measured
+// by the original implementation, never charged a second time.
+func MeasureSharedProducerInventory(ctx context.Context,p BoundedPlacement,roots []BoundedRootWitness,policies ProducerCapacityPolicies,s IndependentWriterSIDs,maxNodes uint64)([]AccountedRoot,error){
+ return measureIndependentProducerInventory(ctx,p,roots,policies,s,true,maxNodes)
+}
+
+func measureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,roots []BoundedRootWitness,policies ProducerCapacityPolicies,s IndependentWriterSIDs,shared bool,maxNodes uint64)([]AccountedRoot,error){
  if ctx==nil||maxNodes==0||len(roots)!=len(p.Working)+1{return nil,ErrAccountingAccess}
  if err:=validateBoundedPlacement(p);err!=nil{return nil,err}
  plan,err:=PlanProducerCapacity(p,policies)
@@ -41,7 +51,19 @@ func MeasureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,
   seen[key]=true
   if w.Spec.Role==BoundedSenderPool{
    if w.Spec!=p.SenderPool{return nil,ErrAccountingAccess}
-   items,err:=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{w},maxNodes)
+   var items []AccountedRoot
+   var err error
+   if shared{
+    items,err=MeasureSharedPoolInventory(ctx,p,w,s,maxNodes)
+   }else{
+    // An older ledger must never collapse installed spillover into
+    // sender-owned delivery or silently adopt the newer layout.
+    if _,e:=os.Lstat(filepath.Join(w.Spec.Path,SpilloverDirectoryName));!errors.Is(e,os.ErrNotExist){
+     if e!=nil{return nil,e}
+     return nil,ErrAccountingAccess
+    }
+    items,err=MeasureBoundedRootInventory(ctx,[]BoundedRootWitness{w},maxNodes)
+   }
    if err!=nil{return nil,err}
    out=append(out,items...)
    continue
@@ -54,7 +76,9 @@ func MeasureIndependentProducerInventory(ctx context.Context,p BoundedPlacement,
   if err!=nil{return nil,fmt.Errorf("FI independent inventory %s: %w",w.Spec.Path,err)}
   out=append(out,items...)
  }
- if len(out)!=len(plan)+len(roots){return nil,ErrAccountingAccess}
+ expected:=len(plan)+len(roots)+1
+ if shared{expected+=len(p.Lanes)}
+ if len(out)!=expected{return nil,ErrAccountingAccess}
  return out,nil
 }
 
@@ -81,13 +105,18 @@ func measureIndependentWorkingRoot(ctx context.Context,w BoundedRootWitness,lane
   if !isProducer&&name!=BoundedRetirementDirectoryName&&!(anchor&&name=="sender"){
    return nil,fmt.Errorf("unclassified FI working namespace %q",e.Name())
   }
-  m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes-nodes}
+  // Only measured occupancy and its partition are consumed here.
+  m:=nativeOccupancy{maxNodes:maxNodes-nodes}
+  if isProducer{m=producerOccupancy(lane,maxNodes-nodes)}
   if err:=m.measureNativeTree(ctx,filepath.Join(w.Spec.Path,e.Name()),strings.TrimRight(root.FinalPath,"\\")+"\\"+e.Name(),root,true,1);err!=nil{return nil,err}
   nodes+=m.nodes
   if isProducer{
-   id,err:=ProducerAccountingRootID(root.FinalPath,lane.Lane.Producer.ID)
+   partition,err:=accountProducerOccupancy(w,root,lane,m)
    if err!=nil{return nil,err}
-   out=append(out,AccountedRoot{ID:id,VolumeID:volume,LimitBytes:lane.LimitBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.bytes,TransactionHeadroomBytes:lane.TransactionHeadroomBytes,ProcessingHeadroomBytes:lane.ProcessingHeadroomBytes})
+   if partition.SenderReceiptBytes>^uint64(0)-metadata.UsedBytes{return nil,ErrReclamationProof}
+   metadata.UsedBytes+=partition.SenderReceiptBytes
+   if partition.Continuity!=nil{out=append(out,*partition.Continuity)}
+   out=append(out,partition.Payload)
   }else{
    if m.bytes>^uint64(0)-metadata.UsedBytes{return nil,ErrReclamationProof}
    metadata.UsedBytes+=m.bytes
@@ -99,4 +128,26 @@ func measureIndependentWorkingRoot(ctx context.Context,w BoundedRootWitness,lane
  if err!=nil{return nil,err}
  if !sameBoundedIdentity(after,w.Identity)||!strings.EqualFold(guid,w.VolumeGUID){return nil,ErrReclamationProof}
  return append(out,metadata),nil
+}
+
+// The direct sender owns receipt writes under its frozen claim tree.
+// Only exact direct children of the active, staged-intent or closed claim
+// are metadata. Raw/snapshot/sealed subtrees remain producer payload.
+func isDirectSenderReceipt(frozen,path string)bool{
+ rel,err:=filepath.Rel(frozen,path)
+ if err!=nil||!filepath.IsLocal(rel){return false}
+ parts:=strings.Split(strings.ToLower(filepath.ToSlash(rel)),"/")
+ if len(parts)!=2{return false}
+ claim,name:=parts[0],parts[1]
+ if strings.HasPrefix(claim,".claim-intent-"){
+  return len(claim)>len(".claim-intent-")&&name=="intent.json"
+ }
+ closed:=strings.HasPrefix(claim,"pool-closed-")&&validReclamationObjectID(strings.TrimPrefix(claim,"pool-closed-"))
+ if claim!="active-claim"&&!closed{return false}
+ switch name{
+ case "intent.json","pool-handoff.json","pool-source-retired.json":return true
+ case "acknowledgement.json":return closed
+ }
+ if strings.HasPrefix(name,".pool-receipt-open-")&&len(name)>len(".pool-receipt-open-"){return !closed}
+ return closed&&strings.HasPrefix(name,".acknowledgement-open-")&&len(name)>len(".acknowledgement-open-")
 }

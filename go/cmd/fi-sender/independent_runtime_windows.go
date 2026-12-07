@@ -35,12 +35,31 @@ func independentSenderAuthority(cfg senderConfig)(ficustody.IndependentLayout,fi
   !strings.EqualFold(installed.Storage.USNCaptureDir,cfg.USNCaptureDir){
   return l,s,errors.New("FI independent sender authority differs from installed configuration")
  }
- l,err=installed.IndependentProducerLayout()
+ l,s,err=senderWriterInventory(installed,cfg.BoundedCustody)
  if err!=nil{return l,s,err}
- w:=installed.Storage.IndependentWriters
- if err:=w.ValidateForProducers(installed.ProducerResources.Configured());err!=nil{return l,s,err}
- s=ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security}
  return l,s,ficustody.VerifyIndependentWriterIdentity(s,"",true)
+}
+
+ // Five producers use the bounded shared-pool scheduler exclusively.
+ // Do not admit a fifth identity into the legacy single-volume supervisor.
+func senderWriterInventory(installed config.Config,bounded bool)(ficustody.IndependentLayout,ficustody.IndependentWriterSIDs,error){
+ var l ficustody.IndependentLayout
+ var s ficustody.IndependentWriterSIDs
+ var err error
+ w:=installed.Storage.IndependentWriters
+ five:=installed.ProducerResources.FiveProducerConfigured()
+ if five!=installed.BoundedStorage.FiveProducerConfigured()||five!=(w.GovernedObservation!=""){return l,s,ficustody.ErrAccountingAccess}
+ if five{
+  if !bounded||!installed.BoundedStorage.Configured()||installed.Storage.Layout!=config.IndependentStorageLayout{return l,s,ficustody.ErrAccountingAccess}
+  if err=w.ValidateFiveProducers();err!=nil{return l,s,err}
+  l,err=ficustody.NewFiveProducerWindowsLayout(installed.Storage.CustodyRoot)
+ }else{
+  if err=w.ValidateForProducers(installed.ProducerResources.Configured());err!=nil{return l,s,err}
+  l,err=installed.IndependentProducerLayout()
+ }
+ if err!=nil{return l,s,err}
+ s=ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security,GovernedObservation:w.GovernedObservation}
+ return l,s,nil
 }
 
 func acquireAdmittedSenderOwnership(cfg senderConfig)(*runtimeowner.Ownership,error){

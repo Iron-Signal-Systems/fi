@@ -9,6 +9,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
 
 	"golang.org/x/sys/windows/svc"
 )
@@ -26,6 +28,9 @@ func newFICRLRefresherService() *fiCRLRefresherService {
 		runRuntime: func(
 			ctx context.Context,
 		) error {
+			value,_,err:=config.LoadDefault()
+			if err!=nil{return err}
+			if err:=process.InstallConfiguredServiceCPUJob(value.ProducerResources.ServiceCPU.CRLRefresher);err!=nil{return err}
 			return runCombinedCRLRuntime(
 				ctx,
 				defaultRuntimeConfig(),

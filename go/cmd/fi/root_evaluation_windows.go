@@ -299,7 +299,7 @@ func runGovernedBaselineEvaluation(ctx context.Context,value config.Config,confi
   })
   return scanErr
  }
- if progress.Head!=progress.Tail{
+ if progress.Head!=progress.Tail||progress.OpenBatch!=(spool.OpenBatchPrefix{}){
   return errors.New("root evaluation cannot complete with durable tasks outstanding")
  }
  if err:=verifyRootEvaluationRecordedBatches(ctx,j,baselineCPUOnlyGate);err!=nil{

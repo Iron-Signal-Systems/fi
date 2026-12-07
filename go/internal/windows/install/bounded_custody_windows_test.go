@@ -140,3 +140,32 @@ func TestBoundedStorageDiscoveryUsesPhysicalRootsNotLegacyStage(t *testing.T){
  check,ok:=findCheck(report,"FI bounded sender pool")
  if !ok||check.Status!=checkFail{t.Fatal("missing physical sender pool accepted")}
 }
+
+func TestFiveProducerBoundedNativeProvisionAndRollback(t *testing.T){
+ if !windows.GetCurrentProcessToken().IsElevated(){
+  if os.Getenv("GITHUB_ACTIONS")=="true"{t.Fatal("native five-producer installer requires elevation")}
+  t.Skip("native installer requires elevation")
+ }
+ old,ids,guids:=boundedFreshFixture(t)
+ drive:=old.Anchor[:1]
+ p,err:=ficustody.PlanFiveProducerBoundedPlacement(old.Anchor,old.Working,old.SenderPool,[]string{drive},[]string{drive})
+ if err!=nil{t.Fatal(err)}
+ ids.GovernedObservation.SID="S-1-5-21-111111111-222222222-333333333-1006"
+ witnesses,rollback,err:=provisionBoundedFreshCustody(p,ids,"test-source",guids)
+ if err!=nil{t.Fatal(err)}
+ if rollback==nil{t.Fatal("missing rollback")}
+ defer func(){if err:=rollback();err!=nil{t.Error(err)}}()
+ plan,err:=ficustody.BoundedInstallPlan(p,ids.Writers())
+ if err!=nil||len(witnesses)!=len(plan){t.Fatalf("native five-producer membership: %d %d %v",len(witnesses),len(plan),err)}
+ if err:=verifyBoundedConfigCustodyPlacement(p,ids.Writers(),guids);err!=nil{t.Fatal(err)}
+ obs,err:=p.Lane(drive,ficustody.GovernedObservationProducer)
+ if err!=nil{t.Fatal(err)}
+ baseline,err:=p.Lane(drive,ficustody.GovernedProducer)
+ if err!=nil{t.Fatal(err)}
+ if obs.Producer.State==baseline.Producer.State||obs.Producer.Spool==baseline.Producer.Spool{t.Fatal("shared governed custody")}
+ layout,err:=ficustody.NewFiveProducerWindowsLayout(p.Anchor)
+ if err!=nil{t.Fatal(err)}
+ for _,role:=range []ficustody.IndependentACLRole{ficustody.ACLProducerState,ficustody.ACLProducerSpool,ficustody.ACLSenderFrozen}{
+  if _,err:=ficustody.InspectBoundedLeaf(layout,ids.Writers(),ficustody.GovernedObservationProducer,role);err!=nil{t.Fatal(role,err)}
+ }
+}

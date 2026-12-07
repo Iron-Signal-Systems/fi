@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
 // Bounded group preflight is intentionally separate from frozen Security
@@ -36,7 +38,35 @@ func planReservedGroup(records []ReplayRecord, p Policy, maxBytes ...int64) ([]r
 	if limit <= 0 || limit > MaxReservedGroupDataBytes {
 		return nil, 0, ErrBatchCapacityAuthority
 	}
-	if len(records) == 0 || p.MaxBatchRecords < 1 || p.TargetBatchBytes < 1 || p.MaxRecordBytes < 1 {
+	plan,peak,err:=planReservedGroupLimit(records,p,limit)
+	if err==nil&&len(plan)>MaxCheckpointReleaseMembers{return nil,0,ErrReservedGroupTooLarge}
+	return plan,peak,err
+}
+
+// ReservedRecordEncodedBytes measures the exact wire record size using
+// the same fixed-width timestamp and serialization as reserved preflight.
+// It does not create a writer, reserve capacity or publish evidence.
+func ReservedRecordEncodedBytes(r ReplayRecord,maxRecordBytes int64)(int64,error){
+	if r.Kind==""||r.ScopeID==""||!json.Valid(r.Payload)||maxRecordBytes<=0{return 0,ErrBatchCapacityAuthority}
+	raw,err:=json.Marshal(Record{Version:RecordVersion,RecordKind:r.Kind,ScopeID:r.ScopeID,WrittenAt:canonicalNow(),Payload:r.Payload})
+	if err!=nil{return 0,err}
+	n:=int64(len(raw))+1
+	if n>maxRecordBytes{return 0,ErrRecordTooLarge}
+	return n,nil
+}
+
+// AccountedPublicationLimitsForSpool returns only the policy of the
+// explicitly admitted producer lane, never a process default.
+func AccountedPublicationLimitsForSpool(dir string)(ReplayLimits,error){
+	lane,active:=configuredAccountedLane(dir)
+	if !active||lane==nil||!laneAdmitted(lane){return ReplayLimits{},ErrBatchCapacityAuthority}
+	return lane.ReplayLimits(),nil
+}
+
+// The observation transaction uses its already bounded source membership
+// and exact producer admission, not the raw USN publication byte ceiling.
+func planReservedGroupLimit(records []ReplayRecord,p Policy,limit int64)([]reservedGroupBatch,uint64,error){
+	if len(records) == 0 || p.MaxBatchRecords < 1 || p.TargetBatchBytes < 1 || p.MaxRecordBytes < 1 || limit<=0 {
 		return nil, 0, ErrBatchCapacityAuthority
 	}
 	var plan []reservedGroupBatch
@@ -61,23 +91,14 @@ func planReservedGroup(records []ReplayRecord, p Policy, maxBytes ...int64) ([]r
 		data = 0
 		return nil
 	}
-	at := canonicalNow()
+	boundary:=BatchBoundary{MaxRecords:p.MaxBatchRecords,TargetBytes:p.TargetBatchBytes}
 	for i, r := range records {
-		if r.Kind == "" || r.ScopeID == "" || !json.Valid(r.Payload) {
-			return nil, 0, errors.New("invalid FI reserved group record")
-		}
-		raw, err := json.Marshal(Record{Version: RecordVersion, RecordKind: r.Kind, ScopeID: r.ScopeID, WrittenAt: at, Payload: r.Payload})
-		if err != nil {
-			return nil, 0, err
-		}
-		n := int64(len(raw)) + 1
-		if n > p.MaxRecordBytes {
-			return nil, 0, ErrRecordTooLarge
-		}
+		n,err:=ReservedRecordEncodedBytes(r,p.MaxRecordBytes)
+		if err!=nil{return nil,0,err}
 		if n > limit-total {
 			return nil, 0, ErrReservedGroupTooLarge
 		}
-		if count > 0 && (count >= p.MaxBatchRecords || data > p.TargetBatchBytes-n) {
+		if boundary.BeforeAppend(count,data,n)!=BatchRemainOpen {
 			if err := flush(i); err != nil {
 				return nil, 0, err
 			}
@@ -126,12 +147,16 @@ func (lane *AccountedLane) publishReservedGroup(ctx context.Context, collector C
 	if err != nil {
 		return nil, false, err
 	}
-	finish, err := lane.capacity.Reserve(peak)
+	return lane.publishReservedGroupPlan(ctx,collector,records,begin,plan,peak,lane.capacity)
+}
+
+func(lane *AccountedLane)publishReservedGroupPlan(ctx context.Context,collector CollectorIdentity,records []ReplayRecord,begin func()error,plan []reservedGroupBatch,peak uint64,capacity BatchCapacityAuthority)(batches []FinalizedBatch,attempted bool,retErr error){
+	finish, err := capacity.Reserve(peak)
 	if err != nil {
 		return nil, false, err
 	}
 	if finish == nil {
-		return nil, false, errors.Join(ErrBatchCapacityAuthority, lane.capacity.Poison())
+		return nil, false, errors.Join(ErrBatchCapacityAuthority, capacity.Poison())
 	}
 	var used uint64
 	next := 0
@@ -142,7 +167,7 @@ func (lane *AccountedLane) publishReservedGroup(ctx context.Context, collector C
 			return ErrBatchCapacityAuthority
 		}
 		poisoned = true
-		return lane.capacity.Poison()
+		return capacity.Poison()
 	}
 	defer func() {
 		if poisoned || outstanding {
@@ -219,4 +244,84 @@ func (lane *AccountedLane) publishReservedGroup(ctx context.Context, collector C
 		return nil, true, errors.Join(fmt.Errorf("FI reserved source group did not settle every partition"), poison())
 	}
 	return w.FinalizedBatches(), true, nil
+}
+
+
+// PublishReservedGroupTransactionForSpool admits all payload, checkpoint
+// and release bytes before the first durable intent. The same lane-owned
+// reservation supplies both existing spool publication and the caller's
+// checkpoint writer. Callbacks run serially and must not retain capabilities.
+// No second broker reservation occurs after begin.
+func PublishReservedGroupTransactionForSpool(ctx context.Context,dir string,collector CollectorIdentity,records []ReplayRecord,checkpointBound func(int)(uint64,error),begin func(capturecapacity.Authority)error,commit func([]FinalizedBatch,capturecapacity.Authority,func([]ReleasedBatch)error)error)error{
+ lane,active:=configuredAccountedLane(dir)
+ if !active||lane==nil||!laneAdmitted(lane){return ErrBatchCapacityAuthority}
+ return lane.publishReservedTransaction(ctx,collector,records,checkpointBound,begin,commit)
+}
+
+func(lane *AccountedLane)publishReservedTransaction(ctx context.Context,collector CollectorIdentity,records []ReplayRecord,checkpointBound func(int)(uint64,error),begin func(capturecapacity.Authority)error,commit func([]FinalizedBatch,capturecapacity.Authority,func([]ReleasedBatch)error)error)(retErr error){
+ if ctx==nil||lane==nil||!laneAdmitted(lane)||checkpointBound==nil||begin==nil||commit==nil{return ErrBatchCapacityAuthority}
+ if err:=ctx.Err();err!=nil{return err}
+ var plan []reservedGroupBatch
+ var dataPeak uint64
+ if len(records)>0{
+  var err error
+  plan,dataPeak,err=planReservedGroupLimit(records,lane.policy,int64(^uint64(0)>>1))
+  if err!=nil{return err}
+  if len(plan)>MaxCheckpointReleaseMembers{return ErrReservedGroupTooLarge}
+ }
+ checkpointPeak,err:=checkpointBound(len(plan))
+ if err!=nil{return err}
+ if checkpointPeak==0{return ErrBatchCapacityAuthority}
+ releasePeak,err:=releaseReservationBound(len(plan))
+ if err!=nil{return err}
+ if checkpointPeak>^uint64(0)-releasePeak||dataPeak>^uint64(0)-checkpointPeak-releasePeak{return ErrReservedGroupTooLarge}
+ peak:=dataPeak+checkpointPeak+releasePeak
+ finish,err:=lane.capacity.Reserve(peak)
+ if err!=nil{return err}
+ if finish==nil{return errors.Join(ErrBatchCapacityAuthority,lane.capacity.Poison())}
+ var used uint64
+ outstanding,poisoned,closed:=false,false,false
+ poison:=func()error{
+  if poisoned||closed{return ErrBatchCapacityAuthority}
+  poisoned=true
+  return lane.capacity.Poison()
+ }
+ local:=BatchCapacityAuthority{
+  Poison:poison,
+  Reserve:func(n uint64)(func(uint64)error,error){
+   if closed||poisoned||outstanding||n==0||n>peak-used{return nil,errors.Join(ErrBatchCapacityAuthority,poison())}
+   outstanding=true
+   settled:=false
+   return func(actual uint64)error{
+    if closed||poisoned||settled||!outstanding||actual>n{return errors.Join(ErrBatchCapacityAuthority,poison())}
+    used+=actual;settled=true;outstanding=false
+    return nil
+   },nil
+  },
+ }
+ defer func(){
+  if poisoned||outstanding{retErr=errors.Join(retErr,ErrBatchCapacityAuthority,poison())}else if err:=finish(used);err!=nil{retErr=errors.Join(retErr,ErrBatchCapacityAuthority,err,poison())}
+  closed=true
+ }()
+ if err:=ctx.Err();err!=nil{return err}
+ // Finish an admitted publication even during controlled service stop.
+ op:=context.WithoutCancel(ctx)
+ metadata:=capturecapacity.Authority{Reserve:local.Reserve,Poison:local.Poison}
+ // Finish the intent's local allocation before opening the data
+ // allocation. Both are covered by the same outer reservation; nested
+ // local reservations would violate its single-open-allocation contract.
+ if err:=begin(metadata);err!=nil{return err}
+ var batches []FinalizedBatch
+ if len(plan)>0{
+  batches,_,err=lane.publishReservedGroupPlan(op,collector,records,func()error{return nil},plan,dataPeak,local)
+  if err!=nil{return err}
+ }
+ release:=func(m []ReleasedBatch)error{
+  if len(m)==0{return nil}
+  if len(m)>MaxCheckpointReleaseMembers{return ErrReservedGroupTooLarge}
+  lane.releaseMu.Lock()
+  defer lane.releaseMu.Unlock()
+  return lane.publishReleaseAccounted(m,local)
+ }
+ return commit(batches,metadata,release)
 }

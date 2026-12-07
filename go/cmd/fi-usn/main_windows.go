@@ -13,6 +13,7 @@ import (
 	"os"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/config"
+	"github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
     "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
     "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/privilegedaudit"
@@ -55,6 +56,7 @@ func (service *fiUSNReaderService) Execute(
 	value, _, err := config.LoadDefault()
 	if err != nil{return readerFailure("load configuration",err)}
     if value.VersionID!=config.Version11{return readerFailure("configuration version",fmt.Errorf("unexpected version %s",value.VersionID))}
+	if err:=process.InstallConfiguredServiceCPUJob(value.ProducerResources.ServiceCPU.USNReader);err!=nil{return readerFailure("CPU policy",err)}
 	governedRoots := append([]string(nil), value.GovernedRoots...)
 
 	ctx, cancel := context.WithCancel(context.Background())

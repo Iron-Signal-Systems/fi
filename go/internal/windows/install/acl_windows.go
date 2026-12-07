@@ -1761,7 +1761,7 @@ func evaluateDesiredACLContractsForAccounts(
  readers:=[]string{collector,crlRefresher,usnReader,objReader}
  sender:=collector
  if report.Config.StorageLayout=="independent-v1"{
-  ids,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,true,report.Config.ProducerResources.Configured())
+  ids,err:=deriveInstallerIdentitiesForInventory(report.Host.Computer,report.Join.Name,true,report.Config.ProducerResources.Configured(),report.Config.ProducerResources.FiveProducerConfigured())
   if err!=nil{report.addCheck(checkFail,"FI independent ACL identities",err.Error());return}
   for _,id:=range ids.additionalIndependentIdentities(){readers=append(readers,id.Account)}
   sender=ids.Sender.Account

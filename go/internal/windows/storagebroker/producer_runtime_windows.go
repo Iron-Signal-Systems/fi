@@ -20,7 +20,10 @@ import (
 // RootCapacity is shared with raw capture on the same working root.
 type ProducerRuntimeLane struct{
  Witness ficustody.BoundedRuntimeLaneWitness
+ Writers ficustody.IndependentWriterSIDs
  Capacity *RootCapacity
+ Continuity *RootCapacity
+ CustodyRoutes *ProducerCustodyRoutes // staged exact native dual-destination capability
  Spool *spool.AccountedLane
 }
 type ProducerRuntime struct{
@@ -50,16 +53,30 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
  for _,w:=range witnesses{
   cap,err:=session.bindAdmittedLane(c,w)
   if err!=nil{return fail(fmt.Errorf("bind storage accounting root %s: %w",w.Root.Spec.Path,err))}
-  if cap.headroom==0||!c.independentCapacity()&&cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
+  if c.independentCapacity(){
+   if cap.headroom!=0{return fail(ficustody.ErrAccountingAccess)}
+  }else if cap.headroom==0||cap.headroom!=c.TransactionHeadroom[w.Lane.Drive]{return fail(ficustody.ErrAccountingAccess)}
+  var routes *ProducerCustodyRoutes
+  if c.SharedSpillover{
+   admitted,err:=ficustody.AdmitProducerSpillover(c.Placement,c.Writers,w.Lane,c.SourceGUIDs[c.Placement.SenderPool.Drive])
+   if err!=nil{return fail(fmt.Errorf("admit spillover %s/%s: %w",id,w.Lane.Drive,err))}
+   routes,err=session.bindProducerCustodyRoutes(c,w,admitted.Pool,admitted.Partition)
+   if err!=nil{return fail(err)}
+  }
   paths:=w.Lane.Producer
   reserve:=cap.Reserve
+  continuity:=cap
   if id==ficustody.SecurityProducer{
+   if c.independentCapacity(){continuity,err=session.bindSecurityContinuity(w);if err!=nil{return fail(err)}}
    if cap.processing==0{return fail(ficustody.ErrAccountingAccess)}
    reserve=cap.ReserveProcessing
   }
   lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:reserve,Poison:cap.Poison},c.StreamingTargetBatchBytes)
   if err!=nil{return fail(fmt.Errorf("construct accounted lane spool %s: %w",paths.Spool,err))}
-  out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Capacity:cap,Spool:lane}
+  if continuity!=cap{
+   if err:=lane.BindReleaseCapacity(spool.BatchCapacityAuthority{Reserve:continuity.Reserve,Poison:continuity.Poison});err!=nil{return fail(err)}
+  }
+  out.lanes[w.Lane.Drive]=ProducerRuntimeLane{Witness:w,Writers:c.Writers,Capacity:cap,Continuity:continuity,CustodyRoutes:routes,Spool:lane}
   out.ordered=append(out.ordered,w.Lane.Drive)
  }
  return out,nil
@@ -97,7 +114,13 @@ func(p *ProducerRuntime) Drives()[]string{
 func(p *ProducerRuntime) BindSpoolRouting()error{
  if p==nil{return ficustody.ErrAccountingAccess}
  var lanes []*spool.AccountedLane
- for _,drive:=range p.ordered{lanes=append(lanes,p.lanes[drive].Spool)}
+ for _,drive:=range p.ordered{
+  lane:=p.lanes[drive]
+  // No legacy spool activation under a dual-destination ledger until
+  // the persistent writer/handoff transaction is connected.
+  if lane.CustodyRoutes!=nil{return ficustody.ErrAccountingAccess}
+  lanes=append(lanes,lane.Spool)
+ }
  return spool.ConfigureAccountedLanes(lanes)
 }
 func(p *ProducerRuntime) Close()error{

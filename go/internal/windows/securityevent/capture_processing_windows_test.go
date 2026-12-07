@@ -109,10 +109,10 @@ func TestAccountedSecurityCheckpointAdmissionBeforeBootstrapAndReplacement(t *te
   Poison:func()error{t.Fatal("ordinary admission denied poisoned");return nil},
  }
  release:=func([]spool.ReleasedBatch)error{return nil}
- if _,err:=openBoundCaptureProcessor(store,path,true,release,false,nil,&a);!errors.Is(err,denied){t.Fatalf("bootstrap: %v",err)}
+ if _,err:=openBoundCaptureProcessor(store,path,true,release,false,nil,&a,nil);!errors.Is(err,denied){t.Fatalf("bootstrap: %v",err)}
  if _,err:=os.Stat(path);!errors.Is(err,os.ErrNotExist){t.Fatal("denied bootstrap wrote checkpoint")}
  deny=false
- p,err:=openBoundCaptureProcessor(store,path,true,release,false,nil,&a)
+ p,err:=openBoundCaptureProcessor(store,path,true,release,false,nil,&a,nil)
  if err!=nil{t.Fatal(err)}
  info,err:=os.Stat(path)
  if err!=nil||charged!=uint64(info.Size()){t.Fatalf("initial charge %d %v",charged,err)}

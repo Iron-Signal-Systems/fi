@@ -149,7 +149,16 @@ func TestFinalFIServiceRuntimeRequiresExactServiceInventory(t *testing.T) {
  if len(bounded)!=10||bounded[0]!=boundedAuthorityName{t.Fatal("bounded final service inventory missing authority")}
  seen:=map[string]bool{}
  for _,name:=range bounded{if seen[name]||finalFIServiceImage[name]==""{t.Fatal("duplicate or unknown bounded service",name)};seen[name]=true}
- if len(finalFIServiceImage)!=10||finalFIServiceImage[boundedAuthorityName]!=finalFIServiceImage["FICollector"]{t.Fatal("unexpected final service image contract")}
+ if len(finalFIServiceImage)!=11||finalFIServiceImage[boundedAuthorityName]!=finalFIServiceImage["FICollector"]{t.Fatal("unexpected final service image contract")}
+ five:=requiredConfiguredFIServiceStabilityOrder(true,true,true,true)
+ if len(five)!=11||five[0]!=boundedAuthorityName{t.Fatal("five-producer service inventory incomplete")}
+ fiveSeen:=map[string]bool{}
+ for _,name:=range five{
+  if fiveSeen[name]||finalFIServiceImage[name]==""{t.Fatal("duplicate or unknown five-producer service",name)}
+  fiveSeen[name]=true
+ }
+ for _,name:=range bounded{if !fiveSeen[name]{t.Fatal("five-producer inventory dropped service",name)}}
+ if !fiveSeen["FIGovernedObservationEngine"]||finalFIServiceImage["FIGovernedObservationEngine"]!=`C:\Program Files\FI\fi-governed-observation-engine.exe`{t.Fatal("dedicated observation executable missing")}
  if finalFIServiceImage["FIUSNEngine"]!=finalFIServiceImage["FICollector"]||finalFIServiceImage["FISecurityEngine"]!=finalFIServiceImage["FICollector"]{
   t.Fatal("source service must use the reviewed collector executable dispatch")
  }

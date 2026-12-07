@@ -11,7 +11,7 @@ var ErrAuthority=errors.New("FI raw capture capacity authority requires reconcil
 
 // Reserve charges peak additional allocation before any source write.
 // Finish charges retained growth only after durable source publication.
-// Poison must block the affected physical volume until exclusive readback.
+// Poison must block the affected admitted root until exclusive readback.
 type Authority struct{
  Reserve func(uint64)(func(uint64)error,error)
  Poison func()error

@@ -85,9 +85,9 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
  collector:=spool.CollectorIdentity{ExecutablePath:identity.Path,ExecutableSHA256:identity.SHA256}
  if err:=runtime.BindSpoolRouting();err!=nil{return err}
  if _,err:=lane.Spool.RecoverPrepared();err!=nil{return err}
- // The approved installer owns the original anchor. The store's local
- // maximum is an additional ceiling, not an independent allocation
- // ledger. Every subsequent compressed raw append uses the broker.
+ // The approved installer owns the original anchor. The raw store
+ // inventories retained bytes but does not enforce a duplicate local
+ // quota. All installed raw writes require authenticated broker admission.
  guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,lane.Witness.Root,startup.Writers)
  if err!=nil{return err}
  defer func(){if guard!=nil{retErr=errors.Join(retErr,guard.Close())}}()
@@ -99,8 +99,12 @@ func runBoundedSecurityEngine(ctx context.Context,base config.Config,report serv
  a:=capturecapacity.Authority{Reserve:lane.Capacity.Reserve,Poison:lane.Capacity.Poison}
  if err:=store.SetCapacityAuthority(a);err!=nil{return err}
  processing:=capturecapacity.Authority{Reserve:lane.Capacity.ReserveProcessing,Poison:lane.Capacity.Poison}
- processor,err:=securityevent.OpenBudgetedCaptureProcessor(store,filepath.Join(paths.State,"security-processing.json"),store.Cursor().Sequence==0,lane.Spool,processing,lane.Capacity.ProcessingBudget())
+ if lane.Continuity==nil{return ficustody.ErrAccountingAccess}
+ continuity:=processing
+ if lane.Continuity!=lane.Capacity{continuity=capturecapacity.Authority{Reserve:lane.Continuity.Reserve,Poison:lane.Continuity.Poison}}
+ processor,err:=securityevent.OpenSplitBudgetedCaptureProcessor(store,filepath.Join(paths.State,"security-processing.json"),store.Cursor().Sequence==0,lane.Spool,processing,continuity,lane.Capacity.ProcessingBudget())
  if err!=nil{return err}
+ if err:=processor.ConfigurePublicationAge(base.ProducerResources.Publication.BatchMaxAge);err!=nil{return err}
  if err:=guard.Close();err!=nil{guard=nil;return err};guard=nil
  if err:=ctx.Err();err!=nil{return err}
  if err:=report(serviceRuntimeRecord{Version:serviceRuntimeVersion,RecordKind:"BoundedSecurityStarted",ObservedAt:serviceNow(),Outcome:serviceOutcomeComplete});err!=nil{return err}

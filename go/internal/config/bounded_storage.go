@@ -151,7 +151,7 @@ func validateBoundedStorage(c *Config,deployment bool)error{
  // The SCM authority dependency, native source seed, and per-lane capacity
  // admission are verified at service startup. No legacy fallback is permitted.
  if !deployment{
-  if err:=c.Storage.IndependentWriters.ValidateForProducers(true);err!=nil{return err}
+  if err:=validateConfiguredWriterInventory(*c);err!=nil{return err}
  }
  return nil
 }

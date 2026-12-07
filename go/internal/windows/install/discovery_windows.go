@@ -103,6 +103,8 @@ type HostState struct {
 }
 
 type Report struct {
+    // Fresh proposal selects identity discovery only, never installed state.
+    freshFiveProducerProposal bool
 	WindowsAudit  WindowsAuditState
 	ACLs          []ACLState
 	AD            ActiveDirectoryState
@@ -256,6 +258,7 @@ func discoverBinaries(report *Report) {
 	}{
 		{name: "FICollector", path: `C:\Program Files\FI\fi-collector.exe`},
 		{name: "FIGovernedRootCollector", path: `C:\Program Files\FI\fi-governed-root-collector.exe`},
+        {name: "FIGovernedObservationEngine", path: `C:\Program Files\FI\fi-governed-observation-engine.exe`},
         {name:"FIServerBaseline",path:`C:\Program Files\FI\fi-server-baseline.exe`},
         {name:"FIHostVolumeInventory",path:`C:\Program Files\FI\fi-volume-inventory.exe`},
 		{name: "FIRootConfigUpdater", path: `C:\Program Files\FI\fi-root-config-updater.exe`},
@@ -1605,6 +1608,10 @@ func discoverServices(report *Report) {
     }
     if report.Config.BoundedStorage.Configured(){for i:=range contracts{if boundedWriterService(contracts[i].Name){contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
     if report.Config.CRLAPI.Configured(){for i:=range contracts{if contracts[i].Name=="FICRLRefresher"{contracts[i].SIDType=windows.SERVICE_SID_TYPE_UNRESTRICTED}}}
+    if report.Config.Presence==presenceAbsent||report.Config.ProducerResources.FiveProducerConfigured(){
+        c:=governedObservationServiceContract(DesiredFIIdentity{})
+        contracts=append(contracts,serviceContract{DisplayName:c.DisplayName,Name:c.Name,Path:c.Path,SIDType:c.SIDType})
+    }
     if report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured(){
         contracts=append(contracts,serviceContract{DisplayName:"FI Security Engine",Name:"FISecurityEngine",Path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,SIDType:windows.SERVICE_SID_TYPE_UNRESTRICTED})
     }
@@ -1802,9 +1809,7 @@ func discoverServices(report *Report) {
 func discoverDesiredIdentitySecurityBoundary(
 	report *Report,
 ) {
-	identities,err:=deriveInstallerIdentities(report.Host.Computer,report.Join.Name,
-        report.Config.StorageLayout==config.IndependentStorageLayout||report.Config.Presence==presenceAbsent,
-        report.Config.Presence==presenceAbsent||report.Config.ProducerResources.Configured())
+	identities,err:=discoveryInstallerIdentities(*report)
 	if err != nil {
 		report.addCheck(
 			checkFail,
@@ -1892,6 +1897,7 @@ func discoverDesiredIdentitySecurityBoundary(
         states["FIGovernedRootCollector"]=ServiceState{Account:identities.Governed.Account}
         states["FIUSNEngine"]=ServiceState{Account:identities.Source.Account}
         if identities.Security.Account!=""{states["FISecurityEngine"]=ServiceState{Account:identities.Security.Account}}
+        if identities.GovernedObservation.Account!=""{states["FIGovernedObservationEngine"]=ServiceState{Account:identities.GovernedObservation.Account}}
         states["FISender"]=ServiceState{Account:identities.Sender.Account}
         discoverIndependentRoleRightsAndGroups(report,identities)
     }
@@ -1937,6 +1943,7 @@ func discoverServiceIdentityRelationships(
         seen:=map[string]bool{}
         roles:=[]string{"FICollector","FIGovernedRootCollector","FIUSNEngine","FISender","FIUSNReader","FIObjReader","FICRLRefresher"}
         if report.Config.ProducerResources.Configured(){roles=append(roles,"FISecurityEngine")}
+        if report.Config.ProducerResources.FiveProducerConfigured(){roles=append(roles,"FIGovernedObservationEngine")}
         for _,name:=range roles{
             account:=strings.ToUpper(strings.TrimSpace(states[name].Account))
             if account==""||seen[account]{report.addCheck(checkFail,"service identity separation","missing or shared independent role account: "+name);return}
@@ -2199,12 +2206,28 @@ func valueOrNotKnown(value string) string {
 	return value
 }
 
-func Discover() Report {
-	var report Report
+// discoveryInstallerIdentities is the single inventory selector for LDAP,
+ // Netlogon and direct rights discovery. An installed config remains authoritative.
+func discoveryInstallerIdentities(report Report)(DesiredFIIdentities,error){
+ fresh:=report.Config.Presence==presenceAbsent
+ return deriveInstallerIdentitiesForInventory(report.Host.Computer,report.Join.Name,
+  fresh||report.Config.StorageLayout==config.IndependentStorageLayout,
+  fresh||report.Config.ProducerResources.Configured(),
+  report.Config.ProducerResources.FiveProducerConfigured()||(fresh&&report.freshFiveProducerProposal))
+}
 
-	discoverHost(&report)
-	discoverDomainJoin(&report)
-	discoverConfig(&report)
+func Discover() Report {return DiscoverForFreshProposal(false)}
+
+// DiscoverForFreshProposal preserves the selected fresh identity inventory
+// through initial and both approval-phase rediscoveries. It does not create
+// accounts, modify configuration or infer that an unqueried gMSA is absent.
+func DiscoverForFreshProposal(five bool) Report {
+ var report Report
+
+ discoverHost(&report)
+ discoverDomainJoin(&report)
+ discoverConfig(&report)
+ report.freshFiveProducerProposal=five&&report.Config.Presence==presenceAbsent
 	discoverWindowsAudit(&report)
 	discoverTransportTrust(&report)
 	discoverServices(&report)

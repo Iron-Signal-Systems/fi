@@ -112,7 +112,7 @@ func (j *Journal) restoreCompletionRanges()error{
     // Endpoints must be exact JSONL record boundaries. Do not skip arbitrary
     // partial bytes from a corrupt or mismatched progress record.
     check:=func(offset int64)error{
-        if offset==0{return nil}
+        if offset==0||offset==j.queue.floor{return nil}
         var b [1]byte
         if _,err:=j.queue.ReadAt(b[:],offset-1);err!=nil{return err}
         if b[0]!='\n'{return errors.New("baseline completion is not on a task boundary")}

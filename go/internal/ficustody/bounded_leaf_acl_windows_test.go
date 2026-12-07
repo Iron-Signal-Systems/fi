@@ -50,3 +50,20 @@ func TestSecurityWorkingCleanupGrantIsDirectChildOnly(t *testing.T){
  for _,name:=range []string{"segment-00000000000000000001.json","segment-00000000000000000001.json.gz"}{if !validSecurityWorkingName(name){t.Fatal(name)}}
  for _,name:=range []string{"anchor.json","segment-00000000000000000000.json","../segment-00000000000000000001.json","segment-00000000000000000001.json:ads"}{if validSecurityWorkingName(name){t.Fatal("unapproved file name",name)}}
 }
+
+func TestSecurityReleaseRetirementACL(t *testing.T){
+ s:=independentACLFixture();s.Security="S-1-5-21-111111111-222222222-333333333-1005"
+ for _,role:=range []IndependentACLRole{ACLProducerRelease,ACLPublicationLock}{
+  raw,err:=BoundedLeafSDDL(s,SecurityProducer,role);if err!=nil{t.Fatal(err)}
+  sd,err:=windows.SecurityDescriptorFromString(raw);if err!=nil{t.Fatal(err)}
+  w,_,err:=decodeCustodyACLWitness(sd);if err!=nil{t.Fatal(err)}
+  if err:=ValidateBoundedLeafACL(w,s,SecurityProducer,role);err!=nil{t.Fatal(err)}
+  count:=0
+  for _,a:=range w.Entries{
+   if a.SID!=StorageAuthorityServiceSID{continue};count++
+   if role==ACLProducerRelease&&(a.Flags!=windows.OBJECT_INHERIT_ACE|windows.INHERIT_ONLY_ACE||a.Mask!=0x10000){t.Fatal("excess release permission",a)}
+   if role==ACLPublicationLock&&(a.Flags!=0||a.Mask!=producerLockMask){t.Fatal("excess lock permission",a)}
+  }
+  if count!=1{t.Fatal("missing exact release cleanup grant")}
+ }
+}

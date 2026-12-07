@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
@@ -180,7 +181,7 @@ func OpenAccountedCaptureProcessor(store *securitycapture.Store,path string,boot
  if lane==nil||!a.Valid(){return nil,capturecapacity.ErrAuthority}
  limits:=lane.ReplayLimits()
  if limits.MaxBatchRecords<=0||limits.MaxRecordBytes<=0||limits.TargetBatchBytes<=0{return nil,capturecapacity.ErrAuthority}
- return openBoundCaptureProcessor(store,path,bootstrap,lane.PublishRelease,true,lane,&a)
+ return openBoundCaptureProcessor(store,path,bootstrap,lane.PublishRelease,true,lane,&a,nil)
 }
 
 
@@ -189,6 +190,14 @@ func OpenAccountedCaptureProcessor(store *securitycapture.Store,path string,boot
 func OpenBudgetedCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,lane *spool.AccountedLane,a capturecapacity.Authority,budget uint64)(*CaptureProcessor,error){
  if budget<=uint64(3*captureProcessingLimit+(4<<20)){return nil,errSecurityProcessingBudget}
  p,err:=OpenAccountedCaptureProcessor(store,path,bootstrap,lane,a)
+ if err!=nil{return nil,err}
+ p.processingBudget=budget
+ return p,nil
+}
+
+func OpenSplitBudgetedCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,lane *spool.AccountedLane,payload,continuity capturecapacity.Authority,budget uint64)(*CaptureProcessor,error){
+ if lane==nil||!payload.Valid()||!continuity.Valid()||filepath.Base(path)!="security-processing.json"||budget<=uint64(3*captureProcessingLimit+(4<<20)){return nil,capturecapacity.ErrAuthority}
+ p,err:=openBoundCaptureProcessor(store,path,bootstrap,lane.PublishRelease,true,lane,&payload,&continuity)
  if err!=nil{return nil,err}
  p.processingBudget=budget
  return p,nil

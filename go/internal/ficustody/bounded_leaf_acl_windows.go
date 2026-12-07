@@ -28,6 +28,14 @@ func BoundedLeafACL(s IndependentWriterSIDs,id ProducerID,role IndependentACLRol
   w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:windows.OBJECT_INHERIT_ACE|windows.INHERIT_ONLY_ACE,Mask:0x00010000,SID:StorageAuthorityServiceSID})
   return w,nil
  }
+ if id==SecurityProducer&&role==ACLProducerRelease{
+  w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Flags:windows.OBJECT_INHERIT_ACE|windows.INHERIT_ONLY_ACE,Mask:0x00010000,SID:StorageAuthorityServiceSID})
+  return w,nil
+ }
+ if id==SecurityProducer&&role==ACLPublicationLock{
+  w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,Mask:producerLockMask,SID:StorageAuthorityServiceSID})
+  return w,nil
+ }
  if role!=ACLSenderFrozen{return w,nil}
  if s.Security==""{return CustodyACLWitness{},ErrAccountingAccess}
  w.Entries=append(w.Entries,
@@ -41,6 +49,8 @@ func BoundedLeafSDDL(s IndependentWriterSIDs,id ProducerID,role IndependentACLRo
  if err!=nil{return base,err}
  if id==SecurityProducer&&role==ACLProducerCapture{return base+fmt.Sprintf("(A;;0x00000040;;;%s)",StorageAuthorityServiceSID),nil}
  if (id==ServerProducer||id==GovernedProducer||id==SecurityProducer)&&role==ACLProducerState&&s.Security!=""{return base+fmt.Sprintf("(A;OIIO;0x00010000;;;%s)",StorageAuthorityServiceSID),nil}
+ if id==SecurityProducer&&role==ACLProducerRelease{return base+fmt.Sprintf("(A;OIIO;0x00010000;;;%s)",StorageAuthorityServiceSID),nil}
+ if id==SecurityProducer&&role==ACLPublicationLock{return base+fmt.Sprintf("(A;;0x%08X;;;%s)",producerLockMask,StorageAuthorityServiceSID),nil}
  if role!=ACLSenderFrozen{return base,nil}
  if _,err:=BoundedLeafACL(s,id,role);err!=nil{return "",err}
  return base+fmt.Sprintf("(A;OICIIO;0x00010000;;;%s)(A;CIIO;0x00000040;;;%s)",StorageAuthorityServiceSID,StorageAuthorityServiceSID),nil
@@ -48,6 +58,7 @@ func BoundedLeafSDDL(s IndependentWriterSIDs,id ProducerID,role IndependentACLRo
 func ValidateBoundedLeafACL(actual CustodyACLWitness,s IndependentWriterSIDs,id ProducerID,role IndependentACLRole)error{
  if id==SecurityProducer&&role==ACLProducerCapture{want,err:=BoundedLeafACL(s,id,role);if err!=nil{return err};return exactRetirementACL(actual,want)}
  if (id==ServerProducer||id==GovernedProducer||id==SecurityProducer)&&role==ACLProducerState&&s.Security!=""{want,err:=BoundedLeafACL(s,id,role);if err!=nil{return err};return exactRetirementACL(actual,want)}
+ if id==SecurityProducer&&(role==ACLProducerRelease||role==ACLPublicationLock){want,err:=BoundedLeafACL(s,id,role);if err!=nil{return err};return exactRetirementACL(actual,want)}
  if role!=ACLSenderFrozen{return ValidateIndependentLeafACL(actual,s,id,role)}
  want,err:=BoundedLeafACL(s,id,role)
  if err!=nil{return err}
@@ -70,6 +81,13 @@ func InspectBoundedLeaf(l IndependentLayout,s IndependentWriterSIDs,id ProducerI
  if (id==ServerProducer||id==GovernedProducer||id==SecurityProducer)&&role==ACLProducerState&&s.Security!=""{
   p,err:=l.Producer(id);if err!=nil{return IndependentObjectWitness{},err}
   w,acl,err:=inspectIndependentPath(l.Root(),p.State,true);if err!=nil{return w,err}
+  return w,ValidateBoundedLeafACL(acl,s,id,role)
+ }
+ if id==SecurityProducer&&(role==ACLProducerRelease||role==ACLPublicationLock){
+  p,err:=l.Producer(id);if err!=nil{return IndependentObjectWitness{},err}
+  path,isDir:=p.Release,true
+  if role==ACLPublicationLock{path,isDir=p.PublicationLock,false}
+  w,acl,err:=inspectIndependentPath(l.Root(),path,isDir);if err!=nil{return w,err}
   return w,ValidateBoundedLeafACL(acl,s,id,role)
  }
  if role!=ACLSenderFrozen{return InspectIndependentLeaf(l,s,id,role)}

@@ -8,6 +8,7 @@ package storagebroker
 import(
  "bytes"
  "context"
+ "encoding/json"
  "errors"
  "fmt"
  "io"
@@ -25,13 +26,15 @@ import(
 )
 
 const securityCleanupName="security-floor.json"
-const securityCleanupStage=".security-floor-stage"
+const securityCleanupStage=ficustody.BoundedSecurityFloorStageName
 
 type securityWorkingCleanup struct{
  a *ficustody.StorageAccounting
  scope poolReclaimScope
  source,state string
+ continuityRoot string
  anchor securitycapture.Anchor
+ continuitySchedule securityContinuitySchedule
 }
 func newSecurityWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness)(*securityWorkingCleanup,error){
  if a==nil{return nil,ficustody.ErrAccountingAccess}
@@ -42,7 +45,9 @@ func newSecurityWorkingCleanup(a *ficustody.StorageAccounting,c StartupConfig,ro
   if err!=nil{return nil,err}
   anchor:=securitycapture.NewAnchor(c.SourceID,"",true)
   if _,err:=securitycapture.ReadWorkingAnchor(l.Producer.Capture,anchor);err!=nil{return nil,err}
-  return &securityWorkingCleanup{a:a,scope:s,source:l.Producer.Capture,state:filepath.Join(l.Producer.State,"security-processing.json"),anchor:anchor},nil
+  continuityRoot:=s.workingRootID()
+  if c.independentCapacity(){continuityRoot,err=ficustody.SecurityContinuityRootID(s.working.Identity.FinalPath);if err!=nil{return nil,err}}
+  return &securityWorkingCleanup{a:a,scope:s,source:l.Producer.Capture,state:filepath.Join(l.Producer.State,"security-processing.json"),continuityRoot:continuityRoot,anchor:anchor},nil
  }
  return nil,ficustody.ErrAccountingAccess
 }
@@ -61,7 +66,7 @@ func(t *securityWorkingCleanup)publish(dir string,old []byte,r securitycapture.W
  if err!=nil{return err}
  reservation,err:=t.a.ReserveRetirementMetadata(t.scope.metadataRootID(),strings.ToLower(t.scope.working.VolumeGUID),uint64(len(raw)))
  if err!=nil{return err}
- poison:=func(e error)error{return errors.Join(e,t.a.PoisonVolume(t.rootID()))}
+ poison:=func(e error)error{return errors.Join(e,t.a.PoisonRoot(t.rootID()))}
  stage,path:=filepath.Join(dir,securityCleanupStage),filepath.Join(dir,securityCleanupName)
  f,err:=os.OpenFile(stage,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
  if err!=nil{return poison(err)}
@@ -105,11 +110,33 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
  guard,err:=ficustody.TryBoundedCleanupGuard(t.scope.working,t.scope.writers,true)
  if errors.Is(err,ficustody.ErrCleanupBusy)&&!recoveryOnly{return nil}
  if err!=nil{return err}
- err=ficustody.WithPinnedBoundedRetirementState(t.scope.working,t.scope.writers,func(dir string)error{
+ err=t.stepGuarded(ctx,recoveryOnly)
+ return errors.Join(err,guard.Close())
+}
+
+// Caller owns the exclusive native cleanup guard.
+func(t *securityWorkingCleanup)stepGuarded(ctx context.Context,recoveryOnly bool)error{
+ return ficustody.WithPinnedBoundedRetirementState(t.scope.working,t.scope.writers,func(dir string)error{
+  // Validate the committed floor before discarding uncommitted staging.
+  // Startup inventory has already charged the exact temporary bytes.
+  if recoveryOnly{
+   if _,err:=securitycapture.ReadWorkingCleanup(t.source,t.anchor,filepath.Join(dir,securityCleanupName));err!=nil{return err}
+   n,err:=ficustody.DiscardBoundedSecurityFloorStage(ctx,t.scope.working,t.scope.writers,dir)
+   if err!=nil{return err}
+   if n!=0{if err:=t.a.CreditVerifiedReclamation(t.scope.metadataRootID(),n);err!=nil{return err}}
+  }
   prior,old,err:=t.read(dir)
   if err!=nil{return err}
-  if prior!=nil{if err:=t.remove(ctx,*prior);err!=nil{return err}}
+  if prior!=nil{
+   if err:=t.remove(ctx,*prior);err!=nil{return err}
+   if err:=t.reclaimRetiredReceipt(ctx,*prior);err!=nil{return err}
+  }
   if recoveryOnly{return nil}
+  // The exclusive cleanup guard also excludes all continuity writers.
+  // Reconcile accumulated replacement shrink before admitting more metadata.
+  if t.continuityRoot!=t.rootID(){
+   if err:=t.reconcileContinuity(ctx);err!=nil{return err}
+  }
   initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
   if err!=nil{return err}
   if err:=t.reclaimCompletedProcessing(ctx,initial);err!=nil{return err}
@@ -134,37 +161,67 @@ func(t *securityWorkingCleanup)step(ctx context.Context,recoveryOnly bool)error{
   }
   next,ok,err:=securitycapture.PrepareWorkingCleanup(ctx,t.source,t.anchor,prior,before,receipt.After,verify)
   if err!=nil||!ok{return err}
+  // The exact receipt is already verified by the raw custody proof.
+  // Commit its file identity before any deletion, then retire it only
+  // after all raw files are proved absent. A restart uses this same floor.
+  receiptRaw,err:=json.Marshal(receipt);if err!=nil{return err}
+  next,err=next.BindRetentionReceiptFile(receiptRaw);if err!=nil{return err}
+  _,releaseSHA,releaseBytes,err:=spool.CheckpointReleaseIdentity(receipt.Members);if err!=nil{return err}
+  next,err=next.BindReleaseFile(releaseSHA,releaseBytes);if err!=nil{return err}
   if err:=t.publish(dir,old,next);err!=nil{return err}
   if err:=t.remove(ctx,next);err!=nil{return err}
+  if err:=t.reclaimRetiredReceipt(ctx,next);err!=nil{return err}
   old,err=next.Encoded()
   if err!=nil{return err}
   prior=&next
   }
   return nil
  })
- return errors.Join(err,guard.Close())
 }
+// This scheduler is used only under the existing exclusive cleanup
+// guard. It never trusts a client-supplied byte count or credits a cached
+// measurement. The next actual measurement still uses native proof.
+func(t *securityWorkingCleanup)reconcileContinuity(ctx context.Context)error{
+ usage,err:=t.a.Usage(t.continuityRoot)
+ if err!=nil{return err}
+ now:=time.Now()
+ due,err:=t.continuitySchedule.due(now,usage)
+ if err!=nil{return err}
+ if !due{return nil}
+ if err:=t.a.ReconcileQuiescentMetadata(t.continuityRoot,func()(uint64,error){
+  return ficustody.MeasureSecurityContinuityBytes(ctx,t.scope.working,t.scope.writers,storageInventoryNodeLimit)
+ });err!=nil{return err}
+ t.continuitySchedule.last=time.Now()
+ return nil
+}
+
 func(t *securityWorkingCleanup)run(ctx context.Context){
  // Completed transient metadata is a processing admission fence.
- // Poll that narrow condition promptly rather than limiting the producer
- // to a single group per five-second raw-retirement interval.
- ticker:=time.NewTicker(250*time.Millisecond)
- defer ticker.Stop()
+ // Back off only when no artifact exists. As soon as one is observed,
+ // restore the prompt 250ms cadence, including guard contention/errors.
+ timer:=time.NewTimer(securityCleanupActivePoll)
+ defer timer.Stop()
  last,nextRaw:=time.Time{},time.Time{}
+ var poll securityCleanupPoll
  for{
-  select{case <-ctx.Done():return;case <-ticker.C:}
+  select{case <-ctx.Done():return;case <-timer.C:}
   now:=time.Now()
   var err error
   if !now.Before(nextRaw){
    err=t.step(ctx,false)
    nextRaw=now.Add(5*time.Second)
-  }else{
-   err=t.tryProcessingCleanup(ctx)
+  }
+  found:=false
+  if err==nil{
+   found,err=t.tryProcessingCleanup(ctx)
   }
   if err!=nil&&ctx.Err()==nil&&time.Since(last)>=30*time.Second{
    fmt.Fprintf(os.Stderr,"FI Security working cleanup: %v\n",err)
    last=time.Now()
   }
+  delay:=poll.next(found,err)
+  if until:=time.Until(nextRaw);until<delay{delay=max(until,0)}
+  timer.Reset(delay)
  }
 }
 
@@ -199,13 +256,15 @@ func(t *securityWorkingCleanup)reclaimCompletedProcessing(ctx context.Context,in
  w,s:=t.scope.working,t.scope.writers
  for _,file:=range files{
   f:=file
-  _,err:=t.a.ReclaimVerifiedObject(ctx,t.rootID(),f.Name,ficustody.VerifiedReclamation{
+  account:=t.rootID()
+  if ficustody.IsSecurityContinuityName(f.Name){account=t.continuityRoot}
+  _,err:=t.a.ReclaimVerifiedObject(ctx,account,f.Name,ficustody.VerifiedReclamation{
    Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
-    if root!=t.rootID()||id!=f.Name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+    if root!=account||id!=f.Name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
     return ficustody.MeasureBoundedSecurityProcessingArtifact(ctx,w,s,f.Name,f.SHA256,f.Bytes)
    },
    Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
-    if root!=t.rootID()||id!=f.Name{return ficustody.ErrAccountingAccess}
+    if root!=account||id!=f.Name{return ficustody.ErrAccountingAccess}
     return ficustody.DeleteBoundedSecurityProcessingArtifact(ctx,w,s,f.Name,f.SHA256,f.Bytes,before)
    },
   })
@@ -215,18 +274,64 @@ func(t *securityWorkingCleanup)reclaimCompletedProcessing(ctx context.Context,in
 }
 
 
-func(t *securityWorkingCleanup)tryProcessingCleanup(ctx context.Context)error{
+func(t *securityWorkingCleanup)tryProcessingCleanup(ctx context.Context)(bool,error){
  // Avoid opening native guards and rereading completed raw floors while
  // idle. A subsequent poll or the full cleanup will see new artifacts.
  found:=false
  for _,suffix:=range []string{".pending",".group",".stage"}{
-  if _,err:=os.Lstat(t.state+suffix);err==nil{found=true;break}else if !errors.Is(err,os.ErrNotExist){return err}
+  if _,err:=os.Lstat(t.state+suffix);err==nil{found=true;break}else if !errors.Is(err,os.ErrNotExist){return false,err}
  }
- if !found{return nil}
+ if !found{return false,nil}
  guard,err:=ficustody.TryBoundedCleanupGuard(t.scope.working,t.scope.writers,true)
- if errors.Is(err,ficustody.ErrCleanupBusy){return nil}
- if err!=nil{return err}
+ if errors.Is(err,ficustody.ErrCleanupBusy){return true,nil}
+ if err!=nil{return true,err}
  initial,err:=securitycapture.ReadWorkingAnchor(t.source,t.anchor)
  if err==nil{err=t.reclaimCompletedProcessing(ctx,initial)}
+ return true,errors.Join(err,guard.Close())
+}
+
+func(t *securityWorkingCleanup)reclaimRetiredReceipt(ctx context.Context,r securitycapture.WorkingCleanup)error{
+ if r.ReceiptFileSHA256==""{return nil}
+ // Do not retire the source receipt until the floor's raw cleanup is
+ // complete. The guard excludes new processor checkpoint mutations.
+ left,err:=r.Remaining(t.source)
+ if err!=nil||len(left)!=0{return errors.Join(err,ficustody.ErrReclamationProof)}
+ if r.ReleaseFileSHA256!=""{
+  if err:=t.reclaimRetiredRelease(ctx,r);err!=nil{return err}
+ }
+ seq:=r.After().Sequence
+ name:=fmt.Sprintf("security-processing.json.retention-%020d.json",seq)
+ w,s:=t.scope.working,t.scope.writers
+ _,err=t.a.ReclaimVerifiedObject(ctx,t.continuityRoot,name,ficustody.VerifiedReclamation{
+  Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+   if root!=t.continuityRoot||id!=name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+   return ficustody.MeasureBoundedSecurityRetentionReceipt(ctx,w,s,seq,r.ReceiptFileSHA256,r.ReceiptFileBytes)
+  },
+  Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
+   if root!=t.continuityRoot||id!=name{return ficustody.ErrAccountingAccess}
+   return ficustody.DeleteBoundedSecurityRetentionReceipt(ctx,w,s,seq,r.ReceiptFileSHA256,r.ReceiptFileBytes,before)
+  },
+ })
+ return err
+}
+
+func(t *securityWorkingCleanup)reclaimRetiredRelease(ctx context.Context,r securitycapture.WorkingCleanup)error{
+ // The caller holds the exclusive cleanup guard (producer recovery is
+ // excluded). The publication boundary also excludes sender release reads.
+ guard,err:=spool.AcquirePublishBoundaryContext(ctx,t.scope.route.Spool)
+ if err!=nil{return err}
+ sha,size:=r.ReleaseFileSHA256,r.ReleaseFileBytes
+ name:="release-"+sha+".json"
+ w,s:=t.scope.working,t.scope.writers
+ _,err=t.a.ReclaimVerifiedObject(ctx,t.continuityRoot,name,ficustody.VerifiedReclamation{
+  Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+   if root!=t.continuityRoot||id!=name{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+   return ficustody.MeasureBoundedSecurityReleaseReceipt(ctx,w,s,sha,size)
+  },
+  Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
+   if root!=t.continuityRoot||id!=name{return ficustody.ErrAccountingAccess}
+   return ficustody.DeleteBoundedSecurityReleaseReceipt(ctx,w,s,sha,size,before)
+  },
+ })
  return errors.Join(err,guard.Close())
 }

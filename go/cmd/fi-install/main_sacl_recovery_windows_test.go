@@ -43,10 +43,10 @@ func TestMainSACLRecoveryPrecedesTrustAndDiscovery(t *testing.T) {
 			x, ok := selector.X.(*ast.Ident)
 			if ok && x.Name == "install" {
 				switch selector.Sel.Name {
-				case "RecoverPendingWindowsSACLTransactions", "FirstRunDevelopmentSigningTrust", "Discover":
-					if _, exists := names[selector.Sel.Name]; !exists {
-						names[selector.Sel.Name] = call.Pos()
-					}
+				case "RecoverPendingWindowsSACLTransactions", "FirstRunDevelopmentSigningTrust", "Discover", "DiscoverForFreshProposal":
+                    name:=selector.Sel.Name
+                    if name=="DiscoverForFreshProposal"{name="Discover"}
+                    if _,exists:=names[name];!exists{names[name]=call.Pos()}
 				}
 			}
 		}

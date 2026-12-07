@@ -41,6 +41,9 @@ const (
 
 var (
 	ErrCapacity = errors.New("FI USN capture queue capacity reached")
+	// ErrQueueTemporarilyFull is returned only before mutation, when an
+	// otherwise admissible envelope would exceed current raw occupancy.
+	ErrQueueTemporarilyFull = fmt.Errorf("%w: pending raw occupancy", ErrCapacity)
 	ErrConflict = errors.New("FI USN capture cursor or identity conflict")
 	ErrCorrupt  = errors.New("FI USN capture queue corruption")
 	ErrGap      = errors.New("FI USN capture queue is not contiguous")
@@ -101,12 +104,19 @@ type Store struct {
     nativeRoots nativeRootInventory
     boundedOriginal *BoundedSourceSeed
     nativeWitnessSHA256 string
+    // One-time handoff of the already verified startup ancestry to the
+    // native classifier, while the startup owner still excludes cleanup.
+    startupNativeSnapshot json.RawMessage
+    startupNativeCursor Cursor
     capacity *capturecapacity.Authority
     capacityFailed bool
     retentionMu sync.Mutex
     retention *retentionFloor
     authorityRawPrefixBytes uint64
     authorityFloorSHA256 string
+    // Process-local proof of the exact source envelope bytes independently
+    // verified at group intent. Never persisted or used for startup recovery.
+    liveGroupWitness *groupSourceWitness
 }
 
 // Open recovers after a crash, including the case in which a segment was
@@ -186,6 +196,10 @@ func openStoreWithRetirement(dir string,maxPendingBytes uint64,capacity *capture
         sum:=sha256.Sum256(state)
         s.nativePreviousSHA256=hex.EncodeToString(sum[:])
         s.nativeChainReady=true
+        if s.boundedOriginal!=nil&&capacity!=nil{
+            s.startupNativeSnapshot=state
+            s.startupNativeCursor=s.capture
+        }
     }else if !errors.Is(e,os.ErrNotExist){
         return nil,fmt.Errorf("inspect native custody anchor: %w",e)
     }
@@ -324,6 +338,9 @@ func (s *Store) append(batch records.USNReadBatch,
     previousStateSHA256 string)error{
 	s.mu.Lock()
 	defer s.mu.Unlock()
+    // The startup handoff is invalid once live capture has been attempted.
+    s.startupNativeSnapshot=nil
+    s.startupNativeCursor=Cursor{}
     if s.capacityFailed{return capturecapacity.ErrAuthority}
     // This is the authoritative pre-fsync continuity check, not just a
     // restart-time tamper detector. Prevent a bad native caller from making
@@ -378,8 +395,11 @@ func (s *Store) append(batch records.USNReadBatch,
 	if int64(len(encoded)) > maxEnvelopeBytes {
 		return errors.New("capture envelope exceeds maximum durable record size")
 	}
-	if uint64(len(encoded)) > s.maxBytes || s.bytesUsed > s.maxBytes-uint64(len(encoded)) {
-		return ErrCapacity
+	if uint64(len(encoded)) > s.maxBytes {
+		return ErrCapacity // one envelope cannot fit even in an empty queue
+	}
+	if s.bytesUsed > s.maxBytes-uint64(len(encoded)) {
+		return ErrQueueTemporarilyFull
 	}
     if s.freeBytes!=nil{
         free,err:=s.freeBytes(s.dir)
@@ -640,6 +660,10 @@ func (s *Store) loadSegmentLocked(name string) (Segment, error) {
 // A captured segment is immutable. A caller with a verified cursor snapshot
 // can hash it without blocking the raw capture goroutine.
 func loadSegmentAt(dir,name string,capture Cursor)(Segment,error){
+ return loadSegmentAtWithWitness(dir,name,capture,nil)
+}
+
+func loadSegmentAtWithWitness(dir,name string,capture Cursor,witness *groupEnvelopeWitness)(Segment,error){
 	path := filepath.Join(dir, name)
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -657,10 +681,16 @@ func loadSegmentAt(dir,name string,capture Cursor)(Segment,error){
 	if err != nil {
 		return Segment{}, err
 	}
-	if int64(len(raw)) > maxEnvelopeBytes {
-		return Segment{}, fmt.Errorf("%w: oversized capture segment", ErrCorrupt)
-	}
-	var entry Envelope
+ return decodeCaptureEnvelope(name,raw,capture,witness)
+}
+
+// The same immutable original envelope verifier serves disk and archive
+// readers. An archived source must not weaken original source validation.
+func decodeCaptureEnvelope(name string,raw []byte,capture Cursor,witness *groupEnvelopeWitness)(Segment,error){
+ if len(raw)==0||int64(len(raw))>maxEnvelopeBytes{
+  return Segment{},fmt.Errorf("%w: invalid capture segment size",ErrCorrupt)
+ }
+ var entry Envelope
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return Segment{}, fmt.Errorf("%w: invalid JSON: %v", ErrCorrupt, err)
 	}
@@ -704,6 +734,9 @@ func loadSegmentAt(dir,name string,capture Cursor)(Segment,error){
 	if name != segmentNameMust(entry.Batch.StartUSN) || !matchesBatch(capture, entry.Batch) {
 		return Segment{}, fmt.Errorf("%w: segment identity mismatch", ErrCorrupt)
 	}
+	if witness!=nil{
+        *witness=groupEnvelopeWitness{name:name,bytes:int64(len(raw)),sha256:sha256.Sum256(raw)}
+    }
 	return Segment{Name: name, Batch: entry.Batch, Work: entry.Work, SHA256: entry.SHA256,Exclusion:entry.Exclusion,CustodyState:append(json.RawMessage(nil),entry.CustodyState...),CustodyPreviousStateSHA256:entry.CustodyPreviousStateSHA256}, nil
 }
 
@@ -718,6 +751,16 @@ func (s *Store) recoverLocked() error {
 		return err
 	}
 	position := processed
+    // A bounded authority floor was independently verified and all its
+    // retired objects proved absent before this call. Validate the entire
+    // surviving suffix here rather than reading it once at adoption and
+    // again for capture-cursor recovery.
+    var floorPosition uint64
+    boundedFloor:=s.authorityFloorSHA256!=""&&s.retention!=nil
+    if boundedFloor{
+        floorPosition,_=strconv.ParseUint(s.retention.After.NextUSN,10,64)
+        if floorPosition>processed{return ErrConflict}
+    }
 	for _, name := range items {
 		seg, err := s.loadSegmentLocked(name)
 		if err != nil {
@@ -725,6 +768,10 @@ func (s *Store) recoverLocked() error {
 		}
 		start, _ := strconv.ParseUint(seg.Batch.StartUSN, 10, 64)
 		end, _ := strconv.ParseUint(seg.Batch.NextUSN, 10, 64)
+        if boundedFloor{
+            if start!=floorPosition{return fmt.Errorf("%w: expected surviving interval %d, got %d",ErrGap,floorPosition,start)}
+            floorPosition=end
+        }
 		if end <= processed {
 			continue
 		}
@@ -733,6 +780,9 @@ func (s *Store) recoverLocked() error {
 		}
 		position = end
 	}
+    if boundedFloor&&floorPosition<position{
+        return fmt.Errorf("%w: retired suffix ends at %d before committed boundary %d",ErrGap,floorPosition,position)
+    }
 	if position < capture {
 		return fmt.Errorf("%w: capture cursor outran durable segments", ErrGap)
 	}
@@ -851,7 +901,7 @@ func atomicWrite(path string, data []byte) (retErr error) {
 }
 
 func readCursor(path string) (Cursor, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readCursorSnapshot(path)
 	if err != nil {
 		return Cursor{}, err
 	}

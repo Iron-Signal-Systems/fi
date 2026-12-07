@@ -55,3 +55,17 @@ func TestStoragePlacementGrants(t *testing.T){
  principals["FISender"]=principals["FICollector"]
  if _,err:=placementGrants(p,roots,principals);err==nil{t.Fatal("shared SID admitted")}
 }
+
+func TestFiveProducerAuthorityRequiresObservationStopped(t *testing.T){
+ c,_:=independentCapacityFixture(t)
+ p,err:=ficustody.PlanFiveProducerBoundedPlacement(c.Placement.Anchor,c.Placement.Working,c.Placement.SenderPool,[]string{"C","G"},[]string{"G"})
+ if err!=nil{t.Fatal(err)}
+ roles:=writerRolesForPlacement(p)
+ if len(roles)!=6||roles[5]!=observationWriterRole{t.Fatal("observation omitted")}
+ calls:=0
+ if err:=requireStoppedWriterRoles(func(name string)(windows.SERVICE_STATUS_PROCESS,error){calls++;return windows.SERVICE_STATUS_PROCESS{CurrentState:windows.SERVICE_STOPPED},nil},roles);err!=nil||calls!=6{t.Fatal(calls,err)}
+ if err:=requireStoppedWriterRoles(func(name string)(windows.SERVICE_STATUS_PROCESS,error){
+  if name==observationWriterRole{return windows.SERVICE_STATUS_PROCESS{CurrentState:windows.SERVICE_RUNNING,ProcessId:22},nil}
+  return windows.SERVICE_STATUS_PROCESS{CurrentState:windows.SERVICE_STOPPED},nil
+ },roles);err==nil{t.Fatal("running observation writer ignored")}
+}

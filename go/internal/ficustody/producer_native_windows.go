@@ -45,6 +45,12 @@ func independentLeafPath(p ProducerLayout,role IndependentACLRole)(string,bool,e
 // target. Omit FILE_SHARE_DELETE while inspecting an installed boundary so
 // another process cannot replace/rename any opened path component mid-proof.
 func openIndependentObject(path string,directory,readACL bool)(windows.Handle,IndependentObjectWitness,error){
+ return openIndependentObjectWithInfo(path,directory,readACL,nil)
+}
+
+// Inventory consumes the same handle metadata used for native admission.
+// No second system call is needed to obtain the admitted object's size.
+func openIndependentObjectWithInfo(path string,directory,readACL bool,observed *windows.ByHandleFileInformation)(windows.Handle,IndependentObjectWitness,error){
  wide,err:=windows.UTF16PtrFromString(path)
  if err!=nil{return windows.InvalidHandle,IndependentObjectWitness{},err}
  access:=uint32(windows.FILE_READ_ATTRIBUTES)
@@ -80,6 +86,7 @@ func openIndependentObject(path string,directory,readACL bool)(windows.Handle,In
   !strings.Contains(final,"}\\"){
   return fail(errors.New("FI custody final path has no native volume GUID"))
  }
+ if observed!=nil{*observed=info}
  return h,IndependentObjectWitness{
   FinalPath:final,VolumeSerial:info.VolumeSerialNumber,
   FileIndex:uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow),

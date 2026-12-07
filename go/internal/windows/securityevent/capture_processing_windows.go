@@ -14,9 +14,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/adaptivework"
 	"github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+	"github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 	"github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
 	"github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
@@ -51,7 +53,10 @@ type CaptureProcessor struct {
 	verified bool
 	lane *spool.AccountedLane
 	capacity *capturecapacity.Authority
+ continuity *capturecapacity.Authority
  processingBudget uint64
+ publicationAge time.Duration
+ publicationWindow securitycapture.PublicationWindow
 }
 
 // OpenCaptureProcessor requires explicit bootstrap authority if the processing
@@ -64,14 +69,14 @@ func OpenCaptureProcessor(store *securitycapture.Store, path string, bootstrap b
 
 func openCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,
 	release func([]spool.ReleasedBatch)error,verified bool)(*CaptureProcessor,error){
- return openBoundCaptureProcessor(store,path,bootstrap,release,verified,nil,nil)
+ return openBoundCaptureProcessor(store,path,bootstrap,release,verified,nil,nil,nil)
 }
 
-func openBoundCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,release func([]spool.ReleasedBatch)error,verified bool,lane *spool.AccountedLane,capacity *capturecapacity.Authority)(*CaptureProcessor,error){
+func openBoundCaptureProcessor(store *securitycapture.Store,path string,bootstrap bool,release func([]spool.ReleasedBatch)error,verified bool,lane *spool.AccountedLane,capacity,continuity *capturecapacity.Authority)(*CaptureProcessor,error){
 	if store == nil || !filepath.IsAbs(path) || release == nil {
 		return nil, errors.New("Security processing requires owned checkpoint and release authority")
 	}
-	p := &CaptureProcessor{store: store, path: path, release: release, verified:verified,lane:lane,capacity:capacity}
+	p := &CaptureProcessor{store: store, path: path, release: release, verified:verified,lane:lane,capacity:capacity,continuity:continuity}
 	err := readCaptureProcessing(path, &p.current)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, pendingErr := os.Lstat(p.pending()); !errors.Is(pendingErr, os.ErrNotExist) {
@@ -136,8 +141,14 @@ func writeCaptureProcessing(path string, v any) error {
 func writeCaptureProcessingBounded(path string,v any,limit int)error{
 	raw, err := json.Marshal(v)
 	if err != nil { return err }
-	if len(raw) > limit { return errors.New("Security processing object too large") }
-	f, err := os.CreateTemp(filepath.Dir(path), ".fi-security-processing-")
+	return writeCaptureProcessingBytes(path,raw,limit)
+}
+
+func writeCaptureProcessingBytes(path string,raw []byte,limit int)error{
+	if len(raw)==0||len(raw) > limit { return errors.New("Security processing object too large") }
+	prefix:=".fi-security-processing-"
+	if ficustody.IsSecurityContinuityName(filepath.Base(path)){prefix=ficustody.SecurityContinuityTempPrefix}
+	f, err := os.CreateTemp(filepath.Dir(path), prefix)
 	if err != nil { return err }
 	defer os.Remove(f.Name())
 	n, err := f.Write(raw)
@@ -150,17 +161,9 @@ func writeCaptureProcessingBounded(path string,v any,limit int)error{
 }
 
 func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) error {
-	if t.Version != captureProcessingVersion || t.Before.Version != captureProcessingVersion ||
-		t.After.Version != captureProcessingVersion ||
-		t.Before.AnchorSHA256 != p.store.InitialCursor().SHA256 ||
-		t.After.AnchorSHA256 != t.Before.AnchorSHA256 {
-		return errors.New("Security processing transaction authority differs")
-	}
+	if err:=p.validateTransactionMembership(t);err!=nil{return err}
 	n:=t.GroupSegments
 	if n==0{n=1}
-	if n<1||n>maxCapturedGroupSegments||(t.GroupSegments!=0&&!p.verified){
-		return errors.New("invalid Security transaction group authority")
-	}
 	cursor:=t.Before.Cursor
 	count:=0
 	for i:=0;i<n;i++{
@@ -173,6 +176,25 @@ func (p *CaptureProcessor) validateTransaction(t captureProcessingTransaction) e
 	if cursor!=t.After.Cursor||t.Selected<0||t.Selected>count{
 		return errors.New("Security processing transaction differs from exact raw group")
 	}
+	return nil
+}
+
+// Structural authority and member validation is shared with frozen-group
+// recovery. The latter independently verifies each exact raw segment,
+// cursor and replay membership; do not read the same raw chain twice.
+func (p *CaptureProcessor) validateTransactionMembership(t captureProcessingTransaction) error {
+	if t.Version != captureProcessingVersion || t.Before.Version != captureProcessingVersion ||
+		t.After.Version != captureProcessingVersion ||
+		t.Before.AnchorSHA256 != p.store.InitialCursor().SHA256 ||
+		t.After.AnchorSHA256 != t.Before.AnchorSHA256 {
+		return errors.New("Security processing transaction authority differs")
+	}
+	n:=t.GroupSegments
+	if n==0{n=1}
+	if n<1||n>maxCapturedGroupSegments||(t.GroupSegments!=0&&!p.verified){
+		return errors.New("invalid Security transaction group authority")
+	}
+	if t.Selected<0 { return errors.New("invalid Security selected count") }
 	if len(t.Members) == 0 || len(t.Members) > spool.MaxCheckpointReleaseMembers {
 		return errors.New("Security processing transaction missing verified membership")
 	}
@@ -204,11 +226,14 @@ func (p *CaptureProcessor) recover() error {
 	err := readCaptureProcessing(p.pending(), &t)
 	if errors.Is(err, os.ErrNotExist) { return nil }
 	if err != nil { return err }
-	if err := p.validateTransaction(t); err != nil { return err }
-	if p.verified {
-		if t.GroupSegments!=0{
-			if err:=p.verifyFrozenGroupRelease(t);err!=nil{return err}
-		}else if err:=p.verifyFrozenRelease(t);err!=nil{return err}
+	if p.verified && t.GroupSegments!=0 {
+		if err:=p.validateTransactionMembership(t);err!=nil{return err}
+		if err:=p.verifyFrozenGroupRelease(t);err!=nil{return err}
+	} else {
+		if err:=p.validateTransaction(t);err!=nil{return err}
+		if p.verified {
+			if err:=p.verifyFrozenRelease(t);err!=nil{return err}
+		}
 	}
 	switch p.current {
 	case t.Before:
@@ -291,7 +316,12 @@ func (p *CaptureProcessor) ProcessNext(ctx context.Context, controller *adaptive
 // allocation. Only positive retained growth is settled; shrink and
 // retired metadata stay charged until a verified credit policy exists.
 func(p *CaptureProcessor) writeProcessing(path string,v any,limit int)error{
+ return p.writeProcessingWith(path,v,limit,p.capacity)
+}
+func(p *CaptureProcessor) writeProcessingWith(path string,v any,limit int,payload *capturecapacity.Authority)error{
  if p.capacity==nil{return writeCaptureProcessingBounded(path,v,limit)}
+ a:=payload
+ if p.continuity!=nil&&ficustody.IsSecurityContinuityFile(filepath.Dir(p.path),path){a=p.continuity}
  raw,err:=json.Marshal(v)
  if err!=nil{return err}
  if len(raw)==0||len(raw)>limit{return errors.New("Security processing object too large")}
@@ -301,16 +331,16 @@ func(p *CaptureProcessor) writeProcessing(path string,v any,limit int)error{
   prior=uint64(info.Size())
  }else if !errors.Is(err,os.ErrNotExist){return err}
  n:=uint64(len(raw))
- finish,err:=p.capacity.Begin(n)
+ finish,err:=a.Begin(n)
  if err!=nil{return err}
  // On any ambiguous write, preserve the reservation and stop admission.
  // Never credit a replacement based on an inferred byte count.
- if err:=writeCaptureProcessingBounded(path,v,limit);err!=nil{return p.capacity.Fail(err)}
+ if err:=writeCaptureProcessingBytes(path,raw,limit);err!=nil{return a.Fail(err)}
  info,err:=os.Lstat(path)
- if err!=nil||!info.Mode().IsRegular()||info.Size()!=int64(n){return p.capacity.Fail(errors.Join(err,errors.New("Security processing replacement readback length differs")))}
+ if err!=nil||!info.Mode().IsRegular()||info.Size()!=int64(n){return a.Fail(errors.Join(err,errors.New("Security processing replacement readback length differs")))}
  var growth uint64
  if n>prior{growth=n-prior}
- if err:=finish(growth);err!=nil{return p.capacity.Fail(err)}
+ if err:=finish(growth);err!=nil{return a.Fail(err)}
  return nil
 }
 func(p *CaptureProcessor) replayLimits()(spool.ReplayLimits,error){

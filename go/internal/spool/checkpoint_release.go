@@ -56,6 +56,29 @@ func (r ReleasedBatch)validate()error{
  if r.BatchID=="."||r.BatchID==".."||strings.HasSuffix(r.BatchID,"."){return errors.New("ambiguous FI release batch identity")}
  return nil
 }
+// ReleaseMembershipBytesBound bounds the JSON array for a known number
+// of valid members without allocating an array of maximum-sized objects.
+// All accepted identity characters are JSON-safe ASCII.
+func ReleaseMembershipBytesBound(count int)(uint64,error){
+ if count<0||count>MaxCheckpointReleaseMembers{return 0,ErrReservedGroupTooLarge}
+ if count==0{return 2,nil}
+ maximum:=ReleasedBatch{BatchID:strings.Repeat("a",160),ManifestSHA256:strings.Repeat("a",64),DataSHA256:strings.Repeat("a",64),RecordCount:int(^uint(0)>>1)}
+ raw,err:=json.Marshal(maximum)
+ if err!=nil{return 0,err}
+ return uint64(2+count*len(raw)+count-1),nil
+}
+
+func releaseReservationBound(count int)(uint64,error){
+ if count==0{return 0,nil}
+ members,err:=ReleaseMembershipBytesBound(count)
+ if err!=nil{return 0,err}
+ empty,err:=json.Marshal(checkpointRelease{Version:checkpointReleaseVersion})
+ if err!=nil{return 0,err}
+ bound:=uint64(len(empty))+members
+ if bound>maxCheckpointReleaseBytes{return 0,ErrReservedGroupTooLarge}
+ return bound,nil
+}
+
 func releaseEncoding(members []ReleasedBatch)([]byte,string,error){
  if len(members)==0||len(members)>MaxCheckpointReleaseMembers{return nil,"",errors.New("invalid FI checkpoint release member count")}
  ordered:=append([]ReleasedBatch(nil),members...)
@@ -200,4 +223,13 @@ func CheckpointReleaseForSpool(dir string,members []ReleasedBatch)error{
   if err!=nil||!filepath.IsAbs(dir)||!strings.EqualFold(filepath.Clean(dir),physical){return ErrBatchCapacityAuthority}
  }
  return ConfiguredCheckpointRelease(members)
+}
+
+// CheckpointReleaseIdentity derives the exact canonical release file from
+// verified checkpoint membership without opening or creating any file.
+func CheckpointReleaseIdentity(members []ReleasedBatch)(name,sha string,size uint64,err error){
+ raw,name,err:=releaseEncoding(members)
+ if err!=nil{return "","",0,err}
+ h:=sha256.Sum256(raw)
+ return name,hex.EncodeToString(h[:]),uint64(len(raw)),nil
 }

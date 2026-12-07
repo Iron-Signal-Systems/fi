@@ -134,7 +134,21 @@ func runIndependentSecurityProcessing(ctx context.Context,p *securityevent.Captu
   }
   return coverage,nil
  }
+ // Startup and capacity retries must finish durable pending work even
+ // when the raw queue does not meet a new publication threshold.
+ force:=true
  for ctx.Err()==nil{
+  due:=force
+  if !due{
+   var err error
+   due,err=p.PublicationDue(time.Now())
+   if err!=nil{return err}
+  }
+  if !due{
+   timer:=time.NewTimer(250*time.Millisecond)
+   select{case <-ctx.Done():timer.Stop();return nil;case <-timer.C:}
+   continue
+  }
   next:=func()(bool,error){return p.ProcessNextVerifiedGroup(ctx,controller,sample,scopes,configuredSecurityScopeID,collector,observe)}
   var ok bool
   var err error
@@ -143,9 +157,11 @@ func runIndependentSecurityProcessing(ctx context.Context,p *securityevent.Captu
    // The bounded wrapper has already released the cleanup read guard.
    // Never wait with it held: authority reclamation needs the write guard.
    if len(guard)==0||!ficustody.IsCapacityDenial(err){return err}
+   force=true
    if err:=ficustody.WaitCapacityRetry(ctx);err!=nil{return err}
    continue
   }
+  force=false
   if ok{continue}
   cpu,valid:=sample()
   controller.Reconcile(time.Now(),cpu,valid)

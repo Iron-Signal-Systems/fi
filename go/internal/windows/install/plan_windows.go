@@ -64,7 +64,7 @@ type PlanInputs struct {
 }
 
 func (inputs PlanInputs) ConfigEmpty() bool {
-	return inputs.OperationalTuning==(ApprovedOperationalTuning{}) && !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && !inputs.BoundedStorage.Configured() && len(inputs.GovernedRoots) == 0 &&
+	return inputs.OperationalTuning==(ApprovedOperationalTuning{}) && !inputs.CRLAPI.Configured() && !inputs.IndependentCustody && !inputs.ProducerResources.Configured() && inputs.ProducerResources.ServiceCPU==(config.ServiceCPUSettings{}) && !inputs.BoundedStorage.Configured() && len(inputs.GovernedRoots) == 0 &&
 		strings.TrimSpace(inputs.ReceiverAddress) == "" &&
 		strings.TrimSpace(inputs.ReceiverName) == "" &&
 		strings.TrimSpace(inputs.SpoolDir) == "" &&
@@ -113,9 +113,10 @@ func BuildPlanWithInputs(
 		},
 	}
 
-	identities, identityErr := deriveInstallerIdentities(
+	identities, identityErr := deriveInstallerIdentitiesForInventory(
  report.Host.Computer,report.Join.Name,inputs.IndependentCustody||report.Config.StorageLayout=="independent-v1",
  inputs.ProducerResources.Configured()||report.Config.ProducerResources.Configured(),
+ inputs.ProducerResources.FiveProducerConfigured()||report.Config.ProducerResources.FiveProducerConfigured(),
  )
 	if identityErr == nil {
 		identities, identityErr = bindDesiredFIIdentitySIDs(
@@ -548,6 +549,7 @@ func planConfiguration(
     if proposal.StorageLayout=="independent-v1"{
         count:=3
         if proposal.ProducerResources.Configured(){count=4}
+        if proposal.ProducerResources.FiveProducerConfigured(){count=5}
         plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"independent native custody layout",Detail:fmt.Sprintf("%d independent producers; canonical paths and role accounts approved here; AD-verified distinct SIDs bound during local config creation",count)})
     }
     if proposal.BoundedStorage.Configured()&&len(missing)==0{
@@ -1724,6 +1726,10 @@ func planServices(
         expected=append(expected,struct{account,name,path,runtimeState,sidType,startType string}{
             account:identities.Security.Account,name:"FISecurityEngine",path:`"C:\Program Files\FI\fi-collector.exe" -security-engine-service`,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic",
         })
+    }
+    if identities.Independent&&identities.GovernedObservation.Account!=""{
+        c:=governedObservationServiceContract(identities.GovernedObservation)
+        expected=append(expected,struct{account,name,path,runtimeState,sidType,startType string}{account:c.Account,name:c.Name,path:c.Path,runtimeState:"Running",sidType:"UNRESTRICTED",startType:"Automatic"})
     }
     if report.Config.BoundedStorage.Configured(){
         a:=boundedAuthorityContract()

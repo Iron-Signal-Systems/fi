@@ -9,6 +9,7 @@ import (
  "context"
  "errors"
  "strings"
+ "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
@@ -64,7 +65,11 @@ func(s poolReclaimScope) metadataRootID()string{return strings.ToLower(s.working
 // inspect verifies both the durable ACK's native receipt and the exact
 // pool artifacts before and after content validation. The caller must
 // exclude competing operations on this generation, not on other lanes.
-func(s poolReclaimScope) inspect(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){
+type poolReclaimWitness struct{
+ receipt ficustody.ReclamationFootprint
+ generation ficustody.BoundedPoolGenerationFootprint
+}
+func(s poolReclaimScope) inspect(ctx context.Context,root,id string,w *poolReclaimWitness)(ficustody.ReclamationFootprint,error){
  var zero ficustody.ReclamationFootprint
  if root!=strings.ToLower(s.pool.Identity.FinalPath){return zero,ficustody.ErrAccountingAccess}
  receiptBefore,err:=ficustody.MeasureBoundedClosedPoolReceipt(ctx,s.working,s.lane,s.writers,id,s.maxNodes)
@@ -80,9 +85,22 @@ func(s poolReclaimScope) inspect(ctx context.Context,root,id string)(ficustody.R
  if receiptBefore!=receiptAfter||before!=after||proof.Active!=(after.Active.Identity!="")||proof.Delivered!=(after.Delivered.Identity!=""){
   return zero,ficustody.ErrReclamationProof
  }
+ *w=poolReclaimWitness{receipt:receiptAfter,generation:after}
  if proof.Active{return after.Active,nil}
  if proof.Delivered{return after.Delivered,nil}
  return zero,nil
+}
+
+func(s poolReclaimScope) checkPoolWitness(ctx context.Context,root,id string,w poolReclaimWitness,absent bool)error{
+ if root!=strings.ToLower(s.pool.Identity.FinalPath){return ficustody.ErrAccountingAccess}
+ receipt,err:=ficustody.MeasureBoundedClosedPoolReceipt(ctx,s.working,s.lane,s.writers,id,s.maxNodes)
+ if err!=nil{return err}
+ generation,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
+ if err!=nil{return err}
+ want:=w.generation
+ if absent{want=ficustody.BoundedPoolGenerationFootprint{}}
+ if receipt!=w.receipt||generation!=want{return ficustody.ErrReclamationProof}
+ return nil
 }
 
 // reclaimAcknowledgedPool is a server-side policy entry point only.
@@ -94,13 +112,15 @@ func(s poolReclaimScope) inspect(ctx context.Context,root,id string)(ficustody.R
 func reclaimAcknowledgedPool(ctx context.Context,a *ficustody.StorageAccounting,s poolReclaimScope,id string)(uint64,error){
  if a==nil||ctx==nil||s.route.ID==""{return 0,ficustody.ErrAccountingAccess}
  root:=strings.ToLower(s.pool.Identity.FinalPath)
+ var witness poolReclaimWitness
  return a.ReclaimVerifiedObject(ctx,root,id,ficustody.VerifiedReclamation{
-  Inspect:s.inspect,
+  Inspect:func(ctx context.Context,root,id string)(ficustody.ReclamationFootprint,error){return s.inspect(ctx,root,id,&witness)},
   Reclaim:func(ctx context.Context,root,id string,before ficustody.ReclamationFootprint)error{
-   current,err:=s.inspect(ctx,root,id)
-   if err!=nil||current!=before{return errors.Join(err,ficustody.ErrReclamationProof)}
+   if before!=witness.generation.Active&&before!=witness.generation.Delivered{return ficustody.ErrReclamationProof}
+   if err:=s.checkPoolWitness(ctx,root,id,witness,false);err!=nil{return err}
    return transportsender.ReclaimClosedPoolGeneration(ctx,s.pool.Spec.Path,s.source,transportsender.IndependentPoolWork{ClaimRoot:s.route.ClaimRoot,GenerationID:id})
   },
+  VerifyAbsent:func(ctx context.Context,root,id string)error{return s.checkPoolWitness(ctx,root,id,witness,true)},
  })
 }
 
@@ -124,6 +144,40 @@ func newPoolReclamationHandler(ctx context.Context,a *ficustody.StorageAccountin
   scope,ok:=scopes[lane]
   if !ok||root!=strings.ToLower(scope.pool.Identity.FinalPath){return ficustody.ErrAccountingAccess}
   _,err:=reclaimAcknowledgedPool(ctx,a,scope,id)
-  return err
+  if err!=nil||!c.independentCapacity(){return err}
+  return reclaimRedundantClosedHandoff(ctx,a,scope,id)
  },nil
+}
+
+// Compaction shares the authority's existing native cleanup guard with
+// USN/Security custody coverage on this volume. Sender delivery owns this
+// closed claim until the authenticated reclamation request returns.
+func reclaimRedundantClosedHandoff(ctx context.Context,a *ficustody.StorageAccounting,s poolReclaimScope,id string)error{
+ for{
+  if err:=ctx.Err();err!=nil{return err}
+  guard,err:=ficustody.TryBoundedCleanupGuard(s.working,s.writers,true)
+  if errors.Is(err,ficustody.ErrCleanupBusy){
+   timer:=time.NewTimer(100*time.Millisecond)
+   select{case <-ctx.Done():timer.Stop();return ctx.Err();case <-timer.C:}
+   continue
+  }
+  if err!=nil{return err}
+  err=func()error{
+   sha,size,err:=transportsender.RedundantClosedPoolHandoff(ctx,s.pool.Spec.Path,s.source,s.route,id)
+   if err!=nil||size==0{return err}
+   root:=s.metadataRootID()
+   _,err=a.ReclaimVerifiedObject(ctx,root,id,ficustody.VerifiedReclamation{
+    Inspect:func(ctx context.Context,account,object string)(ficustody.ReclamationFootprint,error){
+     if account!=root||object!=id{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+     return ficustody.MeasureBoundedClosedPoolHandoff(ctx,s.working,s.lane,s.writers,id,sha,size)
+    },
+    Reclaim:func(ctx context.Context,account,object string,before ficustody.ReclamationFootprint)error{
+     if account!=root||object!=id{return ficustody.ErrAccountingAccess}
+     return ficustody.DeleteBoundedClosedPoolHandoff(ctx,s.working,s.lane,s.writers,id,sha,size,before)
+    },
+   })
+   return err
+  }()
+  return errors.Join(err,guard.Close())
+ }
 }

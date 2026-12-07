@@ -27,8 +27,16 @@ const maxInventoryDepth=128
 
 type nativeOccupancy struct{
  bytes,nodes uint64
+ // A digest is required for reclamation footprints. Exclusive startup
+ // occupancy does not consume a namespace digest and explicitly omits it.
  digest hash.Hash
  maxNodes uint64
+ // Optional partition of a measured file into the volume metadata
+ // domain. The full native witness and total remain unchanged.
+ metadataFile func(string)bool
+ metadataBytes uint64
+ continuityFile func(string)bool
+ continuityBytes uint64
 }
 
 func nativePathMatch(w,anchor IndependentObjectWitness,expected string)bool{
@@ -41,21 +49,24 @@ func nativePathMatch(w,anchor IndependentObjectWitness,expected string)bool{
 func(m *nativeOccupancy) measureNativeTree(ctx context.Context,path,expected string,anchor IndependentObjectWitness,dir bool,depth int)error{
  if err:=ctx.Err();err!=nil{return err}
  if depth>maxInventoryDepth||m.nodes>=m.maxNodes{return errors.New("FI native occupancy inventory bound exceeded")}
- h,w,err:=openIndependentObject(path,dir,false)
+ var info windows.ByHandleFileInformation
+ h,w,err:=openIndependentObjectWithInfo(path,dir,false,&info)
  if err!=nil{return err}
  defer windows.CloseHandle(h)
  if !nativePathMatch(w,anchor,expected){return ErrReclamationProof}
- var info windows.ByHandleFileInformation
- if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return err}
  if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT!=0||(!dir&&info.NumberOfLinks!=1){return ErrReclamationProof}
  size:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
  if dir{size=0}
  if size>^uint64(0)-m.bytes{return ErrReclamationProof}
  m.bytes+=size
+ if !dir&&m.metadataFile!=nil&&m.metadataFile(path){m.metadataBytes+=size}
+ if !dir&&m.continuityFile!=nil&&m.continuityFile(path){m.continuityBytes+=size}
  m.nodes++
  // A namespace/metadata witness, NOT a content-integrity digest.
  // Exact content/custody proof remains the retirement policy's job.
- fmt.Fprintf(m.digest,"%q|%t|%d|%d|%d|%d\n",strings.ToLower(w.FinalPath),dir,w.FileIndex,size,info.LastWriteTime.HighDateTime,info.LastWriteTime.LowDateTime)
+ if m.digest!=nil{
+  fmt.Fprintf(m.digest,"%q|%t|%d|%d|%d|%d\n",strings.ToLower(w.FinalPath),dir,w.FileIndex,size,info.LastWriteTime.HighDateTime,info.LastWriteTime.LowDateTime)
+ }
  if !dir{return nil}
  entries,err:=os.ReadDir(path)
  if err!=nil{return err}
@@ -79,6 +90,13 @@ func measureAdmittedBoundedRoot(ctx context.Context,w BoundedRootWitness,child s
 // caller-supplied dot paths. Only the explicit pool measurement wrapper
 // can select such a name.
 func measureAdmittedBoundedRootObject(ctx context.Context,w BoundedRootWitness,child string,maxNodes uint64,poolObject bool)(ReclamationFootprint,error){
+ return measureAdmittedBoundedRootMode(ctx,w,child,maxNodes,poolObject,true)
+}
+
+// Only full-root, quiescent accounting inventory may omit the digest.
+// A reclamation footprint must always retain its exact identity.
+func measureAdmittedBoundedRootMode(ctx context.Context,w BoundedRootWitness,child string,maxNodes uint64,poolObject,withDigest bool)(ReclamationFootprint,error){
+ if !withDigest&&(child!=""||poolObject){return ReclamationFootprint{},ErrReclamationProof}
  if ctx==nil||maxNodes==0||w.Spec.Path==""||w.VolumeGUID==""{return ReclamationFootprint{},ErrReclamationProof}
  if child!=""&&!validReclamationObjectID(child){
   if !poolObject||w.Spec.Role!=BoundedSenderPool||!strings.HasPrefix(child,".pool-delivered-")||!validReclamationObjectID(strings.TrimPrefix(child,".pool-delivered-")){return ReclamationFootprint{},ErrReclamationProof}
@@ -99,7 +117,8 @@ func measureAdmittedBoundedRootObject(ctx context.Context,w BoundedRootWitness,c
   if err!=nil{return ReclamationFootprint{},err}
   dir=info.IsDir()
  }
- m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
+ m:=nativeOccupancy{maxNodes:maxNodes}
+ if withDigest{m.digest=sha256.New()}
  if err:=m.measureNativeTree(ctx,path,expected,anchor,dir,0);err!=nil{return ReclamationFootprint{},err}
  after,_,guid,err:=openBoundedRoot(w.Spec.Path)
  if err!=nil{return ReclamationFootprint{},err}
@@ -107,7 +126,9 @@ func measureAdmittedBoundedRootObject(ctx context.Context,w BoundedRootWitness,c
  // Zero-length existing objects are not absent. Refuse to use them
  // as reclamation targets; startup inventory may still count them.
  if child!=""&&m.bytes==0&&!poolObject{return ReclamationFootprint{},ErrReclamationProof}
- return ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes},nil
+ var identity string
+ if m.digest!=nil{identity=hex.EncodeToString(m.digest.Sum(nil))}
+ return ReclamationFootprint{Identity:identity,Bytes:m.bytes},nil
 }
 
 // MeasureBoundedRootInventory is used only during exclusive startup
@@ -122,7 +143,7 @@ func MeasureBoundedRootInventory(ctx context.Context,roots []BoundedRootWitness,
   id:=strings.ToLower(w.Identity.FinalPath)
   if id==""||seen[id]||w.Spec.MaxBytes==0||w.Spec.MinFreeBytes==0{return nil,ErrReclamationProof}
   seen[id]=true
-  f,err:=measureAdmittedBoundedRoot(ctx,w,"",maxNodesPerRoot)
+  f,err:=measureAdmittedBoundedRootMode(ctx,w,"",maxNodesPerRoot,false,false)
   if err!=nil{return nil,err}
   out=append(out,AccountedRoot{ID:id,VolumeID:strings.ToLower(w.VolumeGUID),LimitBytes:w.Spec.MaxBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:f.Bytes})
  }
@@ -188,32 +209,46 @@ func MeasureBoundedPoolGeneration(ctx context.Context,w BoundedRootWitness,id st
 // receipt while validating the ACK. This never reads private producer
 // capture/state/work.
 func MeasureBoundedClosedPoolReceipt(ctx context.Context,w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,id string,maxNodes uint64)(ReclamationFootprint,error){
- var zero ReclamationFootprint
- if ctx==nil||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,".")||maxNodes==0{return zero,ErrReclamationProof}
+ var out ReclamationFootprint
+ if ctx==nil||maxNodes==0{return out,ErrReclamationProof}
+ err:=withPinnedClosedPoolReceipt(w,lane,s,id,func(path string,anchor IndependentObjectWitness)error{
+  m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
+  if err:=m.measureNativeTree(ctx,path,anchor.FinalPath,anchor,true,0);err!=nil{return err}
+  if m.bytes==0{return ErrReclamationProof}
+  out=ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes}
+  return nil
+ })
+ return out,err
+}
+func withPinnedClosedPoolReceipt(w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,id string,fn func(string,IndependentObjectWitness)error)error{
+ if fn==nil||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return ErrReclamationProof}
  layout,err:=NewFourProducerWindowsLayout(w.Spec.Path)
- if err!=nil{return zero,err}
+ if s.GovernedObservation!=""{layout,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
+ if err!=nil{return err}
  exact,err:=layout.Producer(lane.Producer.ID)
- if err!=nil{return zero,err}
+ if err!=nil{return err}
  exact.SenderStage=""
- if exact!=lane.Producer{return zero,ErrReclamationProof}
+ if exact!=lane.Producer{return ErrReclamationProof}
  root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
- if err!=nil{return zero,err}
- if !sameBoundedIdentity(root.Identity,w.Identity){return zero,ErrReclamationProof}
+ if err!=nil{return err}
+ if !sameBoundedIdentity(root.Identity,w.Identity){return ErrReclamationProof}
  frozen,err:=InspectBoundedLeaf(layout,s,lane.Producer.ID,ACLSenderFrozen)
- if err!=nil{return zero,err}
+ if err!=nil{return err}
  h,current,err:=openIndependentObject(lane.Producer.FrozenRaw,true,false)
- if err!=nil{return zero,err}
+ if err!=nil{return err}
  defer windows.CloseHandle(h)
- if current.FileIndex!=frozen.FileIndex||!nativePathMatch(current,root.Identity,frozen.FinalPath){return zero,ErrReclamationProof}
+ if current.FileIndex!=frozen.FileIndex||!nativePathMatch(current,root.Identity,frozen.FinalPath){return ErrReclamationProof}
  name:="pool-closed-"+id
  path:=filepath.Join(lane.Producer.FrozenRaw,name)
- m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
- if err:=m.measureNativeTree(ctx,path,strings.TrimRight(frozen.FinalPath,"\\")+"\\"+name,root.Identity,true,0);err!=nil{return zero,err}
- if m.bytes==0{return zero,ErrReclamationProof}
+ ch,cw,err:=openIndependentObject(path,true,false)
+ if err!=nil{return err}
+ defer windows.CloseHandle(ch)
+ if !nativePathMatch(cw,root.Identity,strings.TrimRight(frozen.FinalPath,"\\")+"\\"+name){return ErrReclamationProof}
+ if err:=fn(path,cw);err!=nil{return err}
  after,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
- if err!=nil{return zero,err}
- if !sameBoundedIdentity(after.Identity,w.Identity){return zero,ErrReclamationProof}
- return ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes},nil
+ if err!=nil{return err}
+ if !sameBoundedIdentity(after.Identity,w.Identity){return ErrReclamationProof}
+ return nil
 }
 
 // BoundedWorkingClaimFootprint separates immutable handoff receipts
@@ -226,6 +261,7 @@ func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,l
  var zero BoundedWorkingClaimFootprint
  if ctx==nil||maxNodes==0||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive{return zero,ErrReclamationProof}
  layout,err:=NewFourProducerWindowsLayout(w.Spec.Path)
+ if s.GovernedObservation!=""{layout,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return zero,err}
  exact,err:=layout.Producer(lane.Producer.ID)
  if err!=nil{return zero,err}
@@ -259,6 +295,17 @@ func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,l
  if err!=nil{return zero,err}
  defer windows.CloseHandle(ch)
  if !nativePathMatch(cw,root.Identity,expected){return zero,ErrReclamationProof}
+ entries,err:=os.ReadDir(path)
+ if err!=nil{return zero,err}
+ for _,entry:=range entries{
+  switch entry.Name(){
+  case "intent.json","pool-handoff.json","pool-source-retired.json":
+   if !entry.Type().IsRegular(){return zero,ErrReclamationProof}
+  case "retired-source","snapshot","sealed":
+   if !entry.IsDir()||entry.Type()&os.ModeSymlink!=0{return zero,ErrReclamationProof}
+  default:return zero,ErrReclamationProof
+  }
+ }
  receipts:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
  fmt.Fprintf(receipts.digest,"claim:%d\n",cw.FileIndex)
  for _,name:=range []string{"intent.json","pool-handoff.json","pool-source-retired.json"}{

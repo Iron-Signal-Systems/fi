@@ -33,6 +33,20 @@ func RecoverBoundedDeferredCapture(store *usncapture.Store,original usncapture.B
  if store==nil{return nil,errors.New("FI bounded custody recovery store missing")}
  state,witness,err:=store.RecoverBoundedSource(original)
  if err!=nil{return nil,err}
+ return restoreBoundedDeferredCapture(state,witness,store.CaptureCursor(),original,verifiedAuditWitness...)
+}
+
+// RestoreBoundedDeferredCaptureAtStartup consumes the queue's one-time
+// verified open result. The installed service still holds the source
+// owner and cleanup guard; no live workers have been started.
+func RestoreBoundedDeferredCaptureAtStartup(store *usncapture.Store,original usncapture.BoundedSourceSeed,verifiedAuditWitness ...string)(*DeferredCapture,error){
+ if store==nil{return nil,errors.New("FI bounded custody recovery store missing")}
+ state,witness,cursor,err:=store.TakeBoundedStartupSnapshot(original)
+ if err!=nil{return nil,err}
+ return restoreBoundedDeferredCapture(state,witness,cursor,original,verifiedAuditWitness...)
+}
+
+func restoreBoundedDeferredCapture(state json.RawMessage,witness string,cursor usncapture.Cursor,original usncapture.BoundedSourceSeed,verifiedAuditWitness ...string)(*DeferredCapture,error){
  seed,err:=decodeRecoveredSnapshot(state)
  if err!=nil{return nil,err}
  if witness!=original.WitnessSHA256||seed.Volume!=original.Source.VolumeIdentity||seed.Root!=original.WorkingRoot{return nil,usncapture.ErrConflict}
@@ -50,7 +64,6 @@ func RecoverBoundedDeferredCapture(store *usncapture.Store,original usncapture.B
  if original.PoolRoot==nil{
   if len(seed.AdditionalRoots)!=0{return nil,usncapture.ErrConflict}
  }else if len(seed.AdditionalRoots)!=1||seed.AdditionalRoots[0]!=*original.PoolRoot{return nil,usncapture.ErrConflict}
- cursor:=store.CaptureCursor()
  return newDeferredCapture(cursor.ScopeID,cursor.JournalID,cursor.NextUSN,witness,seed)
 }
 

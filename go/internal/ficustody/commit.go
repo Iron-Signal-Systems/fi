@@ -37,6 +37,11 @@ func (d *DeferredCapture) PersistPrepared(p *PreparedRead,store *usncapture.Stor
  previous,err:=hashJSON(d.persistedSnapshot)
  if err!=nil{return fmt.Errorf("FI previous native classifier state SHA256: %w",err)}
  if err:=store.AppendNativeAttested(p.Retained,p.Receipt,encoded,previous);err!=nil{
+  // Only the exact pre-write occupancy sentinel can be translated into a
+  // clean reservation denial. Never retry a wrapped/joined mutation error.
+  if err==usncapture.ErrQueueTemporarilyFull{
+   return fmt.Errorf("FI custody original source durable envelope: %w: %v",ErrWorkingCapacity,err)
+  }
   return fmt.Errorf("FI custody original source durable envelope: %w",err)
  }
  if err:=d.AckPersisted(p.Receipt);err!=nil{

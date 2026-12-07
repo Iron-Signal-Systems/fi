@@ -88,6 +88,7 @@ func TestBoundedSourceSingleRootCannotChangeOnAppendOrRecovery(t *testing.T){
  changed,err:=json.Marshal(wrong);if err!=nil{t.Fatal(err)}
  if err:=s.AppendNativeAttested(batch,receipt,changed,digest(seed.InitialState));err==nil{t.Fatal("single-root identity drift admitted")}
  if s.CaptureCursor()!=seed.Source{t.Fatal("denied root drift advanced cursor")}
+ if _,_,_,err:=s.TakeBoundedStartupSnapshot(seed);err==nil{t.Fatal("startup handoff survived capture attempt")}
  if err:=s.AppendNativeAttested(batch,receipt,seed.InitialState,digest(seed.InitialState));err!=nil{t.Fatal(err)}
  path:=filepath.Join(dir,segmentName(100))
  raw,err=os.ReadFile(path);if err!=nil{t.Fatal(err)}
@@ -151,4 +152,27 @@ func TestExpandedNativeSeedInventoryCannotDrift(t *testing.T){
    if _,err:=SealBoundedSourceSeed(bad);err==nil{t.Fatal("changed configured inventory resealed with original digest")}
   }
  }
+}
+
+
+func TestBoundedStartupSnapshotIsExactAndSingleUse(t *testing.T){
+ seed:=boundedSeedFixture(t,false)
+ dir:=filepath.Join(t.TempDir(),seed.Source.ScopeID)
+ if err:=InitializeBoundedSource(dir,seed,DefaultMaxPendingBytes);err!=nil{t.Fatal(err)}
+ a:=capturecapacity.Authority{Reserve:func(uint64)(func(uint64)error,error){return func(uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ s,err:=OpenBoundedAccounted(dir,seed,DefaultMaxPendingBytes,a)
+ if err!=nil{t.Fatal(err)}
+ bad:=seed;bad.WitnessSHA256=strings.Repeat("f",64)
+ if _,_,_,err:=s.TakeBoundedStartupSnapshot(bad);err==nil{t.Fatal("foreign seed accepted")}
+ state,witness,cursor,err:=s.TakeBoundedStartupSnapshot(seed)
+ if err!=nil||string(state)!=string(seed.InitialState)||witness!=seed.WitnessSHA256||cursor!=seed.Source{t.Fatal("startup ancestry differs",err)}
+ if _,_,_,err:=s.TakeBoundedStartupSnapshot(seed);err==nil{t.Fatal("second startup consumer accepted")}
+ // Ownership of the handed-off bytes is transferred, not shared with
+ // the store's durable anchor or the independent revalidation path.
+ state[0]='!'
+ fresh,_,err:=s.RecoverBoundedSource(seed)
+ if err!=nil||string(fresh)!=string(seed.InitialState){t.Fatal("independent recovery changed",err)}
+ ordinary,err:=Open(dir,DefaultMaxPendingBytes)
+ if err!=nil{t.Fatal(err)}
+ if _,_,_,err:=ordinary.TakeBoundedStartupSnapshot(seed);err==nil{t.Fatal("unaccounted startup handoff admitted")}
 }

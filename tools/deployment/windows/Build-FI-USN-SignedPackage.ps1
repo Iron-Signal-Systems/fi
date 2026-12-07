@@ -89,6 +89,7 @@ try {
         'fi-install.exe' = './cmd/fi-install'
         'fi-collector.exe' = './cmd/fi'
         'fi-governed-root-collector.exe' = './cmd/fi'
+        'fi-governed-observation-engine.exe' = './cmd/fi'
         'fi-server-baseline.exe' = './cmd/fi'
         'fi-volume-inventory.exe' = './cmd/fi-volume-inventory'
         'fi-root-config-updater.exe' = './cmd/fi'

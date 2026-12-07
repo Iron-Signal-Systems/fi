@@ -28,6 +28,11 @@ type ReclamationFootprint struct{
 type VerifiedReclamation struct{
  Inspect func(context.Context,string,string)(ReclamationFootprint,error)
  Reclaim func(context.Context,string,string,ReclamationFootprint)error
+ // VerifyAbsent is an optional authority-owned native postcondition.
+ // It must prove all eligible names/aliases absent and protected witnesses
+ // unchanged; it need not repeat content validation of an already deleted
+ // object. Other policies retain the original full Inspect fallback.
+ VerifyAbsent func(context.Context,string,string)error
 }
 
 func validReclamationObjectID(id string)bool{
@@ -46,7 +51,7 @@ func validReclamationFootprint(f ReclamationFootprint)bool{
 // ReclaimVerifiedObject performs the entire measurement/removal/credit
 // transaction within the authority. A retry of an already absent object
 // is a no-op. A partial or uncertain deletion retains the old charge and
-// poisons the volume; no optimistic refund or duplicate credit.
+// quarantines the root; no optimistic refund or duplicate credit.
 // Callers must be trusted server code. A future wire handler must select
 // an installed policy and authorize the root and object before invoking
 // this method; arbitrary callbacks or client byte counts are forbidden.
@@ -61,33 +66,41 @@ func(a *StorageAccounting) ReclaimVerifiedObject(ctx context.Context,rootID,obje
  check:=func(bytes uint64)error{
   v.mu.Lock()
   defer v.mu.Unlock()
-  if v.poisoned{return ErrStorageAccountingPoisoned}
-  if bytes>root.used{v.poisoned=true;return ErrStorageAccountingPoisoned}
+  if v.poisoned||root.poisoned{return ErrStorageAccountingPoisoned}
+  if bytes>root.used{root.poisoned=true;return ErrStorageAccountingPoisoned}
   return nil
  }
  if err:=check(0);err!=nil{return 0,err}
  before,err:=policy.Inspect(ctx,rootID,objectID)
  if err!=nil{return 0,err}
- if !validReclamationFootprint(before){return 0,errors.Join(ErrReclamationProof,a.PoisonVolume(rootID))}
+ if !validReclamationFootprint(before){return 0,errors.Join(ErrReclamationProof,a.PoisonRoot(rootID))}
  if before==(ReclamationFootprint{}){return 0,nil}
  if err:=check(before.Bytes);err!=nil{return 0,err}
  if err:=ctx.Err();err!=nil{return 0,err}
  if err:=policy.Reclaim(ctx,rootID,objectID,before);err!=nil{
   // A cancelled or failed removal may already have changed the namespace.
-  return 0,errors.Join(err,a.PoisonVolume(rootID))
+  return 0,errors.Join(err,a.PoisonRoot(rootID))
  }
- after,err:=policy.Inspect(ctx,rootID,objectID)
- if err!=nil||after!=(ReclamationFootprint{}){
-  return 0,errors.Join(err,ErrReclamationProof,a.PoisonVolume(rootID))
+ if policy.VerifyAbsent!=nil{
+  if err:=policy.VerifyAbsent(ctx,rootID,objectID);err!=nil{
+   return 0,errors.Join(err,ErrReclamationProof,a.PoisonRoot(rootID))
+  }
+ }else{
+  after,err:=policy.Inspect(ctx,rootID,objectID)
+  if err!=nil||after!=(ReclamationFootprint{}){
+   return 0,errors.Join(err,ErrReclamationProof,a.PoisonRoot(rootID))
+  }
  }
  // Do not credit a poisoned ledger, even when an unrelated concurrent
  // transaction poisoned it while the object was being removed.
+ unlock:=root.budget.lock();defer unlock()
  v.mu.Lock()
  defer v.mu.Unlock()
- if v.poisoned||before.Bytes>root.used{
-  v.poisoned=true
+ if v.poisoned||root.poisoned||before.Bytes>root.used{
+  root.poisoned=true
   return 0,ErrStorageAccountingPoisoned
  }
  root.used-=before.Bytes
+ if root.budget!=nil{root.budget.used-=before.Bytes}
  return before.Bytes,nil
 }

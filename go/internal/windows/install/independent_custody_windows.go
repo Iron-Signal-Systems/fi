@@ -76,9 +76,20 @@ func provisionBoundedFreshCustodyWithSeed(p ficustody.BoundedPlacement,identitie
  return provisionBoundedFreshCustodyWithNativeSeeds(p,identities,source,sourceGUIDs,seed,nil)
 }
 func provisionBoundedFreshCustodyWithNativeSeeds(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string,seed *supportingstate.State,native *freshNativeSeedInstall)([]ficustody.IndependentObjectWitness,func()error,error){
+    return provisionBoundedFreshCustodyTransaction(p,identities,source,sourceGUIDs,seed,native,false)
+}
+
+// The shared-pool candidate reuses the same multi-root transaction and
+// rollback. Do not select it from production configuration until native
+// seed boundary hashes, authority startup and all runtime routes agree.
+func provisionBoundedFreshCustodyTransaction(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string,seed *supportingstate.State,native *freshNativeSeedInstall,spillover bool)([]ficustody.IndependentObjectWitness,func()error,error){
+    // The explicit installer candidate must agree with the native seed
+    // selector; never seal a seed for a different custody layout.
+    if native!=nil&&(native.placement.SharedSpillover!=spillover||!reflect.DeepEqual(native.placement.Placement,p)||!reflect.DeepEqual(native.placement.SourceGUIDs,sourceGUIDs)){return nil,nil,errors.New("FI shared spillover native seed placement mismatch")}
     if strings.TrimSpace(source)==""||strings.TrimSpace(source)!=source{return nil,nil,errors.New("FI bounded Security requires approved source identity")}
     sids:=identities.Writers()
     entries,err:=ficustody.BoundedInstallPlan(p,sids)
+    if spillover{entries,err=ficustody.SharedPoolInstallPlan(p,sids)}
     if err!=nil{return nil,nil,err}
     // Check the source inventory before any filesystem mutation. Native
     // readback below independently verifies the actual root volume GUIDs.
@@ -102,7 +113,10 @@ func provisionBoundedFreshCustodyWithNativeSeeds(p ficustody.BoundedPlacement,id
         seeds=append(seeds,entry)
     }
     return provisionFreshCustodyObjectsWithNativeSeeds(plan,roots,sids,lane.Producer.Capture,source,
-        func()([]ficustody.IndependentObjectWitness,error){return ficustody.VerifyBoundedInstalledPlacement(p,sids,sourceGUIDs)},native,seeds...)
+        func()([]ficustody.IndependentObjectWitness,error){
+            if spillover{return ficustody.VerifySharedPoolInstalledPlacement(p,sids,sourceGUIDs)}
+            return ficustody.VerifyBoundedInstalledPlacement(p,sids,sourceGUIDs)
+        },native,seeds...)
 }
 
 // Shared transaction: preflight EVERY root before creating any object.
@@ -265,7 +279,7 @@ func provisionFreshCustodyObjectsWithNativeSeeds(plan []ficustody.IndependentIns
 func verifyIndependentConfigCustody(c ConfigState)error{
  if c.StorageLayout!="independent-v1"{return errors.New("FI independent layout missing")}
  w:=c.IndependentWriters
- if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
+ if c.ProducerResources.FiveProducerConfigured(){if !c.BoundedStorage.Configured(){return ficustody.ErrAccountingAccess};if err:=w.ValidateFiveProducers();err!=nil{return err}}else if err:=w.ValidateForProducers(c.ProducerResources.Configured());err!=nil{return err}
  if c.BoundedStorage.Configured(){
   // The approved bounded inventory is the sole authority; never attempt
   // to read back the absent legacy sender/stage or unassigned lanes.
@@ -281,7 +295,7 @@ func verifyIndependentConfigCustody(c ConfigState)error{
   }
   native,err:=usn.VerifyBoundedFreshSourcePlacement(installed)
   if err!=nil{return err}
-  return verifyBoundedConfigCustodyPlacement(native.Placement,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security},native.SourceGUIDs)
+  return verifyBoundedConfigCustodyPlacement(native.Placement,ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security,GovernedObservation:w.GovernedObservation},native.SourceGUIDs)
  }
  var l ficustody.IndependentLayout
  var err error

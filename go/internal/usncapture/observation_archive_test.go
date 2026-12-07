@@ -1,0 +1,79 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package usncapture
+
+import (
+ "context"
+ "os"
+ "path/filepath"
+ "reflect"
+ "testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/records"
+)
+
+func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t *testing.T){
+ ctx:=context.Background()
+ intervals:=groupedSourceFixture(t)
+ first:=intervals[0].Segment.Batch
+ anchor:=Cursor{Version:SchemaVersion,ScopeID:first.ScopeID,JournalID:first.JournalID,VolumeIdentity:first.VolumeIdentity,NextUSN:first.StartUSN}
+ dir:=filepath.Join(t.TempDir(),"source")
+ if err:=Initialize(dir,anchor);err!=nil{t.Fatal(err)}
+ store,err:=Open(dir,DefaultMaxPendingBytes);if err!=nil{t.Fatal(err)}
+ history,err:=OpenDirectoryHistoryIndex(dir,anchor);if err!=nil{t.Fatal(err)}
+ for _,item:=range intervals{if err:=store.Append(item.Segment.Batch);err!=nil{t.Fatal(err)}}
+ group,_,err:=store.NextPublicationGroup();if err!=nil{t.Fatal(err)}
+ for _,seg:=range group{if err:=history.AddSegment(seg);err!=nil{t.Fatal(err)}}
+ if _,_,ok,err:=PrepareObservationArchive(ctx,dir,anchor);err!=nil||ok{t.Fatalf("uncommitted source admitted: %t %v",ok,err)}
+ if err:=store.BeginPublicationGroup(group);err!=nil{t.Fatal(err)}
+ p,err:=VerifyVolumePublicationGroup(ctx,intervals,writeGroupFixture(t,intervals,false));if err!=nil{t.Fatal(err)}
+ if err:=store.CommitPublicationGroup(p);err!=nil{t.Fatal(err)}
+ // No observation checkpoint exists: archival eligibility is source-owned.
+ raw,w,ok,err:=PrepareObservationArchive(ctx,dir,anchor)
+ if err!=nil||!ok||w.After!=store.ProcessingCursor(){t.Fatalf("archive: %t %v",ok,err)}
+ key,err:=ObservationArchiveKey(anchor)
+ if err!=nil||!validCaptureSHA256(key){t.Fatal("archive key",err)}
+ again,againWitness,ok,err:=PrepareObservationArchive(ctx,dir,anchor)
+ if err!=nil||!ok||againWitness!=w||!reflect.DeepEqual(raw,again){t.Fatal("archive retry changed",err)}
+ other:=anchor;other.NextUSN=w.After.NextUSN
+ otherKey,err:=ObservationArchiveKey(other)
+ if err!=nil||otherKey==key{t.Fatal("different interval key collision",err)}
+ got,err:=DecodeObservationArchive(ctx,raw,w,anchor)
+ if err!=nil||!reflect.DeepEqual(group,got.Segments)||len(got.history)!=len(group){t.Fatalf("decode: %v",err)}
+ verified,err:=VerifyObservationArchiveAgainstSource(ctx,dir,anchor,raw)
+ if err!=nil||verified!=w{t.Fatal("independent original verification",err)}
+ // Even a valid gzip archive with equivalent JSON records must retain
+ // the exact original envelope and directory history bytes.
+ historyName:=historyPath(dir,group[0])
+ originalHistory,err:=os.ReadFile(historyName);if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(historyName,append(append([]byte(nil),originalHistory...), ' '),0600);err!=nil{t.Fatal(err)}
+ if _,err:=VerifyObservationArchiveAgainstSource(ctx,dir,anchor,raw);err==nil{t.Fatal("changed original history accepted")}
+ if err:=os.WriteFile(historyName,originalHistory,0600);err!=nil{t.Fatal(err)}
+ // Open a separate read-only history index before original files are
+ // retired. The archive path must also work with an empty index.
+ observer:=&DirectoryHistoryIndex{anchor:anchor,readOnly:true,seen:make(map[string]string),readWitnesses:make(map[string]string),transitions:make(map[records.NTFSObjectIdentity][]indexedDirectoryTransition)}
+ // Simulate exact original working objects already retired after a future
+ // authority-owned transfer. No source path is required for archive replay.
+ for _,seg:=range group{
+  if err:=os.Remove(filepath.Join(dir,seg.Name));err!=nil{t.Fatal(err)}
+  if err:=os.Remove(historyPath(dir,seg));err!=nil{t.Fatal(err)}
+ }
+ replay,err:=DecodeObservationArchive(ctx,raw,w,anchor)
+ if err!=nil||!reflect.DeepEqual(got,replay){t.Fatalf("archive replay changed: %v",err)}
+ for _,seg:=range replay.Segments{
+  if err:=observer.AcceptArchivedSegment(replay,seg);err!=nil{t.Fatal("archive history",err)}
+  if err:=observer.AcceptArchivedSegment(replay,seg);err!=nil{t.Fatal("idempotent archive history",err)}
+ }
+ if !reflect.DeepEqual(observer.transitions,history.transitions){t.Fatal("archive history differs from original")}
+ badGroup:=replay;badGroup.history=append([]directorySegmentHistory(nil),replay.history...)
+ badGroup.history[0].SourceBatchSHA256=retentionHash([]byte("changed"))
+ if err:=observer.AcceptArchivedSegment(badGroup,replay.Segments[0]);err==nil{t.Fatal("changed archive history accepted")}
+ bad:=append([]byte(nil),raw...);bad[len(bad)/2]^=1
+ if _,err:=DecodeObservationArchive(ctx,bad,w,anchor);err==nil{t.Fatal("altered archive accepted")}
+ foreign:=anchor;foreign.NextUSN=w.After.NextUSN
+ if _,err:=DecodeObservationArchive(ctx,raw,w,foreign);err==nil{t.Fatal("wrong cursor accepted")}
+ trailing:=append(append([]byte(nil),raw...),1)
+ tw:=w;tw.Bytes=uint64(len(trailing));tw.SHA256=retentionHash(trailing)
+ if _,err:=DecodeObservationArchive(ctx,trailing,tw,anchor);err==nil{t.Fatal("trailing compressed data accepted")}
+}

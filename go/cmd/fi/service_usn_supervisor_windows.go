@@ -42,7 +42,8 @@ func superviseUSNSourceLanesWithHeartbeat(
     }
     active:=count
     var failures error
-    stoppedRaw:=make(map[string]error)
+    type laneIdentity struct{ scope,name string }
+    stopped:=make(map[laneIdentity]error)
     ticker:=time.NewTicker(heartbeat)
     defer ticker.Stop()
     for active>0{
@@ -55,9 +56,7 @@ func superviseUSNSourceLanesWithHeartbeat(
             if result.Name==""||result.ScopeID==""{
                 failure=errors.Join(failure,errors.New("FI source lane identity missing"))
             }
-            if result.Name=="USNRawCapture"{
-                stoppedRaw[result.ScopeID]=failure
-            }
+            stopped[laneIdentity{result.ScopeID,result.Name}]=failure
             if err:=appendRecord(serviceRuntimeRecord{
                 Version:serviceRuntimeVersion,RecordKind:"USNSourceLaneStopped",
                 ObservedAt:serviceNow(),ScopeID:result.ScopeID,
@@ -68,13 +67,13 @@ func superviseUSNSourceLanesWithHeartbeat(
             }
             failures=errors.Join(failures,failure)
         case <-ticker.C:
-            // A fatal raw-source gap cannot become invisible because the
-            // remaining independent processing/security lanes are alive.
-            for scope,failure:=range stoppedRaw{
+            // Any failed lane remains visibly degraded while peers run.
+            // Keep separate identities for multiple failures in one volume.
+            for lane,failure:=range stopped{
                 if err:=appendRecord(serviceRuntimeRecord{
                     Version:serviceRuntimeVersion,RecordKind:"USNSourceLaneUnhealthy",
-                    ObservedAt:serviceNow(),ScopeID:scope,Outcome:serviceOutcomeFailed,
-                    Error:fmt.Sprintf("original NTFS capture still stopped; no source cursor reset or invented recovery: %v",failure),
+                    ObservedAt:serviceNow(),ScopeID:lane.scope,Outcome:serviceOutcomeFailed,
+                    Error:fmt.Sprintf("lane=%s still stopped; no source cursor reset or invented recovery: %v",lane.name,failure),
                 });err!=nil{
                     return errors.Join(failures,fmt.Errorf("persist durable FI source outage heartbeat: %w",err))
                 }

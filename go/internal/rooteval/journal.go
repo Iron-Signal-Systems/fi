@@ -19,9 +19,10 @@ import (
  "sync/atomic"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
-const Version="fi-root-eval-work/3"
+const Version="fi-root-eval-work/4"
 const maxTaskBytes=256*1024
 
 type Batch struct {
@@ -46,11 +47,12 @@ type Progress struct {
  ManifestTail int64 `json:"manifest_tail"`
  BatchCount int64 `json:"batch_count"`
  CompletionRanges string `json:"completion_ranges,omitempty"`
+ OpenBatch spool.OpenBatchPrefix `json:"open_batch_prefix,omitzero"`
 }
 type Counters struct{ Entries,FileObservations,IncompleteObservations,CollectionErrors,HashErrors,DelegatedNamespaces int64 }
 type Journal struct{
  dir string
- queue *os.File
+ queue *taskSegmentStream
  manifests *os.File
  progress Progress
  pendingTail int64
@@ -71,22 +73,22 @@ func initialize(dir,root,runID,started string,capacity *capturecapacity.Authorit
  if root==""||runID==""||started==""{return nil,errors.New("root-evaluation run needs root, run id and start time")}
  task,err:=encodeTask(root)
  if err!=nil{return nil,err}
- finish,err:=reserveJournalBytes(capacity,uint64(len(task)))
+ progress:=Progress{Version:Version,Root:root,RunID:runID,StartedUTC:started,
+  Head:0,Tail:int64(len(task)),ManifestTail:0,BatchCount:0}
+ commit,err:=reserveJournalCheckpoint(capacity,dir,progress,true,uint64(len(task)))
  if err!=nil{return nil,err}
  if err:=os.MkdirAll(dir,0700);err!=nil{return nil,failJournalBytes(capacity,err)}
- f,err:=os.OpenFile(filepath.Join(dir,"tasks.jsonl"),os.O_CREATE|os.O_EXCL|os.O_RDWR,0600)
+ f,err:=newTaskSegmentStream(dir,taskSegmentBytes)
  if err!=nil{return nil,failJournalBytes(capacity,err)}
  m,err:=os.OpenFile(filepath.Join(dir,"manifests.jsonl"),os.O_CREATE|os.O_EXCL|os.O_RDWR,0600)
  if err!=nil{_ =f.Close();return nil,failJournalBytes(capacity,err)}
  j:=&Journal{dir:dir,queue:f,manifests:m,capacity:capacity}
- if n,err:=f.Write(task);err!=nil||n!=len(task){_ =j.Close();return nil,failJournalBytes(capacity,errors.Join(err,io.ErrShortWrite))}
+ if n,err:=f.WriteAt(task,0);err!=nil||n!=len(task){_ =j.Close();return nil,failJournalBytes(capacity,errors.Join(err,io.ErrShortWrite))}
  if err=f.Sync();err!=nil{_ =j.Close();return nil,failJournalBytes(capacity,err)}
  if err=m.Sync();err!=nil{_ =j.Close();return nil,failJournalBytes(capacity,err)}
- if err:=finish(uint64(len(task)));err!=nil{_ =j.Close();return nil,failJournalBytes(capacity,err)}
- j.progress=Progress{Version:Version,Root:root,RunID:runID,StartedUTC:started,
-  Head:0,Tail:int64(len(task)),ManifestTail:0,BatchCount:0}
- j.pendingTail=j.progress.Tail
- if err:=j.saveProgress(true);err!=nil{_ =j.Close();return nil,err}
+ if err:=commit();err!=nil{_ =j.Close();return nil,err}
+ j.progress=progress
+ j.pendingTail=progress.Tail
  return j,nil
 }
 // Open never guesses a lost checkpoint or moves a USN cursor. Data after the
@@ -103,9 +105,13 @@ func openJournal(dir,root,runID,started string,capacity *capturecapacity.Authori
  if root==""||runID==""||started==""{return nil,errors.New("root-evaluation recovery authority incomplete")}
  raw,err:=os.ReadFile(filepath.Join(dir,"progress.json"))
  if errors.Is(err,os.ErrNotExist){
-  if _,statErr:=os.Lstat(filepath.Join(dir,"tasks.jsonl"));statErr==nil{
-   return nil,errors.New("queue exists but committed checkpoint is missing; cannot guess recovery position")
-  }else if !errors.Is(statErr,os.ErrNotExist){return nil,statErr}
+  entries,scanErr:=os.ReadDir(dir)
+  if scanErr!=nil&&!errors.Is(scanErr,os.ErrNotExist){return nil,scanErr}
+  for _,e:=range entries{
+   if strings.HasPrefix(e.Name(),"tasks-")||e.Name()=="tasks.jsonl"{
+    return nil,errors.New("queue exists but committed checkpoint is missing; cannot guess recovery position")
+   }
+  }
   if _,statErr:=os.Lstat(filepath.Join(dir,"manifests.jsonl"));statErr==nil{
    return nil,errors.New("manifest catalog exists without committed checkpoint")
   }else if !errors.Is(statErr,os.ErrNotExist){return nil,statErr}
@@ -120,25 +126,23 @@ func openJournal(dir,root,runID,started string,capacity *capturecapacity.Authori
   p.CollectionErrors<0||p.HashErrors<0||p.IncompleteObservations<0||p.DelegatedNamespaces<0||p.DelegatedNamespaces>p.Entries{
   return nil,errors.New("root-evaluation checkpoint version, identity or offsets invalid")
  }
- f,err:=os.OpenFile(filepath.Join(dir,"tasks.jsonl"),os.O_RDWR,0600)
+ if p.OpenBatch!=(spool.OpenBatchPrefix{}){if err:=p.OpenBatch.Validate();err!=nil{return nil,err}}
+ floor,err:=taskRetirementFloorForProgress(dir,p)
  if err!=nil{return nil,err}
+ // Check manifest integrity before performing any task staging recovery.
  m,err:=os.OpenFile(filepath.Join(dir,"manifests.jsonl"),os.O_RDWR,0600)
- if err!=nil{_ =f.Close();return nil,err}
+ if err!=nil{return nil,err}
+ info,err:=m.Stat()
+ if err!=nil||!info.Mode().IsRegular()||info.Size()<p.ManifestTail{
+  _ =m.Close()
+  return nil,errors.Join(err,errors.New("root evaluation manifest catalog truncated or invalid"))
+ }
+ f,err:=openTaskSegmentStream(dir,taskSegmentBytes,floor,p.Tail)
+ if err!=nil{_ =m.Close();return nil,err}
  j:=&Journal{dir:dir,queue:f,manifests:m,progress:p,capacity:capacity}
- for _,pair:=range []struct{name string;file *os.File;tail int64}{
-  {"tasks",f,p.Tail},{"manifests",m,p.ManifestTail},
- }{
-  info,err:=pair.file.Stat()
-  if err!=nil{_ =j.Close();return nil,err}
-  if info.Size()<pair.tail{
-   _ =j.Close()
-   return nil,fmt.Errorf("root evaluation %s truncated: length=%d committed=%d",
-    pair.name,info.Size(),pair.tail)
-  }
-  if info.Size()>pair.tail{
-   if err:=pair.file.Truncate(pair.tail);err!=nil{_ =j.Close();return nil,err}
-   if err:=pair.file.Sync();err!=nil{_ =j.Close();return nil,err}
-  }
+ if info.Size()>p.ManifestTail{
+  if err:=m.Truncate(p.ManifestTail);err!=nil{_ =j.Close();return nil,err}
+  if err:=m.Sync();err!=nil{_ =j.Close();return nil,err}
  }
  j.pendingTail=p.Tail
  j.pendingManifestTail=p.ManifestTail
@@ -215,7 +219,7 @@ func (j *Journal) ReadWindowFrom(cursor int64,max int)([]WindowTask,error){
 // for publication. Dispatch may proceed before evidence is made durable;
 // recovery still truncates everything beyond the last committed Tail.
 type DispatchView struct {
-    queue *os.File
+    queue *taskSegmentStream
     start int64
     tail atomic.Int64
     completed []ByteRange
@@ -245,7 +249,7 @@ func (v *DispatchView) ReadWindowFrom(cursor int64,max int)([]WindowTask,error){
     return readQueueWindow(v.queue,cursor,tail,max)
 }
 func (v *DispatchView) Tail()int64{return v.tail.Load()}
-func readQueueWindow(queue *os.File,cursor,tail int64,max int)([]WindowTask,error){
+func readQueueWindow(queue *taskSegmentStream,cursor,tail int64,max int)([]WindowTask,error){
     if cursor==tail{return nil,nil}
     reader:=bufio.NewReaderSize(io.NewSectionReader(queue,cursor,tail-cursor),64*1024)
     tasks:=make([]WindowTask,0,max)
@@ -293,6 +297,10 @@ func (j *Journal) commitThrough(nextHead,allowedTail int64,counts Counters,newBa
  return nil
 }
 func (j *Journal) commitThroughRanges(nextHead,allowedTail int64,counts Counters,newBatches []Batch,completed string)error{
+ if j==nil||j.progress.OpenBatch!=(spool.OpenBatchPrefix{}){return errors.New("baseline open batch requires explicit prefix transaction")}
+ return j.commitThroughRangesWithPrefix(nextHead,allowedTail,counts,newBatches,completed,spool.OpenBatchPrefix{})
+}
+func (j *Journal) commitThroughRangesWithPrefix(nextHead,allowedTail int64,counts Counters,newBatches []Batch,completed string,prefix spool.OpenBatchPrefix)error{
  if j==nil||j.queue==nil||j.manifests==nil{return errors.New("root-evaluation journal not open")}
  if nextHead<j.progress.Head||nextHead>allowedTail||j.pendingTail<j.progress.Tail{
   return errors.New("invalid root-evaluation durable cursor movement")
@@ -314,7 +322,23 @@ func (j *Journal) commitThroughRanges(nextHead,allowedTail int64,counts Counters
   catalog.Write(encoded)
  }
  if j.capacity!=nil&&j.pendingManifestTail!=j.progress.ManifestTail{return capturecapacity.ErrAuthority}
- finish,err:=reserveJournalBytes(j.capacity,uint64(catalog.Len()))
+ if j.pendingManifestTail>int64(^uint64(0)>>1)-int64(catalog.Len()){return errors.New("baseline catalog offset overflow")}
+ next:=j.progress
+ next.Head=nextHead
+ next.Tail=j.pendingTail
+ next.CompletionRanges=completed
+ next.OpenBatch=prefix
+ next.Entries+=counts.Entries
+ next.FileObservations+=counts.FileObservations
+ next.IncompleteObservations+=counts.IncompleteObservations
+ next.CollectionErrors+=counts.CollectionErrors
+ next.DelegatedNamespaces+=counts.DelegatedNamespaces
+ next.HashErrors+=counts.HashErrors
+ next.ManifestTail=j.pendingManifestTail+int64(catalog.Len())
+ next.BatchCount+=int64(len(newBatches))
+ // Admit the complete append plus atomic progress replacement before
+ // touching the catalog. Denial leaves the same pending work retryable.
+ commit,err:=reserveJournalCheckpoint(j.capacity,j.dir,next,false,uint64(catalog.Len()))
  if err!=nil{return err}
  if catalog.Len()!=0{
   n,err:=j.manifests.WriteAt(catalog.Bytes(),j.pendingManifestTail)
@@ -323,22 +347,8 @@ func (j *Journal) commitThroughRanges(nextHead,allowedTail int64,counts Counters
  }
  if err:=j.queue.Sync();err!=nil{return failJournalBytes(j.capacity,err)}
  if err:=j.manifests.Sync();err!=nil{return failJournalBytes(j.capacity,err)}
- if err:=finish(uint64(catalog.Len()));err!=nil{return failJournalBytes(j.capacity,err)}
- next:=j.progress
- next.Head=nextHead
- next.Tail=j.pendingTail
- next.CompletionRanges=completed
- next.Entries+=counts.Entries
- next.FileObservations+=counts.FileObservations
- next.IncompleteObservations+=counts.IncompleteObservations
- next.CollectionErrors+=counts.CollectionErrors
- next.DelegatedNamespaces+=counts.DelegatedNamespaces
- next.HashErrors+=counts.HashErrors
- next.ManifestTail=j.pendingManifestTail
- next.BatchCount+=int64(len(newBatches))
- prior:=j.progress
+ if err:=commit();err!=nil{return err}
  j.progress=next
- if err:=j.saveProgress(false);err!=nil{j.progress=prior;return err}
  return nil
 }
 func (j *Journal) ForEachBatch(visit func(Batch)error)error{
@@ -365,28 +375,4 @@ func (j *Journal) CatalogSHA256()(string,error){
  digest:=sha256.New()
  if _,err:=io.Copy(digest,io.NewSectionReader(j.manifests,0,j.progress.ManifestTail));err!=nil{return "",err}
  return hex.EncodeToString(digest.Sum(nil)),nil
-}
-func (j *Journal) saveProgress(exclusive bool)error{
- data,err:=json.Marshal(j.progress)
- if err!=nil{return err}
- data=append(data,'\n')
- if j.capacity!=nil{return writeAccountedProgress(j.dir,data,exclusive,j.capacity)}
- if exclusive{
-  f,err:=os.OpenFile(filepath.Join(j.dir,"progress.json"),os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
-  if err!=nil{return err}
-  if _,err=f.Write(data);err!=nil{_ =f.Close();return err}
-  if err=f.Sync();err!=nil{_ =f.Close();return err}
-  return f.Close()
- }
- tmp,err:=os.CreateTemp(j.dir,".checkpoint-*.tmp")
- if err!=nil{return err}
- name:=tmp.Name()
- defer os.Remove(name)
- if _,err=tmp.Write(data);err!=nil{_ =tmp.Close();return err}
- if err=tmp.Sync();err!=nil{_ =tmp.Close();return err}
- if err=tmp.Close();err!=nil{return err}
- if err=os.Rename(name,filepath.Join(j.dir,"progress.json"));err!=nil{
-  return fmt.Errorf("root-evaluation atomic checkpoint replace failed: %w",err)
- }
- return nil
 }

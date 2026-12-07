@@ -10,6 +10,8 @@ param(
     [string]$ApprovedPriorPackage = 'C:\FI-USN-install-2e02201',
     [ValidatePattern('^$|^[A-Fa-f0-9]{64}$')][string]$ApprovedReleasePolicySHA256 = '',
     [switch]$BuildOnly,
+    [ValidateSet('windows-usn','windows-usn-storage-simplification')][string]$SourceBranch = 'windows-usn',
+    [ValidatePattern('^$|^[A-Fa-f0-9]{40}$')][string]$ExpectedCommit = '',
     [string]$OutputRoot
 )
 $ErrorActionPreference = 'Stop'
@@ -18,9 +20,29 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $KeysDirectory = (Resolve-Path -LiteralPath $KeysDirectory).Path
-$commit = (& git -C $RepoRoot rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[a-fA-F0-9]{40}$') {
-    throw 'AdminBox checkout HEAD is not a complete Git commit.'
+# The isolated storage candidate is build-only and explicitly pinned.
+if ($SourceBranch -eq 'windows-usn-storage-simplification') {
+    if (-not $BuildOnly -or [string]::IsNullOrWhiteSpace($ExpectedCommit) -or
+        [string]::IsNullOrWhiteSpace($ApprovedReleasePolicySHA256)) {
+        throw 'Storage simplification requires -BuildOnly, -ExpectedCommit and -ApprovedReleasePolicySHA256.'
+    }
+}
+if ([string]::IsNullOrWhiteSpace($ExpectedCommit)) {
+    $commit = (& git -C $RepoRoot rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checkout HEAD.' }
+    $branch = (& git -C $RepoRoot branch --show-current).Trim()
+    if ($LASTEXITCODE -ne 0 -or $branch -ne $SourceBranch) {
+        throw "Unpinned preparation requires an active $SourceBranch checkout; found '$branch'"
+    }
+} else {
+    $commit = $ExpectedCommit.ToLowerInvariant()
+}
+if ($commit -notmatch '^[a-fA-F0-9]{40}$') {
+    throw 'AdminBox source is not a complete Git commit.'
+}
+$remoteHead = (& git -C $RepoRoot rev-parse "refs/remotes/origin/$SourceBranch").Trim()
+if ($LASTEXITCODE -ne 0 -or $remoteHead -ine $commit) {
+    throw "Approved commit $commit differs from fetched origin/$SourceBranch $remoteHead. Fetch the named branch and verify its full SHA first."
 }
 $short = $commit.Substring(0, 12)
 if (-not $PSBoundParameters.ContainsKey('OutputRoot')) {
@@ -35,7 +57,7 @@ $releaseID = "iss-fi-usn-$short"
 # requires typed operator consent before touching FI-owned state.
 if (-not $BuildOnly) {
     $target = Invoke-Command -ComputerName $ComputerName -Authentication Kerberos -ScriptBlock {
-        $names = @('FICollector','FIGovernedRootCollector','FIUSNEngine','FISecurityEngine','FISender','FIUSNReader','FIObjReader','FICRLRefresher','FIRootConfigUpdater')
+        $names = @('FIStorageAuthority','FICollector','FIGovernedRootCollector','FIGovernedObservationEngine','FIUSNEngine','FISecurityEngine','FISender','FIUSNReader','FIObjReader','FICRLRefresher','FIRootConfigUpdater')
         $services = @(Get-Service -Name $names -ErrorAction SilentlyContinue)
         [pscustomobject]@{
             ServiceCount = [int]$services.Count
@@ -80,15 +102,6 @@ if ($approvedHash -ine $localPolicy) {
 # Always compile from a clean, detached view of the exact committed source.
 # A developer may have edited files, test artifacts, or untracked builds in
 # the active checkout. None are deleted, staged, reset, copied, or signed.
-$branch = (& git -C $RepoRoot branch --show-current).Trim()
-if ($LASTEXITCODE -ne 0 -or $branch -ne 'windows-usn') {
-    throw "Expected an active windows-usn development checkout; found '$branch'"
-}
-$remoteHead = (& git -C $RepoRoot rev-parse refs/remotes/origin/windows-usn).Trim()
-if ($LASTEXITCODE -ne 0 -or $remoteHead -ine $commit) {
-    throw "Local windows-usn commit $commit differs from fetched origin/windows-usn $remoteHead. Fetch and fast-forward first."
-}
-
 $sourceStatus = @(& git -C $RepoRoot status --porcelain --untracked-files=all)
 if ($LASTEXITCODE -ne 0) { throw 'Could not inspect active development checkout' }
 if ($sourceStatus.Count -ne 0) {
@@ -112,6 +125,7 @@ try {
 
     $buildScript = Join-Path $tempSource 'tools\deployment\windows\Build-FI-USN-SignedPackage.ps1'
     $transferScript = Join-Path $tempSource 'tools\deployment\windows\Transfer-FI-USN-To22B.ps1'
+    Write-Host "APPROVED SOURCE BRANCH: $SourceBranch"
     Write-Host "APPROVED SOURCE COMMIT: $commit"
     Write-Host "ACCEPTED RELEASE POLICY SHA256: $approvedHash"
     Write-Host "RELEASE ID: $releaseID"
@@ -131,6 +145,11 @@ try {
         Write-Host "SIGNED BUILD-ONLY PACKAGE READY: $packagePath"
         Write-Host "APPROVED COMMIT: $commit"
         Write-Host 'No WinRM transfer, installation, service activation, or 22B mutation occurred.'
+        if ($SourceBranch -eq 'windows-usn-storage-simplification') {
+            Write-Host 'BOUNDED STORAGE CANDIDATE: do not reuse the legacy installed configuration.'
+            Write-Host 'Before staging, review docs/deployment/WINDOWS-BOUNDED-STORAGE-ACCEPTANCE.md at the approved commit.'
+            Write-Host 'This build is not installed acceptance or release approval.'
+        }
         Write-Host 'No package transfer has occurred. This package can be staged on existing'
         Write-Host 'ISS-FS-22B for a separate explicitly approved FI-only development replacement.'
     } else {

@@ -4,6 +4,9 @@ package transportsender
 
 import (
  "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
  "errors"
  "fmt"
  "io"
@@ -78,4 +81,23 @@ func InspectAcknowledgedPoolReclamation(ctx context.Context,pool,sourceID string
   }
  }
  return out,nil
+}
+
+// RedundantClosedPoolHandoff returns only the exact canonical duplicate
+// handoff footprint, after proving durable ACK and absent compressed bytes.
+// The immutable source-retired receipt, claim intent and ACK must survive.
+// Caller excludes concurrent compaction/coverage against this closed claim.
+func RedundantClosedPoolHandoff(ctx context.Context,pool,sourceID string,lane IndependentPoolLane,id string)(string,uint64,error){
+ p,err:=InspectAcknowledgedPoolReclamation(ctx,pool,sourceID,lane,id)
+ if err!=nil{return "",0,err}
+ if p.Active||p.Delivered{return "",0,errors.New("FI handoff compaction requires reclaimed compressed generation")}
+ w:=IndependentPoolWork{ClaimRoot:lane.ClaimRoot,GenerationID:id}
+ dir,_,receipt,err:=verifyClosedPoolWork(w,sourceID)
+ if err!=nil{return "",0,err}
+ ok,err:=poolReceiptState(dir,poolHandoffName,receipt)
+ if err!=nil||!ok{return "",0,err}
+ raw,err:=json.Marshal(receipt)
+ if err!=nil{return "",0,err}
+ h:=sha256.Sum256(raw)
+ return hex.EncodeToString(h[:]),uint64(len(raw)),nil
 }

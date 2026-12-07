@@ -102,3 +102,36 @@ func TestFIv1StoppedRawVolumeRemainsReportedWhileOtherSourceRuns(t *testing.T) {
         t.Fatal("volume supervisor did not drain on shutdown")
     }
 }
+
+func TestStoppedProcessingAndCleanupRemainIndependentlyReported(t *testing.T) {
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ exits:=make(chan serviceUSNSourceWorkerExit,3)
+ records:=make(chan serviceRuntimeRecord,16)
+ done:=make(chan error,1)
+ go func(){
+  done<-superviseUSNSourceLanesWithHeartbeat(ctx,3,exits,func(r serviceRuntimeRecord)error{
+   select{case records<-r:case <-ctx.Done():}
+   return nil
+  },5*time.Millisecond)
+ }()
+ exits<-serviceUSNSourceWorkerExit{Name:"USNScopedProcessing",ScopeID:"volume-G",Err:errors.New("processing stopped")}
+ exits<-serviceUSNSourceWorkerExit{Name:"USNWorkingCleanup",ScopeID:"volume-G",Err:errors.New("cleanup stopped")}
+ deadline:=time.After(time.Second)
+ seen:=map[string]bool{}
+ for len(seen)<2{
+  select{
+  case r:=<-records:
+   if r.RecordKind!="USNSourceLaneUnhealthy"{continue}
+   if r.ScopeID!="volume-G"||r.Outcome!=serviceOutcomeFailed{t.Fatalf("bad lane health: %+v",r)}
+   for _,name:=range []string{"USNScopedProcessing","USNWorkingCleanup"}{
+    if strings.Contains(r.Error,"lane="+name+" still stopped"){seen[name]=true}
+   }
+  case err:=<-done:t.Fatalf("raw capture stopped with peers: %v",err)
+  case <-deadline:t.Fatal("missing independent failure heartbeats")
+  }
+ }
+ cancel()
+ exits<-serviceUSNSourceWorkerExit{Name:"USNRawCapture",ScopeID:"volume-G"}
+ select{case err:=<-done:if err!=nil{t.Fatal(err)};case <-time.After(time.Second):t.Fatal("supervisor failed to drain")}
+}

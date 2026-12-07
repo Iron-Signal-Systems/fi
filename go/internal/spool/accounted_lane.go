@@ -20,6 +20,7 @@ import (
 type AccountedLane struct{
  policy Policy
  capacity BatchCapacityAuthority
+ releaseCapacity *BatchCapacityAuthority
  releaseMu sync.Mutex
  streamingTargetBatchBytes int64
 }
@@ -56,6 +57,14 @@ func(l *AccountedLane) NewWriter(collector CollectorIdentity)(*Writer,error){
  p.TargetBatchBytes=l.streamingTargetBatchBytes
  return newWriter(p.Directory,p.MaxBatchRecords,collector,p,true,&l.capacity,true)
 }
+// NewTaskWriter uses the common publication target rather than the old
+// streaming checkpoint-specific size. Its source coordinator controls
+// durable checkpoint and finalization separately.
+func(l *AccountedLane) NewTaskWriter(collector CollectorIdentity)(*Writer,error){
+ if l==nil||!laneAdmitted(l){return nil,ErrBatchCapacityAuthority}
+ p:=l.policy
+ return newWriter(p.Directory,p.MaxBatchRecords,collector,p,true,&l.capacity,true)
+}
 func(l *AccountedLane) ReplayLimits()ReplayLimits{
  return ReplayLimits{l.policy.MaxBatchRecords,l.policy.MaxRecordBytes,l.policy.TargetBatchBytes}
 }
@@ -83,18 +92,29 @@ func(l *AccountedLane) PublishRelease(members []ReleasedBatch)error{
  }
  return nil
 }
+// BindReleaseCapacity is a construction-time route for producers whose
+// independent continuity ledger owns release metadata.
+func(l *AccountedLane) BindReleaseCapacity(a BatchCapacityAuthority)error{
+ if l==nil||a.Reserve==nil||a.Poison==nil||l.releaseCapacity!=nil||accountedLaneMode(){return ErrBatchCapacityAuthority}
+ l.releaseCapacity=&a
+ return nil
+}
 func(l *AccountedLane) publishRelease(members []ReleasedBatch)error{
+ if l.releaseCapacity!=nil{return l.publishReleaseAccounted(members,*l.releaseCapacity)}
+ return l.publishReleaseAccounted(members,l.capacity)
+}
+func(l *AccountedLane) publishReleaseAccounted(members []ReleasedBatch,capacity BatchCapacityAuthority)error{
  if err:=verifyReleaseDirectory(l.policy.ReleaseDirectory);err!=nil{return err}
  raw,name,err:=releaseEncoding(members)
  if err!=nil{return err}
  path:=filepath.Join(l.policy.ReleaseDirectory,name)
  if old,err:=readReleaseFile(path);err==nil{
-  if string(old)!=string(raw){return errors.Join(ErrBatchCapacityAuthority,l.capacity.Poison())}
+  if string(old)!=string(raw){return errors.Join(ErrBatchCapacityAuthority,capacity.Poison())}
   return nil
  }else if !errors.Is(err,os.ErrNotExist){return err}
- finish,err:=l.capacity.Reserve(uint64(len(raw)))
+ finish,err:=capacity.Reserve(uint64(len(raw)))
  if err!=nil{return err}
- fail:=func(e error)error{return errors.Join(ErrBatchCapacityAuthority,e,l.capacity.Poison())}
+ fail:=func(e error)error{return errors.Join(ErrBatchCapacityAuthority,e,capacity.Poison())}
  if finish==nil{return fail(errors.New("FI release reservation missing settlement"))}
  f,err:=os.CreateTemp(l.policy.ReleaseDirectory,".release-open-")
  if err!=nil{return fail(err)}
@@ -162,4 +182,18 @@ func laneAdmitted(l *AccountedLane)bool{
  if policyConfigured{return false}
  if len(accountedLanes)==0{return true}
  return accountedLanes[accountedLaneKey(l.policy.Directory)]==l
+}
+
+// ReplayOutstandingPeak measures only missing or incomplete deterministic
+// batches. Already finalized exact bytes need no additional reservation.
+func(l *AccountedLane) ReplayOutstandingPeak(g ReplayGroup)(uint64,error){
+ if l==nil||!laneAdmitted(l)||g.Limits!=l.ReplayLimits(){return 0,ErrBatchCapacityAuthority}
+ return replayOutstandingPeak(l.policy.Directory,g)
+}
+
+// PublishReplayReserved is used by a producer that has already reserved
+// the complete group against this same admitted lane's authority.
+func(l *AccountedLane) PublishReplayReserved(ctx context.Context,g ReplayGroup,a BatchCapacityAuthority)([]ReleasedBatch,error){
+ if l==nil||ctx==nil||!laneAdmitted(l)||g.Limits!=l.ReplayLimits()||a.Reserve==nil||a.Poison==nil{return nil,ErrBatchCapacityAuthority}
+ return publishReplayGroupAccounted(ctx,l.policy.Directory,g,&a)
 }

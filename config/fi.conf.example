@@ -30,6 +30,18 @@ baseline.max_cpu_percent                  = 50
 baseline.workers                          = 8
 
 
+######## Independent Supporting Service CPU Limits ########
+
+# Optional host CPU caps per service process, 1-100; restart to apply.
+# Omitted: preserve legacy behavior. Explicit 100: independent job, no
+# additional CPU restriction. Producer worker bounds remain separate.
+# sender.max_cpu_percent                    = 100
+# storage_authority.max_cpu_percent         = 100
+# usn_reader.max_cpu_percent                = 100
+# obj_reader.max_cpu_percent                = 100
+# crl_refresher.max_cpu_percent             = 100
+# root_config_updater.max_cpu_percent       = 100
+
 ######## Collector Settings ########
 
 collector.collection_every               = 1m

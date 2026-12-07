@@ -16,34 +16,15 @@ import (
  "sort"
  "strings"
  "syscall"
- "time"
 )
 const MaxEntryBytes = 1 << 20
 const MaxQueuedEntries = 20000
 
-// Entry is a versioned observation. A failed observation is NOT zero usage.
-type Entry struct {
- Version int
- Host string
- RunID string
- Sequence uint64
- Stream string
- ObservedAt time.Time
- Data map[string]interface{}
-}
 type Pending struct {
  Path string
  SHA256 string
  Data []byte
  Entry Entry
-}
-func ValidateEntry(e Entry)error {
- if e.Version!=1||e.Host==""||e.RunID==""||
- e.ObservedAt.IsZero()||(e.Stream!="samples"&&e.Stream!="events")||
- len(e.Host)>256||len(e.RunID)>128||e.Data==nil {
-  return errors.New("FI telemetry: invalid versioned source identity or observation")
- }
- return nil
 }
 func IsSafeSpool(dir string)error {
  if !filepath.IsAbs(dir){return errors.New("FI telemetry: spool must be absolute")}

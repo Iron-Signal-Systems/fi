@@ -39,9 +39,7 @@ func TestBoundedStorageProposal(t *testing.T){
  capacity:=""
  for _,p:=range []string{"collector","governed","usn","security"}{
   capacity+="storage.producer."+p+".rollover_size = 500M\n"+
-   "storage.producer."+p+".rollover_multiplier = 3\n"+
-   "storage.producer."+p+".transaction_headroom = 500M\n"+
-   "storage.producer."+p+".processing_headroom = 0\n"
+   "storage.producer."+p+".rollover_multiplier = 3\n"
  }
  independent,err:=ParseDeploymentProposal(strings.NewReader(base+settings+capacity))
  if err!=nil{t.Fatal(err)}
@@ -49,7 +47,8 @@ func TestBoundedStorageProposal(t *testing.T){
  for _,bad:=range []string{
   strings.Replace(capacity,"storage.producer.security.rollover_size = 500M\n","",1),
   strings.Replace(capacity,"storage.producer.usn.rollover_multiplier = 3","storage.producer.usn.rollover_multiplier = 2",1),
-  strings.Replace(capacity,"storage.producer.collector.transaction_headroom = 500M","storage.producer.collector.transaction_headroom = 1500M",1),
+  capacity+"storage.producer.collector.transaction_headroom = 500M\n",
+  capacity+"storage.producer.security.processing_headroom = 128M\n",
   capacity+"storage.producer.sender.rollover_size = 500M\n",
  }{if _,err:=ParseDeploymentProposal(strings.NewReader(base+settings+bad));err==nil{t.Fatal("invalid independent capacity accepted")}}
  cfg,err:=ParseDeploymentProposal(strings.NewReader(base+settings))

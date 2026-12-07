@@ -81,32 +81,11 @@ func processBoundedGovernedObservationGroup(ctx context.Context,checkpoint *usnc
  if ctx==nil{return false,ficustody.ErrAccountingAccess}
  lane,ok:=baselineLaneFromContext(ctx)
  admission:=baselineAdmissionFromContext(ctx)
- if !ok||lane.producer!=ficustody.GovernedProducer||!lane.capacity.Valid()||admission==nil||checkpoint==nil||history==nil||publish==nil{return false,ficustody.ErrAccountingAccess}
+ if !ok||(lane.producer!=ficustody.GovernedProducer&&lane.producer!=ficustody.GovernedObservationProducer)||!lane.capacity.Valid()||admission==nil||checkpoint==nil||history==nil||publish==nil{return false,ficustody.ErrAccountingAccess}
  group,err:=checkpoint.Next()
  if err!=nil||len(group)==0{return false,err}
  prepared,err:=prepareGroupedGovernedObservations(ctx,group,roots,paths,policy,workers,admission,history.AcceptCommittedSegment,observeCurrentSelectedNTFS)
  if err!=nil{return false,err}
- hasWork:=false
- for _,interval:=range prepared{if len(interval.Outcomes)>0{hasWork=true;break}}
- if !hasWork{
-  proof,err:=usncapture.VerifyIndependentObservationGroup(ctx,prepared,nil)
-  if err!=nil{return false,err}
-  if err:=checkpoint.Begin(group);err!=nil{return false,err}
-  if err:=checkpoint.CommitAndRelease(proof,publish);err!=nil{return false,err}
-  return true,nil
- }
- writer,err:=spool.NewWriter(lane.spool,spool.DefaultBatchSize,collector)
- if err!=nil{return false,err}
- if err:=checkpoint.Begin(group);err!=nil{return false,errors.Join(err,writer.Abandon())}
- for _,interval:=range prepared{
-  for _,outcome:=range interval.Outcomes{
-   if err:=ctx.Err();err!=nil{return false,errors.Join(err,writer.Abandon())}
-   if err:=writer.Append("USNSelectiveObservation",outcome.ScopeID,outcome.Payload);err!=nil{return false,errors.Join(err,writer.Abandon())}
-  }
- }
- if err:=writer.Close();err!=nil{return false,err}
- proof,err:=usncapture.VerifyIndependentObservationGroup(ctx,prepared,writer.FinalizedBatches())
- if err!=nil{return false,err}
- if err:=checkpoint.CommitAndRelease(proof,publish);err!=nil{return false,err}
+ if err:=checkpoint.PublishAccountedGroup(ctx,lane.spool,collector,prepared);err!=nil{return false,err}
  return true,nil
 }

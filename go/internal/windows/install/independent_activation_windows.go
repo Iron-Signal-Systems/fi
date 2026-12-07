@@ -35,13 +35,13 @@ func validateIndependentFreshPlan(report Report,plan InstallPlan)error{
   accounts[account]=true
  }
  four:=report.Config.ProducerResources.Configured()
- want:=7
- if four{want=8}
- if four!=(plan.Identities.Security.Account!="")||len(accounts)!=want{return fmt.Errorf("FI independent requires %d distinct managed identities",want)}
+ five:=report.Config.ProducerResources.FiveProducerConfigured()
+ bounded:=report.Config.BoundedStorage.Configured()
+ want,wantContracts,err:=independentActivationInventory(four,five,bounded)
+ if err!=nil{return err}
+ if four!=(plan.Identities.Security.Account!="")||five!=(plan.Identities.GovernedObservation.Account!="")||len(accounts)!=want{return fmt.Errorf("FI independent requires %d distinct managed identities",want)}
  contracts,err:=approval2ConfiguredServiceContracts(plan.Identities,report.Config.BoundedStorage.Configured(),report.Config.CRLAPI.Configured())
  if err!=nil{return err}
- wantContracts:=want+1
- if report.Config.BoundedStorage.Configured(){wantContracts++}
  if len(contracts)!=wantContracts{return fmt.Errorf("FI independent requires %d reviewed SCM contracts",wantContracts)}
  for _,contract:=range contracts{
   observed,ok:=findService(report.Services,contract.Name)
@@ -63,14 +63,16 @@ func validateIndependentFreshPlan(report Report,plan InstallPlan)error{
 // check every SCM account/image/argument contract is stopped and exact.
 func verifyIndependentBeforeActivation(ids DesiredFIIdentities,manager *mgr.Mgr,created map[string]approval2ServiceContract)error{
  if !ids.Independent{return errors.New("FI independent activation lacks sealed identities")}
- want:=8
- if ids.Security.Account!=""{want=9}
  installed,_,err:=config.LoadDefault()
  if err!=nil{return err}
- if installed.BoundedStorage.Configured(){want++}
+ four:=installed.ProducerResources.Configured()
+ five:=installed.ProducerResources.FiveProducerConfigured()
+ _,want,err:=independentActivationInventory(four,five,installed.BoundedStorage.Configured())
+ if err!=nil{return err}
+ if four!=(ids.Security.Account!="")||five!=(ids.GovernedObservation.Account!=""){return errors.New("FI installed activation identity inventory differs")}
  if manager==nil||len(created)!=want{return fmt.Errorf("FI independent activation requires all %d freshly created services",want)}
  if installed.Storage.Layout!=config.IndependentStorageLayout||installed.Baseline.MaxCPUPercent!=100{return errors.New("FI independent installed config changed before activation")}
- state:=ConfigState{StorageLayout:installed.Storage.Layout,CustodyRoot:installed.Storage.CustodyRoot,IndependentWriters:installed.Storage.IndependentWriters,ProducerResources:installed.ProducerResources}
+ state:=ConfigState{StorageLayout:installed.Storage.Layout,CustodyRoot:installed.Storage.CustodyRoot,IndependentWriters:installed.Storage.IndependentWriters,ProducerResources:installed.ProducerResources,BoundedStorage:installed.BoundedStorage}
  if err:=verifyInstalledIndependentWriterBinding(state,ids);err!=nil{return err}
  contracts,err:=approval2ConfiguredServiceContracts(ids,installed.BoundedStorage.Configured(),installed.CRLAPI.Configured())
  if err!=nil{return err}
@@ -111,4 +113,16 @@ func verifyIndependentFreshRootAbsent(root string)error{
   return fmt.Errorf("FI independent fresh custody must be absent: %s (inspection=%v)",root,err)
  }
  return nil
+}
+
+// One reviewed count contract for both the approved plan and native SCM
+// readback. Five producers require the bounded authority and separate IDs.
+func independentActivationInventory(four,five,bounded bool)(identities,services int,err error){
+ if (five&&(!four||!bounded))||(bounded&&!four){return 0,0,errors.New("FI independent activation inventory inconsistent")}
+ identities=7
+ if four{identities++}
+ if five{identities++}
+ services=identities+1
+ if bounded{services++}
+ return identities,services,nil
 }

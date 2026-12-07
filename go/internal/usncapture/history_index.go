@@ -156,6 +156,10 @@ func readHistoryFile(path string)(directorySegmentHistory,error){
     }
     raw,err:=os.ReadFile(path)
     if err!=nil{return directorySegmentHistory{},err}
+    return decodeDirectoryHistory(raw)
+}
+func decodeDirectoryHistory(raw []byte)(directorySegmentHistory,error){
+    if len(raw)==0||int64(len(raw))>maxEnvelopeBytes{return directorySegmentHistory{},ErrCorrupt}
     reader:=json.NewDecoder(bytes.NewReader(raw))
     reader.DisallowUnknownFields()
     var v directorySegmentHistory
@@ -358,5 +362,37 @@ func(h *DirectoryHistoryIndex) AcceptCommittedSegment(seg Segment)error{
  expected,err:=h.buildHistory(seg)
  if err!=nil{return err}
  if !reflect.DeepEqual(expected,stored){return ErrCorrupt}
+ return h.applyLocked(stored)
+}
+
+
+// AcceptArchivedSegment extends the read-only history using an already
+// decoded, authority-bound archive. Reconstruct directory transitions
+// from original native records, as with the raw path. Duplicate segments
+// must match the previously admitted history witness. No source IO or
+// source metadata mutation is performed.
+func(h *DirectoryHistoryIndex)AcceptArchivedSegment(group ArchivedObservationGroup,seg Segment)error{
+ if h==nil||len(group.Segments)==0||len(group.Segments)!=len(group.history){return ErrConflict}
+ var stored directorySegmentHistory
+ found:=false
+ for i,original:=range group.Segments{
+  if original.Batch.StartUSN!=seg.Batch.StartUSN{continue}
+  if found||!reflect.DeepEqual(original,seg){return ErrCorrupt}
+  stored=group.history[i];found=true
+ }
+ if !found{return ErrConflict}
+ h.mu.Lock()
+ defer h.mu.Unlock()
+ if !h.readOnly||!matchesBatch(h.anchor,seg.Batch)||seg.Name!=segmentNameMust(seg.Batch.StartUSN)||!validCaptureSHA256(seg.SHA256){return ErrConflict}
+ start,err:=strconv.ParseUint(seg.Batch.StartUSN,10,64)
+ if err!=nil||start<h.floorUSN{return ErrConflict}
+ if !archiveHistoryValid(h.anchor,seg,stored){return ErrCorrupt}
+ if prior,ok:=h.seen[stored.StartUSN];ok{
+  raw,err:=json.Marshal(stored)
+  if err!=nil||prior!=stored.SourceBatchSHA256||h.readWitnesses[stored.StartUSN]!=retentionHash(raw){return errors.Join(err,ErrCorrupt)}
+  return nil
+ }
+ expected,err:=h.buildHistory(seg)
+ if err!=nil||!reflect.DeepEqual(expected,stored){return errors.Join(err,ErrCorrupt)}
  return h.applyLocked(stored)
 }

@@ -48,7 +48,12 @@ func(n *freshNativeSeedInstall)create(sids ficustody.IndependentWriterSIDs,creat
   if err:=n.createDirectory(route.QueueDir,queueACL,created);err!=nil{return err}
   for _,name:=range names{if err:=n.createFile(filepath.Join(route.QueueDir,name),src,created);err!=nil{return err}}
   if route.ObservationDir==""{continue}
-  own,err:=ficustody.BoundedLeafSDDL(sids,ficustody.GovernedProducer,ficustody.ACLProducerState)
+  owner:=ficustody.GovernedProducer
+  if sids.GovernedObservation!=""{owner=ficustody.GovernedObservationProducer}
+  lane,err:=n.placement.Placement.Lane(route.Drive,owner)
+  if err!=nil{return err}
+  if route.ObservationDir!=filepath.Join(lane.Producer.State,"observations",route.Source.CaptureScopeID){return ficustody.ErrAccountingAccess}
+  own,err:=ficustody.BoundedLeafSDDL(sids,owner,ficustody.ACLProducerState)
   if err!=nil{return err}
   if err:=n.createDirectory(filepath.Dir(route.ObservationDir),own,created);err!=nil{return err}
   if err:=n.createDirectory(route.ObservationDir,own,created);err!=nil{return err}

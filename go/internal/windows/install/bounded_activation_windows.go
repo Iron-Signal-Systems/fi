@@ -27,7 +27,7 @@ func verifyBoundedBeforeActivation(c config.Config)error{
  startup,err:=storagebroker.StartupConfigFromSources(c,native.Sources)
  if err!=nil{return err}
  s:=startup.Writers
- if err:=storagebroker.VerifyStorageSCMContracts();err!=nil{return err}
+ if err:=storagebroker.VerifyStorageSCMContractsForPlacement(native.Placement);err!=nil{return err}
  routes,err:=usn.BoundedFreshSeedRoutes(native,native.Sources,c.GovernedRoots)
  if err!=nil{return err}
  if err:=usn.VerifyBoundedFreshSeeds(context.Background(),native,s,routes);err!=nil{return err}

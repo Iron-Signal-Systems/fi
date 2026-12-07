@@ -21,6 +21,8 @@ import(
 
 type BoundedFreshSourcePlacement struct{
  Placement ficustody.BoundedPlacement
+ // Internal candidate selector; activation must bind this to approved config.
+ SharedSpillover bool
  SourceGUIDs map[string]string
  Sources []volumecoverage.Source
  RetainedInventory string
@@ -73,7 +75,10 @@ func verifyBoundedFreshSourcePlacement(value config.Config,sources []volumecover
   if err:=check(root,drive);err!=nil{return zero,err}
   governed=append(governed,drive)
  }
+ five:=value.ProducerResources.FiveProducerConfigured()
+ if five!=value.BoundedStorage.FiveProducerConfigured(){return zero,ficustody.ErrAccountingAccess}
  placement,err:=ficustody.PlanBoundedPlacement(value.Storage.CustodyRoot,working,pool,drives,governed)
+ if five{placement,err=ficustody.PlanFiveProducerBoundedPlacement(value.Storage.CustodyRoot,working,pool,drives,governed)}
  if err!=nil{return zero,err}
  if value.BoundedStorage.IndependentProducerCapacityConfigured(){
   if err:=config.ValidateIndependentCapacityForPlacement(value,placement);err!=nil{return zero,err}

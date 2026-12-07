@@ -176,7 +176,7 @@ func (backend *server2016Approval1Backend) Create(
 }
 
 func (backend *server2016Approval1Backend) Rediscover() Report {
-	return Discover()
+ return DiscoverForFreshProposal(backend.inputs.ProducerResources.FiveProducerConfigured())
 }
 
 func (backend *server2016Approval1Backend) RollbackCreated(

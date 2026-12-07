@@ -121,6 +121,13 @@ func poolGenerationSize(g TransportGeneration)(uint64,error){
 // generation envelope limit. A surviving claim is always recovered first.
 // Pool exhaustion defers ownership transfer without deleting source data.
 func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,lane IndependentPoolLane,p *PoolReservation)error{
+ return rolloverIndependentPoolLaneRetry(ctx,c,lane,p,nil)
+}
+
+// A capacity-blocked rollover keeps its original eligible membership and
+// retries at the delivery retry interval. It does not wait for another
+// generation boundary or admit batches published after that boundary.
+func rolloverIndependentPoolLaneRetry(ctx context.Context,c IndependentPoolSchedule,lane IndependentPoolLane,p *PoolReservation,backpressure func(error))error{
  if a:=c.Working[lane.ID];a!=nil&&a.TransactionBudget!=0{
   if a.DirectPool{
    if c.SealDirect==nil||c.Accounting==nil||a.TransactionBudget<8<<20{return errors.New("FI direct pool lane lacks bounded custody authority")}
@@ -135,6 +142,7 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
  }
  eligible,err:=snapshotIndependentRollover(lane.Spool)
  if err!=nil{return err}
+ return retryIndependentPoolCapacity(ctx,c.RetryBackoff,backpressure,func()error{
  for ctx.Err()==nil{
   // A controlled stop closes admission, not an already admitted bounded
   // custody transaction. Drain one claim, including settlement and durable
@@ -175,6 +183,31 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
   // timer boundary. Already retired claim members cannot be selected again.
  }
  return ctx.Err()
+ })
+}
+
+// Only an explicit capacity denial is a safe retry. An error that also
+// contains an uncertain mutation or accounting failure must remain fatal.
+func onlyIndependentPoolCapacity(err error)bool{
+ if err==ErrIndependentPoolCapacity{return true}
+ if multi,ok:=err.(interface{Unwrap()[]error});ok{
+  children:=multi.Unwrap()
+  if len(children)==0{return false}
+  for _,child:=range children{if !onlyIndependentPoolCapacity(child){return false}}
+  return true
+ }
+ if one,ok:=err.(interface{Unwrap()error});ok{return onlyIndependentPoolCapacity(one.Unwrap())}
+ return false
+}
+
+func retryIndependentPoolCapacity(ctx context.Context,delay time.Duration,backpressure func(error),attempt func()error)error{
+ for{
+  if err:=ctx.Err();err!=nil{return err}
+  err:=attempt()
+  if backpressure==nil||delay<=0||!onlyIndependentPoolCapacity(err){return err}
+  backpressure(err)
+  if !waitPoolSchedule(ctx,delay){return ctx.Err()}
+ }
 }
 
 func waitPoolSchedule(ctx context.Context,d time.Duration)bool{
@@ -184,22 +217,68 @@ func waitPoolSchedule(ctx context.Context,d time.Duration)bool{
 }
 
 func nextPendingPoolWork(pool,sourceID,claimRoot string)(IndependentPoolWork,bool,error){
+ return nextPendingPoolWorkForCompaction(pool,sourceID,claimRoot,false)
+}
+func nextPendingPoolWorkForCompaction(pool,sourceID,claimRoot string,compact bool)(IndependentPoolWork,bool,error){
+ w,found,_,err:=nextPendingPoolWorkWithAck(pool,sourceID,claimRoot,compact)
+ return w,found,err
+}
+
+// Return the verified ACK status with the selected work. The lane owns
+// discovery and delivery serially; there is no second discovery read.
+func nextPendingPoolWorkWithAck(pool,sourceID,claimRoot string,compact bool)(IndependentPoolWork,bool,bool,error){
+ var q pendingPoolQueue
+ return q.next(pool,sourceID,claimRoot,compact)
+}
+
+// The delivery owner snapshots closed claim names once per drain, not once
+// per generation. Each item still receives exact claim/ACK validation before
+// use, and the current item remains at the head until successful reclaim.
+// New closures are discovered when the finite snapshot is exhausted.
+type pendingPoolQueue struct{
+ works []IndependentPoolWork
+ offset int
+}
+
+func(q *pendingPoolQueue) next(pool,sourceID,claimRoot string,compact bool)(IndependentPoolWork,bool,bool,error){
  var zero IndependentPoolWork
- works,err:=ListIndependentPoolWork(claimRoot,sourceID)
- if err!=nil{return zero,false,err}
- for _,w:=range works{
-  dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
-  if err!=nil{return zero,false,err}
-  ack,err:=readIndependentDelivery(dir,c)
-  if errors.Is(err,os.ErrNotExist){return w,true,nil}
-  if err!=nil{return zero,false,err}
-  if ack.Transfer!=receipt.Transfer{return zero,false,errors.New("FI queued ACK differs from admitted transfer")}
-  for _,name:=range []string{"generation-"+w.GenerationID,poolDeliveredPrefix+w.GenerationID}{
-   if _,err:=os.Lstat(filepath.Join(pool,name));err==nil{return w,true,nil}else if !errors.Is(err,os.ErrNotExist){return zero,false,err}
-  }
-  // Compact receipts survive reclamation for now. Never send them again.
+ if q.offset==len(q.works){
+  // The public discovery function remains available for complete
+  // verification by callers. Here we validate each item just in time.
+  works,err:=listIndependentPoolWorkNames(claimRoot,sourceID)
+  if err!=nil{return zero,false,false,err}
+  q.works,q.offset=works,0
  }
- return zero,false,nil
+ for q.offset<len(q.works){
+  w:=q.works[q.offset]
+  pending,acked,err:=pendingPoolWorkState(pool,sourceID,w,compact)
+  if err!=nil{return zero,false,false,err}
+  if pending{return w,true,acked,nil}
+  q.offset++
+ }
+ q.works=nil;q.offset=0
+ return zero,false,false,nil
+}
+func(q *pendingPoolQueue) complete(w IndependentPoolWork)error{
+ if q.offset>=len(q.works)||q.works[q.offset]!=w{return errors.New("FI pool delivery completion differs from snapshot head")}
+ q.offset++
+ return nil
+}
+
+func pendingPoolWorkState(pool,sourceID string,w IndependentPoolWork,compact bool)(bool,bool,error){
+ dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
+ if err!=nil{return false,false,err}
+ ack,err:=readIndependentDelivery(dir,c)
+ if errors.Is(err,os.ErrNotExist){return true,false,nil}
+ if err!=nil{return false,false,err}
+ if ack.Transfer!=receipt.Transfer{return false,false,errors.New("FI queued ACK differs from admitted transfer")}
+ for _,name:=range []string{"generation-"+w.GenerationID,poolDeliveredPrefix+w.GenerationID}{
+  if _,err:=os.Lstat(filepath.Join(pool,name));err==nil{return true,true,nil}else if !errors.Is(err,os.ErrNotExist){return false,false,err}
+ }
+ if compact{
+  if _,err:=os.Lstat(filepath.Join(dir,poolHandoffName));err==nil{return true,true,nil}else if !errors.Is(err,os.ErrNotExist){return false,false,err}
+ }
+ return false,true,nil
 }
 
 func poolWorkHasAcknowledgement(w IndependentPoolWork,sourceID string)(bool,error){
@@ -291,9 +370,9 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
    for ctx.Err()==nil{
     delay:=time.Until(next)
     if delay>0&&!waitPoolSchedule(ctx,delay){return}
-    err:=rolloverIndependentPoolLane(ctx,c,lane,p)
+    err:=rolloverIndependentPoolLaneRetry(ctx,c,lane,p,func(err error){report(lane.ID,"rollover backpressure",err)})
     if ctx.Err()!=nil{
-     if err!=nil&&!errors.Is(err,ErrIndependentPoolCapacity)&&err!=ctx.Err(){
+     if err!=nil&&!onlyIndependentPoolCapacity(err)&&err!=ctx.Err(){
       reportMu.Lock();shutdownErr=errors.Join(shutdownErr,fmt.Errorf("FI lane %s rollover drain: %w",lane.ID,err));reportMu.Unlock()
       report(lane.ID,"rollover drain",err)
      }
@@ -301,7 +380,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
     }
     if err!=nil{
      report(lane.ID,"rollover",err)
-     if !errors.Is(err,ErrIndependentPoolCapacity){return}
+     return
     }
     // Skip elapsed timer ticks; no concurrent claim owner per lane.
     next=next.Add(c.RolloverInterval)
@@ -312,12 +391,12 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
   go func(){
    defer wg.Done()
    if !admit(){return}
+   var queue pendingPoolQueue
    for ctx.Err()==nil{
-    w,found,err:=nextPendingPoolWork(c.Pool,c.SourceID,lane.ClaimRoot)
+    a:=c.Working[lane.ID]
+    w,found,acked,err:=queue.next(c.Pool,c.SourceID,lane.ClaimRoot,a!=nil&&a.DirectPool&&c.Accounting!=nil&&c.Accounting.ReclaimGeneration!=nil)
     if err!=nil{report(lane.ID,"delivery discovery",err);return}
     if !found{if !waitPoolSchedule(ctx,c.PollInterval){return};continue}
-    acked,err:=poolWorkHasAcknowledgement(w,c.SourceID)
-    if err!=nil{report(lane.ID,"delivery acknowledgement",err);return}
     if !acked{
      select{case <-ctx.Done():return;case slots<-struct{}{}:}
      if a:=c.Working[lane.ID];a!=nil{err=c.DeliverAccounted(ctx,w,a)}else{err=c.Deliver(ctx,w)}
@@ -340,6 +419,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
      if ctx.Err()==nil||err!=ctx.Err(){report(lane.ID,"delivery reclamation",err)}
      return
     }
+    if err:=queue.complete(w);err!=nil{report(lane.ID,"delivery completion",err);return}
    }
   }()
  }

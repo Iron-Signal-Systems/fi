@@ -291,13 +291,49 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 	if w.pending != nil {
 		return ErrWriterPendingFinalization
 	}
+	encoded,err:=encodeSpoolRecord(recordKind,scopeID,payload,w.maxBatchBytes)
+	if err!=nil{return err}
+	return w.appendStreamingEncoded(encoded)
+}
+
+func(w *Writer) appendStreamingEncoded(encoded []byte)error{
+	encodedBytes:=int64(len(encoded))
+
+	if w.file == nil {
+		if err := w.openBatchForRecord(encodedBytes); err != nil {
+			return err
+		}
+	}
+
+	boundary := BatchBoundary{MaxRecords: w.batchSize, TargetBytes: w.targetBatchBytes}
+	if boundary.BeforeAppend(w.count, w.dataBytes, encodedBytes) != BatchRemainOpen {
+		if err := w.finalizeCurrent(); err != nil {
+			return err
+		}
+		if err := w.openBatchForRecord(encodedBytes); err != nil {
+			return err
+		}
+	}
+
+	if err:=w.appendEncoded(encoded);err!=nil{return err}
+
+	if boundary.AfterAppend(w.count, w.dataBytes, 0) != BatchRemainOpen {
+		return w.finalizeCurrent()
+	}
+
+	return nil
+}
+
+// encodeSpoolRecord is shared by ordinary streaming and whole-source-task
+// preparation. The exact encoded bytes are retained until admission.
+func encodeSpoolRecord(recordKind,scopeID string,payload any,maxRecordBytes int64)([]byte,error){
 	if recordKind == "" || scopeID == "" {
-		return errors.New("record kind and scope ID are required")
+		return nil,errors.New("record kind and scope ID are required")
 	}
 
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return nil,err
 	}
 	record := Record{
 		Version:    RecordVersion,
@@ -308,36 +344,25 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 	}
 	encoded, err := json.Marshal(record)
 	if err != nil {
-		return err
+		return nil,err
 	}
 	encoded = append(encoded, '\n')
 
 	encodedBytes := int64(len(encoded))
-	if encodedBytes > w.maxBatchBytes {
-		return fmt.Errorf(
+	if encodedBytes > maxRecordBytes {
+		return nil,fmt.Errorf(
 			"%w: record bytes %d exceed limit %d",
 			ErrRecordTooLarge,
 			encodedBytes,
-			w.maxBatchBytes,
+			maxRecordBytes,
 		)
 	}
 
-	if w.file == nil {
-		if err := w.openBatchForRecord(encodedBytes); err != nil {
-			return err
-		}
-	}
+	return encoded,nil
+}
 
-	if w.count > 0 &&
-		w.dataBytes > w.targetBatchBytes-encodedBytes {
-		if err := w.finalizeCurrent(); err != nil {
-			return err
-		}
-		if err := w.openBatchForRecord(encodedBytes); err != nil {
-			return err
-		}
-	}
-
+func (w *Writer) appendEncoded(encoded []byte)error{
+	encodedBytes:=int64(len(encoded))
 	if w.buffer == nil { return errors.New("FI spool write buffer unavailable") }
 	written, err := w.buffer.Write(encoded)
 	if err != nil {
@@ -352,11 +377,6 @@ func (w *Writer) Append(recordKind, scopeID string, payload any) error {
 
 	w.dataBytes += encodedBytes
 	w.count++
-
-	if w.count >= w.batchSize ||
-		w.dataBytes >= w.targetBatchBytes {
-		return w.finalizeCurrent()
-	}
 
 	return nil
 }
@@ -398,6 +418,19 @@ func (w *Writer) Abandon() error {
     if w.buffer!=nil{flushErr=w.buffer.Flush();w.buffer=nil}
     closeErr:=file.Close()
     return errors.Join(flushErr,closeErr,w.settleBatchAllocation())
+}
+
+// ForgetFinalizedBatches releases in-memory publication history only after
+// the owning producer has durably checkpointed and released those batches.
+// It never mutates files, evidence, accounting or batch identity.
+func (w *Writer) ForgetFinalizedBatches(n int) error {
+	if w == nil || n < 0 || n > len(w.finalized) {
+		return errors.New("FI finalized batch retirement count invalid")
+	}
+	clear(w.finalized[:n])
+	w.finalized = w.finalized[n:]
+	if len(w.finalized) == 0 { w.finalized = nil }
+	return nil
 }
 
 func (w *Writer) FinalizedBatches() []FinalizedBatch {

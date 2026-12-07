@@ -50,7 +50,10 @@ func verifyClosedPoolWork(w IndependentPoolWork,sourceID string)(string,Independ
  c,err=loadIndependentClaimIntent(dir)
  if err!=nil{return "",c,receipt,err}
  if c.GenerationID!=w.GenerationID||c.SourceID!=sourceID{return "",c,receipt,errors.New("FI closed pool receipt identity differs")}
- receipt,err=readPoolHandoff(filepath.Join(dir,poolHandoffName))
+ // Source-retired is the durable closure witness and carries the exact
+ // same transfer as handoff. After delivery, only a valid matching ACK
+ // permits absence of the redundant handoff file.
+ receipt,err=readPoolHandoff(filepath.Join(dir,poolSourceRetiredName))
  if err!=nil{return "",c,receipt,err}
  digest,err:=independentClaimDigest(c)
  if err!=nil{return "",c,receipt,err}
@@ -60,8 +63,9 @@ func verifyClosedPoolWork(w IndependentPoolWork,sourceID string)(string,Independ
   return "",c,receipt,errors.New("FI closed pool receipt does not bind exact claim")
  }
  if err:=validateGenerationTransferResult(receipt.Transfer);err!=nil{return "",c,receipt,err}
- if ok,err:=poolReceiptState(dir,poolSourceRetiredName,receipt);err!=nil||!ok{
-  return "",c,receipt,errors.Join(err,errors.New("FI closed pool receipt missing source retirement"))
+ if ok,err:=poolReceiptState(dir,poolHandoffName,receipt);err!=nil{return "",c,receipt,err}else if !ok{
+  ack,err:=readIndependentDelivery(dir,c)
+  if err!=nil||ack.Transfer!=receipt.Transfer{return "",c,receipt,errors.Join(err,errors.New("FI closed pool receipt missing handoff without exact ACK"))}
  }
  return dir,c,receipt,nil
 }
@@ -121,6 +125,15 @@ func closeIndependentPoolClaimAccounted(ctx context.Context,source,claimRoot,poo
 // objects. The caller coordinates exclusive delivery ownership per work item.
 // Already acknowledged items are also returned for reclamation recovery.
 func ListIndependentPoolWork(claimRoot,sourceID string)([]IndependentPoolWork,error){
+ out,err:=listIndependentPoolWorkNames(claimRoot,sourceID)
+ if err!=nil{return nil,err}
+ for _,w:=range out{if _,_,_,err:=verifyClosedPoolWork(w,sourceID);err!=nil{return nil,err}}
+ return out,nil
+}
+
+// Enumerate only candidate names. The single delivery owner validates
+// the exact closed receipt before every delivery or reclamation.
+func listIndependentPoolWorkNames(claimRoot,sourceID string)([]IndependentPoolWork,error){
  if !filepath.IsAbs(claimRoot)||sourceID==""{return nil,errors.New("FI pool discovery identity missing")}
  info,err:=os.Lstat(claimRoot)
  if err!=nil{return nil,err}
@@ -131,7 +144,8 @@ func ListIndependentPoolWork(claimRoot,sourceID string)([]IndependentPoolWork,er
  for _,e:=range entries{
   if !strings.HasPrefix(e.Name(),poolClosedPrefix){continue}
   w:=IndependentPoolWork{ClaimRoot:claimRoot,GenerationID:strings.TrimPrefix(e.Name(),poolClosedPrefix)}
-  if _,_,_,err:=verifyClosedPoolWork(w,sourceID);err!=nil{return nil,err}
+  if _,err:=poolWorkDir(w);err!=nil{return nil,err}
+  if !e.IsDir()||e.Type()&os.ModeSymlink!=0{return nil,errors.New("FI closed pool candidate is not a directory")}
   out=append(out,w)
  }
  return out,nil

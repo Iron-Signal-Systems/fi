@@ -14,6 +14,7 @@ import (
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/config"
+    "github.com/Iron-Signal-Systems/fi/go/internal/windows/process"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
     "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
     "github.com/Iron-Signal-Systems/fi/go/internal/windows/usn"
@@ -182,6 +183,10 @@ func (service *fiSenderService) Execute(
 		return false, 1
 	}
 
+    if err:=process.InstallConfiguredServiceCPUJob(config.MaxCPUPercent);err!=nil{
+        _=servicediag.ReportFailure(windowsSenderServiceName,fmt.Sprintf("sender CPU policy: %v",err))
+        return false,1
+    }
 	ownership, err := acquireAdmittedSenderOwnership(config)
 	if err != nil {
         _ = servicediag.ReportFailure(windowsSenderServiceName,fmt.Sprintf("acquire sender runtime ownership: %v",err))

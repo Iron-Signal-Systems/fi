@@ -102,6 +102,7 @@ func main() {
     crlBind:=flag.String("crl-bind","","exact local CRL HTTPS listener IP:port")
     crlBackend:=flag.String("crl-backend","","exact backend source IP")
     crlEnroll:=flag.Bool("crl-enroll",false,"explicitly authorize dedicated CRL server certificate enrollment if no unique valid existing identity")
+    retryInventoryPath:=flag.String("retained-retry-inventory","","explicit prior replacement native archive inventory JSON; validate on a clean FI host and bind to the fresh plan")
 	flag.Parse()
     if *crlTemplateCA!=""||*provisionCRLTemplate{
         if *crlTemplateCA==""||*prepareCRLConfig!=""||*crlBind!=""||*crlBackend!=""||*crlEnroll||*configPath!=""||*pkiChoice!=""||len(governedRoots)!=0||*receiverAddress!=""||*receiverName!=""||*spoolDir!=""||*stageDir!=""||*stateDir!=""||(*provisionCRLTemplate&&(*planOnly||!*apply)){
@@ -144,6 +145,11 @@ func main() {
     }
 
     var retainedInventory string
+    if *retryInventoryPath!=""{
+        var err error
+        retainedInventory,err=loadRetainedRetryInventory(*configPath,*retryInventoryPath)
+        if err!=nil{fmt.Fprintf(os.Stderr,"FI RETAINED RETRY INVENTORY BLOCKED: %v\n",err);os.Exit(1)}
+    }
     // Development replacement takes place before install.log is opened: Windows
     // cannot remove the old FI state tree while that log file is held open.
     if doApply {
@@ -162,12 +168,17 @@ func main() {
             fmt.Fprintf(os.Stderr,"FI CRL HTTPS PREFLIGHT: %v\n",err)
             os.Exit(1)
         }
-        selected,replacing,err:=freshOverwriteFI(*configPath,inline,os.Stdin,os.Stdout,&retainedInventory)
+        var replacementInventory string
+        selected,replacing,err:=freshOverwriteFI(*configPath,inline,os.Stdin,os.Stdout,&replacementInventory)
         if err!=nil{
             fmt.Fprintf(os.Stderr,"FI FRESH REPLACEMENT BLOCKED: %v\n",err)
             os.Exit(1)
         }
-        if replacing{*configPath=selected}
+        if replacing{
+            if retainedInventory!=""{fmt.Fprintln(os.Stderr,"FI retry inventory cannot be combined with a new replacement");os.Exit(1)}
+            retainedInventory=replacementInventory
+            *configPath=selected
+        }
     }
 
 	// -plan-only remains strictly read-only, including no transcript files.
@@ -215,7 +226,13 @@ func main() {
 	// Trust must already be authenticated before ONE installation approval.
 	// Do not trigger a separate machine-wide root-trust authorization prompt.
 	// Discovery will fail closed if the signed installer is not trusted.
-	report := install.Discover()
+    fiveProposal:=false
+    if strings.TrimSpace(*configPath)!=""{
+        _,selected,err:=readProposedWriteoverConfig(*configPath)
+        if err!=nil{fmt.Fprintf(installError,"FI INSTALLER CONFIG FILE BLOCKED: %v\n",err);os.Exit(1)}
+        fiveProposal=selected.ProducerResources.FiveProducerConfigured()
+    }
+    report := install.DiscoverForFreshProposal(fiveProposal)
 
 	environmentPrerequisites :=
 		install.EvaluateEnvironmentPrerequisites(
@@ -508,6 +525,18 @@ func planOnlyDiscoveryFailuresCovered(
 			}
 			authority = "RIGHTS"
 			target = plan.Identities.USNReader.Account
+
+        case "FIGovernedObservationEngine direct account rights":
+            account:=plan.Identities.GovernedObservation.Account
+            if account==""||check.Detail!="account="+account+" rights=[]"{return false}
+            authority="RIGHTS"
+            target=account
+
+        case "FIGovernedObservationEngine direct Performance Monitor Users membership":
+            account:=plan.Identities.GovernedObservation.Account
+            if account==""||check.Detail!="account="+account+" direct_member=false expected=true error=<nil>"{return false}
+            authority="GROUPS"
+            target=account+" -> Performance Monitor Users"
 
 		case "FIObjReader release-specific rights contract":
 			if !strings.Contains(check.Detail, "missing Se") &&

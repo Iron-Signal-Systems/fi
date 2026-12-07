@@ -142,6 +142,12 @@ func RemainingBoundedRetirementFiles(source string,r BoundedRetirementRecord)([]
  s,err:=boundedRetirementStore(source)
  if err!=nil{return nil,err}
  if err:=validateBoundedRetirement(s,r,false);err!=nil{return nil,err}
+ return remainingVerifiedRetirementFiles(source,r)
+}
+
+// Only called after validateBoundedRetirement in the same guarded
+// authority operation. Still independently checks every surviving file.
+func remainingVerifiedRetirementFiles(source string,r BoundedRetirementRecord)([]RetirementFile,error){
  var out []RetirementFile
  for _,f:=range r.Files(){
   if filepath.Base(f.Name)!=f.Name||strings.ContainsAny(f.Name,":/\\"){return nil,ErrCorrupt}
@@ -174,7 +180,7 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
  var priorBytes uint64
  if prior!=nil{
   if err:=validateBoundedRetirement(s,*prior,false);err!=nil{return zero,false,err}
-  remaining,err:=RemainingBoundedRetirementFiles(source,*prior)
+  remaining,err:=remainingVerifiedRetirementFiles(source,*prior)
   if err!=nil||len(remaining)!=0{return zero,false,errors.Join(err,ErrRetentionNotAuthorized)}
   before,chain=prior.Floor.After,prior.Floor.SourceChainSHA256
   previous,previousHistory=&prior.Floor,&prior.History
@@ -202,7 +208,7 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
  r.SHA256,err=boundedRetirementDigest(r)
  if err!=nil{return zero,false,err}
  if err:=validateBoundedRetirement(s,r,false);err!=nil{return zero,false,err}
- remaining,err:=RemainingBoundedRetirementFiles(source,r)
+ remaining,err:=remainingVerifiedRetirementFiles(source,r)
  if err!=nil||!reflect.DeepEqual(remaining,r.Files()){return zero,false,errors.Join(err,ErrCorrupt)}
  if err:=ctx.Err();err!=nil{return zero,false,err}
  return r,true,nil
@@ -215,18 +221,11 @@ func PrepareBoundedRetirement(ctx context.Context,source,state string,prior *Bou
 func(s *Store)adoptStartupRetirement(r BoundedRetirementRecord)error{
  if err:=validateBoundedRetirement(s,r,true);err!=nil{return err}
  if _,err:=os.Lstat(filepath.Join(s.dir,retentionFloorName));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrRetentionNotAuthorized)}
- remaining,err:=RemainingBoundedRetirementFiles(s.dir,r)
+ remaining,err:=remainingVerifiedRetirementFiles(s.dir,r)
  if err!=nil||len(remaining)!=0{return errors.Join(err,ErrRetentionNotAuthorized)}
- names,err:=s.listLocked()
- if err!=nil{return err}
- expected:=r.After().NextUSN
- for _,name:=range names{
-  seg,err:=loadSegmentAt(s.dir,name,s.capture)
-  if err!=nil{return err}
-  if seg.Batch.StartUSN!=expected{return ErrGap}
-  expected=seg.Batch.NextUSN
- }
- if !cursorAtOrBefore(s.capture.NextUSN,expected){return ErrGap}
+ // openStoreWithRetirement immediately runs recoverLocked before
+ // exposing the Store. That traversal verifies the entire surviving
+ // suffix from this floor, including the processed/capture boundaries.
  s.retention=&r.Floor
  s.authorityRawPrefixBytes=r.ReclaimedRawPrefixBytes
  s.authorityFloorSHA256=r.SHA256
@@ -248,7 +247,7 @@ func OpenBoundedDirectoryHistoryAtRetirement(source string,seed BoundedSourceSee
  if err!=nil{return nil,err}
  if s.boundedOriginal.WitnessSHA256!=seed.WitnessSHA256{return nil,ErrConflict}
  if err:=validateBoundedRetirement(s,*retired,true);err!=nil{return nil,err}
- remaining,err:=RemainingBoundedRetirementFiles(source,*retired)
+ remaining,err:=remainingVerifiedRetirementFiles(source,*retired)
  if err!=nil||len(remaining)!=0{return nil,errors.Join(err,ErrRetentionNotAuthorized)}
  h,err:=openDirectoryHistoryAtFloor(source,seed.Source,retired.History)
  if err!=nil{return nil,err}
@@ -289,6 +288,9 @@ func(s *Store)AdoptCompletedWorkingCleanup(r BoundedRetirementRecord)error{
  if s.capacityFailed{return capturecapacity.ErrAuthority}
  if !sameIdentity(s.processed,r.After())||!cursorAtOrBefore(r.After().NextUSN,s.processed.NextUSN){return ErrConflict}
  if s.authorityFloorSHA256==r.SHA256{return nil}
+ // Live floor adoption ends the exclusive startup handoff window.
+ s.startupNativeSnapshot=nil
+ s.startupNativeCursor=Cursor{}
  if s.retention!=nil{
   if !cursorAtOrBefore(s.retention.After.NextUSN,r.Before().NextUSN)||s.retention.After==r.After(){return ErrConflict}
   if s.retention.After==r.Before()&&r.PriorSHA256!=s.authorityFloorSHA256{return ErrConflict}
@@ -302,4 +304,19 @@ func(s *Store)AdoptCompletedWorkingCleanup(r BoundedRetirementRecord)error{
  s.authorityRawPrefixBytes=r.ReclaimedRawPrefixBytes
  s.authorityFloorSHA256=r.SHA256
  return nil
+}
+
+
+// RetirementSourceCaughtUp is a scheduling hint ONLY. A caller supplies
+// a boundary established by a complete, guarded authority pass. The
+// cursor snapshot is read with the normal native replacement protection;
+// neither equality nor this helper authorizes retirement or credit.
+// A different source identity or regressed cursor is an error, not idle.
+func RetirementSourceCaughtUp(source string,before Cursor)(bool,error){
+ if !filepath.IsAbs(source)||filepath.Base(source)!=before.ScopeID{return false,ErrConflict}
+ if err:=validateCursor(before);err!=nil{return false,err}
+ processed,err:=readCursor(filepath.Join(source,processedName))
+ if err!=nil{return false,err}
+ if !sameIdentity(before,processed)||!cursorAtOrBefore(before.NextUSN,processed.NextUSN){return false,ErrConflict}
+ return processed==before,nil
 }

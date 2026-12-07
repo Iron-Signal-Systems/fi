@@ -34,6 +34,16 @@ type BoundedPlacement struct{
 // infer that a configured drive is a native source or silently move a
 // missing source onto the system volume. No filesystem mutations.
 func PlanBoundedPlacement(anchor string,working []BoundedRootSpec,pool BoundedRootSpec,sourceDrives,governedDrives []string)(BoundedPlacement,error){
+ return planBoundedPlacement(anchor,working,pool,sourceDrives,governedDrives,false)
+}
+
+// PlanFiveProducerBoundedPlacement derives both governed namespaces from
+// exactly the same admitted governed volume inventory. Native activation
+// remains a separate gate.
+func PlanFiveProducerBoundedPlacement(anchor string,working []BoundedRootSpec,pool BoundedRootSpec,sourceDrives,governedDrives []string)(BoundedPlacement,error){
+ return planBoundedPlacement(anchor,working,pool,sourceDrives,governedDrives,true)
+}
+func planBoundedPlacement(anchor string,working []BoundedRootSpec,pool BoundedRootSpec,sourceDrives,governedDrives []string,five bool)(BoundedPlacement,error){
  var out BoundedPlacement
  normalized,err:=normalizeWindowsDirectory(anchor)
  if err!=nil{return out,err}
@@ -61,9 +71,10 @@ func PlanBoundedPlacement(anchor string,working []BoundedRootSpec,pool BoundedRo
  for _,root:=range out.Working{
   if !sources[root.Drive]{continue}
   l,err:=NewFourProducerWindowsLayout(root.Path)
+  if five{l,err=NewFiveProducerWindowsLayout(root.Path)}
   if err!=nil{return BoundedPlacement{},err}
   for _,id:=range l.ProducerIDs(){
-   if id==GovernedProducer&&!governed[root.Drive]{continue}
+   if (id==GovernedProducer||id==GovernedObservationProducer)&&!governed[root.Drive]{continue}
    if id==SecurityProducer&&root.Drive!=anchorDrive{continue}
    p,err:=l.Producer(id)
    if err!=nil{return BoundedPlacement{},err}
