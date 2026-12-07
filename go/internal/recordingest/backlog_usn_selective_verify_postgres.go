@@ -141,39 +141,55 @@ LIMIT 1
     // A second signed generation may legitimately observe the SAME file
     // in a DIFFERENT original source interval; it may not publish another
     // observation for an identical original interval, root and File-ID.
+    // Enumerate each referenced header once, then group exact identity keys
+    // for this source. Each current row is itself in history, so count>1 is
+    // equivalent to a distinct matching older row, including same-generation
+    // duplicates. No Accepted filter: in-flight contradictions also fail.
     stageStarted=time.Now()
     err=tx.QueryRow(ctx,`
+WITH current_observations AS MATERIALIZED (
+ SELECT o.source_record_id,o.original_capture_source_record_id,o.governed_scope_id,
+        o.root_ntfs_object_id,o.file_ntfs_object_id
+ FROM fi.source_batch sb
+ CROSS JOIN LATERAL (
+  SELECT sr.source_record_id FROM fi.source_record sr
+  WHERE sr.source_batch_id=sb.source_batch_id OFFSET 0
+ ) sr
+ CROSS JOIN LATERAL (
+  SELECT o.source_record_id,o.original_capture_source_record_id,o.governed_scope_id,
+         o.root_ntfs_object_id,o.file_ntfs_object_id
+  FROM fi.usn_selective_observation o WHERE o.source_record_id=sr.source_record_id OFFSET 0
+ ) o
+ WHERE sb.recorded_generation_id=$1
+), headers AS MATERIALIZED (
+ SELECT DISTINCT original_capture_source_record_id FROM current_observations
+), historical_observations AS MATERIALIZED (
+ SELECT older.original_capture_source_record_id,older.governed_scope_id,
+        older.root_ntfs_object_id,older.file_ntfs_object_id
+ FROM headers h
+ CROSS JOIN LATERAL (
+  SELECT older.source_record_id,older.original_capture_source_record_id,older.governed_scope_id,
+         older.root_ntfs_object_id,older.file_ntfs_object_id
+  FROM fi.usn_selective_observation older
+  WHERE older.original_capture_source_record_id=h.original_capture_source_record_id OFFSET 0
+ ) older
+ CROSS JOIN LATERAL (
+  SELECT osr.source_batch_id FROM fi.source_record osr WHERE osr.source_record_id=older.source_record_id OFFSET 0
+ ) osr
+ CROSS JOIN LATERAL (
+  SELECT osb.recorded_generation_id FROM fi.source_batch osb WHERE osb.source_batch_id=osr.source_batch_id OFFSET 0
+ ) osb
+ JOIN fi.recorded_generation og ON og.recorded_generation_id=osb.recorded_generation_id
+ JOIN fi.recorded_generation ng ON ng.recorded_generation_id=$1 AND ng.source_id=og.source_id
+), duplicate_keys AS MATERIALIZED (
+ SELECT original_capture_source_record_id,governed_scope_id,root_ntfs_object_id,file_ntfs_object_id
+ FROM historical_observations
+ GROUP BY original_capture_source_record_id,governed_scope_id,root_ntfs_object_id,file_ntfs_object_id
+ HAVING count(*)>1
+)
 SELECT newer.source_record_id
-FROM fi.source_batch sb
-CROSS JOIN LATERAL (
- SELECT sr.source_record_id,sr.record_kind,sr.scope_id
- FROM fi.source_record sr WHERE sr.source_batch_id=sb.source_batch_id OFFSET 0
-) sr
-CROSS JOIN LATERAL (
- SELECT newer.* FROM fi.usn_selective_observation newer
- WHERE newer.source_record_id=sr.source_record_id OFFSET 0
-) newer
-JOIN fi.recorded_generation ng ON ng.recorded_generation_id=sb.recorded_generation_id
-CROSS JOIN LATERAL (
- SELECT older.source_record_id
- FROM fi.usn_selective_observation older
- WHERE older.original_capture_source_record_id=newer.original_capture_source_record_id
- AND older.governed_scope_id=newer.governed_scope_id
- AND older.root_ntfs_object_id=newer.root_ntfs_object_id
- AND older.file_ntfs_object_id=newer.file_ntfs_object_id
- AND older.source_record_id<>newer.source_record_id
- OFFSET 0
-) older
-CROSS JOIN LATERAL (
- SELECT osr.source_batch_id FROM fi.source_record osr WHERE osr.source_record_id=older.source_record_id OFFSET 0
-) osr
-CROSS JOIN LATERAL (
- SELECT osb.recorded_generation_id FROM fi.source_batch osb WHERE osb.source_batch_id=osr.source_batch_id OFFSET 0
-) osb
-CROSS JOIN LATERAL (
- SELECT og.source_id FROM fi.recorded_generation og WHERE og.recorded_generation_id=osb.recorded_generation_id AND og.source_id=ng.source_id OFFSET 0
-) og
-WHERE sb.recorded_generation_id=$1
+FROM current_observations newer
+JOIN duplicate_keys USING(original_capture_source_record_id,governed_scope_id,root_ntfs_object_id,file_ntfs_object_id)
 LIMIT 1
 `,generationID).Scan(&id)
     logStage("duplicate_identity",stageStarted)
