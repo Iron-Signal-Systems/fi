@@ -68,7 +68,7 @@ func(a *StorageAccounting)reconcilePoisonedRoot(ctx context.Context,root string,
  if v.poisoned||!r.poisoned||r.recoveryDirty||r.used!=oldUsed||r.reserved!=oldReserved||r.generation!=generation{
   return ErrStorageAccountingPoisoned
  }
- if measured.ID!=root||measured.VolumeID!=a.volumeIDs[root]||measured.ProducerID!=r.producerID||
+ if measured.ID!=root||measured.VolumeID!=a.volumeIDs[root]||measured.ProducerID!=r.producerID||measured.SharedPoolID!=r.sharedPoolID||
   measured.LimitBytes!=r.limit||measured.MinFreeBytes!=v.minFree||
   measured.TransactionHeadroomBytes!=r.headroom||measured.ProcessingHeadroomBytes!=r.processing{
   return ErrReclamationProof

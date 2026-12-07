@@ -18,6 +18,11 @@ type AccountedRoot struct{
  // ProducerID identifies one host-wide budget across native volume lanes.
  // Empty is an independently bounded pool or authority metadata root.
  ProducerID ProducerID
+ // SharedPoolID identifies one aggregate sender pool budget across
+ // disjoint, natively admitted partitions on the same physical volume.
+ // It is authority inventory metadata, never a client-supplied grant.
+ // Mutually exclusive with ProducerID; empty retains existing behavior.
+ SharedPoolID string
  LimitBytes,MinFreeBytes,UsedBytes uint64
  // Reserved within the root limit for trusted sender rollover only.
  TransactionHeadroomBytes uint64
@@ -39,6 +44,7 @@ type accountedRoot struct{
  recoveryDirty bool
  generation uint64
  producerID ProducerID
+ sharedPoolID string
  used,reserved,limit,headroom,processing uint64
  budget *producerBudget
 }
@@ -88,6 +94,8 @@ func NewStorageAccounting(inventory []AccountedRoot,free func(string)(uint64,err
  a:=&StorageAccounting{roots:map[string]*accountedVolume{},volumeIDs:map[string]string{},free:free}
  volumes:=map[string]*accountedVolume{}
  budgets:=map[ProducerID]*producerBudget{}
+ pools:=map[string]*producerBudget{}
+ poolVolumes:=map[string]string{}
  for _,r:=range inventory{
   if r.ID==""||r.VolumeID==""||r.LimitBytes==0||r.MinFreeBytes==0||r.TransactionHeadroomBytes>=r.LimitBytes||r.ProcessingHeadroomBytes>=r.LimitBytes-r.TransactionHeadroomBytes||a.roots[r.ID]!=nil{
    return nil,errors.New("FI storage accounting root identity or limits invalid")
@@ -96,16 +104,27 @@ func NewStorageAccounting(inventory []AccountedRoot,free func(string)(uint64,err
   if v==nil{v=&accountedVolume{minFree:r.MinFreeBytes,roots:map[string]*accountedRoot{}};volumes[r.VolumeID]=v}
   if v.minFree!=r.MinFreeBytes{return nil,errors.New("FI physical volume reserve differs between accounting roots")}
   var budget *producerBudget
-  if r.ProducerID!=""{
+  if r.SharedPoolID!=""{
+   if r.ProducerID!=""||r.TransactionHeadroomBytes!=0||r.ProcessingHeadroomBytes!=0{return nil,ErrAccountingAccess}
+   budget=pools[r.SharedPoolID]
+   if budget==nil{
+    budget=&producerBudget{limit:r.LimitBytes}
+    pools[r.SharedPoolID]=budget
+    poolVolumes[r.SharedPoolID]=r.VolumeID
+   }
+   if poolVolumes[r.SharedPoolID]!=r.VolumeID{return nil,ErrAccountingAccess}
+  }else if r.ProducerID!=""{
    if _,err:=(ProducerCapacityPolicies{}).For(r.ProducerID);err!=nil{return nil,err}
    budget=budgets[r.ProducerID]
    if budget==nil{budget=&producerBudget{limit:r.LimitBytes};budgets[r.ProducerID]=budget}
+  }
+  if budget!=nil{
    if budget.limit!=r.LimitBytes||r.UsedBytes>^uint64(0)-budget.used||r.TransactionHeadroomBytes>^uint64(0)-budget.headroom||r.ProcessingHeadroomBytes>^uint64(0)-budget.processing{return nil,ErrAccountingAccess}
    budget.used+=r.UsedBytes
    budget.headroom+=r.TransactionHeadroomBytes
    budget.processing+=r.ProcessingHeadroomBytes
   }
-  v.roots[r.ID]=&accountedRoot{generation:1,producerID:r.ProducerID,used:r.UsedBytes,limit:r.LimitBytes,headroom:r.TransactionHeadroomBytes,processing:r.ProcessingHeadroomBytes,budget:budget}
+  v.roots[r.ID]=&accountedRoot{generation:1,producerID:r.ProducerID,sharedPoolID:r.SharedPoolID,used:r.UsedBytes,limit:r.LimitBytes,headroom:r.TransactionHeadroomBytes,processing:r.ProcessingHeadroomBytes,budget:budget}
   a.roots[r.ID]=v
   a.volumeIDs[r.ID]=r.VolumeID
  }
@@ -286,4 +305,24 @@ func(a *StorageAccounting) ReconcileQuiescentMetadata(rootID string,measure func
  }
  r.used=measured
  return nil
+}
+
+// SharedPoolUsage returns the complete logical aggregate, not a sum of
+// repeated per-partition limits. Individual usage and physical reserve
+// remain separate. Unknown/unpartitioned roots cannot claim this view.
+func(a *StorageAccounting) SharedPoolUsage(rootID string)(StorageUsage,error){
+ if a==nil{return StorageUsage{},ErrAccountingAccess}
+ v:=a.roots[rootID]
+ if v==nil{return StorageUsage{},ErrAccountingAccess}
+ r:=v.roots[rootID]
+ if r.sharedPoolID==""||r.budget==nil{return StorageUsage{},ErrAccountingAccess}
+ unlock:=r.budget.lock();defer unlock()
+ v.mu.Lock();defer v.mu.Unlock()
+ poisoned:=v.poisoned
+ for _,peer:=range v.roots{
+  if peer.sharedPoolID==r.sharedPoolID&&peer.poisoned{poisoned=true}
+ }
+ b:=r.budget
+ return StorageUsage{UsedBytes:b.used,ReservedBytes:b.reserved,LimitBytes:b.limit,
+  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,Poisoned:poisoned},nil
 }
