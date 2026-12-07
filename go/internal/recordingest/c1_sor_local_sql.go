@@ -13,6 +13,7 @@ import (
     "context"
     "errors"
     "fmt"
+    "os"
     "path/filepath"
     "strings"
 
@@ -86,6 +87,9 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
     if ctx==nil||maxWorkers<1||maxWorkers>privateC1HardSQLWorkersMax||maxGenerations<1||maxGenerations>4{
         return nil,nil,errors.New("C1 fi-sor: invalid process SQL worker budget")
     }
+    queueMax,err:=c1RuntimeSQLQueueMax(os.Getenv("FI_C1_SQL_QUEUE_MAX"))
+    if err!=nil{return nil,nil,err}
+    if _,err:=c1RuntimeP5WorkerMax(os.Getenv("FI_C1_P5_WORKERS_MAX"));err!=nil{return nil,nil,err}
     if ctx.Value(c1SharedSQLContextKey{})!=nil{return nil,nil,errors.New("C1 fi-sor: shared executor already installed")}
     if _,err:=c1SoRLocalConnectionConfig(dsn);err!=nil{return nil,nil,err}
     // Use the same advisory lock as explicit generation/recovery mode;
@@ -96,13 +100,13 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
     owner,cancel:=context.WithCancel(ctx)
     executor:=&privateC1FiveSQL{
         ctx:owner,cancel:cancel,dsn:dsn,maxWorkers:maxWorkers,
-        openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,maxWorkers*2),
+        openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,queueMax),
         pids:make(map[int64]bool),
     }
     if err:=executor.startWorker(owner);err!=nil{cancel();lockSession.Close();return nil,nil,err}
     prep,err:=newC1P5RuntimePool(ctx,1)
     if err!=nil{executor.Close();lockSession.Close();return nil,nil,err}
-    fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d persistent=true generation_state=false\n",maxWorkers)
+    fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d ready_queue_max=%d persistent=true generation_state=false\n",maxWorkers,queueMax)
     shared:=context.WithValue(ctx,c1SharedSQLContextKey{},executor)
     shared=context.WithValue(shared,c1SharedPrepContextKey{},prep)
     shared=context.WithValue(shared,c1ReadyOwnerContextKey{},ownership)

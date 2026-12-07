@@ -6,3 +6,8 @@ fi_c1_sor_live_sources="iss-fs-22a.iss.local,iss-fs-22b.iss.local"
 fi_c1_sor_live_ready_root="/var/db/fi/custody/ready"
 fi_c1_sor_live_cache_root="/var/db/fi/verified-cache"
 fi_c1_sor_live_staging_root="/var/tmp/fi-c1-sor-local-scratch"
+
+# Independent per-family preparation ceiling, process SQL ceiling and SQL queue depth.
+fi_c1_sor_live_p5_workers_max="32"
+fi_c1_sor_live_sql_workers_max="32"
+fi_c1_sor_live_sql_queue_max="64"

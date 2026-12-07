@@ -22,6 +22,9 @@ if [ -n "${fi_c1_sor_pgpass:-}" ]; then
     PGPASSFILE=$fi_c1_sor_pgpass
     export PGPASSFILE
 fi
+FI_C1_P5_WORKERS_MAX=${fi_c1_sor_live_p5_workers_max:-32}
+FI_C1_SQL_QUEUE_MAX=${fi_c1_sor_live_sql_queue_max:-64}
+export FI_C1_P5_WORKERS_MAX FI_C1_SQL_QUEUE_MAX
 set -- -sources "$fi_c1_sor_live_sources" \
     -ready-root "$fi_c1_sor_live_ready_root" -ready-batch-size 16 \
     -custody-root "$fi_c1_sor_custody_root" \
@@ -29,7 +32,7 @@ set -- -sources "$fi_c1_sor_live_sources" \
     -receiver-verified-cache-root "$fi_c1_sor_live_cache_root" \
     -postgres-local "$fi_c1_sor_postgres_local" \
     -postgres-publisher-local "$fi_c1_sor_postgres_publisher_local" \
-    -sql-workers-max 32 -staging-root "$fi_c1_sor_live_staging_root"
+    -sql-workers-max "${fi_c1_sor_live_sql_workers_max:-32}" -staging-root "$fi_c1_sor_live_staging_root"
 case "${fi_c1_sor_source_namespaces:-NO}" in
     YES) set -- "$@" -source-namespaces ;;
     NO) ;;

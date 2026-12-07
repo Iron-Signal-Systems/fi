@@ -81,6 +81,7 @@ type privateP5Pool struct {
     ctx context.Context
     cancel context.CancelFunc
     windowIndex int
+    maxWorkers int // independent per-family adaptive worker ceiling
     wg sync.WaitGroup
     lanes [spoolDispatchFamilyCount]*privateP5Lane
     closeOnce sync.Once
@@ -199,7 +200,7 @@ func (l *privateP5Lane) flushPending() {
         id:=l.idleWorker()
         scaled:=false
         if id<0 {
-            if l.live==privateP5MaxWorkers{return}
+            if l.live==l.pool.maxWorkers{return}
             l.spawn()
             id=l.live-1
             scaled=true
@@ -260,21 +261,27 @@ func newPrivateP5Pool(ctx context.Context,windowIndex int)(*privateP5Pool,error)
         os.Getenv("FI_W512_P3_GENERAL_WORKERS")!="" {
         return nil,errors.New("FI P5 private window: invalid explicit 2..32 scaling gate")
     }
-    return newC1P5RuntimePool(ctx,windowIndex)
+    return newC1P5RuntimePoolWithMax(ctx,windowIndex,privateP5MaxWorkers)
 }
 
 // The real fi-ingest C1 runtime uses the same five-lane P5 scheduler with
 // fixed 2..32 worker bounds, without requiring disposable-clone env flags.
 // The benchmark constructor above still enforces its original selection.
 func newC1P5RuntimePool(ctx context.Context,windowIndex int)(*privateP5Pool,error){
-    if ctx==nil||windowIndex<1{
+    max,err:=c1RuntimeP5WorkerMax(os.Getenv("FI_C1_P5_WORKERS_MAX"))
+    if err!=nil{return nil,err}
+    return newC1P5RuntimePoolWithMax(ctx,windowIndex,max)
+}
+
+func newC1P5RuntimePoolWithMax(ctx context.Context,windowIndex,max int)(*privateP5Pool,error){
+    if ctx==nil||windowIndex<1||max<privateDynamicMinWorkers||max>privateP5MaxWorkers{
         return nil,errors.New("FI C1: valid runtime preparation context required")
     }
     // Keep the pool alive long enough to DRAIN canceled batch tasks before
     // the typed-window's deferred Close. If we inherited ctx cancellation,
     // a lane could exit with queued session tasks and strand session.Close().
     poolCtx,cancel:=context.WithCancel(context.Background())
-    p:=&privateP5Pool{ctx:poolCtx,cancel:cancel,windowIndex:windowIndex}
+    p:=&privateP5Pool{ctx:poolCtx,cancel:cancel,windowIndex:windowIndex,maxWorkers:max}
     p.wg.Add(int(spoolDispatchFamilyCount))
     for i:=range p.lanes{
         lane:=&privateP5Lane{pool:p,family:spoolDispatchFamily(i),
@@ -286,7 +293,7 @@ func newC1P5RuntimePool(ctx context.Context,windowIndex int)(*privateP5Pool,erro
     }
     // All five families have two real workers before the first batch.
     for _,lane:=range p.lanes {<-lane.started}
-    fmt.Printf("FI P5 PERSISTENT WINDOW START window=%d families=5 worker_min=2 worker_max=32 credits=32 sql_writers=1\n",windowIndex)
+    fmt.Printf("FI P5 PERSISTENT WINDOW START window=%d families=5 worker_min=2 worker_max=%d credits=32 sql_writers=1\n",windowIndex,max)
     return p,nil
 }
 func (p *privateP5Pool) Close(){
@@ -310,14 +317,14 @@ func (p *privateP5Pool) newStream(
         return nil,errors.New("FI P5: missing persistent active pool, parent context, reader or preparer")
     }
     sessionCtx,sessionCancel:=context.WithCancel(parent)
-    cfg:=privateFamilyP3Topology{Security:privateP5MaxWorkers,
-        General:4*privateP5MaxWorkers,Dynamic:true,
-        Min:privateDynamicMinWorkers,Max:privateP5MaxWorkers}
+    cfg:=privateFamilyP3Topology{Security:p.maxWorkers,
+        General:4*p.maxWorkers,Dynamic:true,
+        Min:privateDynamicMinWorkers,Max:p.maxWorkers}
     metrics:=&privateFamilyP3Telemetry{Topology:cfg}
     for f:=range metrics.Lanes{
-        cfg.Counts[f]=privateP5MaxWorkers
-        metrics.Lanes[f].Workers=privateP5MaxWorkers
-        metrics.Lanes[f].WorkersStats=make([]privateFamilyP3WorkerStat,privateP5MaxWorkers)
+        cfg.Counts[f]=p.maxWorkers
+        metrics.Lanes[f].Workers=p.maxWorkers
+        metrics.Lanes[f].WorkersStats=make([]privateFamilyP3WorkerStat,p.maxWorkers)
     }
     metrics.Topology=cfg
     sess:=&privateP5Session{ctx:sessionCtx,cancel:sessionCancel,
@@ -331,8 +338,8 @@ func (p *privateP5Pool) newStream(
         privateFamilyP3Telemetry:metrics,privateP5Session:sess,
     }
     for i:=0;i<privateFamilyP3Credits;i++ {s.credits<-struct{}{}}
-    fmt.Printf("FI FAMILY P3 SCHEDULER lanes=5 mode=persistent priority_fill=true min_workers=2 max_workers=32 max_worker_slots=160 credits=32 max_pending_bytes=%d sql_writers=1 atomic_window=true\n",
-        privateFamilyP3Bytes)
+    fmt.Printf("FI FAMILY P3 SCHEDULER lanes=5 mode=persistent priority_fill=true min_workers=2 max_workers=%d max_worker_slots=%d credits=32 max_pending_bytes=%d sql_writers=1 atomic_window=true\n",
+        p.maxWorkers,int(spoolDispatchFamilyCount)*p.maxWorkers,privateFamilyP3Bytes)
     sess.wg.Add(1) // Reader exists before any worker task / waiter.
     go func(){
         defer sess.wg.Done()
