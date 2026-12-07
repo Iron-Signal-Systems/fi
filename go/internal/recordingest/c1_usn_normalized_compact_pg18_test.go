@@ -204,6 +204,12 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
  t.Helper()
  exec:=func(q string,args ...any){t.Helper();if _,err:=tx.Exec(ctx,q,args...);err!=nil{t.Fatal(err)}}
  exec("SAVEPOINT normalized_offline_backfill")
+ // The deployed C220 has no fi_ingest role. Rename the disposable fixture
+ // role transactionally (its OID/dependencies are preserved) and test the
+ // actual storage, backfill, cutover, ACL and rollback without that name.
+ exec("ALTER ROLE fi_ingest RENAME TO fi_ingest_normalized_fixture_only")
+ var legacyAbsent bool
+ if err:=tx.QueryRow(ctx,"SELECT to_regrole('fi_ingest') IS NULL").Scan(&legacyAbsent);err!=nil||!legacyAbsent{t.Fatalf("legacy role still present: %v",err)}
  if active,err:=c1NormalizedUSNLayout(ctx,tx);err!=nil||active{t.Fatalf("legacy layout rejected: %t %v",active,err)}
  exec(normalizedUSNSchemaCandidate,pgx.QueryExecModeSimpleProtocol)
  if _,err:=c1NormalizedUSNLayout(ctx,tx);err==nil{t.Fatal("partial normalized layout accepted")}
@@ -278,9 +284,16 @@ func proveNormalizedUSNOfflineBackfill(t *testing.T,ctx context.Context,tx pgx.T
  if _,err:=tx.Exec(ctx,"INSERT INTO fi.usn_normalized_raw_origin SELECT * FROM fi.usn_normalized_raw_origin LIMIT 1");err==nil{t.Fatal("publisher could write normalized evidence")}
  exec("ROLLBACK TO SAVEPOINT normalized_publisher_denied")
  exec("RESET ROLE")
+ // Also exercise optional legacy revocation when an older fixture has
+ // the role. Return to the absent-role layout before checking reversal.
+ exec("SAVEPOINT normalized_legacy_acl")
+ exec("ALTER ROLE fi_ingest_normalized_fixture_only RENAME TO fi_ingest")
+ exec(normalizedUSNACLCandidate,pgx.QueryExecModeSimpleProtocol)
+ exec("ROLLBACK TO SAVEPOINT normalized_legacy_acl")
+ exec("RELEASE SAVEPOINT normalized_legacy_acl")
  exec("ROLLBACK TO SAVEPOINT normalized_live_acl")
  exec("RELEASE SAVEPOINT normalized_live_acl")
- t.Log("FI NORMALIZED LIVE ACL PASS writer_temp=true writer_insert_only=true publisher_evidence_insert=false rollback_write=false actual_writer_copy=true")
+ t.Log("FI NORMALIZED LIVE ACL PASS legacy_role_absent=true legacy_role_optional_revoke=true writer_temp=true writer_insert_only=true publisher_evidence_insert=false rollback_write=false actual_writer_copy=true")
 
  var oldRows int64
  if err:=tx.QueryRow(ctx,"SELECT (SELECT count(*) FROM fi.usn_volume_change_rollback)+(SELECT count(*) FROM fi.usn_scoped_change_rollback)").Scan(&oldRows);err!=nil||oldRows!=0{t.Fatal("normalized cutover retains duplicate physical event rows")}
