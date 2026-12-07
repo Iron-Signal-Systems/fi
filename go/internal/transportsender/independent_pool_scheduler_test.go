@@ -115,3 +115,48 @@ func TestBoundedRolloverDrainsAdmittedClaimOnStop(t *testing.T){
  if err!=nil||len(works)!=1{t.Fatalf("admitted claim not closed: %v %v",works,err)}
  if _,err:=ExactPoolTransfer(pool,sourceID,works[0]);err!=nil{t.Fatal(err)}
 }
+
+func TestPoolRolloverFreezesCompleteReleasedBacklog(t *testing.T){
+ root:=t.TempDir()
+ lane:=IndependentPoolLane{ID:"collector",Spool:filepath.Join(root,"producer","spool"),ClaimRoot:filepath.Join(root,"claims")}
+ pool:=filepath.Join(root,"pool")
+ for _,p:=range []string{lane.ClaimRoot,pool}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ const sourceID="iss-fs-01.iss.local"
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ publish:=func(i int){
+  t.Helper()
+  w,err:=spool.NewWriter(lane.Spool,1,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+  if err!=nil{t.Fatal(err)}
+  if err=w.Append("Fixture","scope",map[string]int{"i":i});err!=nil{t.Fatal(err)}
+  if err=w.Close();err!=nil{t.Fatal(err)}
+  releaseClaimFixtures(t,lane.Spool,w.FinalizedBatches())
+ }
+ for i:=0;i<3;i++{publish(i)}
+ before,err:=snapshotIndependentRollover(lane.Spool)
+ if err!=nil||len(before)!=3{t.Fatalf("initial released backlog: %d %v",len(before),err)}
+ p,err:=NewPoolReservation(pool,8<<20)
+ if err!=nil{t.Fatal(err)}
+ calls:=0
+ ctx:=context.Background()
+ c:=IndependentPoolSchedule{Pool:pool,SourceID:sourceID,MaxPoolBytes:8<<20,MaxGenerationBytes:1<<20,
+  Seal:func(ctx context.Context,l IndependentPoolLane)(TransportGeneration,error){
+   calls++
+   if calls==1{publish(99)}
+   return SealIndependentClaim(ctx,l.Spool,l.ClaimRoot,GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:1<<20,MaxEncodedBytes:1<<20})
+  },
+ }
+ if err=rolloverIndependentPoolLane(ctx,c,lane,p);err!=nil{t.Fatal(err)}
+ works,err:=ListIndependentPoolWork(lane.ClaimRoot,sourceID)
+ if err!=nil||len(works)!=1||calls!=1{t.Fatalf("released backlog not sealed in one generation: works=%d calls=%d err=%v",len(works),calls,err)}
+ _,claim,_,err:=verifyClosedPoolWork(works[0],sourceID)
+ if err!=nil{t.Fatal(err)}
+ if len(claim.Members)!=len(before){t.Fatalf("closed claim membership=%d want=%d",len(claim.Members),len(before))}
+ for _,m:=range claim.Members{if !before[strings.ToLower(m.BatchID)]{t.Fatal("post-boundary publication entered frozen backlog")}}
+ if _,err=ExactPoolTransfer(pool,sourceID,works[0]);err!=nil{t.Fatal(err)}
+ remaining,err:=snapshotIndependentRollover(lane.Spool)
+ if err!=nil||len(remaining)!=1{t.Fatalf("post-boundary batch not retained: %d %v",len(remaining),err)}
+ for id:=range remaining{if before[id]{t.Fatal("original backlog member remained eligible")}}
+ if err=rolloverIndependentPoolLane(ctx,c,lane,p);err!=nil{t.Fatal(err)}
+ works,err=ListIndependentPoolWork(lane.ClaimRoot,sourceID)
+ if err!=nil||len(works)!=2||calls!=2{t.Fatalf("next rollover did not admit retained batch: works=%d calls=%d err=%v",len(works),calls,err)}
+}
