@@ -83,7 +83,15 @@ JOIN fi.ntfs_object f ON f.ntfs_volume_id=c.ntfs_volume_id
 JOIN fi.ntfs_object p ON p.ntfs_volume_id=c.ntfs_volume_id
  AND p.file_reference_number=e.parent_number AND p.sequence_number=e.parent_sequence
  AND p.identity_method_version=e.parent_method;
-GRANT SELECT,INSERT ON fi.usn_normalized_interval,fi.usn_normalized_event,
- fi.usn_normalized_raw_origin,fi.usn_normalized_scoped_origin TO fi_ingest;
-GRANT USAGE ON SEQUENCE fi.usn_normalized_interval_id_seq TO fi_ingest;
-GRANT SELECT ON fi.usn_normalized_raw_readback,fi.usn_normalized_scoped_readback TO fi_ingest;
+-- Older disposable fixtures may still have the legacy role. The C220
+-- deployment uses only the C1 writer/publisher roles.
+DO $legacy_grants$
+BEGIN
+ IF to_regrole('fi_ingest') IS NOT NULL THEN
+  GRANT SELECT,INSERT ON fi.usn_normalized_interval,fi.usn_normalized_event,
+   fi.usn_normalized_raw_origin,fi.usn_normalized_scoped_origin TO fi_ingest;
+  GRANT USAGE ON SEQUENCE fi.usn_normalized_interval_id_seq TO fi_ingest;
+  GRANT SELECT ON fi.usn_normalized_raw_readback,fi.usn_normalized_scoped_readback TO fi_ingest;
+ END IF;
+END
+$legacy_grants$;

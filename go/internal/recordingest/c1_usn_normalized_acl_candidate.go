@@ -7,9 +7,21 @@ const normalizedUSNACLCandidate = `-- Copyright (c) 2026 John Joseph Wood. All r
 -- Pending retains its existing inactive development layout.
 REVOKE ALL ON fi.usn_normalized_interval,fi.usn_normalized_event,
  fi.usn_normalized_raw_origin,fi.usn_normalized_scoped_origin,
- fi.usn_volume_change,fi.usn_scoped_change FROM fi_ingest,PUBLIC,fi_c1_writer,fi_c1_publisher;
-REVOKE ALL ON SEQUENCE fi.usn_normalized_interval_id_seq FROM fi_ingest,PUBLIC,fi_c1_writer,fi_c1_publisher;
-REVOKE ALL ON fi.usn_volume_change_rollback,fi.usn_scoped_change_rollback FROM fi_ingest,PUBLIC,fi_c1_writer,fi_c1_publisher;
+ fi.usn_volume_change,fi.usn_scoped_change FROM PUBLIC,fi_c1_writer,fi_c1_publisher;
+REVOKE ALL ON SEQUENCE fi.usn_normalized_interval_id_seq FROM PUBLIC,fi_c1_writer,fi_c1_publisher;
+REVOKE ALL ON fi.usn_volume_change_rollback,fi.usn_scoped_change_rollback FROM PUBLIC,fi_c1_writer,fi_c1_publisher;
+-- Revoke legacy grants only when the role exists; never create it.
+DO $legacy_acl$
+BEGIN
+ IF to_regrole('fi_ingest') IS NOT NULL THEN
+  REVOKE ALL ON fi.usn_normalized_interval,fi.usn_normalized_event,
+   fi.usn_normalized_raw_origin,fi.usn_normalized_scoped_origin,
+   fi.usn_volume_change,fi.usn_scoped_change,
+   fi.usn_volume_change_rollback,fi.usn_scoped_change_rollback FROM fi_ingest;
+  REVOKE ALL ON SEQUENCE fi.usn_normalized_interval_id_seq FROM fi_ingest;
+ END IF;
+END
+$legacy_acl$;
 GRANT SELECT,INSERT ON fi.usn_normalized_interval,fi.usn_normalized_event,
  fi.usn_normalized_raw_origin,fi.usn_normalized_scoped_origin TO fi_c1_writer;
 GRANT SELECT ON fi.usn_volume_change,fi.usn_scoped_change TO fi_c1_writer,fi_c1_publisher;
@@ -19,15 +31,18 @@ GRANT SELECT,MAINTAIN ON fi.usn_normalized_interval,fi.usn_normalized_event,
  fi.usn_normalized_raw_origin,fi.usn_normalized_scoped_origin,
  fi.usn_volume_change_rollback,fi.usn_scoped_change_rollback TO fi_c1_publisher;
 DO $acl$
-DECLARE rel text; who text;
+DECLARE rel text; who text; checked_roles text[] := ARRAY['fi_c1_writer','fi_c1_publisher'];
 BEGIN
+ IF to_regrole('fi_ingest') IS NOT NULL THEN
+  checked_roles := array_append(checked_roles,'fi_ingest');
+ END IF;
  FOREACH rel IN ARRAY ARRAY['usn_normalized_interval','usn_normalized_event','usn_normalized_raw_origin','usn_normalized_scoped_origin'] LOOP
   IF NOT has_table_privilege('fi_c1_writer',format('fi.%I',rel),'SELECT')
   OR NOT has_table_privilege('fi_c1_writer',format('fi.%I',rel),'INSERT')
   OR NOT has_table_privilege('fi_c1_publisher',format('fi.%I',rel),'MAINTAIN') THEN
    RAISE EXCEPTION 'normalized required role permission missing: %',rel;
   END IF;
-  FOREACH who IN ARRAY ARRAY['fi_c1_writer','fi_c1_publisher','fi_ingest'] LOOP
+  FOREACH who IN ARRAY checked_roles LOOP
    IF has_table_privilege(who,format('fi.%I',rel),'UPDATE,DELETE,TRUNCATE')
    OR (who<>'fi_c1_writer' AND has_table_privilege(who,format('fi.%I',rel),'INSERT'))
    OR (who<>'fi_c1_publisher' AND has_table_privilege(who,format('fi.%I',rel),'MAINTAIN')) THEN
@@ -36,7 +51,7 @@ BEGIN
   END LOOP;
  END LOOP;
  FOREACH rel IN ARRAY ARRAY['usn_volume_change_rollback','usn_scoped_change_rollback'] LOOP
-  FOREACH who IN ARRAY ARRAY['fi_c1_writer','fi_c1_publisher','fi_ingest'] LOOP
+  FOREACH who IN ARRAY checked_roles LOOP
    IF has_table_privilege(who,format('fi.%I',rel),'INSERT,UPDATE,DELETE,TRUNCATE') THEN
     RAISE EXCEPTION 'normalized rollback table write permission: % %',who,rel;
    END IF;
