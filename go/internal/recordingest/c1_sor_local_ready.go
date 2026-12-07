@@ -16,6 +16,7 @@ import (
     "sort"
     "strings"
     "sync"
+    "sync/atomic"
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/c1handoff"
@@ -160,6 +161,26 @@ type c1ReadyTicket struct{
     err error // immutable after done closes
     activeAtAdmission int
     records int64 // newly accepted and retired, owned by this ticket's runner
+    // Only a successful A SQL drain may free a rolling A slot. The done
+    // channel remains the independent B/Accepted barrier for real stateful
+    // USN dependencies, and custody stays owned until retirement.
+    aDrained atomic.Bool
+    aWake chan<- struct{}
+    bTail chan struct{}
+}
+
+// Called after A commits all SQL and validates the durable group roster,
+// before waiting for B. Wakeups coalesce; the scheduler reads atomic state.
+func(t *c1ReadyTicket)beginBTail(ctx context.Context)(func(),error){
+    if t==nil||t.bTail==nil{return func(){},nil}
+    if !t.aDrained.CompareAndSwap(false,true){
+        return nil,errors.New("FI C1 READY: duplicate A drain handoff")
+    }
+    select{case t.aWake<-struct{}{}:default:}
+    select{
+    case t.bTail<-struct{}{}:return func(){<-t.bTail},nil
+    case <-ctx.Done():return nil,ctx.Err()
+    }
 }
 
 func(t *c1ReadyTicket)waitPrior(ctx context.Context)error{

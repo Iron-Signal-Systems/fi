@@ -72,7 +72,17 @@ func RunC1SoRLocalReadyContinuous(ctx context.Context,c C1SoRLocalConfig,
     run:=func(ctx context.Context,item c1ReadyWork)error{
         return runC1SoRLocalReadyIdentity(ctx,configs[item.source],readyRoot,item.marker,item.identity)
     }
-    fmt.Printf("FI C1 ROLLING READY START generation_workers=%d idle_poll=%s finite_retirement_cap=false\n",owner.maxGenerations,poll)
+    // Reserve separate bounded capacity for drained generations whose B
+    // proof and acceptance are still in progress. Only the rolling runner
+    // uses this expanded ownership envelope; finite/explicit paths do not.
+    owner.mu.Lock()
+    if owner.rollingInFlightMax!=0||len(owner.active)!=0{
+        owner.mu.Unlock()
+        return errors.New("FI C1 rolling READY: ownership already active")
+    }
+    owner.rollingInFlightMax=2*owner.maxGenerations
+    owner.mu.Unlock()
+    fmt.Printf("FI C1 ROLLING READY START generation_workers=%d a_workers=%d b_tail_workers=%d retained_inflight_max=%d idle_poll=%s finite_retirement_cap=false\n",owner.maxGenerations,owner.maxGenerations,owner.maxGenerations,2*owner.maxGenerations,poll)
     return c1RunRollingReady(ctx,owner.maxGenerations,poll,scan,run)
 }
 
@@ -83,8 +93,19 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
     run func(context.Context,c1ReadyWork)error)error{
     if limit<1||limit>C1MaxReadyGenerations||poll<=0{return errors.New("FI C1 rolling READY: invalid capacity")}
     active:=make(map[c1RollingReadyKey]c1ReadyWork)
+    // B's durable tail is independent of A admission. The total retained
+    // envelope bounds original custody handles and per-generation state.
+    inFlightMax:=2*limit
+    bTail:=make(chan struct{},limit)
+    aWake:=make(chan struct{},1)
+    aCount:=func()int{
+        n:=0
+        for _,item:=range active{if !item.ticket.aDrained.Load(){n++}}
+        return n
+    }
+    canAdmit:=func()bool{return len(active)<inFlightMax&&aCount()<limit}
     deferred:=make(map[c1RollingReadyKey]time.Time)
-    results:=make(chan c1RollingReadyResult,limit)
+    results:=make(chan c1RollingReadyResult,inFlightMax)
     ticker:=time.NewTicker(poll)
     defer ticker.Stop()
     var first error
@@ -92,7 +113,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
     refresh:=true
     for {
         if ctx.Err()!=nil&&first==nil{first=ctx.Err()}
-        if first==nil&&refresh&&len(active)<limit{
+        if first==nil&&refresh&&canAdmit(){
             queues,err:=scan(active)
             refresh=false
             if err!=nil{first=err}else{
@@ -100,7 +121,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                 for _,q:=range queues{for _,item:=range q{listed[c1RollingReadyKey{item.source,item.marker}]=true}}
                 for key:=range deferred{if !listed[key]{delete(deferred,key)}}
                 now:=time.Now()
-                for len(active)<limit&&len(queues)>0{
+                for canAdmit()&&len(queues)>0{
                     chosen:=-1
                     var item c1ReadyWork
                     for offset:=0;offset<len(queues);offset++{
@@ -125,7 +146,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                     nextSource=(chosen+1)%len(queues)
                     key:=c1RollingReadyKey{item.source,item.marker}
                     delete(deferred,key)
-                    ticket:=&c1ReadyTicket{done:make(chan struct{})}
+                    ticket:=&c1ReadyTicket{done:make(chan struct{}),aWake:aWake,bTail:bTail}
                     for _,prior:=range active{
                         if prior.source==item.source{ticket.prerequisites=append(ticket.prerequisites,prior.ticket)}
                     }
@@ -150,6 +171,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
         select{
         case <-ctx.Done():first=ctx.Err()
         case <-ticker.C:refresh=true
+        case <-aWake:refresh=true
         case result:=<-results:
             item:=active[result.key]
             delete(active,result.key)

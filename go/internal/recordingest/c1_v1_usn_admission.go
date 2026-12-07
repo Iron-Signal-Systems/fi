@@ -72,7 +72,28 @@ func c1V1ScanBatch(ctx context.Context,b PreparedBatch,fn func([]byte,string)err
     }
     return nil
 }
+// A complete receipt-bound inventory proves there is no local raw USN
+// evidence to reorder. Only that case can use external-only proof windows.
+// Mixed or inconclusive inventories retain their existing local proof path.
+func c1V1CanWindowAdmission(g *PreparedGeneration)bool{
+    if len(g.Batches)==0||len(g.receiverUSNKindIndex)!=len(g.Batches){return false}
+    selective:=false
+    for _,entry:=range g.receiverUSNKindIndex{
+        if !entry.Valid()||entry.Flags&(generationrecorder.ReceiverUSNKindUnknown|generationrecorder.ReceiverUSNKindRaw)!=0{return false}
+        selective=selective||entry.Flags&generationrecorder.ReceiverUSNKindSelective!=0
+    }
+    return selective
+}
+func c1V1AdmissionWindowFull(p *c1V1Plan,nextBytes int64,nextTriggers int)bool{
+    return len(p.demands)>=c1V1SelectiveMaxRows||
+        nextBytes>c1V1SelectiveMaxBytes-p.selectiveBytes||
+        nextTriggers>c1V1MaxTriggers-p.triggers
+}
 func c1V1ScanAdmission(ctx context.Context,g *PreparedGeneration)(*c1V1Plan,error){
+    return c1V1ScanAdmissionWindows(ctx,g,nil)
+}
+func c1V1ScanAdmissionWindows(ctx context.Context,g *PreparedGeneration,flush func(*c1V1Plan)error)(*c1V1Plan,error){
+    if flush!=nil&&!c1V1CanWindowAdmission(g){return nil,errors.New("FI v1 admission: external-only inventory required for proof windows")}
     p:=&c1V1Plan{local:make(map[c1V1Interval]*c1V1Proof)}
     var rawBatches []int
     // A complete receiver-side kind inventory can prove a batch has no
@@ -89,18 +110,28 @@ func c1V1ScanAdmission(ctx context.Context,g *PreparedGeneration)(*c1V1Plan,erro
         }
         hasRaw:=false
         err:=c1V1ScanBatch(ctx,b,func(raw []byte,kind string)error{
-            if kind=="USNVolumeHeader"||kind=="USNVolumeChange"{hasRaw=true}
+            if kind=="USNVolumeHeader"||kind=="USNVolumeChange"{
+                if flush!=nil{return errors.New("FI v1 admission: raw evidence contradicts external-only receiver inventory")}
+                hasRaw=true
+            }
             if kind!="USNSelectiveObservation"{return nil}
             var rec spool.Record
             var v usnSelectiveObservationPayload
             if err:=json.Unmarshal(raw,&rec);err!=nil{return err}
             if err:=json.Unmarshal(rec.Payload,&v);err!=nil{return err}
             if err:=validateUSNSelectiveObservation(rec.ScopeID,v);err!=nil{return err}
+            if c1V1AdmissionWindowFull(p,int64(len(raw)),len(v.TriggerUSNs)){
+                if flush==nil||len(p.demands)==0{
+                    return errors.New("FI v1 admission: selective dependency inventory exceeds bounded capacity")
+                }
+                if err:=flush(p);err!=nil{return err}
+                p=&c1V1Plan{local:make(map[c1V1Interval]*c1V1Proof)}
+                if c1V1AdmissionWindowFull(p,int64(len(raw)),len(v.TriggerUSNs)){
+                    return errors.New("FI v1 admission: single selective observation exceeds proof window")
+                }
+            }
             p.selectiveBytes+=int64(len(raw))
             p.triggers+=len(v.TriggerUSNs)
-            if len(p.demands)>=c1V1SelectiveMaxRows||p.selectiveBytes>c1V1SelectiveMaxBytes||p.triggers>c1V1MaxTriggers{
-                return errors.New("FI v1 admission: selective dependency inventory exceeds bounded capacity")
-            }
             d:=c1V1Demand{interval:c1V1SelectiveInterval(v),volume:v.VolumeIdentity,identity:v.FileIdentity,counts:make(map[string]int64)}
             for _,usn:=range v.TriggerUSNs{d.counts[usn]++}
             for usn:=range d.counts{d.triggers=append(d.triggers,usn)}
@@ -288,20 +319,9 @@ func c1V1Decide(d c1V1Demand,a,l c1V1Proof)(bool,bool,error){
     return true,local,nil
 }
 
-func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGeneration)(bool,error){
-    owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
-    key:=c1ReadyGenerationKey{source:c.SourceID,generation:g.ReceiptSHA256}
-    var p *c1V1Plan
-    if owner!=nil{owner.mu.Lock();p=owner.deferredPlans[key];owner.mu.Unlock()}
-    var err error
-    if p==nil{p,err=c1V1ScanAdmission(ctx,g);if err!=nil{return false,err}}
-    if len(p.demands)==0{return false,nil}
-    conn,release,err:=leaseC1ControlSQL(ctx,c.WorkerDSN,false)
-    if err!=nil{return false,err}
-    defer release(false)
-    tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
-    if err!=nil{return false,err}
-    defer tx.Rollback(context.Background())
+// All proof windows share the same read-only snapshot, and no ledger
+// mutation can occur until the complete signed scan and every proof pass.
+func c1V1ReadAdmissionPlan(ctx context.Context,tx pgx.Tx,source string,p *c1V1Plan)(bool,bool,error){
     local,ready:=false,true
     byInterval:=make(map[c1V1Interval][]c1V1Demand)
     var intervals []c1V1Interval
@@ -311,20 +331,61 @@ func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGenera
     }
     for _,interval:=range intervals{
         demands:=byInterval[interval]
-        a,err:=c1V1AcceptedIntervalProof(ctx,tx,c.SourceID,demands);if err!=nil{return false,err}
+        a,err:=c1V1AcceptedIntervalProof(ctx,tx,source,demands);if err!=nil{return false,false,err}
         for _,d:=range demands{
-            ok,usesLocal,err:=c1V1Decide(d,a,*p.local[d.interval]);if err!=nil{return false,err}
+            ok,usesLocal,err:=c1V1Decide(d,a,*p.local[d.interval]);if err!=nil{return false,false,err}
             ready=ready&&ok;local=local||usesLocal
         }
     }
-    if err=tx.Commit(ctx);err!=nil{return false,err}
-    // Release before taking the READY registry mutex, avoiding lock/pool
-    // inversion with ledger staging. The deferred release is idempotent.
-    release(true)
+    return local,ready,nil
+}
+func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGeneration)(bool,error){
+    owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
+    key:=c1ReadyGenerationKey{source:c.SourceID,generation:g.ReceiptSHA256}
+    var p *c1V1Plan
+    if owner!=nil{owner.mu.Lock();p=owner.deferredPlans[key];owner.mu.Unlock()}
+    var tx pgx.Tx
+    var release func(bool)
+    defer func(){
+        if tx!=nil{_ =tx.Rollback(context.Background())}
+        if release!=nil{release(false)}
+    }()
+    local,ready:=false,true
+    readPlan:=func(plan *c1V1Plan)error{
+        if len(plan.demands)==0{return nil}
+        if tx==nil{
+            conn,done,err:=leaseC1ControlSQL(ctx,c.WorkerDSN,false)
+            if err!=nil{return err}
+            release=done
+            tx,err=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+            if err!=nil{return err}
+        }
+        usesLocal,ok,err:=c1V1ReadAdmissionPlan(ctx,tx,c.SourceID,plan)
+        if err!=nil{return err}
+        local=local||usesLocal;ready=ready&&ok
+        return nil
+    }
+    windowed:=false
+    var err error
+    if p==nil{
+        if c1V1CanWindowAdmission(g){
+            p,err=c1V1ScanAdmissionWindows(ctx,g,func(plan *c1V1Plan)error{
+                windowed=true
+                return readPlan(plan)
+            })
+        }else{p,err=c1V1ScanAdmission(ctx,g)}
+        if err!=nil{return false,err}
+    }
+    if err=readPlan(p);err!=nil{return false,err}
+    if tx!=nil{
+        if err=tx.Commit(ctx);err!=nil{return false,err}
+        release(true)
+    }
+    // A truncated window is never cached as a complete generation plan.
+    // The original single-window deferred cache remains unchanged.
     if owner!=nil{
         owner.mu.Lock()
-        if ready{delete(owner.deferredPlans,key)}else if len(owner.deferredPlans)<c1V1DeferredPlanCache{
-            // The global deferred cache also has an aggregate trigger cap.
+        if ready||windowed{delete(owner.deferredPlans,key)}else if len(owner.deferredPlans)<c1V1DeferredPlanCache{
             total:=p.triggers
             for k,v:=range owner.deferredPlans{if k!=key{total+=v.triggers}}
             if total<=c1V1MaxTriggers{

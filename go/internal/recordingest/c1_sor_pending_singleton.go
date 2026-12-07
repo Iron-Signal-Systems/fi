@@ -83,7 +83,8 @@ type c1ReadyOwner struct{
     active map[c1ReadyGenerationKey]string
     initialLedgerReconciled bool // only set after first clean ledger transaction commits under singleton
     failed error
-    maxGenerations int
+    maxGenerations int // A admission limit
+    rollingInFlightMax int // separate A+B retained envelope; zero for finite runs
     peakActive int
     deferredPlans map[c1ReadyGenerationKey]*c1V1Plan
 }

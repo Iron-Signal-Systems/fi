@@ -131,3 +131,66 @@ func TestC1RollingReadyExpandedCapacity(t *testing.T){
         }
     }
 }
+
+
+// A=1 and B=1: the next generation must begin A while the first
+// generation is still waiting for independent B. Neither original can
+// retire before its own B proof. Total retained work remains bounded.
+func TestC1RollingReadyADrainRefillsWhileBBlocked(t *testing.T){
+    ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+    defer cancel()
+    items:=[]c1ReadyWork{
+        {source:"a",marker:"one",identity:c1ReadyReceiptIdentity{generationID:"1"}},
+        {source:"a",marker:"two",identity:c1ReadyReceiptIdentity{generationID:"2"}},
+        {source:"a",marker:"three",identity:c1ReadyReceiptIdentity{generationID:"3"}},
+    }
+    var mu sync.Mutex
+    retired:=make(map[string]bool)
+    aStarted:=make(chan string,3)
+    bStarted:=make(chan string,3)
+    releaseFirst:=make(chan struct{})
+    releaseSecond:=make(chan struct{})
+    scan:=func(active map[c1RollingReadyKey]c1ReadyWork)([][]c1ReadyWork,error){
+        mu.Lock();defer mu.Unlock()
+        var q []c1ReadyWork
+        for _,item:=range items{
+            if _,ok:=active[c1RollingReadyKey{item.source,item.marker}];!ok&&!retired[item.marker]{q=append(q,item)}
+        }
+        return [][]c1ReadyWork{q},nil
+    }
+    run:=func(ctx context.Context,item c1ReadyWork)error{
+        aStarted<-item.marker
+        ticket:=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket)
+        end,err:=ticket.beginBTail(ctx)
+        if err!=nil{return err}
+        defer end()
+        bStarted<-item.marker
+        if item.marker=="one"{
+            select{case <-releaseFirst:case <-ctx.Done():return ctx.Err()}
+        }else if item.marker=="two"{
+            select{case <-releaseSecond:case <-ctx.Done():return ctx.Err()}
+        }
+        mu.Lock();retired[item.marker]=true;mu.Unlock()
+        return nil
+    }
+    done:=make(chan error,1)
+    go func(){done<-c1RunRollingReady(ctx,1,10*time.Millisecond,scan,run)}()
+    defer func(){cancel();select{case <-done:case <-time.After(time.Second):t.Error("scheduler failed to drain")}}()
+    expect:=func(ch <-chan string,want string){
+        t.Helper()
+        select{case got:=<-ch:if got!=want{t.Fatalf("got %s want %s",got,want)}
+        case <-ctx.Done():t.Fatalf("missing %s",want)}
+    }
+    expect(aStarted,"one")
+    expect(bStarted,"one")
+    expect(aStarted,"two")
+    select{case got:=<-aStarted:t.Fatalf("retained envelope exceeded: %s",got);case <-time.After(30*time.Millisecond):}
+    select{case got:=<-bStarted:t.Fatalf("B capacity exceeded: %s",got);default:}
+    mu.Lock();n:=len(retired);mu.Unlock()
+    if n!=0{t.Fatal("retirement preceded B completion")}
+    close(releaseFirst)
+    expect(bStarted,"two")
+    expect(aStarted,"three")
+    close(releaseSecond)
+    expect(bStarted,"three")
+}
