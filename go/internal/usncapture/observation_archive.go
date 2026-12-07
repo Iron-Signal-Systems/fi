@@ -158,3 +158,14 @@ func DecodeObservationArchive(ctx context.Context,payload []byte,w ObservationAr
  if err:=ctx.Err();err!=nil{return zero,err}
  return result,nil
 }
+
+// ObservationArchiveKey identifies the original source epoch and interval
+// start, not the compressed bytes, processing attempt or chosen path.
+// A different group or digest at the same cursor must conflict with the
+// existing immutable route rather than generate another object name.
+func ObservationArchiveKey(before Cursor)(string,error){
+ if err:=validateCursor(before);err!=nil{return "",err}
+ raw,err:=json.Marshal(struct{Version string; Before Cursor}{"fi-usn-observation-archive-key/1",before})
+ if err!=nil{return "",err}
+ return retentionHash(raw),nil
+}

@@ -80,3 +80,17 @@ func TestRoutedEvidenceRejectsUncertainOrChangedFiles(t *testing.T){
   })
  }
 }
+
+func TestArchiveRouteUsesPoolEvenWhenWorkingAvailable(t *testing.T){
+ r,f:=routedFixture(t)
+ key:=strings.Repeat("e",64);data:=[]byte("compressed archive")
+ result,err:=r.writeImmutableEvidence(context.Background(),key,data,true)
+ if err!=nil||result.Destination!=ficustody.SpilloverDestination||len(f.requests)!=1||f.requests[0]!="spill"{t.Fatal(result,err,f.requests)}
+ f.denies["spill"]=ficustody.ErrWorkingCapacity
+ if _,err:=r.writeImmutableEvidence(context.Background(),strings.Repeat("f",64),data,true);!errors.Is(err,ficustody.ErrWorkingCapacity){t.Fatal(err)}
+ if len(f.requests)!=2||f.requests[1]!="spill"{t.Fatal("archive fell back to working")}
+ if again,err:=r.writeImmutableEvidence(context.Background(),key,data,true);err!=nil||again!=result||len(f.requests)!=2{t.Fatal("archive replay allocated again",err)}
+ other:=strings.Repeat("1",64)
+ if _,err:=r.WriteImmutableEvidence(context.Background(),other,data);err!=nil{t.Fatal(err)}
+ if _,err:=r.writeImmutableEvidence(context.Background(),other,data,true);!errors.Is(err,ficustody.ErrReclamationProof){t.Fatal("existing working route relocated",err)}
+}

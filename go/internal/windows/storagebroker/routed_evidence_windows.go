@@ -103,6 +103,13 @@ func routedWriteNew(path string,raw []byte)error{
 // payload until return. Restart may resume a clean intent-only object on
 // its original destination, never an uncertain provisional write.
 func(r *ProducerCustodyRoutes) WriteImmutableEvidence(ctx context.Context,key string,payload []byte)(RoutedEvidence,error){
+ return r.writeImmutableEvidence(ctx,key,payload,false)
+}
+
+// Archive transfers must consume pool capacity rather than make a second
+// retained copy inside the producer's working allowance. Existing intents
+// are still authoritative; a working-route conflict is never relocated.
+func(r *ProducerCustodyRoutes) writeImmutableEvidence(ctx context.Context,key string,payload []byte,poolOnly bool)(RoutedEvidence,error){
  var zero RoutedEvidence
  if r==nil||r.working==nil||r.spillover==nil||ctx==nil||len(key)!=64||len(payload)==0||len(payload)>maxRoutedEvidenceBytes||
   !filepath.IsAbs(r.workingPath)||!filepath.IsAbs(r.spilloverPath)||r.workingPath==r.spilloverPath{return zero,ficustody.ErrAccountingAccess}
@@ -142,6 +149,7 @@ func(r *ProducerCustodyRoutes) WriteImmutableEvidence(ctx context.Context,key st
   }
  }
  result:=func(c candidate)RoutedEvidence{return RoutedEvidence{c.destination,c.dataPath,digest,uint64(len(payload))}}
+ if poolOnly&&selected==0{return zero,errors.Join(ficustody.ErrReclamationProof,candidates[0].capacity.Poison())}
  if selected>=0&&candidates[selected].data{return result(candidates[selected]),nil}
  if err:=ctx.Err();err!=nil{return zero,err}
  var reservation ProducerCustodyReservation
@@ -151,7 +159,7 @@ func(r *ProducerCustodyRoutes) WriteImmutableEvidence(ctx context.Context,key st
   // enum. Never reserve fewer bytes than the selected intent requires.
   if len(candidates[0].raw)!=len(candidates[1].raw){return zero,ficustody.ErrAccountingAccess}
   charge=uint64(len(payload)+len(candidates[0].raw))
-  reservation,err=r.Reserve(charge)
+  if poolOnly{reservation,err=r.ReserveAt(ficustody.SpilloverDestination,charge)}else{reservation,err=r.Reserve(charge)}
   if err!=nil{return zero,err}
   switch reservation.Destination{
   case ficustody.WorkingDestination:selected=0

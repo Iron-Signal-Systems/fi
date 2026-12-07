@@ -30,6 +30,13 @@ func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t
  // No observation checkpoint exists: archival eligibility is source-owned.
  raw,w,ok,err:=PrepareObservationArchive(ctx,dir,anchor)
  if err!=nil||!ok||w.After!=store.ProcessingCursor(){t.Fatalf("archive: %t %v",ok,err)}
+ key,err:=ObservationArchiveKey(anchor)
+ if err!=nil||!validCaptureSHA256(key){t.Fatal("archive key",err)}
+ again,againWitness,ok,err:=PrepareObservationArchive(ctx,dir,anchor)
+ if err!=nil||!ok||againWitness!=w||!reflect.DeepEqual(raw,again){t.Fatal("archive retry changed",err)}
+ other:=anchor;other.NextUSN=w.After.NextUSN
+ otherKey,err:=ObservationArchiveKey(other)
+ if err!=nil||otherKey==key{t.Fatal("different interval key collision",err)}
  got,err:=DecodeObservationArchive(ctx,raw,w,anchor)
  if err!=nil||!reflect.DeepEqual(group,got.Segments)||len(got.history)!=len(group){t.Fatalf("decode: %v",err)}
  // Simulate exact original working objects already retired after a future
