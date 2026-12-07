@@ -8,6 +8,7 @@ package storagebroker
 import (
  "path/filepath"
  "strings"
+ "sync"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
@@ -18,6 +19,7 @@ import (
 type ProducerCustodyRoutes struct{
  working,spillover *RootCapacity
  workingPath,spilloverPath string
+ transactionLocks [64]sync.Mutex
 }
 
 type ProducerCustodyReservation struct{
