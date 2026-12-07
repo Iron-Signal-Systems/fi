@@ -15,10 +15,12 @@ import (
     "time"
 )
 
-// One CPU budget for all live READY generations and families. Family tags
-// still select the exact preparer and telemetry; they do not own workers.
+// One CPU budget for all live READY generations, with independent family
+// holding cells. Workers rotate among runnable families; no family owns
+// a fixed worker population or must wait behind another family's FIFO.
 type c1SharedP5Executor struct{
-    tasks chan *privateP5Task
+    tasks [spoolDispatchFamilyCount]chan *privateP5Task
+    stop chan struct{} // closed only after every generation stream joins
     taskPool sync.Pool // wrapper only; never recycles signed bytes or decoded payload
     mu sync.Mutex // worker creation only; never acquired per completed record
     min,max int
@@ -41,11 +43,16 @@ func newC1SharedP5RuntimePool(ctx context.Context,max int)(*privateP5Pool,error)
     min:=2
     if max<min{min=max}
     p:=&privateP5Pool{ctx:owner,cancel:cancel,windowIndex:1,
-        shared:&c1SharedP5Executor{min:min,max:max,tasks:make(chan *privateP5Task,max)}}
+        shared:&c1SharedP5Executor{min:min,max:max,stop:make(chan struct{})}}
+    // Retain the original per-stream signed credit and byte bounds. Each
+    // family can hold a full stream's credit window independently.
+    for i:=range p.shared.tasks{
+        p.shared.tasks[i]=make(chan *privateP5Task,privateFamilyP3Credits)
+    }
     p.shared.mu.Lock()
     for p.shared.live.Load()<int64(min){p.spawnSharedP5Locked()}
     p.shared.mu.Unlock()
-    fmt.Printf("FI C1 SHARED P5 START workers_min=%d workers_max=%d ready_queue_max=%d family_tags=5 process_wide=true\n",min,max,max)
+    fmt.Printf("FI C1 SHARED P5 START workers_min=%d workers_max=%d family_queues=%d queue_per_family=%d process_wide=true fair_dispatch=true\n",min,max,spoolDispatchFamilyCount,privateFamilyP3Credits)
     return p,nil
 }
 
@@ -57,12 +64,15 @@ func(p *privateP5Pool)spawnSharedP5Locked(){
     p.wg.Add(1)
     go func(){
         defer p.wg.Done()
-        for task:=range e.tasks{
+        next:=id%int(spoolDispatchFamilyCount)
+        for {
+            task,ok:=e.nextTask(&next)
+            if !ok{return}
             s:=task.stream
             family:=task.line.headerFamily
             busy:=e.busy.Add(1)
             c1P5RaisePeak(&e.peakBusy,busy)
-            s.onAssign(family,false,len(e.tasks))
+            s.onAssign(family,false,len(e.tasks[family]))
             if s.ctx.Err()==nil{
                 stat:=&s.telemetry.Lanes[family].WorkersStats[id]
                 started:=time.Now()
@@ -87,6 +97,8 @@ func(p *privateP5Pool)spawnSharedP5Locked(){
 func(p *privateP5Pool)submitSharedP5(task *privateP5Task)error{
     e:=p.shared
     if err:=task.stream.ctx.Err();err!=nil{return err}
+    family:=task.line.headerFamily
+    if family>=spoolDispatchFamilyCount{return errors.New("FI C1 P5: invalid preparation family")}
     demand:=e.outstanding.Add(1)
     // Once the executor is warm, no reader or worker takes the growth
     // mutex. Recheck under the lock only when a new worker is needed.
@@ -98,11 +110,38 @@ func(p *privateP5Pool)submitSharedP5(task *privateP5Task)error{
         e.mu.Unlock()
     }
     select{
-    case e.tasks<-task:return nil
+    case e.tasks[family]<-task:return nil
     case <-task.stream.ctx.Done():
         e.outstanding.Add(-1)
         return task.stream.ctx.Err()
     }
+}
+
+// Prefer a rotating scan of the independent holding cells. A worker only
+// blocks when no family is ready; the blocking select wakes immediately on
+// any new family. No queue lock or coordinator serializes preparation.
+func(e *c1SharedP5Executor)nextTask(next *int)(*privateP5Task,bool){
+    n:=int(spoolDispatchFamilyCount)
+    for offset:=0;offset<n;offset++{
+        i:=(*next+offset)%n
+        select{
+        case task:=<-e.tasks[i]:
+            *next=(i+1)%n
+            return task,true
+        default:
+        }
+    }
+    var task *privateP5Task
+    select{
+    case <-e.stop:return nil,false
+    case task=<-e.tasks[spoolDispatchSecurity]:
+    case task=<-e.tasks[spoolDispatchFile]:
+    case task=<-e.tasks[spoolDispatchCoverage]:
+    case task=<-e.tasks[spoolDispatchUSN]:
+    case task=<-e.tasks[spoolDispatchOther]:
+    }
+    *next=(int(task.line.headerFamily)+1)%n
+    return task,true
 }
 
 // Most records do not establish a new peak. The common path is one load;

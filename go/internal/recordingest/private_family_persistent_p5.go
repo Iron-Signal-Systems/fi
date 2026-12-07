@@ -299,8 +299,9 @@ func (p *privateP5Pool) Close(){
     p.closeOnce.Do(func(){
         if p.shared!=nil{
             // The READY owner joins all generation streams before Close.
-            // Join the FIFO workers rather than abandoning admitted tasks.
-            close(p.shared.tasks)
+            // All family queues have drained with their owning sessions.
+            // Wake the idle workers without closing a live producer queue.
+            close(p.shared.stop)
             p.wg.Wait()
             p.cancel()
             fmt.Printf("FI C1 SHARED P5 STOP workers=%d peak_busy=%d processed=%d joined=true\n",
@@ -350,7 +351,7 @@ func (p *privateP5Pool) newStream(
     }
     for i:=0;i<privateFamilyP3Credits;i++ {s.credits<-struct{}{}}
     if p.shared!=nil{
-        fmt.Printf("FI C1 P5 SESSION mode=shared_cpu family_tags=5 process_workers_max=%d credits=%d max_pending_bytes=%d ordered_delivery=true\n",
+        fmt.Printf("FI C1 P5 SESSION mode=shared_cpu family_queues=5 process_workers_max=%d credits=%d max_pending_bytes=%d ordered_delivery=true\n",
             workerMax,privateFamilyP3Credits,privateFamilyP3Bytes)
     }else{
         fmt.Printf("FI FAMILY P3 SCHEDULER lanes=5 mode=persistent priority_fill=true min_workers=2 max_workers=32 max_worker_slots=160 credits=32 max_pending_bytes=%d sql_writers=1 atomic_window=true\n",
@@ -386,7 +387,7 @@ func (p *privateP5Pool) newStream(
                         s.privateFamilyBudget.release(int64(len(raw)))
                         return err
                     }
-                    if n:=len(p.shared.tasks);n>stat.PeakDepth{stat.PeakDepth=n}
+                    if n:=len(p.shared.tasks[family]);n>stat.PeakDepth{stat.PeakDepth=n}
                     return nil
                 }
                 task:=&privateP5Task{line:row,stream:sess}
