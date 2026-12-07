@@ -18,6 +18,21 @@ import (
 type c1RollingReadyKey struct{source,marker string}
 type c1RollingReadyResult struct{key c1RollingReadyKey;err error}
 
+type c1RollingDeferred struct{until time.Time; delay time.Duration}
+
+// Bound retry overhead even when a source has unrecoverable historical
+// gaps. Unrelated acceptances do not prove an exact dependency arrived.
+func c1RollingNextDeferred(prior c1RollingDeferred,now time.Time,poll time.Duration)c1RollingDeferred{
+    const ceiling=60*time.Second
+    delay:=poll
+    maxDelay:=ceiling
+    if poll>maxDelay{maxDelay=poll}
+    if prior.delay>0{
+        if prior.delay>=maxDelay/2{delay=maxDelay}else{delay=prior.delay*2}
+    }
+    return c1RollingDeferred{until:now.Add(delay),delay:delay}
+}
+
 // Continuous operation requires the same process singleton and shared SQL
 // executor as the finite pass. No generation/receipt authority is changed.
 func RunC1SoRLocalReadyContinuous(ctx context.Context,c C1SoRLocalConfig,
@@ -83,7 +98,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
     run func(context.Context,c1ReadyWork)error)error{
     if limit<1||limit>C1MaxReadyGenerations||poll<=0{return errors.New("FI C1 rolling READY: invalid capacity")}
     active:=make(map[c1RollingReadyKey]c1ReadyWork)
-    deferred:=make(map[c1RollingReadyKey]time.Time)
+    deferred:=make(map[c1RollingReadyKey]c1RollingDeferred)
     results:=make(chan c1RollingReadyResult,limit)
     ticker:=time.NewTicker(poll)
     defer ticker.Stop()
@@ -98,7 +113,9 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
             if err!=nil{first=err}else{
                 listed:=make(map[c1RollingReadyKey]bool)
                 for _,q:=range queues{for _,item:=range q{listed[c1RollingReadyKey{item.source,item.marker}]=true}}
-                for key:=range deferred{if !listed[key]{delete(deferred,key)}}
+                for key:=range deferred{
+                    if _,running:=active[key];!running&&!listed[key]{delete(deferred,key)}
+                }
                 now:=time.Now()
                 for len(active)<limit&&len(queues)>0{
                     chosen:=-1
@@ -108,7 +125,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                         for len(queues[idx])>0{
                             candidate:=queues[idx][0];queues[idx]=queues[idx][1:]
                             key:=c1RollingReadyKey{candidate.source,candidate.marker}
-                            if until,ok:=deferred[key];ok&&now.Before(until){continue}
+                            if retry,ok:=deferred[key];ok&&now.Before(retry.until){continue}
                             if _,ok:=active[key];ok{continue}
                             // Never admit an older (including retried) item
                             // behind a newer active ticket of this source.
@@ -124,7 +141,6 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                     if chosen<0{break}
                     nextSource=(chosen+1)%len(queues)
                     key:=c1RollingReadyKey{item.source,item.marker}
-                    delete(deferred,key)
                     ticket:=&c1ReadyTicket{done:make(chan struct{})}
                     for _,prior:=range active{
                         if prior.source==item.source{ticket.prerequisites=append(ticket.prerequisites,prior.ticket)}
@@ -154,11 +170,13 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
             item:=active[result.key]
             delete(active,result.key)
             if errors.Is(result.err,errC1V1DependencyDeferred){
-                deferred[result.key]=time.Now().Add(poll)
-                fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true\n",item.source,item.identity.generationID)
+                retry:=c1RollingNextDeferred(deferred[result.key],time.Now(),poll)
+                deferred[result.key]=retry
+                fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true retry_delay=%s\n",item.source,item.identity.generationID,retry.delay)
             }else if result.err!=nil{first=result.err}else{
-                // A new acceptance may satisfy a previously deferred origin.
-                clear(deferred)
+                // Only this exact accepted marker is retired. Other
+                // dependencies are rechecked on their own bounded timers.
+                delete(deferred,result.key)
                 fmt.Printf("FI C1 ROLLING READY RETIRED source=%s generation=%s records=%d active=%d\n",item.source,item.identity.generationID,item.ticket.records,len(active))
             }
             refresh=true

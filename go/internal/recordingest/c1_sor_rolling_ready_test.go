@@ -131,3 +131,48 @@ func TestC1RollingReadyExpandedCapacity(t *testing.T){
         }
     }
 }
+
+// The old clear-all-on-Accepted behavior allowed unrelated small
+// generations to repeatedly pull historical orphans into admission.
+func TestC1RollingDeferredBackoffBound(t *testing.T){
+    now:=time.Unix(1000,0)
+    var retry c1RollingDeferred
+    for _,want:=range []time.Duration{5*time.Second,10*time.Second,20*time.Second,40*time.Second,60*time.Second,60*time.Second}{
+        retry=c1RollingNextDeferred(retry,now,5*time.Second)
+        if retry.delay!=want||!retry.until.Equal(now.Add(want)){t.Fatalf("retry=%+v want=%s",retry,want)}
+        now=retry.until
+    }
+}
+func TestC1RollingReadyUnrelatedAcceptanceDoesNotResetDeferred(t *testing.T){
+    ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+    defer cancel()
+    missing:=c1ReadyWork{source:"a",marker:"missing",identity:c1ReadyReceiptIdentity{generationID:"1"}}
+    other:=c1ReadyWork{source:"a",marker:"other",identity:c1ReadyReceiptIdentity{generationID:"2"}}
+    var mu sync.Mutex
+    completed:=false
+    attempts:=make(chan time.Time,4)
+    scan:=func(active map[c1RollingReadyKey]c1ReadyWork)([][]c1ReadyWork,error){
+        mu.Lock();defer mu.Unlock()
+        var q []c1ReadyWork
+        if _,ok:=active[c1RollingReadyKey{"a","missing"}];!ok{q=append(q,missing)}
+        if _,ok:=active[c1RollingReadyKey{"a","other"}];!ok&&!completed{q=append(q,other)}
+        return [][]c1ReadyWork{q},nil
+    }
+    run:=func(ctx context.Context,item c1ReadyWork)error{
+        if item.marker=="missing"{
+            select{case attempts<-time.Now():case <-ctx.Done():return ctx.Err()}
+            return errC1V1DependencyDeferred
+        }
+        mu.Lock();completed=true;mu.Unlock()
+        return nil
+    }
+    const poll=80*time.Millisecond
+    done:=make(chan error,1)
+    go func(){done<-c1RunRollingReady(ctx,1,poll,scan,run)}()
+    defer func(){cancel();select{case <-done:case <-time.After(time.Second):t.Error("scheduler failed to drain")}}()
+    var first,second,third time.Time
+    select{case first=<-attempts:case <-ctx.Done():t.Fatal("first missing admission absent")}
+    select{case second=<-attempts:case <-ctx.Done():t.Fatal("second missing admission absent")}
+    select{case third=<-attempts:case <-ctx.Done():t.Fatal("third missing admission absent")}
+    if second.Sub(first)<poll||third.Sub(second)<2*poll{t.Fatalf("unrelated acceptance or scan reset retry: %s %s",second.Sub(first),third.Sub(second))}
+}
