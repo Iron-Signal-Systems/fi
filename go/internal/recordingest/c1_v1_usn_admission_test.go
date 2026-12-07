@@ -61,3 +61,30 @@ func TestC1V1ReceiverInventorySkipsNonselectiveDataOnly(t *testing.T){
  g.receiverUSNKindIndex=nil
  if _,err=c1V1ScanAdmission(ctx,g);err==nil{t.Fatal("old cache bypassed original scan")}
 }
+
+func TestC1V1AdmissionWindowLimitsAreNotGenerationLimits(t *testing.T){
+ p:=&c1V1Plan{selectiveBytes:c1V1SelectiveMaxBytes-1}
+ if c1V1AdmissionWindowFull(p,1,1)||!c1V1AdmissionWindowFull(p,2,1){t.Fatal("signed byte window boundary")}
+ p=&c1V1Plan{triggers:c1V1MaxTriggers-1}
+ if c1V1AdmissionWindowFull(p,1,1)||!c1V1AdmissionWindowFull(p,1,2){t.Fatal("trigger window boundary")}
+ p=&c1V1Plan{demands:make([]c1V1Demand,c1V1SelectiveMaxRows)}
+ if !c1V1AdmissionWindowFull(p,1,1){t.Fatal("row window boundary")}
+ p=&c1V1Plan{}
+ if c1V1AdmissionWindowFull(p,1,1){t.Fatal("fresh proof window rejected")}
+}
+func TestC1V1ExternalOnlyWindowEligibility(t *testing.T){
+ g:=&PreparedGeneration{
+  Batches:[]PreparedBatch{{},{}},
+  receiverUSNKindIndex:[]generationrecorder.ReceiverUSNBatchKinds{
+   {Records:1,Bytes:100,Flags:generationrecorder.ReceiverUSNKindSelective},
+   {Records:1,Bytes:100,Flags:generationrecorder.ReceiverUSNKindSelective},
+  },
+ }
+ if !c1V1CanWindowAdmission(g){t.Fatal("type-separated selective inventory denied")}
+ for _,flags:=range []uint8{generationrecorder.ReceiverUSNKindRaw,generationrecorder.ReceiverUSNKindUnknown}{
+  g.receiverUSNKindIndex[1].Flags=flags
+  if c1V1CanWindowAdmission(g){t.Fatal("mixed or inconclusive inventory admitted")}
+ }
+ g.receiverUSNKindIndex=nil
+ if c1V1CanWindowAdmission(g){t.Fatal("missing inventory admitted")}
+}
