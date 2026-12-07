@@ -192,7 +192,7 @@ func(t *privateC1CommitReady) FinishCommitted()error{
 }
 
 // Validate all durable group notifications before waiting for the B tail.
-// FINAL must remain withheld until the exclusive source fence is acquired.
+// FINAL must remain withheld until every exact signed group has drained.
 func(t *privateC1CommitReady) ValidateDrained()error{
     if t==nil{return errors.New("FI C1 committed readiness: missing tracker")}
     t.mu.Lock()

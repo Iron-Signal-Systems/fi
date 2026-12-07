@@ -735,11 +735,6 @@ func(w *privateC1FiveSQL) writeFamily(ctx context.Context,lane *privateC1SQLLane
 }
 
 func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1SQLLane,conn *pgx.Conn,rows []privateP6Record)(returnErr error){
-    if w.readyOwner!=nil{
-        fence:=w.readyOwner.sourceFence(w.sourceID)
-        fence.RLock()
-        defer fence.RUnlock()
-    }
     lane.mu.Lock()
     previous:=lane.err
     lane.mu.Unlock()
@@ -893,11 +888,6 @@ func privateC1PostCommitFailpoint(f privateP6Family) bool {
 
 // Only the source goroutine uses the ordered PostgreSQL parent connection.
 func(w *privateC1FiveSQL) writeSource(ctx context.Context,rows []privateP6Record)error{
-    if w.readyOwner!=nil{
-        fence:=w.readyOwner.sourceFence(w.sourceID)
-        fence.RLock()
-        defer fence.RUnlock()
-    }
     startedSource:=time.Now()
     tx,err:=w.parent.Begin(ctx)
     beginWall:=time.Since(startedSource)

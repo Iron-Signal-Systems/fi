@@ -198,10 +198,7 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
     owner:=s.readyOwner
     key:=c1ReadyGenerationKey{source:start.SourceID,generation:start.GenerationID}
     if owner!=nil{
-        // Match SQL writer lock order: source, then owner.
-        fence:=owner.sourceFence(start.SourceID)
-        fence.RLock()
-        defer fence.RUnlock()
+        // Serialize only registration of the exact generation ledger.
         owner.mu.Lock()
         defer owner.mu.Unlock()
         if owner.failed!=nil{return nil,owner.failed}
@@ -285,27 +282,36 @@ func(s *C1SoRService)finalProofDirectCanonical(ctx context.Context,
     s.publishing=true
     expected,batches,publisher,worker:=s.session.expectedRecords,len(s.session.sourceBatches),s.PublisherDSN,s.DSN
     plan:=s.verifier.plan
-    fenced:=s.readyOwner!=nil&&s.finalSourceFence==s.readyOwner.sourceFence(f.SourceID)
-    if s.readyOwner!=nil&&!fenced{
-        s.failed=errors.New("C1 direct: final independent proof lacks exclusive source fence")
-        s.publishing=false
-        s.mu.Unlock()
-        return c1handoff.FinalNone,s.failed
+    ownedDrain:=s.readyOwner!=nil
+    if ownedDrain{
+        key:=c1ReadyGenerationKey{source:f.SourceID,generation:f.GenerationID}
+        if !s.readyRegistered||s.readyKey!=key{
+            s.failed=errors.New("C1 direct: independent proof lacks exact generation ownership")
+        }else{
+            s.failed=s.readyOwner.validateGeneration(key,f.ReceiptSHA256)
+        }
+        if s.failed!=nil{
+            s.publishing=false
+            s.mu.Unlock()
+            return c1handoff.FinalNone,s.failed
+        }
     }
     s.mu.Unlock()
 
-    // Normal READY A writes are insert-only and all same-source writes are
-    // excluded from before B's final snapshot through Accepted. B is the
-    // sole relational verifier. Explicit non-READY/recovery paths retain
-    // their old check until separately moved to the fenced protocol.
+    // A owns disjoint generation ledgers and cannot UPDATE/DELETE committed
+    // evidence. After its complete drain B proves the exact generation in
+    // one fresh snapshot, including prior Accepted origins and symmetric
+    // duplicate/overlap checks against referenced historical identities.
+    // If two drained generations conflict, the later snapshot must see the
+    // earlier one's fully committed evidence: both cannot pass. There is
+    // no need to stop unrelated source writes. Explicit recovery keeps its
+    // conservative historical publication path.
     verifyStarted:=time.Now()
-    if !fenced{err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)}
-    fmt.Printf("FI C1 PUBLISHER USN TIMING source=%s generation=%s elapsed_seconds=%.3f independent_b_only=%t\n",f.SourceID,f.GenerationID,time.Since(verifyStarted).Seconds(),fenced)
+    if !ownedDrain{err=c1VerifyDirectCanonicalUSN(ctx,worker,f.SourceID,f.GenerationID)}
+    fmt.Printf("FI C1 PUBLISHER USN TIMING source=%s generation=%s elapsed_seconds=%.3f independent_b_only=%t\n",f.SourceID,f.GenerationID,time.Since(verifyStarted).Seconds(),ownedDrain)
     journalStarted:=time.Now()
     if err==nil{
-        // The exclusive source fence is held through this transaction.
-        // Serialize only acceptance journal writers, not unrelated COPY.
-        if fenced{
+        if ownedDrain{
             err=c1DirectWriteAcceptedWithScope(ctx,publisher,f,expected,batches,proof,plan,true)
         }else{
             err=c1DirectWriteAccepted(ctx,publisher,f,expected,batches,proof,plan)
@@ -383,12 +389,12 @@ func c1DirectWriteAccepted(ctx context.Context,dsn string,
     return c1DirectWriteAcceptedWithScope(ctx,dsn,f,expected,batches,independentB,plan,false)
 }
 
-// sourceFenced is internal: only FinalProof after acquiring the exclusive
-// READY source fence may select the journal-only lock scope. Explicit
-// recovery retains the original full-table locking contract.
+// generationDrained is internal: only FinalProof after complete A drain,
+// independent B, exact READY ownership and singleton verification may use
+// journal-only publication. Explicit recovery retains full-table locks.
 func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
     f c1handoff.Frame,expected int64,batches int,independentB string,
-    plan c1NativeBPlan,sourceFenced bool)error{
+    plan c1NativeBPlan,generationDrained bool)error{
     if ctx==nil||f.Kind!=c1handoff.Drain||expected<=0||batches<=0||
         !canonicalDigest(independentB)||!canonicalDigest(f.ReceiptSHA256)||
         plan.SQLSchema!="fi"||plan.Start.Kind!=c1handoff.Start||
@@ -411,8 +417,8 @@ func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.ReadCommitted})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
-    // Preserve the exact canonical relation allowlist. The normal fenced
-    // path locks the journal alone, excluding competing acceptance INSERTs.
+    // Preserve the exact canonical relation allowlist. The normal drained
+    // generation path locks only the journal against competing acceptance INSERTs.
     // Explicit recovery still locks every canonical root table.
     normalized,err:=c1NormalizedUSNLayout(ctx,tx)
     if err!=nil{return err}
@@ -440,7 +446,7 @@ func c1DirectWriteAcceptedWithScope(ctx context.Context,dsn string,
     if len(names)!=len(allowed){
         return errors.New("C1 direct: canonical relation set changed")
     }
-    if sourceFenced{
+    if generationDrained{
         if _,err=tx.Exec(ctx,"LOCK TABLE fi.ingest_journal IN SHARE ROW EXCLUSIVE MODE");err!=nil{return err}
     }else{
         if _,err=tx.Exec(ctx,"LOCK TABLE "+strings.Join(names,",")+" IN SHARE MODE");err!=nil{return err}

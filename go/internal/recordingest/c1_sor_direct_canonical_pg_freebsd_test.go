@@ -284,10 +284,6 @@ func c1TestDirectCanonicalSignedPostgres18(t *testing.T,ctx context.Context,
         if err!=nil{t.Fatal(err)}
         defer other.Rollback(context.Background())
         if _,err=other.Exec(ctx,"LOCK TABLE fi.source_record IN ROW EXCLUSIVE MODE");err!=nil{t.Fatal(err)}
-        owner:=&c1ReadyOwner{}
-        fence:=owner.sourceFence(source)
-        fence.Lock()
-        defer fence.Unlock()
         bounded,cancel:=context.WithTimeout(ctx,5*time.Second)
         defer cancel()
         if err=c1DirectWriteAcceptedWithScope(bounded,publisherDSN,drain,1,1,proof,plan,true);err!=nil{
