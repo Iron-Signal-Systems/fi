@@ -192,9 +192,51 @@ ON CONFLICT DO NOTHING`));err!=nil{return err}
  // A shared event fact is not proof that the specific signed origin
  // exists. Check its original ledger and (for scoped origin) capture
  // envelope independently, before granting any provenance link.
- if err=tx.QueryRow(ctx,s.sql(`
+ if bad,err=s.originConflict(ctx,tx,raw);err!=nil{return err}
+ if bad{return errors.New("normalized USN exact signed origin conflict")}
+ q:=`INSERT INTO fi_ci_usn_normalized.scoped_origin SELECT source_record_id,interval_id,ordinal,scope_class,scope_reason FROM pg_temp.fi_usn_normalized_stage`
+ if raw{q=`INSERT INTO fi_ci_usn_normalized.raw_origin SELECT source_record_id,interval_id,ordinal FROM pg_temp.fi_usn_normalized_stage`}
+ tag,err:=tx.Exec(ctx,s.sql(q))
+ if err!=nil{return err}
+ if tag.RowsAffected()!=copied{return errors.New("compact normalized origin short insert")}
+ _,err=tx.Exec(ctx,"TRUNCATE pg_temp.fi_usn_normalized_stage")
+ return err
+}
+
+ 
+// Raw origins have a distinct signed source record for each event. Keep
+// indexed point probes for these bounded rows; no scoped-envelope join.
+const normalizedUSNRawOriginProofSQL = `
 SELECT EXISTS(
  SELECT 1 FROM pg_temp.fi_usn_normalized_stage s
+ JOIN fi_ci_usn_normalized.interval i ON i.id=s.interval_id
+ LEFT JOIN LATERAL (
+  SELECT sr.record_kind,sr.scope_id,g.source_id
+  FROM fi.source_record sr
+  JOIN fi.source_batch b ON b.source_batch_id=sr.source_batch_id
+  JOIN fi.recorded_generation g ON g.recorded_generation_id=b.recorded_generation_id
+  WHERE sr.source_record_id=s.source_record_id OFFSET 0
+ ) ledger ON true
+ WHERE ledger.source_id IS DISTINCT FROM i.source_id
+ OR ledger.record_kind IS DISTINCT FROM 'USNVolumeChange'
+ OR ledger.scope_id IS DISTINCT FROM i.capture_scope_id
+ OR s.scope_class IS NOT NULL OR s.scope_reason IS NOT NULL
+)`
+
+// A scoped signed origin can contain thousands of child events. Prove
+// its immutable ledger and envelope once per distinct origin/interval,
+// rather than executing the same correlated probes for every child.
+// MAX and BOOL_OR preserve the previous per-row rejection predicates;
+// exact event-field, USN and lower-ordinal checks remain in flush.
+const normalizedUSNScopedOriginProofSQL = `
+WITH origins AS MATERIALIZED (
+ SELECT source_record_id,interval_id,max(ordinal) AS max_ordinal,
+        bool_or(scope_class IS NULL OR scope_reason IS NULL) AS missing_scope
+ FROM pg_temp.fi_usn_normalized_stage
+ GROUP BY source_record_id,interval_id
+)
+SELECT EXISTS(
+ SELECT 1 FROM origins s
  JOIN fi_ci_usn_normalized.interval i ON i.id=s.interval_id
  LEFT JOIN LATERAL (
   SELECT sr.record_kind,sr.scope_id,g.source_id
@@ -207,29 +249,25 @@ SELECT EXISTS(
   SELECT c.source_record_id,c.capture_scope_id,c.governed_scope_id,c.journal_id,
          c.start_usn,c.next_usn,c.source_batch_sha256,c.source_record_count,
          c.included_record_count
-  FROM fi.usn_scoped_capture c WHERE c.source_record_id=s.source_record_id AND NOT $1
+  FROM fi.usn_scoped_capture c WHERE c.source_record_id=s.source_record_id
   OFFSET 0
  ) c ON true
  WHERE ledger.source_id IS DISTINCT FROM i.source_id
- OR ($1 AND (ledger.record_kind IS DISTINCT FROM 'USNVolumeChange'
-          OR ledger.scope_id IS DISTINCT FROM i.capture_scope_id
-          OR s.scope_class IS NOT NULL OR s.scope_reason IS NOT NULL))
- OR (NOT $1 AND (ledger.record_kind IS DISTINCT FROM 'USNScopedCapture'
-          OR c.source_record_id IS NULL
-          OR ledger.scope_id IS DISTINCT FROM c.governed_scope_id
-          OR ROW(c.capture_scope_id,c.journal_id,c.start_usn,c.next_usn,c.source_batch_sha256,c.source_record_count)
-             IS DISTINCT FROM ROW(i.capture_scope_id,i.journal_id,i.start_usn,i.next_usn,i.digest,i.record_count)
-          OR s.ordinal>=c.included_record_count
-          OR s.scope_class IS NULL OR s.scope_reason IS NULL))
-)`),raw).Scan(&bad);err!=nil{return err}
- if bad{return errors.New("normalized USN exact signed origin conflict")}
- q:=`INSERT INTO fi_ci_usn_normalized.scoped_origin SELECT source_record_id,interval_id,ordinal,scope_class,scope_reason FROM pg_temp.fi_usn_normalized_stage`
- if raw{q=`INSERT INTO fi_ci_usn_normalized.raw_origin SELECT source_record_id,interval_id,ordinal FROM pg_temp.fi_usn_normalized_stage`}
- tag,err:=tx.Exec(ctx,s.sql(q))
- if err!=nil{return err}
- if tag.RowsAffected()!=copied{return errors.New("compact normalized origin short insert")}
- _,err=tx.Exec(ctx,"TRUNCATE pg_temp.fi_usn_normalized_stage")
- return err
+ OR ledger.record_kind IS DISTINCT FROM 'USNScopedCapture'
+ OR c.source_record_id IS NULL
+ OR ledger.scope_id IS DISTINCT FROM c.governed_scope_id
+ OR ROW(c.capture_scope_id,c.journal_id,c.start_usn,c.next_usn,c.source_batch_sha256,c.source_record_count)
+    IS DISTINCT FROM ROW(i.capture_scope_id,i.journal_id,i.start_usn,i.next_usn,i.digest,i.record_count)
+ OR s.max_ordinal>=c.included_record_count
+ OR s.missing_scope
+)`
+
+func(s normalizedUSNStore) originConflict(ctx context.Context,tx pgx.Tx,raw bool)(bool,error){
+ q:=normalizedUSNScopedOriginProofSQL
+ if raw{q=normalizedUSNRawOriginProofSQL}
+ var bad bool
+ err:=tx.QueryRow(ctx,s.sql(q)).Scan(&bad)
+ return bad,err
 }
 
 

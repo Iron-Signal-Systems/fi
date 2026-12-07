@@ -104,6 +104,36 @@ func proveCompactNormalizedUSNScale(t *testing.T,ctx context.Context,tx pgx.Tx,s
   if err:=store.flush(ctx,tx,[]normalizedUSNRow{wrong},true);err==nil||err.Error()!="normalized USN exact signed origin conflict"{t.Fatalf("wrong signed origin not rejected: %v",err)}
   exec("ROLLBACK TO SAVEPOINT compact_wrong_origin")
   exec("RELEASE SAVEPOINT compact_wrong_origin")
+  // Exercise the grouped proof directly with multiple children of one
+  // signed capture. A bad last ordinal or a single null scope must
+  // invalidate the entire group, not just its representative row.
+  exec("SAVEPOINT compact_grouped_origin_proof")
+  if len(f.value.Included)<2{t.Fatal("grouped origin fixture requires multiple children")}
+  sample:=make([]normalizedUSNRow,0,2)
+  for j,e:=range f.value.Included[:2]{
+   sample=append(sample,normalizedUSNRow{source:f.sourceRecordID,interval:intervalIDs[0],ordinal:j,event:e.Source,class:e.Class,reason:e.Reason})
+  }
+  if n,err:=tx.CopyFrom(ctx,pgx.Identifier{"pg_temp","fi_usn_normalized_stage"},normalizedUSNColumns,&normalizedUSNCursor{rows:sample});err!=nil||n!=2{t.Fatalf("grouped origin stage: %d %v",n,err)}
+  checkGroup:=func(want bool){
+   t.Helper()
+   if bad,err:=store.originConflict(ctx,tx,false);err!=nil||bad!=want{t.Fatalf("grouped origin conflict=%t want=%t err=%v",bad,want,err)}
+  }
+  checkGroup(false)
+  exec("SAVEPOINT compact_grouped_bad_ordinal")
+  exec("UPDATE pg_temp.fi_usn_normalized_stage SET ordinal=(SELECT included_record_count FROM fi.usn_scoped_capture WHERE source_record_id=$1) WHERE ordinal=1",f.sourceRecordID)
+  checkGroup(true)
+  exec("ROLLBACK TO SAVEPOINT compact_grouped_bad_ordinal")
+  exec("RELEASE SAVEPOINT compact_grouped_bad_ordinal")
+  exec("SAVEPOINT compact_grouped_bad_scope")
+  exec("UPDATE pg_temp.fi_usn_normalized_stage SET scope_reason=NULL WHERE ordinal=1")
+  checkGroup(true)
+  exec("ROLLBACK TO SAVEPOINT compact_grouped_bad_scope")
+  exec("RELEASE SAVEPOINT compact_grouped_bad_scope")
+  exec("UPDATE pg_temp.fi_usn_normalized_stage SET source_record_id=$1 WHERE ordinal=1",ids[0])
+  checkGroup(true)
+  exec("ROLLBACK TO SAVEPOINT compact_grouped_origin_proof")
+  exec("RELEASE SAVEPOINT compact_grouped_origin_proof")
+  t.Log("FI NORMALIZED GROUPED ORIGIN PROOF PASS exact_origin=true child_ordinal_bound=true child_null_scope_rejected=true")
   second:=load(!rawFirst)
   var facts,raw,scoped int64
   if err:=tx.QueryRow(ctx,`SELECT (SELECT count(*) FROM fi_ci_usn_normalized.event),(SELECT count(*) FROM fi_ci_usn_normalized.raw_origin),(SELECT count(*) FROM fi_ci_usn_normalized.scoped_origin)`).Scan(&facts,&raw,&scoped);err!=nil{t.Fatal(err)}
