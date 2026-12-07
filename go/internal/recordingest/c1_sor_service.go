@@ -39,7 +39,6 @@ type C1SoRService struct {
     readyOwner *c1ReadyOwner
     readyKey c1ReadyGenerationKey
     readyRegistered,readyAccepted bool
-    finalSourceFence *sync.RWMutex // exclusive source proof fence, released by Close
     mu sync.Mutex
     session *c1SoRCommitHandler
     pool *privateC1FiveSQL
@@ -249,10 +248,16 @@ func(s *C1SoRService) Commit(ctx context.Context,f c1handoff.Frame)error{
         // A's final SQL drain is complete. B has been verifying committed
         // groups in parallel; only final publication waits for its proof.
         if s.DirectCanonical&&s.readyOwner!=nil{
-            // Group readback may dominate the tail on small signed
-            // generations. Do not block any same-source writers while B
-            // is still proving already committed groups. FINAL remains
-            // withheld until the exclusive source fence is acquired.
+            // Every signed row belongs to this generation's immutable
+            // ledger. A's drain and exact durable groups seal that ledger.
+            // No other generation needs to stop before B reads it.
+            if !s.readyRegistered{
+                s.failed=errors.New("C1 direct: generation is not owned by READY")
+                return s.failed
+            }
+            if err:=s.readyOwner.validateGeneration(s.readyKey,f.ReceiptSHA256);err!=nil{
+                s.failed=err;return err
+            }
             if err:=s.commitReady.ValidateDrained();err!=nil{
                 s.failed=err;return err
             }
@@ -261,17 +266,7 @@ func(s *C1SoRService) Commit(ctx context.Context,f c1handoff.Frame)error{
                 s.failed=err;return fmt.Errorf("C1 fi-sor: independent B groups: %w",err)
             }
             fmt.Printf("FI C1 B GROUP TAIL TIMING source=%s generation=%s elapsed_seconds=%.3f source_fence_held=false\n",f.SourceID,f.GenerationID,time.Since(started).Seconds())
-            // A is drained and all B groups passed. The final relational
-            // snapshot and journal commit retain the original fence.
-            if s.finalSourceFence!=nil{
-                s.failed=errors.New("C1 direct: duplicate final source fence")
-                return s.failed
-            }
-            fence:=s.readyOwner.sourceFence(s.session.sourceID)
-            started=time.Now()
-            fence.Lock()
-            s.finalSourceFence=fence
-            fmt.Printf("FI C1 B SOURCE FENCE TIMING source=%s generation=%s acquire_seconds=%.3f\n",f.SourceID,f.GenerationID,time.Since(started).Seconds())
+            fmt.Printf("FI C1 B GENERATION PROOF source=%s generation=%s scope=generation source_fence_held=false\n",f.SourceID,f.GenerationID)
         }
         if err:=s.commitReady.FinishCommitted();err!=nil{
             s.failed=err;return err
@@ -369,10 +364,6 @@ func(s *C1SoRService)Close(){
     s.mu.Lock()
     defer s.mu.Unlock()
     if s.verifier!=nil{s.verifier.Stop();s.verifier=nil}
-    if s.finalSourceFence!=nil{
-        s.finalSourceFence.Unlock()
-        s.finalSourceFence=nil
-    }
     if s.pool!=nil{s.pool.Close();s.pool=nil}
     if s.replayRead!=nil{
         _=s.replayRead.Close(context.Background())

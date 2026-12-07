@@ -83,7 +83,6 @@ type c1ReadyOwner struct{
     active map[c1ReadyGenerationKey]string
     initialLedgerReconciled bool // only set after first clean ledger transaction commits under singleton
     failed error
-    sourceFences sync.Map // source identity -> *sync.RWMutex; lifetime is the shared executor
     maxGenerations int
     peakActive int
     deferredPlans map[c1ReadyGenerationKey]*c1V1Plan
@@ -99,11 +98,18 @@ func(o *c1ReadyOwner)retire(key c1ReadyGenerationKey,accepted bool){
     delete(o.active,key)
 }
 
-// Source-local proof fence. Every canonical READY write acquires its read
-// side. After A drains, the final B proof takes the exclusive side through
-// Accepted publication. No process-wide SQL write gate is needed.
-// Other sources can continue their SQL writes during that proof.
-func(o *c1ReadyOwner)sourceFence(source string)*sync.RWMutex{
-    fence,_:=o.sourceFences.LoadOrStore(source,&sync.RWMutex{})
-    return fence.(*sync.RWMutex)
+// The immutable receipt and exact active generation roster are the only
+// application-side proof ownership boundary. This mutex is held only for
+// the map lookup; never across B, typed SQL, or journal publication.
+func(o *c1ReadyOwner)validateGeneration(key c1ReadyGenerationKey,receipt string)error{
+    if o==nil||key.source==""||key.generation==""||!canonicalDigest(receipt){
+        return errors.New("C1 READY: incomplete generation proof ownership")
+    }
+    o.mu.Lock()
+    defer o.mu.Unlock()
+    if o.failed!=nil{return o.failed}
+    if actual,ok:=o.active[key];!ok||actual!=receipt{
+        return errors.New("C1 READY: generation proof does not match active original receipt")
+    }
+    return nil
 }

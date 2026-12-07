@@ -413,8 +413,8 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
         return errors.New("C1 B: final completion instruction missing")
     }
     if scan.Text()!="FINAL"{return errors.New("C1 B: duplicate READY or unexpected final command")}
-    // The parent sends FINAL only after A drains and the READY source fence
-    // is held. Final relational proof must not predate this boundary.
+    // FINAL follows the exact generation's complete durable A drain.
+    // Other generations may continue committing their own immutable rows.
     if p.SQLSchema=="fi" {
         // This is the SAME tested C1 final generation relational/USN
         // proof. Its group coverage runs from commit-ready notifications;
@@ -429,7 +429,7 @@ func c1RunNativeBChildWithTrust(ctx context.Context,input io.Reader,
         fmt.Fprintf(os.Stderr,"FI C1 NATIVE B TESTED FINAL RELATIONAL PROOF PASS source=%s generation=%s groups=%d receiver_authenticated=true read_only=true\n",
             p.Start.SourceID,p.Start.GenerationID,groupTotal)
     }
-    // Group proofs and the final fenced relational snapshot are complete.
+    // Group proofs and the final generation relational snapshot are complete.
     // Only the bounded original generation/batch ledger is checked here;
     // normal canonical publication does not repeat the USN proof.
     if err:=c1NativeBValidateStage(ctx,conn,p);err!=nil{return err}
@@ -496,7 +496,7 @@ func c1NativeBCompleteRelational(ctx context.Context,conn *pgx.Conn,
     if err!=nil{return err}
     if !ok||id<=0{return errors.New("C1 B: final signed private generation unavailable")}
     var batches,records,bytes,missing int64
-    // The final fenced snapshot retains full independent coverage but
+    // The final generation snapshot retains full independent coverage but
     // computes counts, bytes and missing roots in one source traversal.
     err=shadow.QueryRow(ctx,c1FinalSourceAndRootProofSQL,id).
         Scan(&batches,&records,&bytes,&missing)

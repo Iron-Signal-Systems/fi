@@ -72,16 +72,19 @@ func TestC1NativeBDirectCanonicalSchemaIsExplicitlyWhitelisted(t *testing.T) {
     if _,err:=c1NativeBSchema(p);err==nil{t.Fatal("unknown B proof schema admitted")}
 }
 
-func TestC1SourceProofFenceIsSourceLocal(t *testing.T){
-    owner:=&c1ReadyOwner{}
-    a:=owner.sourceFence("source-a")
-    if a!=owner.sourceFence("source-a"){t.Fatal("same source has multiple fences")}
-    b:=owner.sourceFence("source-b")
-    a.Lock()
-    defer a.Unlock()
-    if a.TryRLock(){a.RUnlock();t.Fatal("same-source SQL write admitted while B proof sealed")}
-    if !b.TryRLock(){t.Fatal("unrelated source blocked by proof fence")}
-    b.RUnlock()
+func TestC1GenerationProofOwnershipIsExact(t *testing.T){
+    first:=c1ReadyGenerationKey{source:"source-a",generation:"generation-a"}
+    second:=c1ReadyGenerationKey{source:"source-a",generation:"generation-b"}
+    receiptA:="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    receiptB:="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    owner:=&c1ReadyOwner{active:map[c1ReadyGenerationKey]string{first:receiptA,second:receiptB}}
+    if err:=owner.validateGeneration(first,receiptA);err!=nil{t.Fatal(err)}
+    if err:=owner.validateGeneration(second,receiptB);err!=nil{t.Fatal(err)}
+    if err:=owner.validateGeneration(first,receiptB);err==nil{t.Fatal("foreign receipt admitted")}
+    if err:=owner.validateGeneration(c1ReadyGenerationKey{source:"source-a",generation:"missing"},receiptA);err==nil{t.Fatal("unowned generation admitted")}
+    owner.retire(first,true)
+    if err:=owner.validateGeneration(first,receiptA);err==nil{t.Fatal("retired generation admitted")}
+    if err:=owner.validateGeneration(second,receiptB);err!=nil{t.Fatal("retiring sibling blocked valid proof",err)}
 }
 
 func TestC1CommittedRosterCountsRejectChangedIdentity(t *testing.T){

@@ -146,3 +146,22 @@ func BenchmarkC1P5TaskWrapperReuse(b *testing.B){
         executor.releaseTask(task)
     }
 }
+
+// Saturate one family's holding cell before submitting another family.
+// The next available worker must rotate to the other runnable family,
+// not drain the first family's FIFO. Preserve FIFO within each cell.
+func TestC1SharedP5IndependentFamilyHoldingCells(t *testing.T){
+    e:=&c1SharedP5Executor{stop:make(chan struct{})}
+    for i:=range e.tasks{e.tasks[i]=make(chan *privateP5Task,4)}
+    for i:=int64(1);i<=4;i++{
+        e.tasks[spoolDispatchFile]<-&privateP5Task{line:privateParallelLine{ordinal:i,headerFamily:spoolDispatchFile}}
+    }
+    e.tasks[spoolDispatchSecurity]<-&privateP5Task{line:privateParallelLine{ordinal:5,headerFamily:spoolDispatchSecurity}}
+    next:=int(spoolDispatchFile)
+    for _,want:=range []int64{1,5,2,3,4}{
+        task,ok:=e.nextTask(&next)
+        if !ok||task.line.ordinal!=want{t.Fatalf("family dispatch ordinal=%v expected=%d",task,want)}
+    }
+    close(e.stop)
+    if task,ok:=e.nextTask(&next);ok||task!=nil{t.Fatal("drained executor failed to stop")}
+}
