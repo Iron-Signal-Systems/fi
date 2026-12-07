@@ -339,6 +339,21 @@ func c1V1ReadAdmissionPlan(ctx context.Context,tx pgx.Tx,source string,p *c1V1Pl
     }
     return local,ready,nil
 }
+// Bound aggregate retained plans by the same three dimensions as one
+// admission window. This is a cache policy only, never an admission limit.
+// Caller holds the READY owner's mutex.
+func c1V1CanCacheDeferredPlan(cache map[c1ReadyGenerationKey]*c1V1Plan,p *c1V1Plan)bool{
+    if p==nil||len(cache)>=c1V1DeferredPlanCache{return false}
+    rows,bytes,triggers:=len(p.demands),p.selectiveBytes,p.triggers
+    for _,v:=range cache{
+        if v==nil{return false}
+        rows+=len(v.demands)
+        bytes+=v.selectiveBytes
+        triggers+=v.triggers
+    }
+    return rows<=c1V1SelectiveMaxRows&&bytes<=c1V1SelectiveMaxBytes&&triggers<=c1V1MaxTriggers
+}
+
 func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGeneration)(bool,error){
     owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
     key:=c1ReadyGenerationKey{source:c.SourceID,generation:g.ReceiptSHA256}
@@ -385,10 +400,12 @@ func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGenera
     // The original single-window deferred cache remains unchanged.
     if owner!=nil{
         owner.mu.Lock()
-        if ready||windowed{delete(owner.deferredPlans,key)}else if len(owner.deferredPlans)<c1V1DeferredPlanCache{
-            total:=p.triggers
-            for k,v:=range owner.deferredPlans{if k!=key{total+=v.triggers}}
-            if total<=c1V1MaxTriggers{
+        if ready||windowed{delete(owner.deferredPlans,key)}else{
+            // A cache miss only repeats the authenticated admission scan.
+            // Never retain multiple full proof windows under a trigger-only
+            // budget: a few very large selective payloads can exhaust memory.
+            delete(owner.deferredPlans,key)
+            if c1V1CanCacheDeferredPlan(owner.deferredPlans,p){
                 if owner.deferredPlans==nil{owner.deferredPlans=make(map[c1ReadyGenerationKey]*c1V1Plan)}
                 owner.deferredPlans[key]=p
             }
