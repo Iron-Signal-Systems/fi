@@ -681,10 +681,16 @@ func loadSegmentAtWithWitness(dir,name string,capture Cursor,witness *groupEnvel
 	if err != nil {
 		return Segment{}, err
 	}
-	if int64(len(raw)) > maxEnvelopeBytes {
-		return Segment{}, fmt.Errorf("%w: oversized capture segment", ErrCorrupt)
-	}
-	var entry Envelope
+ return decodeCaptureEnvelope(name,raw,capture,witness)
+}
+
+// The same immutable original envelope verifier serves disk and archive
+// readers. An archived source must not weaken original source validation.
+func decodeCaptureEnvelope(name string,raw []byte,capture Cursor,witness *groupEnvelopeWitness)(Segment,error){
+ if len(raw)==0||int64(len(raw))>maxEnvelopeBytes{
+  return Segment{},fmt.Errorf("%w: invalid capture segment size",ErrCorrupt)
+ }
+ var entry Envelope
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return Segment{}, fmt.Errorf("%w: invalid JSON: %v", ErrCorrupt, err)
 	}

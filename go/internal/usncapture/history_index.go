@@ -156,6 +156,10 @@ func readHistoryFile(path string)(directorySegmentHistory,error){
     }
     raw,err:=os.ReadFile(path)
     if err!=nil{return directorySegmentHistory{},err}
+    return decodeDirectoryHistory(raw)
+}
+func decodeDirectoryHistory(raw []byte)(directorySegmentHistory,error){
+    if len(raw)==0||int64(len(raw))>maxEnvelopeBytes{return directorySegmentHistory{},ErrCorrupt}
     reader:=json.NewDecoder(bytes.NewReader(raw))
     reader.DisallowUnknownFields()
     var v directorySegmentHistory
