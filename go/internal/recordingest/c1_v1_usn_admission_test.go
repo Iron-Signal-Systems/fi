@@ -88,3 +88,35 @@ func TestC1V1ExternalOnlyWindowEligibility(t *testing.T){
  g.receiverUSNKindIndex=nil
  if c1V1CanWindowAdmission(g){t.Fatal("missing inventory admitted")}
 }
+
+func TestC1V1DeferredPlanAggregateBudget(t *testing.T){
+    key:=c1ReadyGenerationKey{source:"s",generation:"g"}
+    cases:=[]struct{
+        name string
+        cached,next *c1V1Plan
+    }{
+        {"bytes",&c1V1Plan{selectiveBytes:c1V1SelectiveMaxBytes-1},&c1V1Plan{selectiveBytes:2}},
+        {"rows",&c1V1Plan{demands:make([]c1V1Demand,c1V1SelectiveMaxRows)},&c1V1Plan{demands:make([]c1V1Demand,1)}},
+        {"triggers",&c1V1Plan{triggers:c1V1MaxTriggers-1},&c1V1Plan{triggers:2}},
+    }
+    for _,tc:=range cases{
+        t.Run(tc.name,func(t *testing.T){
+            cache:=map[c1ReadyGenerationKey]*c1V1Plan{key:tc.cached}
+            if !c1V1CanCacheDeferredPlan(nil,tc.cached)||!c1V1CanCacheDeferredPlan(nil,tc.next){
+                t.Fatal("individually bounded proof plan rejected")
+            }
+            if c1V1CanCacheDeferredPlan(cache,tc.next){
+                t.Fatal("aggregate proof budget exceeded")
+            }
+            delete(cache,key)
+            if !c1V1CanCacheDeferredPlan(cache,tc.next){
+                t.Fatal("released budget not available")
+            }
+        })
+    }
+    cache:=map[c1ReadyGenerationKey]*c1V1Plan{key:{selectiveBytes:c1V1SelectiveMaxBytes-1,triggers:c1V1MaxTriggers-1}}
+    if !c1V1CanCacheDeferredPlan(cache,&c1V1Plan{selectiveBytes:1,triggers:1}){
+        t.Fatal("exact aggregate budget rejected")
+    }
+    if c1V1CanCacheDeferredPlan(cache,nil){t.Fatal("nil plan admitted")}
+}
