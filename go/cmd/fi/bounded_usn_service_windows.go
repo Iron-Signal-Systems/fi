@@ -94,9 +94,9 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  if err!=nil{return err}
  defer func(){retErr=errors.Join(retErr,runtime.Close())}()
  if len(runtime.Drives())!=len(routes){return ficustody.ErrAccountingAccess}
- plan,err:=ficustody.BoundedInstallPlan(startup.Placement,startup.Writers)
+ plan,err:=ficustody.SelectedPoolInstallPlan(startup.Placement,startup.Writers,startup.SharedSpillover)
  if err!=nil{return err}
- native,err:=ficustody.VerifyBoundedInstalledPlacement(startup.Placement,startup.Writers,startup.SourceGUIDs)
+ native,err:=ficustody.VerifySelectedPoolInstalledPlacement(startup.Placement,startup.Writers,startup.SourceGUIDs,startup.SharedSpillover)
  if err!=nil{return err}
  mark("runtime-admission","all")
  var guards []io.Closer
@@ -168,7 +168,7 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  // Repeat installed native identity checks after all recovery work.
  // Historical directory classification comes solely from the original
  // queue, never from a new scan of live custody descendants.
- native,err=ficustody.VerifyBoundedInstalledPlacement(startup.Placement,startup.Writers,startup.SourceGUIDs)
+ native,err=ficustody.VerifySelectedPoolInstalledPlacement(startup.Placement,startup.Writers,startup.SourceGUIDs,startup.SharedSpillover)
  if err!=nil{return err}
  for _,b:=range bundles{
   if err:=verifyBoundedNativeSeedLive(ctx,b.route,b.seed,startup,plan,native);err!=nil{return err}

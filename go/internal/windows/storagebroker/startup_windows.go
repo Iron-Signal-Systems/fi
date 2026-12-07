@@ -123,6 +123,8 @@ type StartupConfig struct{
  ProducerCapacity ficustody.ProducerCapacityPolicies
  SourceID string
  Placement ficustody.BoundedPlacement
+ // Internal shared-pool candidate selector; not yet enabled from configuration.
+ SharedSpillover bool
  Writers ficustody.IndependentWriterSIDs
  SourceGUIDs map[string]string
  SourceScopes map[string]string // drive -> exact native capture scope

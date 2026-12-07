@@ -170,9 +170,9 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
  if (p.PrivilegedAuditPath=="")!=(writer==""){return nil,ficustody.ErrAccountingAccess}
  retainedDigest,err:=verifyRetainedSeedInventory(p)
  if err!=nil{return nil,err}
- plan,err:=ficustody.BoundedInstallPlan(p.Placement,sids)
+ plan,err:=ficustody.SelectedPoolInstallPlan(p.Placement,sids,p.SharedSpillover)
  if err!=nil{return nil,err}
- before,err:=ficustody.VerifyBoundedInstalledPlacement(p.Placement,sids,p.SourceGUIDs)
+ before,err:=ficustody.VerifySelectedPoolInstalledPlacement(p.Placement,sids,p.SourceGUIDs,p.SharedSpillover)
  if err!=nil{return nil,err}
  var out []usncapture.BoundedSourceSeed
  var original []records.USNJournalState
@@ -192,6 +192,9 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
    found:=false
    for j,item:=range plan{if item.Root==r.CustodyRoots[i]&&item.Object.Path==item.Root.Path&&before[j]==w.Identity{found=true;break}}
    if !found{return nil,ficustody.ErrAccountingAccess}
+  }
+  if p.SharedSpillover{
+   if err:=verifySpilloverSeedAncestry(r,plan,before,native.Snapshot);err!=nil{return nil,err}
   }
   auditWitness:=""
   if writer!=""{
@@ -225,7 +228,7 @@ func PrepareBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,
   out=append(out,seed)
   original=append(original,first)
  }
- after,err:=ficustody.VerifyBoundedInstalledPlacement(p.Placement,sids,p.SourceGUIDs)
+ after,err:=ficustody.VerifySelectedPoolInstalledPlacement(p.Placement,sids,p.SourceGUIDs,p.SharedSpillover)
  if err!=nil||!reflect.DeepEqual(before,after){return nil,errors.Join(err,ficustody.ErrAccountingAccess)}
  for i,r:=range routes{
   if err:=VerifyConfiguredAuditSeed(p,out[i],true);err!=nil{return nil,err}
@@ -247,9 +250,9 @@ func VerifyBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,s
  if ctx==nil||len(routes)==0||len(routes)!=len(p.SourceGUIDs){return ficustody.ErrAccountingAccess}
  retainedDigest,err:=verifyRetainedSeedInventory(p)
  if err!=nil{return err}
- plan,err:=ficustody.BoundedInstallPlan(p.Placement,sids)
+ plan,err:=ficustody.SelectedPoolInstallPlan(p.Placement,sids,p.SharedSpillover)
  if err!=nil{return err}
- before,err:=ficustody.VerifyBoundedInstalledPlacement(p.Placement,sids,p.SourceGUIDs)
+ before,err:=ficustody.VerifySelectedPoolInstalledPlacement(p.Placement,sids,p.SourceGUIDs,p.SharedSpillover)
  if err!=nil{return err}
  seen:=map[string]bool{}
  for _,r:=range routes{
@@ -260,6 +263,11 @@ func VerifyBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,s
   if err!=nil{return err}
   if err:=VerifyConfiguredAuditSeed(p,seed,true);err!=nil{return err}
   if seed.RetainedInventorySHA256!=retainedDigest||seed.Source.ScopeID!=r.Source.CaptureScopeID||seed.Source.VolumeIdentity!=r.Source.VolumeIdentity||(seed.PoolRoot==nil)!=(len(r.CustodyRoots)==1){return usncapture.ErrConflict}
+  if p.SharedSpillover{
+   var original ficustody.Snapshot
+   if err:=json.Unmarshal(seed.InitialState,&original);err!=nil{return err}
+   if err:=verifySpilloverSeedAncestry(r,plan,before,original);err!=nil{return err}
+  }
   digest,err:=BoundedVolumeBoundaryHash(r.Drive,r.CustodyRoots,plan,before)
   if err!=nil||digest!=seed.InstalledBoundarySHA256{return errors.Join(err,usncapture.ErrConflict)}
   for i,spec:=range r.CustodyRoots{
@@ -279,7 +287,7 @@ func VerifyBoundedFreshSeeds(ctx context.Context,p BoundedFreshSourcePlacement,s
   if err:=verifyBoundedFreshJournal(r.Source,original,current,seed.Source.NextUSN);err!=nil{return err}
   if err:=usncapture.VerifyBoundedFreshSeedPayloads(r.QueueDir,r.ObservationDir,seed);err!=nil{return err}
  }
- after,err:=ficustody.VerifyBoundedInstalledPlacement(p.Placement,sids,p.SourceGUIDs)
+ after,err:=ficustody.VerifySelectedPoolInstalledPlacement(p.Placement,sids,p.SourceGUIDs,p.SharedSpillover)
  if err!=nil||!reflect.DeepEqual(before,after){return errors.Join(err,ficustody.ErrAccountingAccess)}
  return nil
 }

@@ -83,10 +83,9 @@ func provisionBoundedFreshCustodyWithNativeSeeds(p ficustody.BoundedPlacement,id
 // rollback. Do not select it from production configuration until native
 // seed boundary hashes, authority startup and all runtime routes agree.
 func provisionBoundedFreshCustodyTransaction(p ficustody.BoundedPlacement,identities IndependentFIIdentities,source string,sourceGUIDs map[string]string,seed *supportingstate.State,native *freshNativeSeedInstall,spillover bool)([]ficustody.IndependentObjectWitness,func()error,error){
-    // Reject a half-integrated native seed rather than seal an incomplete
-    // static boundary hash. The next integration must remove this guard
-    // only when both fresh seed and runtime verification include partitions.
-    if spillover&&native!=nil{return nil,nil,errors.New("FI shared spillover native seed activation is not yet admitted")}
+    // The explicit installer candidate must agree with the native seed
+    // selector; never seal a seed for a different custody layout.
+    if native!=nil&&(native.placement.SharedSpillover!=spillover||!reflect.DeepEqual(native.placement.Placement,p)||!reflect.DeepEqual(native.placement.SourceGUIDs,sourceGUIDs)){return nil,nil,errors.New("FI shared spillover native seed placement mismatch")}
     if strings.TrimSpace(source)==""||strings.TrimSpace(source)!=source{return nil,nil,errors.New("FI bounded Security requires approved source identity")}
     sids:=identities.Writers()
     entries,err:=ficustody.BoundedInstallPlan(p,sids)

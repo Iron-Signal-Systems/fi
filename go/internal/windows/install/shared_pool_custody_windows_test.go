@@ -58,7 +58,7 @@ func TestSharedPoolFreshPreflightPreservesExistingData(t *testing.T){
  if err!=nil||string(raw)!="preserve"{t.Fatal("existing evidence changed",err)}
 }
 
-func TestSharedPoolCannotActivateIncompleteNativeSeed(t *testing.T){
+func TestSharedPoolRejectsMismatchedNativeSeedPlacement(t *testing.T){
  p,ids,guids:=spilloverFreshFixture(t)
  if _,_,err:=provisionBoundedFreshCustodyTransaction(p,ids,"test-source",guids,nil,&freshNativeSeedInstall{},true);err==nil{t.Fatal("unbound native seed admitted")}
  if _,err:=os.Stat(p.Anchor);!os.IsNotExist(err){t.Fatal("mutated before activation gate")}

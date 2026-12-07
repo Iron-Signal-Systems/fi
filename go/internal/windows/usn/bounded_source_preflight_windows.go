@@ -21,6 +21,8 @@ import(
 
 type BoundedFreshSourcePlacement struct{
  Placement ficustody.BoundedPlacement
+ // Internal candidate selector; activation must bind this to approved config.
+ SharedSpillover bool
  SourceGUIDs map[string]string
  Sources []volumecoverage.Source
  RetainedInventory string
