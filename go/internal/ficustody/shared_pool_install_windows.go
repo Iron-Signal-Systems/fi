@@ -18,8 +18,18 @@ func SharedPoolInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]Bounded
  if err!=nil{return nil,err}
  extra,err:=SpilloverInstallPlan(p,s)
  if err!=nil{return nil,err}
+ poolSDDL,err:=SharedPoolSDDL(s)
+ if err!=nil{return nil,err}
  seen:=map[string]bool{}
- for _,item:=range base{seen[strings.ToLower(item.Object.Path)]=true}
+ replaced:=0
+ for i,item:=range base{
+  seen[strings.ToLower(item.Object.Path)]=true
+  if item.Root==p.SenderPool&&item.Object.Path==p.SenderPool.Path{
+   base[i].Object.SDDL=poolSDDL
+   replaced++
+  }
+ }
+ if replaced!=1{return nil,ErrAccountingAccess}
  for _,item:=range extra{
   key:=strings.ToLower(item.Object.Path)
   if seen[key]{return nil,ErrAccountingAccess}
@@ -45,6 +55,9 @@ func VerifySharedPoolInstalledPlacement(p BoundedPlacement,s IndependentWriterSI
  }
  if poolIndex<0{return nil,ErrAccountingAccess}
  pool:=out[poolIndex]
+ strict,err:=AdmitSharedPoolRoot(p.SenderPool,s,sourceGUIDs[p.SenderPool.Drive])
+ if err!=nil{return nil,err}
+ if !sameBoundedIdentity(pool,strict.Identity){return nil,ErrReclamationProof}
  if pool.FileIndex==0||pool.FinalPath==""{return nil,ErrAccountingAccess}
  seen:=map[uint64]bool{}
  for _,w:=range out{

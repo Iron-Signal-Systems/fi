@@ -118,7 +118,7 @@ func InspectBoundedRootInventory(working []BoundedRootSpec,pool BoundedRootSpec,
    if workingGUIDs[guid]{return nil,errors.New("FI working drive aliases another configured physical volume")}
    workingGUIDs[guid]=true
   case BoundedSenderPool:
-   if err:=ValidateBoundedPoolACL(acl,s);err!=nil{return nil,err}
+   if err:=validateSupportedPoolACL(acl,s);err!=nil{return nil,err}
   }
   for _,prior:=range out{
    if prior.VolumeGUID!=guid{continue}
@@ -147,7 +147,7 @@ func AdmitBoundedAccountingRoot(spec BoundedRootSpec,s IndependentWriterSIDs,exp
  if !strings.EqualFold(expectedGUID,guid){return zero,ErrAccountingAccess}
  switch spec.Role{
  case BoundedWorkingRoot:err=ValidateIndependentParentACL(acl,s,"",ACLAnchorParent)
- case BoundedSenderPool:err=ValidateBoundedPoolACL(acl,s)
+ case BoundedSenderPool:err=validateSupportedPoolACL(acl,s)
  default:return zero,ErrAccountingAccess
  }
  if err!=nil{return zero,err}

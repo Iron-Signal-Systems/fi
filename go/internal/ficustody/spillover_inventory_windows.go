@@ -24,7 +24,7 @@ func MeasureSharedPoolInventory(ctx context.Context,p BoundedPlacement,w Bounded
  if ctx==nil||maxNodes<2||w.Spec!=p.SenderPool{return nil,ErrAccountingAccess}
  partitions,err:=PlanSpilloverPartitions(p)
  if err!=nil{return nil,err}
- admitted,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ admitted,err:=AdmitSharedPoolRoot(w.Spec,s,w.VolumeGUID)
  if err!=nil{return nil,err}
  if !sameBoundedIdentity(admitted.Identity,w.Identity){return nil,ErrReclamationProof}
  h,root,err:=openIndependentObject(w.Spec.Path,true,false)
@@ -103,7 +103,7 @@ func MeasureSharedPoolInventory(ctx context.Context,p BoundedPlacement,w Bounded
  afterParent,_,err:=inspectIndependentPath(w.Spec.Path,parentPath,true)
  if err!=nil{return nil,err}
  if !sameBoundedIdentity(parent,afterParent){return nil,ErrReclamationProof}
- after,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ after,err:=AdmitSharedPoolRoot(w.Spec,s,w.VolumeGUID)
  if err!=nil{return nil,err}
  if !sameBoundedIdentity(after.Identity,w.Identity){return nil,ErrReclamationProof}
  return out,nil

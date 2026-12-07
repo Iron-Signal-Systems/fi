@@ -53,6 +53,15 @@ func TestSharedPoolFreshNativeTransactionAndRollback(t *testing.T){
  if poolCount!=len(inv){t.Fatal("partition inventory duplicated or omitted",poolCount)}
  if _,err:=ficustody.MeasureIndependentProducerInventory(context.Background(),p,roots,policies,1024);err==nil{t.Fatal("legacy accounting adopted shared pool")}
  if _,err:=ficustody.VerifySharedPoolInstalledPlacement(p,ids.Writers(),guids);err!=nil{t.Fatal(err)}
+ // Exercise native readback of every installed partition without
+ // pretending that the elevated fixture is a runtime gMSA.
+ for _,lane:=range p.Lanes{
+  w,err:=ficustody.InspectProducerSpillover(p,ids.Writers(),lane,guids[p.SenderPool.Drive])
+  if err!=nil||w.Pool.Identity!=pool.Identity||w.Partition.FileIndex==0{t.Fatal(lane.Producer.ID,err)}
+ }
+ // Elevated installer identity is not an admitted runtime writer.
+ if _,err:=ficustody.AdmitProducerSpillover(p,ids.Writers(),p.Lanes[0],guids[p.SenderPool.Drive]);err==nil{t.Fatal("installer token admitted as producer")}
+
 }
 
 func TestSharedPoolFreshPreflightPreservesExistingData(t *testing.T){

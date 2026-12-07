@@ -61,9 +61,9 @@ func(r *ProducerCustodyRoutes) ReserveAt(dest ficustody.CustodyDestination,bytes
 // bindProducerCustodyRoutes accepts only witnesses returned by native
 // admission. The pool path is derived from the admitted source lane,
 // and the authenticated authority independently validates the capability.
-// This is not a filesystem admission function and is not yet called
-// from OpenProducerRuntime: native pool traversal ACL and writer route
-// persistence must be integrated before activation.
+// This is not a filesystem admission function; OpenProducerRuntime
+// first obtains the exact native witness. Persistent writer routing
+// and handoff are still required before activation.
 func(s *CapacitySession) bindProducerCustodyRoutes(c StartupConfig,w ficustody.BoundedRuntimeLaneWitness,pool ficustody.BoundedRootWitness,partition ficustody.IndependentObjectWitness)(*ProducerCustodyRoutes,error){
  if s==nil||s.client==nil||!c.SharedSpillover||!c.independentCapacity()||pool.Spec!=c.Placement.SenderPool||
   !strings.EqualFold(pool.VolumeGUID,c.SourceGUIDs[pool.Spec.Drive])||pool.Identity.FileIndex==0||
