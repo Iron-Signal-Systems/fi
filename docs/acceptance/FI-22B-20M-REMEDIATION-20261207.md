@@ -56,3 +56,21 @@ Include concurrent local and SMB client operations confined to approved lab shar
 ## Installer regression and activation gate
 
 Carry forward every previously corrected 22B installer defect. The installed 18707c96f4ca candidate ultimately passed Phase 1/2 and started eleven services; do not treat the earlier failures as still reproduced on that revision. Before the next deployment, verify proposal-aware five-producer AD/gMSA discovery and Netlogon readiness, phase-to-phase identity rediscovery, exact observation-account config/program ACLs, signed dedicated executable and package inventory, certificate EKU/key identity/CRL API enrollment and ACLs, native long-path and volume identity, protected SACL/DACL provisioning and rollback, retained archive exclusion and ownership, startup dependencies/readiness diagnostics, configuration convergence, and installer progress. Preserve existing working regression fixtures. The new shared pool installation must additionally establish protected partition identities and exact rights before any writer starts, verify the self-exclusion and audit contracts, bind the one aggregate pool accounting inventory and authenticated grants, and verify failure/rollback at each new mutation boundary. Never delete or adopt retained evidence merely to make a retry pass. Fresh installation and reinstallation/retained-data recovery are distinct scenarios; any removal or reset of the existing installation or custody requires explicit operator approval, and existing G: workload data must remain intact. No manual corrective command may be necessary for a normal supported installation. Validate native cold startup and restart with receiver unavailable; SCM Running alone is insufficient: verify internal lane readiness, local telemetry, storage authority and custody continuity. A successful prior install or green build is not acceptance of the changed installer. Windows-only scope; no backend modifications.
+
+
+## Sealed-generation outage backlog gate (2026-12-07)
+
+The legacy raw-batch recovery path is bypassed when generation mode is selected.
+The bounded Windows service instead uses independent closed pool claims; the
+existing receiver generation transaction accepts one signed generation per
+connection. Do not reinterpret signed generation custody as legacy batch
+recovery or rebuild previously sealed generations. Recovery must negotiate
+bounded multi-generation membership with a compatible receiver, preserve each
+original generation ID, signature, transfer digest and individual durable ACK,
+and reclaim only exactly acknowledged custody. No five-minute delivery throttle;
+publication cadence remains independent of delivery. The existing single-
+generation wire mode remains compatible until the new negotiated mode is
+supported at both ends. A finite pending delivery snapshot eliminates rescanning
+every closed receipt for each generation; retries retain their original head.
+The cross-branch wire contract and native 24-hour outage/drain acceptance remain
+required before claiming this defect resolved.

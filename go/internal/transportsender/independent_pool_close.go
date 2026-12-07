@@ -125,6 +125,15 @@ func closeIndependentPoolClaimAccounted(ctx context.Context,source,claimRoot,poo
 // objects. The caller coordinates exclusive delivery ownership per work item.
 // Already acknowledged items are also returned for reclamation recovery.
 func ListIndependentPoolWork(claimRoot,sourceID string)([]IndependentPoolWork,error){
+ out,err:=listIndependentPoolWorkNames(claimRoot,sourceID)
+ if err!=nil{return nil,err}
+ for _,w:=range out{if _,_,_,err:=verifyClosedPoolWork(w,sourceID);err!=nil{return nil,err}}
+ return out,nil
+}
+
+// Enumerate only candidate names. The single delivery owner validates
+// the exact closed receipt before every delivery or reclamation.
+func listIndependentPoolWorkNames(claimRoot,sourceID string)([]IndependentPoolWork,error){
  if !filepath.IsAbs(claimRoot)||sourceID==""{return nil,errors.New("FI pool discovery identity missing")}
  info,err:=os.Lstat(claimRoot)
  if err!=nil{return nil,err}
@@ -135,7 +144,8 @@ func ListIndependentPoolWork(claimRoot,sourceID string)([]IndependentPoolWork,er
  for _,e:=range entries{
   if !strings.HasPrefix(e.Name(),poolClosedPrefix){continue}
   w:=IndependentPoolWork{ClaimRoot:claimRoot,GenerationID:strings.TrimPrefix(e.Name(),poolClosedPrefix)}
-  if _,_,_,err:=verifyClosedPoolWork(w,sourceID);err!=nil{return nil,err}
+  if _,err:=poolWorkDir(w);err!=nil{return nil,err}
+  if !e.IsDir()||e.Type()&os.ModeSymlink!=0{return nil,errors.New("FI closed pool candidate is not a directory")}
   out=append(out,w)
  }
  return out,nil

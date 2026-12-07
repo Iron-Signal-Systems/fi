@@ -227,26 +227,58 @@ func nextPendingPoolWorkForCompaction(pool,sourceID,claimRoot string,compact boo
 // Return the verified ACK status with the selected work. The lane owns
 // discovery and delivery serially; there is no second discovery read.
 func nextPendingPoolWorkWithAck(pool,sourceID,claimRoot string,compact bool)(IndependentPoolWork,bool,bool,error){
+ var q pendingPoolQueue
+ return q.next(pool,sourceID,claimRoot,compact)
+}
+
+// The delivery owner snapshots closed claim names once per drain, not once
+// per generation. Each item still receives exact claim/ACK validation before
+// use, and the current item remains at the head until successful reclaim.
+// New closures are discovered when the finite snapshot is exhausted.
+type pendingPoolQueue struct{
+ works []IndependentPoolWork
+ offset int
+}
+
+func(q *pendingPoolQueue) next(pool,sourceID,claimRoot string,compact bool)(IndependentPoolWork,bool,bool,error){
  var zero IndependentPoolWork
- works,err:=ListIndependentPoolWork(claimRoot,sourceID)
- if err!=nil{return zero,false,false,err}
- for _,w:=range works{
-  dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
+ if q.offset==len(q.works){
+  // The public discovery function remains available for complete
+  // verification by callers. Here we validate each item just in time.
+  works,err:=listIndependentPoolWorkNames(claimRoot,sourceID)
   if err!=nil{return zero,false,false,err}
-  ack,err:=readIndependentDelivery(dir,c)
-  if errors.Is(err,os.ErrNotExist){return w,true,false,nil}
-  if err!=nil{return zero,false,false,err}
-  if ack.Transfer!=receipt.Transfer{return zero,false,false,errors.New("FI queued ACK differs from admitted transfer")}
-  for _,name:=range []string{"generation-"+w.GenerationID,poolDeliveredPrefix+w.GenerationID}{
-   if _,err:=os.Lstat(filepath.Join(pool,name));err==nil{return w,true,true,nil}else if !errors.Is(err,os.ErrNotExist){return zero,false,false,err}
-  }
-  // Resume an ACKed but interrupted duplicate-handoff compaction.
-  // The exact ACK means no transport is opened for this work.
-  if compact{
-   if _,err:=os.Lstat(filepath.Join(dir,poolHandoffName));err==nil{return w,true,true,nil}else if !errors.Is(err,os.ErrNotExist){return zero,false,false,err}
-  }
+  q.works,q.offset=works,0
  }
+ for q.offset<len(q.works){
+  w:=q.works[q.offset]
+  pending,acked,err:=pendingPoolWorkState(pool,sourceID,w,compact)
+  if err!=nil{return zero,false,false,err}
+  if pending{return w,true,acked,nil}
+  q.offset++
+ }
+ q.works=nil;q.offset=0
  return zero,false,false,nil
+}
+func(q *pendingPoolQueue) complete(w IndependentPoolWork)error{
+ if q.offset>=len(q.works)||q.works[q.offset]!=w{return errors.New("FI pool delivery completion differs from snapshot head")}
+ q.offset++
+ return nil
+}
+
+func pendingPoolWorkState(pool,sourceID string,w IndependentPoolWork,compact bool)(bool,bool,error){
+ dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
+ if err!=nil{return false,false,err}
+ ack,err:=readIndependentDelivery(dir,c)
+ if errors.Is(err,os.ErrNotExist){return true,false,nil}
+ if err!=nil{return false,false,err}
+ if ack.Transfer!=receipt.Transfer{return false,false,errors.New("FI queued ACK differs from admitted transfer")}
+ for _,name:=range []string{"generation-"+w.GenerationID,poolDeliveredPrefix+w.GenerationID}{
+  if _,err:=os.Lstat(filepath.Join(pool,name));err==nil{return true,true,nil}else if !errors.Is(err,os.ErrNotExist){return false,false,err}
+ }
+ if compact{
+  if _,err:=os.Lstat(filepath.Join(dir,poolHandoffName));err==nil{return true,true,nil}else if !errors.Is(err,os.ErrNotExist){return false,false,err}
+ }
+ return false,true,nil
 }
 
 func poolWorkHasAcknowledgement(w IndependentPoolWork,sourceID string)(bool,error){
@@ -359,9 +391,10 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
   go func(){
    defer wg.Done()
    if !admit(){return}
+   var queue pendingPoolQueue
    for ctx.Err()==nil{
     a:=c.Working[lane.ID]
-    w,found,acked,err:=nextPendingPoolWorkWithAck(c.Pool,c.SourceID,lane.ClaimRoot,a!=nil&&a.DirectPool&&c.Accounting!=nil&&c.Accounting.ReclaimGeneration!=nil)
+    w,found,acked,err:=queue.next(c.Pool,c.SourceID,lane.ClaimRoot,a!=nil&&a.DirectPool&&c.Accounting!=nil&&c.Accounting.ReclaimGeneration!=nil)
     if err!=nil{report(lane.ID,"delivery discovery",err);return}
     if !found{if !waitPoolSchedule(ctx,c.PollInterval){return};continue}
     if !acked{
@@ -386,6 +419,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
      if ctx.Err()==nil||err!=ctx.Err(){report(lane.ID,"delivery reclamation",err)}
      return
     }
+    if err:=queue.complete(w);err!=nil{report(lane.ID,"delivery completion",err);return}
    }
   }()
  }

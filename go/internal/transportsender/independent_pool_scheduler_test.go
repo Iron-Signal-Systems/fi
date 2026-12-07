@@ -145,3 +145,42 @@ func TestPoolRolloverCapacityWaitStopsOnCancellation(t *testing.T){
  err:=retryIndependentPoolCapacity(ctx,time.Hour,func(error){cancel()},func()error{attempts++;return ErrIndependentPoolCapacity})
  if err!=context.Canceled||attempts!=1{t.Fatalf("cancel outcome: attempts=%d err=%v",attempts,err)}
 }
+
+
+func TestPendingPoolSnapshotRetainsHeadUntilCompletion(t *testing.T){
+ root:=t.TempDir()
+ lane:=IndependentPoolLane{ID:"collector",Spool:filepath.Join(root,"spool"),ClaimRoot:filepath.Join(root,"claims")}
+ pool:=filepath.Join(root,"pool")
+ for _,p:=range []string{lane.ClaimRoot,pool}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ const sourceID="iss-fs-01.iss.local"
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ capacity,err:=NewPoolReservation(pool,8<<20);if err!=nil{t.Fatal(err)}
+ cfg:=IndependentPoolSchedule{Pool:pool,SourceID:sourceID,MaxGenerationBytes:1<<20,
+  Seal:func(ctx context.Context,l IndependentPoolLane)(TransportGeneration,error){
+   return SealIndependentClaim(ctx,l.Spool,l.ClaimRoot,GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:1<<20,MaxEncodedBytes:1<<20})
+  }}
+ publish:=func(i int){
+  w,err:=spool.NewWriter(lane.Spool,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+  if err!=nil{t.Fatal(err)}
+  if err:=w.Append("Fixture","scope",map[string]int{"i":i});err!=nil{t.Fatal(err)}
+  if err:=w.Close();err!=nil{t.Fatal(err)}
+  releaseClaimFixtures(t,lane.Spool,w.FinalizedBatches())
+  if err:=rolloverIndependentPoolLane(context.Background(),cfg,lane,capacity);err!=nil{t.Fatal(err)}
+ }
+ publish(1);publish(2)
+ var q pendingPoolQueue
+ first,found,acked,err:=q.next(pool,sourceID,lane.ClaimRoot,false)
+ if err!=nil||!found||acked||len(q.works)!=2{t.Fatal(first,found,acked,err)}
+ second:=q.works[1]
+ if err:=q.complete(second);err==nil{t.Fatal("out of order completion accepted")}
+ // A new closure during a failed delivery must not replace the
+ // original head or restart enumeration of the backlog.
+ publish(3)
+ retry,found,acked,err:=q.next(pool,sourceID,lane.ClaimRoot,false)
+ if err!=nil||!found||acked||retry!=first||len(q.works)!=2{t.Fatal(retry,err)}
+ // Completion is called only after successful exact reclamation by
+ // the scheduler; simulate that notification here to test the cursor.
+ if err:=q.complete(first);err!=nil{t.Fatal(err)}
+ next,found,_,err:=q.next(pool,sourceID,lane.ClaimRoot,false)
+ if err!=nil||!found||next!=second||len(q.works)!=2{t.Fatal(next,err)}
+}
