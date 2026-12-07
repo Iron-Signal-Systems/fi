@@ -36,21 +36,34 @@ func verifyUSNSelectiveWithTriggerProof(ctx context.Context,tx pgx.Tx,generation
     }
     started:=time.Now()
     defer func(){fmt.Fprintf(os.Stderr,"FI C1 USN SELECTIVE COMPLETENESS TIMING recorded_generation_id=%d elapsed_seconds=%.3f\n",generationID,time.Since(started).Seconds())}()
+    logStage:=func(stage string,at time.Time){
+        fmt.Fprintf(os.Stderr,"FI C1 USN SELECTIVE STAGE recorded_generation_id=%d stage=%s elapsed_seconds=%.3f\n",generationID,stage,time.Since(at).Seconds())
+    }
+    // Bound all typed lookups to the original generation's source ledger.
+    // OFFSET 0 prevents the optimizer flattening the indexed probes into
+    // history-wide hash joins on large, unevenly distributed relations.
+    stageStarted:=time.Now()
     var id int64
     err:=tx.QueryRow(ctx,`
 SELECT o.source_record_id
-FROM fi.usn_selective_observation o
-JOIN fi.source_record sr ON sr.source_record_id=o.source_record_id
-JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+FROM fi.source_batch sb
+CROSS JOIN LATERAL (
+ SELECT sr.source_record_id,sr.record_kind,sr.scope_id
+ FROM fi.source_record sr WHERE sr.source_batch_id=sb.source_batch_id OFFSET 0
+) sr
+CROSS JOIN LATERAL (
+ SELECT o.* FROM fi.usn_selective_observation o
+ WHERE o.source_record_id=sr.source_record_id OFFSET 0
+) o
 JOIN fi.recorded_generation rg ON rg.recorded_generation_id=sb.recorded_generation_id
-LEFT JOIN fi.usn_volume_header cap ON cap.source_record_id=o.original_capture_source_record_id
-LEFT JOIN fi.source_record original_sr ON original_sr.source_record_id=cap.source_record_id
-LEFT JOIN fi.source_batch original_sb ON original_sb.source_batch_id=original_sr.source_batch_id
-LEFT JOIN fi.recorded_generation original_rg ON original_rg.recorded_generation_id=original_sb.recorded_generation_id
-LEFT JOIN fi.file_observation ntfs ON ntfs.source_record_id=o.source_record_id
-LEFT JOIN fi.governed_root root ON root.governed_root_id=ntfs.governed_root_id
-JOIN fi.ntfs_object obj ON obj.ntfs_object_id=o.file_ntfs_object_id
-JOIN fi.ntfs_object rootobj ON rootobj.ntfs_object_id=o.root_ntfs_object_id
+LEFT JOIN LATERAL (SELECT cap.* FROM fi.usn_volume_header cap WHERE cap.source_record_id=o.original_capture_source_record_id OFFSET 0) cap ON true
+LEFT JOIN LATERAL (SELECT original_sr.* FROM fi.source_record original_sr WHERE original_sr.source_record_id=cap.source_record_id OFFSET 0) original_sr ON true
+LEFT JOIN LATERAL (SELECT original_sb.recorded_generation_id FROM fi.source_batch original_sb WHERE original_sb.source_batch_id=original_sr.source_batch_id OFFSET 0) original_sb ON true
+LEFT JOIN LATERAL (SELECT original_rg.source_id FROM fi.recorded_generation original_rg WHERE original_rg.recorded_generation_id=original_sb.recorded_generation_id OFFSET 0) original_rg ON true
+LEFT JOIN LATERAL (SELECT ntfs.source_record_id,ntfs.ntfs_object_id,ntfs.governed_root_id FROM fi.file_observation ntfs WHERE ntfs.source_record_id=o.source_record_id OFFSET 0) ntfs ON true
+LEFT JOIN LATERAL (SELECT root.* FROM fi.governed_root root WHERE root.governed_root_id=ntfs.governed_root_id OFFSET 0) root ON true
+JOIN LATERAL (SELECT obj.ntfs_volume_id FROM fi.ntfs_object obj WHERE obj.ntfs_object_id=o.file_ntfs_object_id OFFSET 0) obj ON true
+JOIN LATERAL (SELECT rootobj.ntfs_volume_id FROM fi.ntfs_object rootobj WHERE rootobj.ntfs_object_id=o.root_ntfs_object_id OFFSET 0) rootobj ON true
 WHERE sb.recorded_generation_id=$1 AND (
     sr.record_kind<>'USNSelectiveObservation'
  OR sr.scope_id<>o.governed_scope_id
@@ -80,72 +93,106 @@ WHERE sb.recorded_generation_id=$1 AND (
 )
 LIMIT 1
 `,generationID).Scan(&id)
+    logStage("identity",stageStarted)
     if err==nil{return fmt.Errorf("FI verifier B: source-bound NTFS observation %d lacks original identity/real file evidence",id)}
     if !errors.Is(err,pgx.ErrNoRows){return err}
 
-    // Missing or repeated original trigger events cannot be disguised by a
-    // matching trigger_count alone, or by changing the child ordinal values.
+    // Count and order every trigger in one generation-bounded index
+    // traversal. Do not filter the signed record kind: incorrectly typed
+    // observation roots must still be rejected by the identity proof above.
     var expected,got int64
+    stageStarted=time.Now()
     err=tx.QueryRow(ctx,`
-SELECT o.source_record_id,o.trigger_count,count(t.trigger_ordinal)
-FROM fi.usn_selective_observation o
-JOIN fi.source_record sr ON sr.source_record_id=o.source_record_id
-JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
-LEFT JOIN fi.usn_selective_observation_trigger t ON t.source_record_id=o.source_record_id
-WHERE sb.recorded_generation_id=$1
-GROUP BY o.source_record_id,o.trigger_count
-HAVING count(t.trigger_ordinal)<>o.trigger_count
-   OR min(t.trigger_ordinal)<>1
-   OR max(t.trigger_ordinal)<>o.trigger_count
+SELECT o.source_record_id,o.trigger_count,tr.n
+FROM fi.source_batch sb
+CROSS JOIN LATERAL (
+ SELECT sr.source_record_id,sr.record_kind,sr.scope_id
+ FROM fi.source_record sr WHERE sr.source_batch_id=sb.source_batch_id OFFSET 0
+) sr
+CROSS JOIN LATERAL (
+ SELECT o.* FROM fi.usn_selective_observation o
+ WHERE o.source_record_id=sr.source_record_id OFFSET 0
+) o
+CROSS JOIN LATERAL (
+ SELECT count(*) AS n,min(ordered.trigger_ordinal) AS first_ordinal,
+        max(ordered.trigger_ordinal) AS last_ordinal,
+        bool_or(ordered.previous_usn>ordered.usn) AS reordered
+ FROM (
+  SELECT t.trigger_ordinal,t.usn,lag(t.usn) OVER (ORDER BY t.trigger_ordinal) AS previous_usn
+  FROM fi.usn_selective_observation_trigger t
+  WHERE t.source_record_id=o.source_record_id
+ ) ordered
+) tr
+WHERE sb.recorded_generation_id=$1 AND (
+ tr.n<>o.trigger_count OR tr.first_ordinal<>1 OR tr.last_ordinal<>o.trigger_count
+ OR tr.reordered IS TRUE
+)
 LIMIT 1
 `,generationID).Scan(&id,&expected,&got)
-    if err==nil{return fmt.Errorf("FI verifier B: incomplete selective observation %d triggers=%d/%d",id,got,expected)}
+    logStage("trigger_count_order",stageStarted)
+    if err==nil{return fmt.Errorf("FI verifier B: incomplete or reordered selective observation %d triggers=%d/%d",id,got,expected)}
     if !errors.Is(err,pgx.ErrNoRows){return err}
 
-    if err=triggerProof(ctx,tx,generationID);err!=nil{return err}
-
-    // Child ordinals must also retain Windows' original nondecreasing
-    // journal order. Swapping entries cannot become a plausible source.
-    err=tx.QueryRow(ctx,`
-WITH ordered AS (
- SELECT t.source_record_id,t.usn,
-        lag(t.usn) OVER (
-          PARTITION BY t.source_record_id ORDER BY t.trigger_ordinal
-        ) AS previous_usn
- FROM fi.usn_selective_observation_trigger t
- JOIN fi.source_record sr ON sr.source_record_id=t.source_record_id
- JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
- WHERE sb.recorded_generation_id=$1
-)
-SELECT source_record_id FROM ordered WHERE previous_usn>usn LIMIT 1
-`,generationID).Scan(&id)
-    if err==nil{
-        return fmt.Errorf("FI verifier B: observation %d reorders original USN trigger values",id)
-    }
-    if !errors.Is(err,pgx.ErrNoRows){return err}
+    stageStarted=time.Now()
+    err=triggerProof(ctx,tx,generationID)
+    logStage("origin_multiplicity",stageStarted)
+    if err!=nil{return err}
 
     // A second signed generation may legitimately observe the SAME file
     // in a DIFFERENT original source interval; it may not publish another
     // observation for an identical original interval, root and File-ID.
+    // Enumerate each referenced header once, then group exact identity keys
+    // for this source. Each current row is itself in history, so count>1 is
+    // equivalent to a distinct matching older row, including same-generation
+    // duplicates. No Accepted filter: in-flight contradictions also fail.
+    stageStarted=time.Now()
     err=tx.QueryRow(ctx,`
+WITH current_observations AS MATERIALIZED (
+ SELECT o.source_record_id,o.original_capture_source_record_id,o.governed_scope_id,
+        o.root_ntfs_object_id,o.file_ntfs_object_id
+ FROM fi.source_batch sb
+ CROSS JOIN LATERAL (
+  SELECT sr.source_record_id FROM fi.source_record sr
+  WHERE sr.source_batch_id=sb.source_batch_id OFFSET 0
+ ) sr
+ CROSS JOIN LATERAL (
+  SELECT o.source_record_id,o.original_capture_source_record_id,o.governed_scope_id,
+         o.root_ntfs_object_id,o.file_ntfs_object_id
+  FROM fi.usn_selective_observation o WHERE o.source_record_id=sr.source_record_id OFFSET 0
+ ) o
+ WHERE sb.recorded_generation_id=$1
+), headers AS MATERIALIZED (
+ SELECT DISTINCT original_capture_source_record_id FROM current_observations
+), historical_observations AS MATERIALIZED (
+ SELECT older.original_capture_source_record_id,older.governed_scope_id,
+        older.root_ntfs_object_id,older.file_ntfs_object_id
+ FROM headers h
+ CROSS JOIN LATERAL (
+  SELECT older.source_record_id,older.original_capture_source_record_id,older.governed_scope_id,
+         older.root_ntfs_object_id,older.file_ntfs_object_id
+  FROM fi.usn_selective_observation older
+  WHERE older.original_capture_source_record_id=h.original_capture_source_record_id OFFSET 0
+ ) older
+ CROSS JOIN LATERAL (
+  SELECT osr.source_batch_id FROM fi.source_record osr WHERE osr.source_record_id=older.source_record_id OFFSET 0
+ ) osr
+ CROSS JOIN LATERAL (
+  SELECT osb.recorded_generation_id FROM fi.source_batch osb WHERE osb.source_batch_id=osr.source_batch_id OFFSET 0
+ ) osb
+ JOIN fi.recorded_generation og ON og.recorded_generation_id=osb.recorded_generation_id
+ JOIN fi.recorded_generation ng ON ng.recorded_generation_id=$1 AND ng.source_id=og.source_id
+), duplicate_keys AS MATERIALIZED (
+ SELECT original_capture_source_record_id,governed_scope_id,root_ntfs_object_id,file_ntfs_object_id
+ FROM historical_observations
+ GROUP BY original_capture_source_record_id,governed_scope_id,root_ntfs_object_id,file_ntfs_object_id
+ HAVING count(*)>1
+)
 SELECT newer.source_record_id
-FROM fi.usn_selective_observation newer
-JOIN fi.source_record nsr ON nsr.source_record_id=newer.source_record_id
-JOIN fi.source_batch nsb ON nsb.source_batch_id=nsr.source_batch_id
-JOIN fi.recorded_generation ng ON ng.recorded_generation_id=nsb.recorded_generation_id
-JOIN fi.usn_selective_observation older
-  ON older.original_capture_source_record_id=newer.original_capture_source_record_id
- AND older.governed_scope_id=newer.governed_scope_id
- AND older.root_ntfs_object_id=newer.root_ntfs_object_id
- AND older.file_ntfs_object_id=newer.file_ntfs_object_id
- AND older.source_record_id<>newer.source_record_id
-JOIN fi.source_record osr ON osr.source_record_id=older.source_record_id
-JOIN fi.source_batch osb ON osb.source_batch_id=osr.source_batch_id
-JOIN fi.recorded_generation og ON og.recorded_generation_id=osb.recorded_generation_id
-WHERE nsb.recorded_generation_id=$1
-  AND og.source_id=ng.source_id
+FROM current_observations newer
+JOIN duplicate_keys USING(original_capture_source_record_id,governed_scope_id,root_ntfs_object_id,file_ntfs_object_id)
 LIMIT 1
 `,generationID).Scan(&id)
+    logStage("duplicate_identity",stageStarted)
     if err==nil{return fmt.Errorf("FI verifier B: duplicate observed source interval/file identity %d",id)}
     if !errors.Is(err,pgx.ErrNoRows){return err}
     return nil

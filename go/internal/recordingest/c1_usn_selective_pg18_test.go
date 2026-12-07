@@ -627,6 +627,14 @@ JOIN fi.source_record sr USING(source_record_id) WHERE sr.source_batch_id=$1
     cancel()
     if err!=nil{t.Fatalf("20k selective origin verification failed: %v",err)}
     fmt.Printf("FI SELECTIVE ACCEPTED ORIGIN SCALE observations=%d triggers=%d elapsed=%s exact_facts=true planner_override=false\n",observations,triggers,time.Since(start))
+    // Measure the full selective proof, not just accepted-origin lookup.
+    // This is the real independent B entry point used under the source fence.
+    fullStarted:=time.Now()
+    fullCtx,fullCancel:=context.WithTimeout(ctx,20*time.Second)
+    fullErr:=verifyUSNSelectiveWithTriggerProof(fullCtx,tx,observationGenerationID,verifyC1V1AcceptedOrigins)
+    fullCancel()
+    if fullErr!=nil{t.Fatalf("20k full selective completeness failed: %v",fullErr)}
+    fmt.Printf("FI SELECTIVE FULL PROOF SCALE observations=%d triggers=%d elapsed=%s exact_facts=true\n",observations,triggers,time.Since(fullStarted))
     // Exercise the exact guarded bulk statement on a full 8192-row group.
     // Keep the existing independently verified fixture for the tamper test.
     exec("SAVEPOINT fi_selective_projection_scale")
