@@ -18,21 +18,6 @@ import (
 type c1RollingReadyKey struct{source,marker string}
 type c1RollingReadyResult struct{key c1RollingReadyKey;err error}
 
-type c1RollingDeferred struct{until time.Time; delay time.Duration}
-
-// Bound retry overhead even when a source has unrecoverable historical
-// gaps. Unrelated acceptances do not prove an exact dependency arrived.
-func c1RollingNextDeferred(prior c1RollingDeferred,now time.Time,poll time.Duration)c1RollingDeferred{
-    const ceiling=60*time.Second
-    delay:=poll
-    maxDelay:=ceiling
-    if poll>maxDelay{maxDelay=poll}
-    if prior.delay>0{
-        if prior.delay>=maxDelay/2{delay=maxDelay}else{delay=prior.delay*2}
-    }
-    return c1RollingDeferred{until:now.Add(delay),delay:delay}
-}
-
 // Continuous operation requires the same process singleton and shared SQL
 // executor as the finite pass. No generation/receipt authority is changed.
 func RunC1SoRLocalReadyContinuous(ctx context.Context,c C1SoRLocalConfig,
@@ -87,7 +72,17 @@ func RunC1SoRLocalReadyContinuous(ctx context.Context,c C1SoRLocalConfig,
     run:=func(ctx context.Context,item c1ReadyWork)error{
         return runC1SoRLocalReadyIdentity(ctx,configs[item.source],readyRoot,item.marker,item.identity)
     }
-    fmt.Printf("FI C1 ROLLING READY START generation_workers=%d idle_poll=%s finite_retirement_cap=false\n",owner.maxGenerations,poll)
+    // Reserve separate bounded capacity for drained generations whose B
+    // proof and acceptance are still in progress. Only the rolling runner
+    // uses this expanded ownership envelope; finite/explicit paths do not.
+    owner.mu.Lock()
+    if owner.rollingInFlightMax!=0||len(owner.active)!=0{
+        owner.mu.Unlock()
+        return errors.New("FI C1 rolling READY: ownership already active")
+    }
+    owner.rollingInFlightMax=2*owner.maxGenerations
+    owner.mu.Unlock()
+    fmt.Printf("FI C1 ROLLING READY START generation_workers=%d a_workers=%d b_tail_workers=%d retained_inflight_max=%d idle_poll=%s finite_retirement_cap=false\n",owner.maxGenerations,owner.maxGenerations,owner.maxGenerations,2*owner.maxGenerations,poll)
     return c1RunRollingReady(ctx,owner.maxGenerations,poll,scan,run)
 }
 
@@ -98,8 +93,19 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
     run func(context.Context,c1ReadyWork)error)error{
     if limit<1||limit>C1MaxReadyGenerations||poll<=0{return errors.New("FI C1 rolling READY: invalid capacity")}
     active:=make(map[c1RollingReadyKey]c1ReadyWork)
-    deferred:=make(map[c1RollingReadyKey]c1RollingDeferred)
-    results:=make(chan c1RollingReadyResult,limit)
+    // B's durable tail is independent of A admission. The total retained
+    // envelope bounds original custody handles and per-generation state.
+    inFlightMax:=2*limit
+    bTail:=make(chan struct{},limit)
+    aWake:=make(chan struct{},1)
+    aCount:=func()int{
+        n:=0
+        for _,item:=range active{if !item.ticket.aDrained.Load(){n++}}
+        return n
+    }
+    canAdmit:=func()bool{return len(active)<inFlightMax&&aCount()<limit}
+    deferred:=make(map[c1RollingReadyKey]time.Time)
+    results:=make(chan c1RollingReadyResult,inFlightMax)
     ticker:=time.NewTicker(poll)
     defer ticker.Stop()
     var first error
@@ -107,17 +113,15 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
     refresh:=true
     for {
         if ctx.Err()!=nil&&first==nil{first=ctx.Err()}
-        if first==nil&&refresh&&len(active)<limit{
+        if first==nil&&refresh&&canAdmit(){
             queues,err:=scan(active)
             refresh=false
             if err!=nil{first=err}else{
                 listed:=make(map[c1RollingReadyKey]bool)
                 for _,q:=range queues{for _,item:=range q{listed[c1RollingReadyKey{item.source,item.marker}]=true}}
-                for key:=range deferred{
-                    if _,running:=active[key];!running&&!listed[key]{delete(deferred,key)}
-                }
+                for key:=range deferred{if !listed[key]{delete(deferred,key)}}
                 now:=time.Now()
-                for len(active)<limit&&len(queues)>0{
+                for canAdmit()&&len(queues)>0{
                     chosen:=-1
                     var item c1ReadyWork
                     for offset:=0;offset<len(queues);offset++{
@@ -125,7 +129,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                         for len(queues[idx])>0{
                             candidate:=queues[idx][0];queues[idx]=queues[idx][1:]
                             key:=c1RollingReadyKey{candidate.source,candidate.marker}
-                            if retry,ok:=deferred[key];ok&&now.Before(retry.until){continue}
+                            if until,ok:=deferred[key];ok&&now.Before(until){continue}
                             if _,ok:=active[key];ok{continue}
                             // Never admit an older (including retried) item
                             // behind a newer active ticket of this source.
@@ -141,7 +145,8 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                     if chosen<0{break}
                     nextSource=(chosen+1)%len(queues)
                     key:=c1RollingReadyKey{item.source,item.marker}
-                    ticket:=&c1ReadyTicket{done:make(chan struct{})}
+                    delete(deferred,key)
+                    ticket:=&c1ReadyTicket{done:make(chan struct{}),aWake:aWake,bTail:bTail}
                     for _,prior:=range active{
                         if prior.source==item.source{ticket.prerequisites=append(ticket.prerequisites,prior.ticket)}
                     }
@@ -166,17 +171,16 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
         select{
         case <-ctx.Done():first=ctx.Err()
         case <-ticker.C:refresh=true
+        case <-aWake:refresh=true
         case result:=<-results:
             item:=active[result.key]
             delete(active,result.key)
             if errors.Is(result.err,errC1V1DependencyDeferred){
-                retry:=c1RollingNextDeferred(deferred[result.key],time.Now(),poll)
-                deferred[result.key]=retry
-                fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true retry_delay=%s\n",item.source,item.identity.generationID,retry.delay)
+                deferred[result.key]=time.Now().Add(poll)
+                fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true\n",item.source,item.identity.generationID)
             }else if result.err!=nil{first=result.err}else{
-                // Only this exact accepted marker is retired. Other
-                // dependencies are rechecked on their own bounded timers.
-                delete(deferred,result.key)
+                // A new acceptance may satisfy a previously deferred origin.
+                clear(deferred)
                 fmt.Printf("FI C1 ROLLING READY RETIRED source=%s generation=%s records=%d active=%d\n",item.source,item.identity.generationID,item.ticket.records,len(active))
             }
             refresh=true

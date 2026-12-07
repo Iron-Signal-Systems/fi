@@ -203,7 +203,9 @@ func(s *C1SoRService)stageOriginalCanonicalLedger(ctx context.Context,
         defer owner.mu.Unlock()
         if owner.failed!=nil{return nil,owner.failed}
         if err:=owner.session.pendingLockHealthy(ctx);err!=nil{return nil,err}
-        if _,exists:=owner.active[key];exists||len(owner.active)>=owner.maxGenerations{
+        admissionMax:=owner.maxGenerations
+        if owner.rollingInFlightMax>0{admissionMax=owner.rollingInFlightMax}
+        if _,exists:=owner.active[key];exists||len(owner.active)>=admissionMax{
             return nil,errors.New("C1 READY: duplicate generation or admission capacity exceeded")
         }
     }

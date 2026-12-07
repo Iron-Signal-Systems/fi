@@ -132,47 +132,65 @@ func TestC1RollingReadyExpandedCapacity(t *testing.T){
     }
 }
 
-// The old clear-all-on-Accepted behavior allowed unrelated small
-// generations to repeatedly pull historical orphans into admission.
-func TestC1RollingDeferredBackoffBound(t *testing.T){
-    now:=time.Unix(1000,0)
-    var retry c1RollingDeferred
-    for _,want:=range []time.Duration{5*time.Second,10*time.Second,20*time.Second,40*time.Second,60*time.Second,60*time.Second}{
-        retry=c1RollingNextDeferred(retry,now,5*time.Second)
-        if retry.delay!=want||!retry.until.Equal(now.Add(want)){t.Fatalf("retry=%+v want=%s",retry,want)}
-        now=retry.until
-    }
-}
-func TestC1RollingReadyUnrelatedAcceptanceDoesNotResetDeferred(t *testing.T){
-    ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+
+// A=1 and B=1: the next generation must begin A while the first
+// generation is still waiting for independent B. Neither original can
+// retire before its own B proof. Total retained work remains bounded.
+func TestC1RollingReadyADrainRefillsWhileBBlocked(t *testing.T){
+    ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
     defer cancel()
-    missing:=c1ReadyWork{source:"a",marker:"missing",identity:c1ReadyReceiptIdentity{generationID:"1"}}
-    other:=c1ReadyWork{source:"a",marker:"other",identity:c1ReadyReceiptIdentity{generationID:"2"}}
+    items:=[]c1ReadyWork{
+        {source:"a",marker:"one",identity:c1ReadyReceiptIdentity{generationID:"1"}},
+        {source:"a",marker:"two",identity:c1ReadyReceiptIdentity{generationID:"2"}},
+        {source:"a",marker:"three",identity:c1ReadyReceiptIdentity{generationID:"3"}},
+    }
     var mu sync.Mutex
-    completed:=false
-    attempts:=make(chan time.Time,4)
+    retired:=make(map[string]bool)
+    aStarted:=make(chan string,3)
+    bStarted:=make(chan string,3)
+    releaseFirst:=make(chan struct{})
+    releaseSecond:=make(chan struct{})
     scan:=func(active map[c1RollingReadyKey]c1ReadyWork)([][]c1ReadyWork,error){
         mu.Lock();defer mu.Unlock()
         var q []c1ReadyWork
-        if _,ok:=active[c1RollingReadyKey{"a","missing"}];!ok{q=append(q,missing)}
-        if _,ok:=active[c1RollingReadyKey{"a","other"}];!ok&&!completed{q=append(q,other)}
+        for _,item:=range items{
+            if _,ok:=active[c1RollingReadyKey{item.source,item.marker}];!ok&&!retired[item.marker]{q=append(q,item)}
+        }
         return [][]c1ReadyWork{q},nil
     }
     run:=func(ctx context.Context,item c1ReadyWork)error{
-        if item.marker=="missing"{
-            select{case attempts<-time.Now():case <-ctx.Done():return ctx.Err()}
-            return errC1V1DependencyDeferred
+        aStarted<-item.marker
+        ticket:=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket)
+        end,err:=ticket.beginBTail(ctx)
+        if err!=nil{return err}
+        defer end()
+        bStarted<-item.marker
+        if item.marker=="one"{
+            select{case <-releaseFirst:case <-ctx.Done():return ctx.Err()}
+        }else if item.marker=="two"{
+            select{case <-releaseSecond:case <-ctx.Done():return ctx.Err()}
         }
-        mu.Lock();completed=true;mu.Unlock()
+        mu.Lock();retired[item.marker]=true;mu.Unlock()
         return nil
     }
-    const poll=80*time.Millisecond
     done:=make(chan error,1)
-    go func(){done<-c1RunRollingReady(ctx,1,poll,scan,run)}()
+    go func(){done<-c1RunRollingReady(ctx,1,10*time.Millisecond,scan,run)}()
     defer func(){cancel();select{case <-done:case <-time.After(time.Second):t.Error("scheduler failed to drain")}}()
-    var first,second,third time.Time
-    select{case first=<-attempts:case <-ctx.Done():t.Fatal("first missing admission absent")}
-    select{case second=<-attempts:case <-ctx.Done():t.Fatal("second missing admission absent")}
-    select{case third=<-attempts:case <-ctx.Done():t.Fatal("third missing admission absent")}
-    if second.Sub(first)<poll||third.Sub(second)<2*poll{t.Fatalf("unrelated acceptance or scan reset retry: %s %s",second.Sub(first),third.Sub(second))}
+    expect:=func(ch <-chan string,want string){
+        t.Helper()
+        select{case got:=<-ch:if got!=want{t.Fatalf("got %s want %s",got,want)}
+        case <-ctx.Done():t.Fatalf("missing %s",want)}
+    }
+    expect(aStarted,"one")
+    expect(bStarted,"one")
+    expect(aStarted,"two")
+    select{case got:=<-aStarted:t.Fatalf("retained envelope exceeded: %s",got);case <-time.After(30*time.Millisecond):}
+    select{case got:=<-bStarted:t.Fatalf("B capacity exceeded: %s",got);default:}
+    mu.Lock();n:=len(retired);mu.Unlock()
+    if n!=0{t.Fatal("retirement preceded B completion")}
+    close(releaseFirst)
+    expect(bStarted,"two")
+    expect(aStarted,"three")
+    close(releaseSecond)
+    expect(bStarted,"three")
 }

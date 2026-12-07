@@ -11,7 +11,6 @@ import (
     "encoding/hex"
     "encoding/json"
     "errors"
-    "fmt"
     "io"
     "os"
     "sort"
@@ -167,13 +166,6 @@ func c1V1AcceptedProof(ctx context.Context,tx pgx.Tx,source string,d c1V1Demand)
 // All demands in an interval share one header and one complete event count.
 // Deduplicate requested File-ID/USN keys, not occurrences in original evidence.
 func c1V1AcceptedIntervalProof(ctx context.Context,tx pgx.Tx,source string,demands []c1V1Demand)(c1V1Proof,error){
-    return c1V1AcceptedIntervalProofForAdmission(ctx,tx,source,demands,false)
-}
-
-// When neither external nor local custody can supply a header, admission
-// cannot succeed. Do not scan external event rows merely to discard them.
-// The standalone proof helper retains its original full evidence semantics.
-func c1V1AcceptedIntervalProofForAdmission(ctx context.Context,tx pgx.Tx,source string,demands []c1V1Demand,requireExternalHeader bool)(c1V1Proof,error){
     q:=c1V1Proof{triggers:make(map[c1V1Event]int64)}
     if len(demands)==0{return q,errors.New("FI v1 admission: empty interval demand")}
     d:=demands[0]
@@ -216,7 +208,6 @@ WHERE h.source_id=$1 AND g.source_id=$1 AND h.capture_scope_id=$2
   AND j.outcome='Accepted' AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)
 `,source,k.scope,k.journal,k.start,k.next,sha,d.volume.MethodVersion,d.volume.VolumeGUID,d.volume.VolumeSerial).Scan(&q.headers,&q.expected,&q.wrongVolume)
     if err!=nil{return q,err}
-    if q.headers==0&&requireExternalHeader{return q,nil}
     // Read one exact interval once. SQL proves original provenance and
     // Accepted journal identity; Go performs the linear occurrence match.
     // No JSON request conversion or cardinality-dependent claims/event join.
@@ -320,18 +311,10 @@ func c1V1CheckAdmission(ctx context.Context,c C1SoRLocalConfig,g *PreparedGenera
     }
     for _,interval:=range intervals{
         demands:=byInterval[interval]
-        l:=p.local[interval]
-        a,err:=c1V1AcceptedIntervalProofForAdmission(ctx,tx,c.SourceID,demands,l.headers==0);if err!=nil{return false,err}
+        a,err:=c1V1AcceptedIntervalProof(ctx,tx,c.SourceID,demands);if err!=nil{return false,err}
         for _,d:=range demands{
-            ok,usesLocal,err:=c1V1Decide(d,a,*l);if err!=nil{return false,err}
+            ok,usesLocal,err:=c1V1Decide(d,a,*p.local[d.interval]);if err!=nil{return false,err}
             ready=ready&&ok;local=local||usesLocal
-        }
-        if !ready{
-            // No SQL mutation has occurred. Remaining intervals must all
-            // pass before later admission; they cannot make this one ready.
-            fmt.Printf("FI C1 USN DEPENDENCY WAIT source=%s generation=%s scope=%s journal=%s start=%s next=%s digest=%s accepted_headers=%d local_headers=%d accepted_events=%d local_events=%d expected_events=%d\n",
-                c.SourceID,g.Receipt.Descriptor.GenerationID,interval.scope,interval.journal,interval.start,interval.next,interval.digest,a.headers,l.headers,a.events,l.events,a.expected+l.expected)
-            break
         }
     }
     if err=tx.Commit(ctx);err!=nil{return false,err}

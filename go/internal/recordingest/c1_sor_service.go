@@ -261,6 +261,13 @@ func(s *C1SoRService) Commit(ctx context.Context,f c1handoff.Frame)error{
             if err:=s.commitReady.ValidateDrained();err!=nil{
                 s.failed=err;return err
             }
+            // A is fully committed and sealed. Release its admission slot
+            // before B's tail, but retain the exact generation owner and
+            // original spool until independent B and Accepted succeed.
+            ticket,_:=ctx.Value(c1ReadyTicketContextKey{}).(*c1ReadyTicket)
+            endBTail,err:=ticket.beginBTail(ctx)
+            if err!=nil{s.failed=err;return err}
+            defer endBTail()
             started:=time.Now()
             if err:=s.verifier.WaitGroups(ctx);err!=nil{
                 s.failed=err;return fmt.Errorf("C1 fi-sor: independent B groups: %w",err)
