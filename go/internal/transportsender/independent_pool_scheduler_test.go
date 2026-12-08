@@ -5,6 +5,7 @@ package transportsender
 import (
  "context"
  "errors"
+ "io"
  "os"
  "path/filepath"
  "strings"
@@ -193,4 +194,63 @@ func TestPoolDeliveryRetryPolicyCannotOverrideUncertainCustody(t *testing.T){
  if !retryableIndependentPoolDelivery(ErrIndependentPoolCapacity,retry)||calls!=0{t.Fatal("ordinary capacity denial not retried")}
  if !retryableIndependentPoolDelivery(errors.New("connection lost"),retry)||calls!=1{t.Fatal("transport retry policy not consulted")}
  if retryableIndependentPoolDelivery(nil,retry)||calls!=1{t.Fatal("nil error reached retry policy")}
+}
+
+func TestBoundedRolloverRetryCancelsBeforeClaimAdmission(t *testing.T){
+ root:=t.TempDir()
+ lane:=IndependentPoolLane{ID:"collector",Spool:filepath.Join(root,"producer","spool"),ClaimRoot:filepath.Join(root,"claims")}
+ pool:=filepath.Join(root,"pool")
+ for _,p:=range []string{lane.ClaimRoot,pool}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ w,err:=spool.NewWriter(lane.Spool,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+ if err!=nil{t.Fatal(err)}
+ if err=w.Append("Fixture","scope",map[string]int{"i":1});err!=nil{t.Fatal(err)}
+ if err=w.Close();err!=nil{t.Fatal(err)}
+ releaseClaimFixtures(t,lane.Spool,w.FinalizedBatches())
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ a:=&IndependentWorkingAccounting{
+  TransactionBudget:32<<20,
+  Reserve:func(uint64)(func(uint64)error,error){return nil,ErrIndependentPoolCapacity},
+  Poison:func()error{return errors.New("unexpected poison")},
+ }
+ c:=IndependentPoolSchedule{Pool:pool,SourceID:"iss-fs-01.iss.local",MaxGenerationBytes:1<<20,RetryBackoff:time.Millisecond,
+  Working:map[string]*IndependentWorkingAccounting{lane.ID:a},
+  SealBounded:func(context.Context,IndependentPoolLane,uint64)(TransportGeneration,error){return TransportGeneration{},errors.New("unexpected seal")},
+ }
+ type locked struct{guard io.Closer;err error}
+ boundary:=make(chan locked,1)
+ done:=make(chan error,1)
+ go func(){
+  first:=true
+  done<-rolloverIndependentPoolLaneRetry(ctx,c,lane,nil,func(error){
+   if !first{return}
+   first=false
+   guard,e:=spool.AcquirePublishBoundaryContext(ctx,lane.Spool)
+   boundary<-locked{guard,e}
+  })
+ }()
+ var held locked
+ select{
+ case held=<-boundary:
+ case err:=<-done:t.Fatalf("rollover exited before capacity retry: %v",err)
+ case <-time.After(5*time.Second):t.Fatal("capacity retry not reached")
+ }
+ if held.err!=nil{t.Fatal(held.err)}
+ defer held.guard.Close()
+ // Keep the publication lock held while the next claim selection waits.
+ // Cancellation must finish without requiring the lock owner to release.
+ time.Sleep(100*time.Millisecond)
+ cancel()
+ select{
+ case err:=<-done:
+  if !errors.Is(err,context.Canceled){t.Fatalf("shutdown result: %v",err)}
+ case <-time.After(3*time.Second):
+  _=held.guard.Close()
+  <-done
+  t.Fatal("pre-admission retry ignored cancellation")
+ }
+ if _,err:=os.Lstat(independentClaimDir(lane.ClaimRoot));!errors.Is(err,os.ErrNotExist){t.Fatalf("unexpected active claim: %v",err)}
+ if err:=held.guard.Close();err!=nil{t.Fatal(err)}
+ remaining,err:=snapshotIndependentRollover(lane.Spool)
+ if err!=nil||len(remaining)!=1{t.Fatalf("released batch not preserved: %d %v",len(remaining),err)}
 }
