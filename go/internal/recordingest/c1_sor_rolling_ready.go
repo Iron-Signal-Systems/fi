@@ -104,7 +104,14 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
         return n
     }
     canAdmit:=func()bool{return len(active)<inFlightMax&&aCount()<limit}
-    deferred:=make(map[c1RollingReadyKey]time.Time)
+    // ASA-1 transitional generation scheduler: poll discovers NEW work only.
+    // A blocked item is parked at the source's accepted-evidence epoch seen
+    // at dispatch. A same-source new acceptance can change its proof;
+    // unrelated source activity and idle ticks cannot. Capture the epoch
+    // before starting the worker to avoid losing a concurrent acceptance.
+    deferred:=make(map[c1RollingReadyKey]uint64)
+    evidenceEpoch:=make(map[string]uint64)
+    dispatchedEpoch:=make(map[c1RollingReadyKey]uint64)
     results:=make(chan c1RollingReadyResult,inFlightMax)
     ticker:=time.NewTicker(poll)
     defer ticker.Stop()
@@ -120,7 +127,6 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                 listed:=make(map[c1RollingReadyKey]bool)
                 for _,q:=range queues{for _,item:=range q{listed[c1RollingReadyKey{item.source,item.marker}]=true}}
                 for key:=range deferred{if !listed[key]{delete(deferred,key)}}
-                now:=time.Now()
                 for canAdmit()&&len(queues)>0{
                     chosen:=-1
                     var item c1ReadyWork
@@ -129,7 +135,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                         for len(queues[idx])>0{
                             candidate:=queues[idx][0];queues[idx]=queues[idx][1:]
                             key:=c1RollingReadyKey{candidate.source,candidate.marker}
-                            if until,ok:=deferred[key];ok&&now.Before(until){continue}
+                            if epoch,ok:=deferred[key];ok&&epoch==evidenceEpoch[candidate.source]{continue}
                             if _,ok:=active[key];ok{continue}
                             // Never admit an older (including retried) item
                             // behind a newer active ticket of this source.
@@ -152,6 +158,7 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
                     }
                     item.ticket=ticket
                     active[key]=item
+                    dispatchedEpoch[key]=evidenceEpoch[item.source]
                     go func(key c1RollingReadyKey,item c1ReadyWork){
                         err:=run(context.WithValue(ctx,c1ReadyTicketContextKey{},item.ticket),item)
                         if !errors.Is(err,errC1V1DependencyDeferred){item.ticket.err=err}
@@ -174,13 +181,16 @@ func c1RunRollingReady(ctx context.Context,limit int,poll time.Duration,
         case <-aWake:refresh=true
         case result:=<-results:
             item:=active[result.key]
+            epoch:=dispatchedEpoch[result.key]
+            delete(dispatchedEpoch,result.key)
             delete(active,result.key)
             if errors.Is(result.err,errC1V1DependencyDeferred){
-                deferred[result.key]=time.Now().Add(poll)
-                fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true\n",item.source,item.identity.generationID)
+                deferred[result.key]=epoch
+                fmt.Printf("FI C1 READY DEFERRED source=%s generation=%s dependency=original_usn_volume sql_mutation=false ready_retained=true parked_until_source_acceptance=true\n",item.source,item.identity.generationID)
             }else if result.err!=nil{first=result.err}else{
-                // A new acceptance may satisfy a previously deferred origin.
-                clear(deferred)
+                // Only a newly accepted generation can supply new evidence.
+                // Retirement of already Accepted custody is not a change.
+                if item.ticket.records>0{evidenceEpoch[item.source]++}
                 fmt.Printf("FI C1 ROLLING READY RETIRED source=%s generation=%s records=%d active=%d\n",item.source,item.identity.generationID,item.ticket.records,len(active))
             }
             refresh=true

@@ -1,4 +1,19 @@
-# Rolling batch transport — engineering contract (development only)
+# ASA-1 — Advanced Simplified Architecture (development only)
+
+Approved engineering contract: Receiver → A preparation → independent SQL holding cells → adaptive SQL workers → PostgreSQL → independent B → custody retirement.
+
+## Non-negotiable simplification
+- One durable uncompressed original batch (data and exact manifest plus authenticated inventory proof); compressed transport is not a second permanent custody copy in ASA-1. Legacy FIGT custody must remain recoverable.
+- Envelope groups transmission, never admission or acceptance. Release each independently authenticated and durably stored batch to A and ACK the exact batch. Sender retires only after matching ACK.
+- A workers read and prepare each record once where possible, preserve original identity without unnecessary ordered output queues, and put prepared work directly into independent family holding cells. SQL workers claim eligible work directly; dependencies are eligibility metadata, not another copy or queue. Preserve real relational dependencies and transaction boundaries.
+- Adaptive worker growth and retirement with separately configurable min/max and independent byte/record holding limits. Default SQL holding capacity target 1 GiB; do not derive capacity from worker count. Target 75% CPU, measure resource pressure.
+- B independently compares original authenticated evidence with committed relational SQL, never trusts A as proof. Only successful exact B proof authorizes batch retirement.
+- Blocked work is parked with missing dependency identity and awakened only when matching evidence changes. Idle polls discover new work, not repeated admission. No SQL mutation on failed dependency admission.
+- Acceptance: near-idle FI CPU with only blocked work, no repeat full scans, no loss or duplication across restart, interrupted transport or failed B; first restore sustained 20k accepted records/s, then target 50k on C220 using comparable corpus.
+
+## Transitional scheduler correction
+Existing generation scheduler now parks deferred work at a per-source accepted-evidence epoch. New same-source acceptance can trigger a retry; unrelated-source acceptance, retirement of already accepted work, and idle polling cannot. An acceptance during admission is not lost. This is process-local and deliberately conservative, not the final exact dependency index: after restart the initial admission runs again; externally repaired evidence requires explicit restart/reconciliation. No SQL/schema or custody changes. ASA-1 final scheduler must persist exact missing dependencies and wake only matching work.
+
 
 Base: C220 four-worker decoder candidate 35cabf7b. Existing FIGT/0.1 and current runtime remain unchanged.
 

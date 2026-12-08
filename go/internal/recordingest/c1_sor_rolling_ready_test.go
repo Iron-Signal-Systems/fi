@@ -75,26 +75,100 @@ func TestC1RollingReadyWaitsForEarlierActiveTicket(t *testing.T){
 }
 
 func TestC1RollingReadyDeferredDoesNotSpin(t *testing.T){
-    ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
+    ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
     defer cancel()
-    item:=c1ReadyWork{source:"a",marker:"one",identity:c1ReadyReceiptIdentity{generationID:"1"}}
-    attempts:=make(chan time.Time,4)
+    var mu sync.Mutex
+    item:=c1ReadyWork{source:"a",marker:"blocked",identity:c1ReadyReceiptIdentity{generationID:"1"}}
+    other:=c1ReadyWork{source:"b",marker:"unrelated",identity:c1ReadyReceiptIdentity{generationID:"1"}}
+    same:=c1ReadyWork{source:"a",marker:"evidence",identity:c1ReadyReceiptIdentity{generationID:"2"}}
+    old:=c1ReadyWork{source:"a",marker:"already-accepted",identity:c1ReadyReceiptIdentity{generationID:"3"}}
+    items:=[]c1ReadyWork{item}
+    retired:=map[string]bool{}
+    attempts:=make(chan string,32)
     scan:=func(active map[c1RollingReadyKey]c1ReadyWork)([][]c1ReadyWork,error){
-        if _,ok:=active[c1RollingReadyKey{"a","one"}];ok{return [][]c1ReadyWork{nil},nil}
-        return [][]c1ReadyWork{{item}},nil
+        mu.Lock();defer mu.Unlock()
+        var q []c1ReadyWork
+        for _,i:=range items{
+            if _,ok:=active[c1RollingReadyKey{i.source,i.marker}];!ok&&!retired[i.marker]{q=append(q,i)}
+        }
+        return [][]c1ReadyWork{q},nil
     }
-    run:=func(ctx context.Context,item c1ReadyWork)error{
-        select{case attempts<-time.Now():case <-ctx.Done():return ctx.Err()}
-        return errC1V1DependencyDeferred
+    run:=func(ctx context.Context,i c1ReadyWork)error{
+        attempts<-i.marker
+        if i.marker=="blocked"{return errC1V1DependencyDeferred}
+        if i.marker!="already-accepted"{i.ticket.records=1}
+        mu.Lock();retired[i.marker]=true;mu.Unlock()
+        return nil
     }
-    const poll=30*time.Millisecond
+    add:=func(i c1ReadyWork){mu.Lock();items=append(items,i);mu.Unlock()}
+    const poll=10*time.Millisecond
     done:=make(chan error,1)
     go func(){done<-c1RunRollingReady(ctx,1,poll,scan,run)}()
     defer func(){cancel();select{case <-done:case <-time.After(time.Second):t.Error("deferred scheduler did not drain")}}()
-    var first,second time.Time
-    select{case first=<-attempts:case <-ctx.Done():t.Fatal("initial attempt absent")}
-    select{case second=<-attempts:case <-ctx.Done():t.Fatal("retry absent")}
-    if second.Sub(first)<poll{t.Fatalf("deferred retry spun: %s",second.Sub(first))}
+    expect:=func(want string){
+        t.Helper()
+        select{case got:=<-attempts:if got!=want{t.Fatalf("attempt %s want %s",got,want)}
+        case <-ctx.Done():t.Fatalf("missing %s",want)}
+    }
+    quiet:=func(){
+        t.Helper()
+        select{case got:=<-attempts:t.Fatalf("unexpected retry: %s",got);case <-time.After(8*poll):}
+    }
+    expect("blocked")
+    quiet()
+    add(other)
+    expect("unrelated")
+    quiet()
+    add(old)
+    expect("already-accepted")
+    quiet()
+    add(same)
+    expect("evidence")
+    expect("blocked")
+    quiet()
+}
+
+// A dependency may be accepted while the blocked worker is evaluating its
+// earlier snapshot. Park at dispatch epoch, not at result-processing epoch.
+func TestC1RollingReadyDeferredConcurrentAcceptance(t *testing.T){
+    ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+    defer cancel()
+    blocked:=c1ReadyWork{source:"a",marker:"blocked",identity:c1ReadyReceiptIdentity{generationID:"1"}}
+    evidence:=c1ReadyWork{source:"a",marker:"evidence",identity:c1ReadyReceiptIdentity{generationID:"2"}}
+    var mu sync.Mutex
+    retired:=false
+    attempts:=make(chan string,8)
+    release:=make(chan struct{})
+    n:=0
+    scan:=func(active map[c1RollingReadyKey]c1ReadyWork)([][]c1ReadyWork,error){
+        mu.Lock();defer mu.Unlock()
+        q:=[]c1ReadyWork{}
+        for _,i:=range []c1ReadyWork{blocked,evidence}{
+            if i.marker=="evidence"&&retired{continue}
+            if _,ok:=active[c1RollingReadyKey{i.source,i.marker}];!ok{q=append(q,i)}
+        }
+        return [][]c1ReadyWork{q},nil
+    }
+    run:=func(ctx context.Context,i c1ReadyWork)error{
+        if i.marker=="evidence"{
+            i.ticket.records=1
+            mu.Lock();retired=true;mu.Unlock()
+            attempts<-"evidence"
+            return nil
+        }
+        mu.Lock();n++;first:=n==1;mu.Unlock()
+        attempts<-"blocked"
+        if first{select{case <-release:case <-ctx.Done():return ctx.Err()}}
+        return errC1V1DependencyDeferred
+    }
+    done:=make(chan error,1)
+    go func(){done<-c1RunRollingReady(ctx,2,10*time.Millisecond,scan,run)}()
+    defer func(){cancel();select{case <-done:case <-time.After(time.Second):t.Error("scheduler did not drain")}}()
+    seen:=map[string]bool{}
+    for len(seen)<2{select{case s:=<-attempts:seen[s]=true;case <-ctx.Done():t.Fatal("missing initial attempts")}}
+    close(release)
+    select{case got:=<-attempts:if got!="blocked"{t.Fatalf("unexpected attempt %s",got)};case <-ctx.Done():t.Fatal("concurrent acceptance lost")}
+    select{case got:=<-attempts:t.Fatalf("unexpected repeated attempt %s",got);case <-time.After(100*time.Millisecond):}
 }
 
 func TestC1RollingReadyExpandedCapacity(t *testing.T){
