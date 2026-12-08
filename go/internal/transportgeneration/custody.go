@@ -82,6 +82,17 @@ func ReceiveToDurableCustody(
 	CustodyResult,
 	error,
 ) {
+    return ReceiveToDurableCustodyArtifacts(reader, offer, config, nil)
+}
+
+// ReceiveToDurableCustodyArtifacts exposes provisional canonical artifacts
+// during the SAME authenticated transfer pass. The handler must not publish
+// acceptance or durable recorder/cache identity before this call succeeds.
+// All existing framing, signature, hash, collision and fsync gates remain.
+func ReceiveToDurableCustodyArtifacts(
+    reader io.Reader, offer Offer, config CustodyConfig,
+    handler CanonicalArtifactHandler,
+) (CustodyResult,error) {
 	if reader == nil {
 		return CustodyResult{},
 			errors.New(
@@ -149,10 +160,11 @@ func ReceiveToDurableCustody(
 		)
 
 	transfer, err :=
-		ReadValidatedTransfer(
+		readValidatedTransfer(
 			tee,
 			offer,
 			config.Receive,
+            handler,
 		)
 	if err != nil {
 		return CustodyResult{},

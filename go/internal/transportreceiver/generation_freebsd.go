@@ -28,8 +28,8 @@ var (
 //
 // The caller is responsible for authenticating the transport connection before
 // this transaction begins. The generation's Batch Signing identity is still
-// independently validated from the signed metadata during custody intake and
-// again when the recorder reopens durable custody.
+// independently validated from signed metadata during live custody intake.
+// Offline recorder recovery independently reopens durable custody.
 type GenerationReceiveConfig struct {
     lifecycle *generationLifecycle
 	Custody   transportgeneration.CustodyConfig
@@ -62,9 +62,10 @@ type GenerationReceiveResult struct {
 //
 //  1. read and validate FIGO0001 offer;
 //  2. apply source/capacity admission and write FIGD0001 decision;
-//  3. receive and durably publish the exact FIGT0001 transfer;
-//  4. reopen custody, revalidate current signing trust, and durably record all
-//     collector batch semantics;
+//  3. receive and verify the exact FIGT0001 transfer and provisional collector
+//     semantics in one streaming pass;
+//  4. after original custody is durable, publish the immutable recorder receipt
+//     and authenticated cache;
 //  5. best-effort publish a non-authoritative ingest-ready hint after the
 //     immutable recorder receipt is durable; and
 //  6. only then write FIGA0001 recorded/already_recorded.
@@ -140,40 +141,25 @@ func ReceiveGenerationAndAcknowledge(
 		)
 	}
 
-	custody, err := transportgeneration.ReceiveToDurableCustody(
-		reader,
-		offer,
-		config.Custody,
-	)
-	if err != nil {
-		return result, fmt.Errorf(
-			"receive FI generation to durable custody: %w",
-			err,
-		)
-	}
-
-	result.Custody = custody
-
-	recorded, err := generationrecorder.RecordCustodyDurably(
-		custody,
-		config.Custody,
-		config.Recorder,
-	)
-	if err != nil {
-		return result, fmt.Errorf(
-			"record FI generation from durable custody: %w",
-			err,
-		)
-	}
+	started:=time.Now()
+    custody, recorded, timing, err := generationrecorder.ReceiveAndRecordDurably(
+        reader, offer, config.Custody, config.Recorder,
+    )
+    result.Custody = custody
+    if err != nil {
+        return result, fmt.Errorf("receive/record FI generation: %w",err)
+    }
 
 	result.Recorder = recorded
 
+    readyStarted:=time.Now()
 	result.ReadyPath, result.ReadyWarning =
 		publishGenerationReady(
 			config.ReadyRoot,
 			recorded,
 		)
 
+    readyElapsed:=time.Since(readyStarted)
 	acknowledgement, err := generationAcknowledgementFromRecorded(
 		custody,
 		recorded,
@@ -187,6 +173,7 @@ func ReceiveGenerationAndAcknowledge(
 
 	result.Acknowledgement = acknowledgement
 
+    ackStarted:=time.Now()
 	if err := transportgeneration.WriteAcknowledgement(
 		writer,
 		acknowledgement,
@@ -197,6 +184,10 @@ func ReceiveGenerationAndAcknowledge(
 		)
 	}
 
+    fmt.Printf("FI RECEIVER GENERATION PERFORMANCE source=%s generation=%s records=%d batches=%d canonical_bytes=%d encoded_bytes=%d ingress_ns=%d semantic_inline_ns=%d receipt_publish_ns=%d cache_publish_ns=%d ready_publish_ns=%d ack_write_ns=%d total_ns=%d single_pass=true\n",
+        custody.Transfer.Descriptor.SourceID,custody.Transfer.Descriptor.GenerationID,
+        recorded.Receipt.RecordCount,recorded.Receipt.BatchCount,custody.Transfer.Descriptor.CanonicalBytes,custody.Transfer.Descriptor.EncodedDataBytes,
+        timing.Ingress.Nanoseconds(),timing.Semantic.Nanoseconds(),timing.Receipt.Nanoseconds(),timing.CachePublish.Nanoseconds(),readyElapsed.Nanoseconds(),time.Since(ackStarted).Nanoseconds(),time.Since(started).Nanoseconds())
 	return result, nil
 }
 

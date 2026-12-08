@@ -1,0 +1,39 @@
+name: FI Receiver Streaming Pipeline Gates
+on:
+  push:
+    paths:
+      - 'go/internal/transportgeneration/**'
+      - 'go/internal/generationrecorder/**'
+      - 'go/internal/transportreceiver/**'
+      - 'go/cmd/fi-receiver/**'
+      - '.github/workflows/fi-receiver-pipeline.yml'
+  pull_request:
+    paths:
+      - 'go/internal/transportgeneration/**'
+      - 'go/internal/generationrecorder/**'
+      - 'go/internal/transportreceiver/**'
+      - 'go/cmd/fi-receiver/**'
+      - '.github/workflows/fi-receiver-pipeline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receiver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Transport and recorder regression tests
+        run: go test -race -count=1 ./internal/transportgeneration ./internal/generationrecorder
+      - name: FreeBSD receiver build and test compilation
+        run: |
+          set -eu
+          GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/fi-receiver ./cmd/fi-receiver
+          GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/fi-receiver-tests ./internal/transportreceiver
