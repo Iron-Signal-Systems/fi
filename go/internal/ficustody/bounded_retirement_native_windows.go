@@ -143,8 +143,14 @@ func boundedUSNFile(ctx context.Context,queue string,anchor IndependentObjectWit
 }
 
 func boundedRetirementFile(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint,measuredSHA *string)(ReclamationFootprint,error){
+ return boundedRetirementFileWithIndex(ctx,queue,anchor,name,sha,size,remove,expected,measuredSHA,0,false)
+}
+func boundedRetirementFileWithIndex(ctx context.Context,queue string,anchor IndependentObjectWitness,name,sha string,size uint64,remove bool,expected ReclamationFootprint,measuredSHA *string,index uint64,archive bool)(ReclamationFootprint,error){
  var zero ReclamationFootprint
- if ctx==nil||!validBoundedRetirementFileName(name)||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>128<<20)||(len(sha)!=64&&!(sha==""&&measuredSHA!=nil&&!remove&&validBaselineSegmentName(name))){return zero,ErrReclamationProof}
+ valid:=validBoundedRetirementFileName(name)
+ max:=uint64(128<<20)
+ if archive{valid=validProtectedArchiveFileName(name);max=512<<20}
+ if ctx==nil||!valid||size==0||size>=1<<63||(name!="tasks.jsonl"&&size>max)||(len(sha)!=64&&!(sha==""&&measuredSHA!=nil&&!remove&&validBaselineSegmentName(name))){return zero,ErrReclamationProof}
  if sha!=""{if _,err:=hex.DecodeString(sha);err!=nil{return zero,ErrReclamationProof}}
  if err:=ctx.Err();err!=nil{return zero,err}
  path:=filepath.Join(queue,name)
@@ -161,7 +167,7 @@ func boundedRetirementFile(ctx context.Context,queue string,anchor IndependentOb
  var info windows.ByHandleFileInformation
  if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return zero,err}
  gotSize:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
- if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0||info.NumberOfLinks!=1||info.VolumeSerialNumber!=anchor.VolumeSerial||gotSize!=size{return zero,ErrReclamationProof}
+ if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0||info.NumberOfLinks!=1||info.VolumeSerialNumber!=anchor.VolumeSerial||gotSize!=size||(index!=0&&index!=(uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow))){return zero,ErrReclamationProof}
  buf:=make([]uint16,32768)
  n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),1)
  if err!=nil||n==0||n>=uint32(len(buf)){return zero,errors.Join(err,ErrReclamationProof)}
@@ -633,6 +639,41 @@ func DeleteBoundedClosedPoolHandoff(ctx context.Context,w BoundedRootWitness,lan
  if size==0||size>1<<20||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
  return withPinnedClosedPoolReceipt(w,lane,s,id,func(dir string,anchor IndependentObjectWitness)error{
   got,err:=boundedUSNFile(ctx,dir,anchor,"pool-handoff.json",sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
+  return err
+ })
+}
+
+
+// No generic path is accepted. Only exact protected archive route names
+// derived from the admitted USN lane and canonical source key are eligible.
+func validProtectedArchiveFileName(name string)bool{
+ if !strings.HasPrefix(name,".fi-route-"){return false}
+ key:=strings.TrimPrefix(name,".fi-route-")
+ switch{
+ case strings.HasSuffix(key,".json"):key=strings.TrimSuffix(key,".json")
+ case strings.HasSuffix(key,".payload"):key=strings.TrimSuffix(key,".payload")
+ default:return false
+ }
+ b,err:=hex.DecodeString(key)
+ return err==nil&&len(b)==32&&hex.EncodeToString(b)==key
+}
+func MeasureProtectedUSNArchiveFile(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,name,sha string,size,index uint64)(ReclamationFootprint,error){
+ var out ReclamationFootprint
+ if !validProtectedArchiveFileName(name)||strings.HasSuffix(name,".payload")&&index==0||strings.HasSuffix(name,".json")&&size>4096{return out,ErrReclamationProof}
+ err:=WithPinnedProtectedUSNArchiveDirectory(p,s,lane,guid,func(dir string,a IndependentObjectWitness)error{
+  if _,err:=os.Lstat(filepath.Join(dir,name+".open"));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrReclamationProof)}
+  var err error
+  out,err=boundedRetirementFileWithIndex(ctx,dir,a,name,sha,size,false,ReclamationFootprint{},nil,index,true)
+  return err
+ })
+ return out,err
+}
+func DeleteProtectedUSNArchiveFile(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,name,sha string,size,index uint64,expected ReclamationFootprint)error{
+ if !validProtectedArchiveFileName(name)||expected.Identity==""||expected.Bytes!=size||strings.HasSuffix(name,".payload")&&index==0||strings.HasSuffix(name,".json")&&size>4096{return ErrReclamationProof}
+ return WithPinnedProtectedUSNArchiveDirectory(p,s,lane,guid,func(dir string,a IndependentObjectWitness)error{
+  if _,err:=os.Lstat(filepath.Join(dir,name+".open"));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrReclamationProof)}
+  got,err:=boundedRetirementFileWithIndex(ctx,dir,a,name,sha,size,true,expected,nil,index,true)
   if err==nil&&got!=expected{return ErrReclamationProof}
   return err
  })

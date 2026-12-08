@@ -107,13 +107,21 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   var input *usncapture.ObservationInputReader
   var history *usncapture.DirectoryHistoryIndex
   if r.startup.SharedSpillover{
-   if r.producer!=ficustody.GovernedObservationProducer{return nil,ficustody.ErrAccountingAccess}
+   if r.producer!=ficustody.GovernedObservationProducer||retired!=nil{return nil,ficustody.ErrAccountingAccess}
+   archive,err:=storagebroker.ReadObservationArchiveRetirementForStartup(own.Witness.Root,r.startup.Writers,seed)
+   if err!=nil{return nil,err}
+   var compact *usncapture.DirectoryHistoryFloor
+   if archive!=nil{
+    if err:=checkpoint.AdoptCompletedArchiveRetirement(*archive,seed.Source);err!=nil{return nil,err}
+    compact=&archive.History
+   }
    input=&usncapture.ObservationInputReader{Read:func(before usncapture.Cursor)(usncapture.ObservationInput,error){
     return storagebroker.ReadCommittedObservationInputGuarded(ctx,r.startup,own.Witness.Root,before)
    }}
    if err:=checkpoint.BindCommittedGroupReader(input.Next);err!=nil{return nil,err}
    if err:=checkpoint.RecoverAndRelease(own.Spool.PublishRelease);err!=nil{return nil,err}
-   history,err=usncapture.OpenBoundedObservationHistoryAtCursor(ctx,queue,seed,checkpoint.Cursor(),retired,input)
+   history,err=usncapture.OpenObservationHistoryAtCursor(ctx,queue,seed.Source,checkpoint.Cursor(),compact,input)
+   if err!=nil{return nil,err}
   }else{
    history,err=usncapture.OpenBoundedDirectoryHistoryAtRetirement(queue,seed,bounded.capacity,true,retired)
    if err==nil{err=checkpoint.RecoverAndRelease(own.Spool.PublishRelease)}
@@ -163,7 +171,12 @@ func runBoundedGovernedObservationLoop(ctx context.Context,l governedObservation
  for{
   if ctx.Err()!=nil{return nil}
   if l.cleanup!=nil{
-   if err:=l.cleanup.Poll(func(f usncapture.BoundedRetirementRecord)error{
+   if l.input!=nil{
+    if err:=l.cleanup.PollObservationArchiveRetirement(func(f usncapture.ObservationArchiveRetirement)error{
+     if err:=l.checkpoint.AdoptCompletedArchiveRetirement(f,l.cleanup.Seed.Source);err!=nil{return err}
+     return l.history.AdoptCompletedHistoryCleanup(f.History)
+    });err!=nil{return err}
+   }else if err:=l.cleanup.Poll(func(f usncapture.BoundedRetirementRecord)error{
     if err:=l.checkpoint.AdoptCompletedWorkingCleanup(f);err!=nil{return err}
     return l.history.AdoptCompletedHistoryCleanup(f.History)
    });err!=nil{return err}

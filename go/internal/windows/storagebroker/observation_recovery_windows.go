@@ -48,7 +48,10 @@ func verifyObservationPartitionRecovery(ctx context.Context,c StartupConfig,targ
   input:=&usncapture.ObservationInputReader{Read:func(before usncapture.Cursor)(usncapture.ObservationInput,error){
    return readAuthorityObservationInputGuarded(ctx,c,target.root,before)
   }}
-  return usncapture.VerifyBoundedObservationRecoveryWithReader(ctx,state,source,seed,floor,input)
+  if floor!=nil{return ficustody.ErrReclamationProof}
+  archive,err:=ReadObservationArchiveRetirementForStartup(target.root,c.Writers,seed)
+  if err!=nil{return err}
+  return usncapture.VerifyBoundedObservationRecoveryAtArchiveFloor(ctx,state,source,seed,input,archive)
  }
  return usncapture.VerifyBoundedObservationRecovery(ctx,state,source,seed,floor)
 }

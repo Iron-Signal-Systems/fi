@@ -470,12 +470,26 @@ func VerifyBoundedObservationRecovery(ctx context.Context,state,source string,se
 // The authority must retain its exclusive cleanup lease. This path
 // never advances the actual producer cursor or releases any spool member.
 func VerifyBoundedObservationRecoveryWithReader(ctx context.Context,state,source string,seed BoundedSourceSeed,floor *BoundedRetirementRecord,input *ObservationInputReader)error{
+ return verifyBoundedObservationRecovery(ctx,state,source,seed,floor,input,nil)
+}
+
+// VerifyBoundedObservationRecoveryAtArchiveFloor is the shared-storage
+// stopped-service check. Only the authority can supply the compact floor.
+func VerifyBoundedObservationRecoveryAtArchiveFloor(ctx context.Context,state,source string,seed BoundedSourceSeed,input *ObservationInputReader,archive *ObservationArchiveRetirement)error{
+ return verifyBoundedObservationRecovery(ctx,state,source,seed,nil,input,archive)
+}
+func verifyBoundedObservationRecovery(ctx context.Context,state,source string,seed BoundedSourceSeed,floor *BoundedRetirementRecord,input *ObservationInputReader,archive *ObservationArchiveRetirement)error{
  if ctx==nil||!filepath.IsAbs(source)||filepath.Base(source)!=seed.Source.ScopeID||state==source{return ErrConflict}
  if err:=VerifyBoundedObservationSeed(state,seed);err!=nil{return err}
  cursor,err:=readCursor(filepath.Join(state,observationCursorName))
  if err!=nil{return err}
  if !sameIdentity(seed.Source,cursor)||!cursorAtOrBefore(seed.Source.NextUSN,cursor.NextUSN){return ErrConflict}
  if floor!=nil{if err:=VerifyObservationRetirementBoundary(cursor,*floor);err!=nil{return err}}
+ if archive!=nil{
+  if floor!=nil||input==nil{return ErrConflict}
+  if err:=ValidateObservationArchiveRetirement(*archive,seed.Source);err!=nil{return err}
+  if !cursorAtOrBefore(archive.Archive.After.NextUSN,cursor.NextUSN){return ErrConflict}
+ }
  processed,err:=readCursor(filepath.Join(source,processedName))
  if err!=nil{return err}
  if !sameIdentity(cursor,processed)||!cursorAtOrBefore(cursor.NextUSN,processed.NextUSN){return ErrConflict}
@@ -490,6 +504,10 @@ func VerifyBoundedObservationRecoveryWithReader(ctx context.Context,state,source
   if errors.Is(err,os.ErrNotExist){
    if _,err:=os.Lstat(l.intentPath(l.cursor.NextUSN));err==nil{return ErrAmbiguousObservation}else if !errors.Is(err,os.ErrNotExist){return err}
    if input!=nil{
+    if archive!=nil{
+     _,err:=OpenObservationHistoryAtCursor(ctx,source,seed.Source,l.cursor,&archive.History,input)
+     return err
+    }
     _,err:=OpenBoundedObservationHistoryAtCursor(ctx,source,seed,l.cursor,floor,input)
     return err
    }

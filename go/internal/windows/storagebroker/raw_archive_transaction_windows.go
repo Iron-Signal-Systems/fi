@@ -59,6 +59,9 @@ func(t *usnRetirementTransaction)stepRawArchiveGuarded(ctx context.Context,dir s
   reclaimed+=n
   if err!=nil{return reclaimed,false,err}
   before=prior.After()
+  n,advanced,err:=t.stepObservationArchiveRetirement(ctx,dir,c,lane,seed,*prior)
+  reclaimed+=n
+  if err!=nil||advanced{return reclaimed,advanced,err}
  }
  caught,err:=usncapture.RetirementSourceCaughtUp(t.source,before)
  if err!=nil||caught{return reclaimed,false,err}
@@ -134,7 +137,19 @@ func(t *usnRetirementTransaction)recoverRawArchiveGuarded(ctx context.Context,di
  if err!=nil||floor==nil{return err}
  target,err:=strconv.ParseUint(floor.After().NextUSN,10,64)
  if err!=nil{return err}
- for cursor:=seed.Source;cursor!=floor.After();{
+ // The compact observation boundary supersedes the retired archive
+ // prefix. Recover its last deletion before reading surviving archives.
+ cursor:=seed.Source
+ retired,_,err:=readObservationArchiveRetirementState(dir,seed)
+ if err!=nil{return err}
+ if retired!=nil{
+  if !archiveCursorAtOrBefore(retired.Archive.After,floor.After()){return ficustody.ErrReclamationProof}
+  remaining,err:=usncapture.RemainingRawArchiveFiles(t.source,*floor)
+  if err!=nil||retired.Archive.After==floor.After()&&len(remaining)!=0{return errors.Join(err,ficustody.ErrReclamationProof)}
+  if _,err:=t.cleanupObservationArchive(ctx,dir,c,lane,seed,*retired);err!=nil{return err}
+  cursor=retired.Archive.After
+ }
+ for ;cursor!=floor.After();{
   if err:=ctx.Err();err!=nil{return err}
   r,ok,err:=lookupArchiveReceipt(dir,cursor,seed.WitnessSHA256)
   if err!=nil||!ok{return errors.Join(err,ficustody.ErrReclamationProof)}
