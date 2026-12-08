@@ -25,7 +25,7 @@ func cloneApprovedBoundedStorage(b config.BoundedStorageSettings)config.BoundedS
 }
 func sameApprovedBoundedStorage(a,b config.BoundedStorageSettings)bool{
  return a.ProducerCapacity==b.ProducerCapacity&&a.WorkingMultiplier==b.WorkingMultiplier&&a.PoolPath==b.PoolPath&&a.PoolMode==b.PoolMode&&
-  a.PoolMaxSize==b.PoolMaxSize&&a.PoolOutageWindow==b.PoolOutageWindow&&a.DeliveryWorkers==b.DeliveryWorkers&&
+  a.PoolMaxSize==b.PoolMaxSize&&a.PoolOutageWindow==b.PoolOutageWindow&&a.DeliveryWorkers==b.DeliveryWorkers&&a.RecoveryMembers==b.RecoveryMembers&&
   slices.Equal(a.Volumes,b.Volumes)
 }
 func renderApprovedBoundedStorage(w *strings.Builder,b config.BoundedStorageSettings)error{
@@ -46,6 +46,7 @@ func renderApprovedBoundedStorage(w *strings.Builder,b config.BoundedStorageSett
   fmt.Fprintf(w,"storage.volume.%s.root = %s\nstorage.volume.%s.rollover_size = %s\nstorage.volume.%s.min_free = %s\n",v.Drive,v.Root,v.Drive,config.FormatStorageSize(v.RolloverSize),v.Drive,config.FormatStorageSize(v.MinFree))
  }
  fmt.Fprintf(w,"sender.pool.path = %s\nsender.pool.mode = %s\nsender.pool.max_size = %s\nsender.delivery_workers = %d\n",b.PoolPath,b.PoolMode,config.FormatStorageSize(b.PoolMaxSize),b.DeliveryWorkers)
+ if b.RecoveryMembers!=0{fmt.Fprintf(w,"sender.generation_recovery_max_members = %d\n",b.RecoveryMembers)}
  if b.PoolOutageWindow!=0{fmt.Fprintf(w,"sender.pool.outage_window = %s\n",b.PoolOutageWindow)}
  return nil
 }

@@ -148,6 +148,19 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
    _,_=fmt.Fprintln(os.Stderr,reason)
   },
  }
+ // The approved installed configuration is the peer capability
+ // contract. Do not probe an older receiver with an unknown magic.
+ if installed.BoundedStorage.RecoveryMembers!=0{
+  schedule.RecoveryMembers=installed.BoundedStorage.RecoveryMembers
+  schedule.RecoverAccounted=func(ctx context.Context,works []transportsender.IndependentPoolWork,a *transportsender.IndependentWorkingAccounting)(transportsender.RecoverySessionResult,error){
+   attempt,cancel:=context.WithTimeout(ctx,cfg.GenerationTransferTimeout)
+   defer cancel()
+   conn,closeTransport,err:=dialAuthenticatedSenderTransport(attempt,cfg)
+   if err!=nil{return transportsender.RecoverySessionResult{},err}
+   defer closeTransport()
+   return transportsender.DeliverClosedPoolRecoverySession(attempt,startup.Placement.SenderPool.Path,cfg.SourceID,works,conn,a)
+  }
+ }
  err=transportsender.RunIndependentPoolSchedule(ctx,schedule)
  if ctx.Err()!=nil&&err==ctx.Err(){return nil}
  return err

@@ -12,6 +12,7 @@ import (
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
 )
 
 type WorkingVolumeSettings struct{
@@ -28,11 +29,14 @@ type BoundedStorageSettings struct{
  PoolMaxSize uint64
  PoolOutageWindow time.Duration
  DeliveryWorkers int
+ // Zero preserves ordinary delivery to an older receiver. Nonzero
+ // requires a deployed peer that supports signed recovery sessions.
+ RecoveryMembers int
 }
 
 func (b BoundedStorageSettings) Configured()bool{
  return b.IndependentProducerCapacityConfigured()||b.WorkingMultiplier!=0||len(b.Volumes)!=0||b.PoolPath!=""||b.PoolMode!=""||
- b.PoolMaxSize!=0||b.PoolOutageWindow!=0||b.DeliveryWorkers!=0
+ b.PoolMaxSize!=0||b.PoolOutageWindow!=0||b.DeliveryWorkers!=0||b.RecoveryMembers!=0
 }
 
 func assignBoundedStorageSetting(b *BoundedStorageSettings,key,raw string)(bool,error){
@@ -55,6 +59,10 @@ func assignBoundedStorageSetting(b *BoundedStorageSettings,key,raw string)(bool,
   d,err:=parsePositiveDuration(key,raw)
   if err!=nil{return true,err}
   b.PoolOutageWindow=d
+ case "sender.generation_recovery_max_members":
+  n,err:=strconv.ParseUint(raw,10,32)
+  if err!=nil||n==1||n>transportgeneration.MaxRecoverySessionMembers{return true,errors.New("FI generation recovery members must be zero or between 2 and the protocol ceiling")}
+  b.RecoveryMembers=int(n)
  case "sender.delivery_workers":
   n,err:=strconv.ParseUint(raw,10,32)
   if err!=nil||n<1||n>16{return true,errors.New("FI delivery workers must be an integer from 1 to 16")}
@@ -109,6 +117,7 @@ func validateBoundedStorage(c *Config,deployment bool)error{
   len(b.Volumes)==0||b.PoolMaxSize==0||b.DeliveryWorkers<1||b.DeliveryWorkers>16{
   return errors.New("FI bounded storage requires rollover cadence, multiplier, volume inventory, hard pool bound and delivery workers")
  }
+ if b.RecoveryMembers<0||b.RecoveryMembers==1||b.RecoveryMembers>transportgeneration.MaxRecoverySessionMembers{return errors.New("invalid FI generation recovery member limit")}
  switch b.PoolMode{
  case "size":
   if b.PoolOutageWindow!=0{return errors.New("FI fixed pool size cannot declare an outage window")}

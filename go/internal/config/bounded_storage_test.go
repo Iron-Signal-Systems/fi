@@ -54,6 +54,12 @@ func TestBoundedStorageProposal(t *testing.T){
  cfg,err:=ParseDeploymentProposal(strings.NewReader(base+settings))
  if err!=nil{t.Fatal(err)}
  b:=cfg.BoundedStorage
+ if b.RecoveryMembers!=0{t.Fatal("bulk recovery unexpectedly enabled for old receiver")}
+ enabled,err:=ParseDeploymentProposal(strings.NewReader(base+settings+"sender.generation_recovery_max_members = 8\n"))
+ if err!=nil||enabled.BoundedStorage.RecoveryMembers!=8{t.Fatal("configured recovery members lost",err)}
+ for _,bad:=range []string{"1","33","-1"}{
+  if _,err:=ParseDeploymentProposal(strings.NewReader(base+settings+"sender.generation_recovery_max_members = "+bad+"\n"));err==nil{t.Fatal("invalid generation recovery limit admitted",bad)}
+ }
  if b.WorkingMultiplier!=3||b.DeliveryWorkers!=4||b.PoolMaxSize!=50<<30||b.PoolOutageWindow!=24*time.Hour{t.Fatalf("wrong config: %+v",b)}
  for _,v:=range b.Volumes{
   n,err:=WorkingStorageLimit(v.RolloverSize,b.WorkingMultiplier)
