@@ -149,14 +149,26 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
   if maxBytes>b.lane.Capacity.LimitBytes(){maxBytes=b.lane.Capacity.LimitBytes()}
   retired,err:=storagebroker.ReadUSNRetirementForStartup(b.lane.Witness.Root,startup.Writers,b.route.QueueDir,b.seed)
   if err!=nil{return err}
-  b.store,err=usncapture.OpenBoundedAccountedAtRetirement(b.route.QueueDir,b.seed,maxBytes,a,retired)
+  var archive *usncapture.RawArchiveFloor
+  if startup.SharedSpillover&&len(b.seed.MonitoredRoots)>1{
+   if retired!=nil{return usncapture.ErrConflict}
+   archive,err=storagebroker.ReadRawArchiveFloorForStartup(b.lane.Witness.Root,startup.Writers,b.route.QueueDir,b.seed)
+   if err!=nil{return err}
+   b.store,err=usncapture.OpenBoundedAccountedAtRawArchive(b.route.QueueDir,b.seed,maxBytes,a,archive)
+  }else{
+   b.store,err=usncapture.OpenBoundedAccountedAtRetirement(b.route.QueueDir,b.seed,maxBytes,a,retired)
+  }
   if err!=nil{return err}
   live,err:=usn.QueryJournal(ctx,g.CaptureScopeID,g.RepresentativeRoot)
   if err!=nil{return err}
   if err:=verifyV2NativeResumeJournal(g,b.store.CaptureCursor(),live);err!=nil{return err}
   b.deferred,err=ficustody.RestoreBoundedDeferredCaptureAtStartup(b.store,b.seed,b.auditWitness)
   if err!=nil{return err}
-  b.history,err=usncapture.OpenBoundedDirectoryHistoryAtRetirement(b.route.QueueDir,b.seed,a,false,retired)
+  if startup.SharedSpillover&&len(b.seed.MonitoredRoots)>1{
+   b.history,err=usncapture.OpenBoundedSourceHistoryAtRawArchive(b.route.QueueDir,b.seed,a,archive)
+  }else{
+   b.history,err=usncapture.OpenBoundedDirectoryHistoryAtRetirement(b.route.QueueDir,b.seed,a,false,retired)
+  }
   if err!=nil{return err}
   for _,root:=range b.seed.MonitoredRoots[1:]{
    b.roots=append(b.roots,usncapture.GovernedProcessingPlan{ScopeID:root.ScopeID,RootIdentity:root.Identity,Resolve:b.history.Resolver(root.ScopeID,g.JournalID,root.Identity)})
@@ -206,10 +218,17 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
    for workers.Err()==nil{
     select{case <-workers.Done():case <-ticker.C:}
     if workers.Err()!=nil{break}
+    if startup.SharedSpillover&&len(b.seed.MonitoredRoots)>1{
+     err=reader.PollRawArchive(func(f usncapture.RawArchiveFloor)error{
+      if err:=b.store.AdoptCompletedRawArchiveCleanup(f);err!=nil{return err}
+      return b.history.AdoptCompletedHistoryCleanup(f.History)
+     })
+    }else{
     err=reader.Poll(func(f usncapture.BoundedRetirementRecord)error{
      if err:=b.store.AdoptCompletedWorkingCleanup(f);err!=nil{return err}
      return b.history.AdoptCompletedHistoryCleanup(f.History)
     })
+    }
     if err!=nil{break}
    }
    exits<-serviceUSNSourceWorkerExit{Name:"USNWorkingCleanup",ScopeID:g.CaptureScopeID,Err:err}

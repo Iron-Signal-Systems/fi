@@ -11,6 +11,8 @@ import (
  "os"
  "path/filepath"
  "reflect"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
 )
 
 const rawArchiveSourceFloorVersion="fi-usn-raw-archive-source-floor/1"
@@ -147,4 +149,76 @@ func RemainingRawArchiveFiles(source string,r RawArchiveFloor)([]RetirementFile,
  if err!=nil{return nil,err}
  if err:=validateRawArchiveFloor(s,r,false);err!=nil{return nil,err}
  return remainingRawArchiveFiles(source,r)
+}
+
+
+// OpenBoundedAccountedAtRawArchive resumes only the source owner's
+// working queue. The observation owner must keep its independent
+// cursor and archive-aware history; this floor must not be used there.
+func OpenBoundedAccountedAtRawArchive(dir string,seed BoundedSourceSeed,maxPendingBytes uint64,a capturecapacity.Authority,r *RawArchiveFloor)(*Store,error){
+ if r==nil{return OpenBoundedAccounted(dir,seed,maxPendingBytes,a)}
+ if !a.Valid(){return nil,capturecapacity.ErrAuthority}
+ if err:=ValidateBoundedSourceSeed(seed);err!=nil{return nil,err}
+ actual,err:=ReadBoundedSourceSeed(dir)
+ if err!=nil||actual.WitnessSHA256!=seed.WitnessSHA256{return nil,errors.Join(err,ErrConflict)}
+ return openStoreWithSourceFloors(dir,maxPendingBytes,&a,nil,r)
+}
+func(s *Store)adoptStartupRawArchive(r RawArchiveFloor)error{
+ if err:=validateRawArchiveFloor(s,r,true);err!=nil{return err}
+ if _,err:=os.Lstat(filepath.Join(s.dir,retentionFloorName));!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrRetentionNotAuthorized)}
+ remaining,err:=remainingRawArchiveFiles(s.dir,r)
+ if err!=nil||len(remaining)!=0{return errors.Join(err,ErrRetentionNotAuthorized)}
+ s.retention=&r.Floor
+ s.authorityRawPrefixBytes=r.ReclaimedRawPrefixBytes
+ s.authorityFloorSHA256=r.SHA256
+ return nil
+}
+func OpenBoundedSourceHistoryAtRawArchive(source string,seed BoundedSourceSeed,a capturecapacity.Authority,r *RawArchiveFloor)(*DirectoryHistoryIndex,error){
+ if r==nil{return OpenBoundedDirectoryHistoryAtRetirement(source,seed,a,false,nil)}
+ if !a.Valid(){return nil,capturecapacity.ErrAuthority}
+ if err:=ValidateBoundedSourceSeed(seed);err!=nil{return nil,err}
+ s,err:=boundedRetirementStore(source)
+ if err!=nil{return nil,err}
+ if s.boundedOriginal.WitnessSHA256!=seed.WitnessSHA256{return nil,ErrConflict}
+ if err:=validateRawArchiveFloor(s,*r,true);err!=nil{return nil,err}
+ remaining,err:=remainingRawArchiveFiles(source,*r)
+ if err!=nil||len(remaining)!=0{return nil,errors.Join(err,ErrRetentionNotAuthorized)}
+ h,err:=openDirectoryHistoryAtFloor(source,seed.Source,r.History)
+ if err!=nil{return nil,err}
+ h.capacity=&a
+ return h,nil
+}
+// AdoptCompletedRawArchiveCleanup returns the source's local logical
+// queue allowance after native authority deletion and ledger credit.
+// It never changes either durable source or observation cursor.
+func(s *Store)AdoptCompletedRawArchiveCleanup(r RawArchiveFloor)error{
+ if s==nil||s.boundedOriginal==nil{return ErrRetentionNotAuthorized}
+ s.retentionMu.Lock()
+ defer s.retentionMu.Unlock()
+ view,err:=boundedRetirementStore(s.dir)
+ if err!=nil{return err}
+ if view.boundedOriginal.WitnessSHA256!=s.boundedOriginal.WitnessSHA256{return ErrConflict}
+ if err:=validateRawArchiveFloor(view,r,false);err!=nil{return err}
+ remaining,err:=remainingRawArchiveFiles(s.dir,r)
+ if err!=nil||len(remaining)!=0{return errors.Join(err,ErrRetentionNotAuthorized)}
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ if s.capacityFailed{return capturecapacity.ErrAuthority}
+ if !sameIdentity(s.processed,r.After())||!cursorAtOrBefore(r.After().NextUSN,s.processed.NextUSN){return ErrConflict}
+ if s.authorityFloorSHA256==r.SHA256{return nil}
+ if s.retention!=nil{
+  if s.retention.Version!=rawArchiveSourceFloorVersion||!cursorAtOrBefore(s.retention.After.NextUSN,r.Before().NextUSN)||s.retention.After==r.After(){return ErrConflict}
+  if s.retention.After==r.Before()&&r.PriorSHA256!=s.authorityFloorSHA256{return ErrConflict}
+ }
+ if r.ReclaimedRawPrefixBytes<=s.authorityRawPrefixBytes{return ErrCorrupt}
+ delta:=r.ReclaimedRawPrefixBytes-s.authorityRawPrefixBytes
+ if delta>s.bytesUsed{return ErrCorrupt}
+ s.startupNativeSnapshot=nil
+ s.startupNativeCursor=Cursor{}
+ s.bytesUsed-=delta
+ f:=r.Floor
+ s.retention=&f
+ s.authorityRawPrefixBytes=r.ReclaimedRawPrefixBytes
+ s.authorityFloorSHA256=r.SHA256
+ return nil
 }

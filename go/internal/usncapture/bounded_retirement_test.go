@@ -77,6 +77,12 @@ func TestBoundedRetirementBindsNativeHistoryAndSenderCustody(t *testing.T){
  if remaining,err:=RemainingBoundedRetirementFiles(source,r);err!=nil||len(remaining)!=0{t.Fatal("retirement replay",err)}
  if remaining,err:=RemainingRawArchiveFiles(source,transferFloor);err!=nil||len(remaining)!=0{t.Fatal("raw transfer deletion replay",err)}
  if _,err:=ReadRawArchiveFloor(source,transferPath,true);err!=nil{t.Fatal("raw transfer requires deleted original",err)}
+ rawCapacity:=capturecapacity.Authority{Reserve:func(uint64)(func(uint64)error,error){return func(uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ rawReopened,err:=OpenBoundedAccountedAtRawArchive(source,seed,DefaultMaxPendingBytes,rawCapacity,&transferFloor)
+ if err!=nil||rawReopened.PendingBytes()!=0||rawReopened.CaptureCursor()!=s.CaptureCursor()||rawReopened.ProcessingCursor()!=s.ProcessingCursor(){t.Fatal("source archive restart",err)}
+ if err:=rawReopened.AdoptCompletedRawArchiveCleanup(transferFloor);err!=nil||rawReopened.PendingBytes()!=0{t.Fatal("duplicate archive cleanup credit",err)}
+ if _,err:=OpenBoundedSourceHistoryAtRawArchive(source,seed,rawCapacity,&transferFloor);err!=nil{t.Fatal("source archive history restart",err)}
+ if err:=rawReopened.ReplayCommittedCheckpointReleases(func([]spool.ReleasedBatch)error{t.Fatal("archived source release republished");return nil});err!=nil{t.Fatal(err)}
  if r.ReclaimedRawPrefixBytes!=r.Custody.Group.RawBytes||r.ReclaimedRawPrefixBytes!=s.PendingBytes(){t.Fatal("raw byte commitment differs")}
  if err:=s.AdoptCompletedWorkingCleanup(r);err!=nil||s.PendingBytes()!=0{t.Fatal("live cleanup occupancy",err)}
  if err:=s.AdoptCompletedWorkingCleanup(r);err!=nil||s.PendingBytes()!=0{t.Fatal("duplicate live cleanup",err)}

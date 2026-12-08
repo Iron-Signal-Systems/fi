@@ -138,6 +138,10 @@ func openStore(dir string,maxPendingBytes uint64,capacity *capturecapacity.Autho
  return openStoreWithRetirement(dir,maxPendingBytes,capacity,nil)
 }
 func openStoreWithRetirement(dir string,maxPendingBytes uint64,capacity *capturecapacity.Authority,retired *BoundedRetirementRecord)(*Store,error){
+ return openStoreWithSourceFloors(dir,maxPendingBytes,capacity,retired,nil)
+}
+func openStoreWithSourceFloors(dir string,maxPendingBytes uint64,capacity *capturecapacity.Authority,retired *BoundedRetirementRecord,archive *RawArchiveFloor)(*Store,error){
+ if retired!=nil&&archive!=nil{return nil,ErrConflict}
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) == "." {
 		return nil, errors.New("FI USN capture directory must be absolute")
 	}
@@ -174,6 +178,8 @@ func openStoreWithRetirement(dir string,maxPendingBytes uint64,capacity *capture
     // This runs under exclusive startup ownership, before writers exist.
     if retired!=nil{
         if err:=s.adoptStartupRetirement(*retired);err!=nil{return nil,err}
+    }else if archive!=nil{
+        if err:=s.adoptStartupRawArchive(*archive);err!=nil{return nil,err}
     }else if err:=s.openRetentionFloor();err!=nil{return nil,err}
 	if err := s.recoverLocked(); err != nil {
 		return nil, err

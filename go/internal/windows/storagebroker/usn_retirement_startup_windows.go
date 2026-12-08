@@ -90,3 +90,67 @@ func(r *USNWorkingCleanupReader)Poll(apply func(usncapture.BoundedRetirementReco
  })
  return errors.Join(err,guard.Close())
 }
+
+
+const rawArchiveFloorName="usn-raw-archive-floor.json"
+const rawArchiveFloorStageName=".usn-raw-archive-floor-stage"
+
+// ReadRawArchiveFloorForStartup checks the source-only boundary. The
+// authority startup recovery must already have checked protected custody
+// and completed exact native cleanup. The observation service does not
+// adopt this boundary.
+func ReadRawArchiveFloorForStartup(w ficustody.BoundedRootWitness,s ficustody.IndependentWriterSIDs,source string,seed usncapture.BoundedSourceSeed)(*usncapture.RawArchiveFloor,error){
+ if err:=usncapture.ValidateBoundedSourceSeed(seed);err!=nil{return nil,err}
+ if !strings.EqualFold(seed.Source.VolumeIdentity.VolumeGUID,w.VolumeGUID){return nil,ficustody.ErrAccountingAccess}
+ layout,err:=ficustody.NewFiveProducerWindowsLayout(w.Spec.Path)
+ if err!=nil{return nil,err}
+ lane,err:=layout.Producer(ficustody.USNProducer)
+ if err!=nil{return nil,err}
+ if source!=filepath.Join(lane.Capture,seed.Source.ScopeID){return nil,ficustody.ErrAccountingAccess}
+ var out *usncapture.RawArchiveFloor
+ err=ficustody.WithPinnedBoundedRetirementState(w,s,func(dir string)error{
+  r,_,err:=readRawArchiveFloorState(dir,source,true)
+  if err!=nil||r==nil{return err}
+  remaining,err:=usncapture.RemainingRawArchiveFiles(source,*r)
+  if err!=nil||len(remaining)!=0{return errors.Join(err,ficustody.ErrReclamationProof)}
+  out=r
+  return nil
+ })
+ return out,err
+}
+func readRawArchiveFloorState(dir,source string,history bool)(*usncapture.RawArchiveFloor,[]byte,error){
+ if err:=routedAbsent(filepath.Join(dir,rawArchiveFloorStageName));err!=nil{return nil,nil,err}
+ path:=filepath.Join(dir,rawArchiveFloorName)
+ info,err:=os.Lstat(path)
+ if errors.Is(err,os.ErrNotExist){return nil,nil,nil}
+ if err!=nil{return nil,nil,err}
+ if !info.Mode().IsRegular()||info.Size()<=0||info.Size()>usnRetirementMaxBytes{return nil,nil,ficustody.ErrReclamationProof}
+ r,err:=usncapture.ReadRawArchiveFloor(source,path,history)
+ if err!=nil{return nil,nil,err}
+ raw,err:=r.Encoded()
+ if err!=nil||int64(len(raw))!=info.Size(){return nil,nil,errors.Join(err,ficustody.ErrReclamationProof)}
+ return &r,raw,nil
+}
+func(r *USNWorkingCleanupReader)PollRawArchive(apply func(usncapture.RawArchiveFloor)error)error{
+ if r==nil||apply==nil{return ficustody.ErrAccountingAccess}
+ if time.Since(r.lastPoll)<5*time.Second{return nil}
+ r.lastPoll=time.Now()
+ guard,err:=ficustody.TryBoundedCleanupGuard(r.Root,r.Writers,false)
+ if errors.Is(err,ficustody.ErrCleanupBusy){return nil}
+ if err!=nil{return err}
+ err=ficustody.WithPinnedBoundedRetirementState(r.Root,r.Writers,func(dir string)error{
+  if err:=routedAbsent(filepath.Join(dir,rawArchiveFloorStageName));err!=nil{return err}
+  path:=filepath.Join(dir,rawArchiveFloorName)
+  info,err:=os.Lstat(path)
+  if errors.Is(err,os.ErrNotExist)&&r.last==nil{return nil}
+  if err!=nil{return err}
+  if r.last!=nil&&os.SameFile(r.last,info)&&r.last.Size()==info.Size()&&r.last.ModTime()==info.ModTime(){return nil}
+  f,_,err:=readRawArchiveFloorState(dir,r.Source,false)
+  if err!=nil{return err}
+  if f==nil{return ficustody.ErrReclamationProof}
+  if err:=apply(*f);err!=nil{return err}
+  r.last=info
+  return nil
+ })
+ return errors.Join(err,guard.Close())
+}
