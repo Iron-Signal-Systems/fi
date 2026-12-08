@@ -82,3 +82,46 @@ func TestSharedPoolPhysicalReserveStillApplies(t *testing.T){
  if _,err:=a.Reserve("delivery","G",1);!errors.Is(err,ErrVolumeReserve){t.Fatal("physical reserve bypassed",err)}
  if err:=r.Finish(0);err!=nil{t.Fatal(err)}
 }
+
+
+// Ordinary producers leave a compression margin and receipt margin.
+// Only the authenticated delivery and receipt classes can spend them;
+// all three classes still share the single unchanged hard pool limit.
+func TestSharedPoolProtectedDrainWorkspace(t *testing.T){
+ inv:=[]AccountedRoot{
+  {ID:"pool",VolumeID:"G",SharedPoolID:"pool",LimitBytes:1000,MinFreeBytes:100,TransactionHeadroomBytes:100,ProcessingHeadroomBytes:200},
+  {ID:"raw",VolumeID:"G",SharedPoolID:"pool",LimitBytes:1000,MinFreeBytes:100},
+ }
+ free:=uint64(10000)
+ a,err:=NewStorageAccounting(inv,func(string)(uint64,error){return free,nil})
+ if err!=nil{t.Fatal(err)}
+ s,err:=NewAccountingSessions(a,[]AccountingGrant{
+  {Principal:"producer",Roots:[]string{"raw"}},
+  {Principal:"sender",Roots:[]string{"pool","raw"},TransactionRoots:[]string{"raw"},ProcessingRoots:[]string{"pool"}},
+ })
+ if err!=nil{t.Fatal(err)}
+ producer,_:=s.OpenAuthenticated("producer")
+ sender,_:=s.OpenAuthenticated("sender")
+ id,err:=producer.Reserve("raw",700)
+ if err!=nil{t.Fatal(err)}
+ if err:=producer.Finish(id,700);err!=nil{t.Fatal(err)}
+ if _,err:=producer.Reserve("raw",1);!errors.Is(err,ErrWorkingCapacity){t.Fatal("producer consumed protected workspace",err)}
+ if _,err:=producer.ReserveProcessing("raw",1);!errors.Is(err,ErrAccountingAccess){t.Fatal("producer acquired protected grant",err)}
+ // At the physical reserve boundary, both authorized drain classes
+ // can spend their own remaining allowance without reserving it twice.
+ free=400
+ id,err=sender.ReserveProcessing("pool",200)
+ if err!=nil{t.Fatal("compression margin unavailable",err)}
+ if err:=sender.Finish(id,200);err!=nil{t.Fatal(err)}
+ free=200
+ if _,err:=sender.ReserveProcessing("pool",1);!errors.Is(err,ErrWorkingCapacity){t.Fatal("compression consumed receipt margin",err)}
+ id,err=sender.Reserve("raw",100)
+ if err!=nil{t.Fatal("receipt margin unavailable",err)}
+ if err:=sender.Finish(id,100);err!=nil{t.Fatal(err)}
+ if _,err:=sender.Reserve("raw",1);!errors.Is(err,ErrWorkingCapacity){t.Fatal("hard limit bypassed",err)}
+ if err:=a.CreditVerifiedReclamation("raw",700);err!=nil{t.Fatal(err)}
+ free=900
+ if id,err=producer.Reserve("raw",1);err!=nil{t.Fatal("producer failed to resume",err)}else if err=producer.Finish(id,0);err!=nil{t.Fatal(err)}
+ u,err:=a.SharedPoolUsage("pool")
+ if err!=nil||u.UsedBytes!=300||u.LimitBytes!=1000||u.TransactionHeadroomBytes!=100||u.ProcessingHeadroomBytes!=200{t.Fatal(u,err)}
+}

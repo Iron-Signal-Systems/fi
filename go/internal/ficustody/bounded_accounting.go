@@ -105,7 +105,12 @@ func NewStorageAccounting(inventory []AccountedRoot,free func(string)(uint64,err
   if v.minFree!=r.MinFreeBytes{return nil,errors.New("FI physical volume reserve differs between accounting roots")}
   var budget *producerBudget
   if r.SharedPoolID!=""{
-   if r.ProducerID!=""||r.TransactionHeadroomBytes!=0||r.ProcessingHeadroomBytes!=0{return nil,ErrAccountingAccess}
+   if r.ProducerID!=""{return nil,ErrAccountingAccess}
+   // Only the canonical ordinary delivery root may hold protected
+   // pool workspace; never multiply it by the number of partitions.
+   if r.TransactionHeadroomBytes!=0||r.ProcessingHeadroomBytes!=0{
+    if r.ID!=r.SharedPoolID||r.TransactionHeadroomBytes==0||r.ProcessingHeadroomBytes==0{return nil,ErrAccountingAccess}
+   }
    budget=pools[r.SharedPoolID]
    if budget==nil{
     budget=&producerBudget{limit:r.LimitBytes}
@@ -186,7 +191,17 @@ func (a *StorageAccounting) reserveClass(rootID,volumeID string,bytes uint64,tra
   if processing&&peer==r{protected=peer.headroom}
   if protected==0{continue}
   remaining:=uint64(0)
-  if peer.used<peer.limit&&peer.reserved<peer.limit-peer.used{remaining=peer.limit-peer.used-peer.reserved}
+  if peer.sharedPoolID!=""{
+   // All roots in a shared pool are on this same locked physical
+   // volume. Its aggregate occupancy is the remaining workspace,
+   // not the delivery root's individual occupancy.
+   if r.sharedPoolID==peer.sharedPoolID{
+    if transaction{continue}
+    if processing{protected=peer.headroom}
+   }
+   b:=peer.budget
+   if b.used<b.limit&&b.reserved<b.limit-b.used{remaining=b.limit-b.used-b.reserved}
+  }else if peer.used<peer.limit&&peer.reserved<peer.limit-peer.used{remaining=peer.limit-peer.used-peer.reserved}
   if remaining>protected{remaining=protected}
   if remaining>^uint64(0)-minFree{return nil,ErrVolumeReserve}
   minFree+=remaining
@@ -324,5 +339,5 @@ func(a *StorageAccounting) SharedPoolUsage(rootID string)(StorageUsage,error){
  }
  b:=r.budget
  return StorageUsage{UsedBytes:b.used,ReservedBytes:b.reserved,LimitBytes:b.limit,
-  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,Poisoned:poisoned},nil
+  VolumeReservedBytes:v.reserved,MinFreeBytes:v.minFree,TransactionHeadroomBytes:b.headroom,ProcessingHeadroomBytes:b.processing,Poisoned:poisoned},nil
 }

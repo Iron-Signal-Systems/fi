@@ -125,6 +125,7 @@ type StartupConfig struct{
  Placement ficustody.BoundedPlacement
  // Internal shared-pool candidate selector; not yet enabled from configuration.
  SharedSpillover bool
+ MaxGenerationBytes uint64
  Writers ficustody.IndependentWriterSIDs
  SourceGUIDs map[string]string
  SourceScopes map[string]string // drive -> exact native capture scope
@@ -208,6 +209,9 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if !c.independentCapacity(){
   if err:=applyTransactionHeadroom(inventory,roots,c.TransactionHeadroom);err!=nil{return err}
   if err:=applySecurityProcessingHeadroom(inventory,roots,c.Placement.Anchor);err!=nil{return err}
+ }
+ if c.SharedSpillover{
+  if err:=applySharedPoolDrainWorkspace(c,roots,inventory);err!=nil{return err}
  }
  a,err:=ficustody.NewStorageAccounting(inventory,ficustody.NativeVolumeFreeBytes)
  if err!=nil{return err}

@@ -38,13 +38,24 @@ func sharedSpilloverGrants(c StartupConfig,roots []ficustody.BoundedRootWitness,
   if principal==""||expected[id]!=""{return nil,ficustody.ErrAccountingAccess}
   expected[id]=principal
  }
+ receipts,compression,err:=sharedPoolDrainWorkspace(c)
+ if err!=nil{return nil,err}
  for _,r:=range poolInventory{
   principal:=expected[r.ID]
   if principal==""||r.SharedPoolID!=poolID||r.VolumeID!=volume||
    r.LimitBytes!=pool.Spec.MaxBytes||r.MinFreeBytes!=pool.Spec.MinFreeBytes||
-   r.ProducerID!=""||r.TransactionHeadroomBytes!=0||r.ProcessingHeadroomBytes!=0{return nil,ficustody.ErrAccountingAccess}
+   r.ProducerID!=""{return nil,ficustody.ErrAccountingAccess}
   delete(expected,r.ID)
-  if r.ID==poolID{continue} // existing sender-only delivery capability
+  if r.ID==poolID{
+   if r.TransactionHeadroomBytes!=receipts||r.ProcessingHeadroomBytes!=compression{return nil,ficustody.ErrAccountingAccess}
+   found:=false
+   for i:=range grants{
+    if grants[i].Principal==principals["FISender"]{grants[i].ProcessingRoots=append(grants[i].ProcessingRoots,poolID);found=true;break}
+   }
+   if !found{return nil,ficustody.ErrAccountingAccess}
+   continue
+  }
+  if r.TransactionHeadroomBytes!=0||r.ProcessingHeadroomBytes!=0{return nil,ficustody.ErrAccountingAccess}
   found:=false
   for i:=range grants{
    if grants[i].Principal!=principal{continue}
@@ -61,6 +72,7 @@ func sharedSpilloverGrants(c StartupConfig,roots []ficustody.BoundedRootWitness,
    if grants[i].Principal!=principals["FISender"]{continue}
    for _,id:=range grants[i].Roots{if id==r.ID{return nil,ficustody.ErrAccountingAccess}}
    grants[i].Roots=append(grants[i].Roots,r.ID)
+   grants[i].TransactionRoots=append(grants[i].TransactionRoots,r.ID)
    found=true
    break
   }

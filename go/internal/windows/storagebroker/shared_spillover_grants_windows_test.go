@@ -20,6 +20,7 @@ func spilloverGrantFixture(t *testing.T)(StartupConfig,[]ficustody.BoundedRootWi
  p,err:=ficustody.PlanFiveProducerBoundedPlacement(c.Placement.Anchor,c.Placement.Working,c.Placement.SenderPool,[]string{"C","G"},[]string{"G"})
  if err!=nil{t.Fatal(err)}
  c.Placement=p
+ c.MaxGenerationBytes=128<<20
  c.ProducerCapacity.GovernedObservation=c.ProducerCapacity.Governed
  principals:=map[string]string{}
  for _,role:=range writerRolesForPlacement(p){principals[role]=role}
@@ -34,6 +35,7 @@ func spilloverGrantFixture(t *testing.T)(StartupConfig,[]ficustody.BoundedRootWi
   inv=append(inv,makeRoot(id))
   ids[part.Lane.Drive+"-"+string(part.Lane.Producer.ID)]=id
  }
+ if err:=applySharedPoolDrainWorkspace(c,roots,inv);err!=nil{t.Fatal(err)}
  return c,roots,principals,inv,ids
 }
 
@@ -74,7 +76,7 @@ func TestSharedSpilloverGrantsExactSessionIsolation(t *testing.T){
     if err:=s.Poison(root);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("peer poison admitted",err)}
    }
   }
-  id,err:=s.Reserve(pool[0].ID,1)
+  id,err:=s.ReserveProcessing(pool[0].ID,1)
   if role=="FISender"{if err!=nil{t.Fatal(err)};if err:=s.Finish(id,1);err!=nil{t.Fatal(err)}}else if !errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("producer accessed normal delivery",err)}
   if err:=s.Close();err!=nil{t.Fatal(err)}
  }

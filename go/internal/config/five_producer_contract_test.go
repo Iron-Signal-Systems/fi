@@ -66,6 +66,12 @@ func TestCompleteFiveProducerConfigurationAdmission(t *testing.T){
  if err!=nil||!layout.FiveProducers(){t.Fatal("incorrect five-producer projection",err)}
  installed:=independentStorageFixture()+"\ncollector.workers_max = 16\nstorage.security_writer_sid = S-1-5-21-111-222-333-1005\nstorage.governed_observation_writer_sid = S-1-5-21-111-222-333-1006\n"+settings
  if _,err:=Parse(strings.NewReader(installed));err!=nil{t.Fatal("complete installed contract rejected",err)}
+ for _,raw:=range []string{base+settings,installed}{
+  var got Config
+  var err error
+  if raw==installed{got,err=Parse(strings.NewReader(raw+"sender.pool.shared_spillover = true\n"))}else{got,err=ParseDeploymentProposal(strings.NewReader(raw+"sender.pool.shared_spillover = true\n"))}
+  if err!=nil||!got.BoundedStorage.SharedSpillover||got.BoundedStorage.PoolMaxSize!=50<<30{t.Fatal("five-producer shared pool selection lost",err)}
+ }
  for _,bad:=range []string{
   strings.Replace(installed,"storage.governed_observation_writer_sid = S-1-5-21-111-222-333-1006\n","",1),
   strings.Replace(installed,"333-1006","333-1002",1),
