@@ -177,6 +177,21 @@ func rolloverIndependentPoolLane(ctx context.Context,c IndependentPoolSchedule,l
  return ctx.Err()
 }
 
+// A mixed reservation/settlement error is not ordinary backpressure.
+// Preserve the same fail-closed rule as the native capacity authority.
+func isIndependentPoolCapacityDenial(err error)bool{
+ if err==nil{return false}
+ if err==ErrIndependentPoolCapacity{return true}
+ if multi,ok:=err.(interface{Unwrap()[]error});ok{
+  children:=multi.Unwrap()
+  if len(children)==0{return false}
+  for _,child:=range children{if !isIndependentPoolCapacityDenial(child){return false}}
+  return true
+ }
+ if one,ok:=err.(interface{Unwrap()error});ok{return isIndependentPoolCapacityDenial(one.Unwrap())}
+ return false
+}
+
 func waitPoolSchedule(ctx context.Context,d time.Duration)bool{
  timer:=time.NewTimer(d)
  defer timer.Stop()
@@ -293,7 +308,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
     if delay>0&&!waitPoolSchedule(ctx,delay){return}
     err:=rolloverIndependentPoolLane(ctx,c,lane,p)
     if ctx.Err()!=nil{
-     if err!=nil&&!errors.Is(err,ErrIndependentPoolCapacity)&&err!=ctx.Err(){
+     if err!=nil&&!isIndependentPoolCapacityDenial(err)&&err!=ctx.Err(){
       reportMu.Lock();shutdownErr=errors.Join(shutdownErr,fmt.Errorf("FI lane %s rollover drain: %w",lane.ID,err));reportMu.Unlock()
       report(lane.ID,"rollover drain",err)
      }
@@ -301,7 +316,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
     }
     if err!=nil{
      report(lane.ID,"rollover",err)
-     if !errors.Is(err,ErrIndependentPoolCapacity){return}
+     if !isIndependentPoolCapacityDenial(err){return}
     }
     // Skip elapsed timer ticks; no concurrent claim owner per lane.
     next=next.Add(c.RolloverInterval)
@@ -325,7 +340,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
      if ctx.Err()!=nil{return}
      if err!=nil{
       report(lane.ID,"delivery",err)
-      if !errors.Is(err,ErrIndependentPoolCapacity)&&!c.Retryable(err){return}
+      if !isIndependentPoolCapacityDenial(err)&&(errors.Is(err,ErrIndependentPoolCapacity)||!c.Retryable(err)){return}
       if !waitPoolSchedule(ctx,c.RetryBackoff){return}
       continue
      }
