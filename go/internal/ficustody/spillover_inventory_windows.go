@@ -139,3 +139,32 @@ func MeasureSharedPoolInventory(ctx context.Context,p BoundedPlacement,w Bounded
  if !sameBoundedIdentity(after.Identity,w.Identity){return nil,ErrReclamationProof}
  return out,nil
 }
+
+
+// MeasureQuiescentSpilloverPartition measures a single installed shared
+// pool partition, including both producer originals and sender receipts.
+// Other pool partitions may continue operating. The authority must stop
+// this producer and sender, fence their accounting sessions and hold the
+// source volume cleanup guard throughout measurement and ledger commit.
+func MeasureQuiescentSpilloverPartition(ctx context.Context,p BoundedPlacement,w BoundedRootWitness,s IndependentWriterSIDs,lane BoundedProducerLane,maxNodes uint64)(AccountedRoot,error){
+ var out AccountedRoot
+ if ctx==nil||maxNodes<2||w.Spec!=p.SenderPool{return out,ErrAccountingAccess}
+ err:=withPinnedSenderSpilloverClaim(p,s,lane,w.VolumeGUID,func(a SenderSpilloverWitness)error{
+  if !sameBoundedIdentity(a.Partition.Pool.Identity,w.Identity){return ErrReclamationProof}
+  partition:=a.Partition.Partition
+  path:=filepath.Dir(a.SpoolPath)
+  measure:=func()error{
+   m:=nativeOccupancy{maxNodes:maxNodes}
+   if err:=m.measureNativeTree(ctx,path,partition.FinalPath,w.Identity,true,0);err!=nil{return err}
+   out=AccountedRoot{ID:strings.ToLower(partition.FinalPath),VolumeID:strings.ToLower(w.VolumeGUID),SharedPoolID:strings.ToLower(w.Identity.FinalPath),LimitBytes:w.Spec.MaxBytes,MinFreeBytes:w.Spec.MinFreeBytes,UsedBytes:m.bytes}
+   return ctx.Err()
+  }
+  if lane.Producer.ID==USNProducer{
+   // Preserve the protected archive boundary, even when empty.
+   return WithPinnedProtectedUSNArchiveDirectory(p,s,lane,w.VolumeGUID,func(_ string,_ IndependentObjectWitness)error{return measure()})
+  }
+  return measure()
+ })
+ if err!=nil{return AccountedRoot{},err}
+ return out,nil
+}

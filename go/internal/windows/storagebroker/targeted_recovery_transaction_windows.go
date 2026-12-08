@@ -58,6 +58,14 @@ func recoverProducerPartition(ctx context.Context,a *ficustody.StorageAccounting
     if u.Poisoned||u.ReservedBytes!=0{return fmt.Errorf("shared metadata requires full reconciliation: %w",ficustody.ErrStorageAccountingPoisoned)}
     return sessions.ReconcilePoisonedRootAndRecover(ctx,rootID,func()(ficustody.AccountedRoot,error){
      if err:=verifyStopped();err!=nil{return ficustody.AccountedRoot{},err}
+     if target.spillover!=nil{
+      s:=target.spillover
+      m,err:=ficustody.MeasureQuiescentSpilloverPartition(ctx,c.Placement,s.pool,c.Writers,s.lane,c.MaxInventoryNodes)
+      if err!=nil{return ficustody.AccountedRoot{},err}
+      if err:=verifyStopped();err!=nil{return ficustody.AccountedRoot{},err}
+      if m.ID!=rootID{return ficustody.AccountedRoot{},ficustody.ErrAccountingAccess}
+      return m,nil
+     }
      m,err:=ficustody.MeasureQuiescentProducerPartition(ctx,c.Placement,target.root,c.Writers,c.ProducerCapacity,target.producer,c.MaxInventoryNodes)
      if err!=nil{return ficustody.AccountedRoot{},err}
      if err:=verifyStopped();err!=nil{return ficustody.AccountedRoot{},err}
@@ -91,7 +99,7 @@ func recoverProducerPartition(ctx context.Context,a *ficustody.StorageAccounting
       if err!=nil{return err}
       found:=false
       for _,worker:=range workers{
-       if worker.rootID()!=rootID{continue}
+       if worker.scope.lane.Drive!=target.root.Spec.Drive||worker.scope.lane.Producer.ID!=target.producer{continue}
        found=true
        if err:=worker.stepWithGuard(ctx,true,true);err!=nil{return err}
       }
@@ -134,6 +142,15 @@ func requireSingleRecoveryFault(a *ficustody.StorageAccounting,c StartupConfig,r
     if err!=nil{return err}
     if err:=check(id);err!=nil{return err}
    }
+  }
+ }
+ if c.SharedSpillover{
+  for _,entry:=range plan{
+   id,err:=ficustody.ProducerLaneID(entry.Lane)
+   if err!=nil{return err}
+   scope,err:=newSpilloverReclaimScope(c,roots,c.SourceID,id)
+   if err!=nil{return err}
+   if err:=check(scope.workingRootID());err!=nil{return err}
   }
  }
  if expected!=""&&!seen{return ficustody.ErrAccountingAccess}

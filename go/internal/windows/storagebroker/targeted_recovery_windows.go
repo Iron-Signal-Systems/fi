@@ -25,12 +25,13 @@ type producerRecoveryTarget struct{
  role string
  continuity bool
  five bool
+ spillover *poolReclaimScope
 }
 
 // Select only configured, independently accounted producer partitions.
 // The caller supplies a poisoned native accounting ID from the authority,
-// never a path or drive received from IPC. Shared metadata/pool recovery
-// is deliberately not selected by this narrower contract.
+// never a path or drive received from IPC. A producer-specific spillover
+// root is eligible; ordinary pool and shared metadata remain full-recovery domains.
 func selectProducerRecoveryTarget(c StartupConfig,roots []ficustody.BoundedRootWitness,rootID string)(producerRecoveryTarget,error){
  var target producerRecoveryTarget
  if !c.independentCapacity()||rootID==""||len(roots)!=len(c.Placement.Working)+1{return target,ficustody.ErrAccountingAccess}
@@ -55,6 +56,18 @@ func selectProducerRecoveryTarget(c StartupConfig,roots []ficustody.BoundedRootW
    if role==""{return producerRecoveryTarget{},ficustody.ErrAccountingAccess}
    count++
    target=producerRecoveryTarget{rootID:rootID,root:w,producer:lane.Producer.ID,role:role,continuity:continuity,five:c.Writers.GovernedObservation!=""}
+  }
+ }
+ if c.SharedSpillover{
+  for _,entry:=range plan{
+   lane:=entry.Lane
+   primary,err:=ficustody.ProducerLaneID(lane)
+   if err!=nil{return producerRecoveryTarget{},err}
+   scope,err:=newSpilloverReclaimScope(c,roots,c.SourceID,primary)
+   if err!=nil{return producerRecoveryTarget{},err}
+   if scope.workingRootID()!=rootID{continue}
+   count++
+   target=producerRecoveryTarget{rootID:rootID,root:scope.working,producer:lane.Producer.ID,role:roleForProducer(lane.Producer.ID),five:c.Writers.GovernedObservation!="",spillover:&scope}
   }
  }
  if count!=1{return producerRecoveryTarget{},ficustody.ErrAccountingAccess}

@@ -74,3 +74,19 @@ func TestObservationTargetedRecoveryOnlyRestartsObservationAndSender(t *testing.
  want:=[]string{"stop FISender","stop "+observationWriterRole,"measure","start "+observationWriterRole,"start FISender"}
  if err!=nil||!reflect.DeepEqual(calls,want){t.Fatalf("observation recovery: %v %v",calls,err)}
 }
+
+
+func TestTargetedRecoverySelectsOnlyExactSpilloverOwner(t *testing.T){
+ c,roots,_,pool,ids:=spilloverGrantFixture(t)
+ c.SharedSpillover=true
+ for _,lane:=range c.Placement.Lanes{
+  id:=ids[lane.Drive+"-"+string(lane.Producer.ID)]
+  target,err:=selectProducerRecoveryTarget(c,roots,id)
+  if err!=nil||target.spillover==nil||target.role!=roleForProducer(lane.Producer.ID)||target.root.Spec.Path!=lane.WorkingRoot||target.spillover.pool.Spec!=c.Placement.SenderPool||target.rootID!=id{t.Fatalf("wrong recovery target %s: %+v %v",id,target,err)}
+ }
+ for _,id:=range []string{pool[0].ID,pool[0].ID+"\\.fi-spillover\\z-usn",ids["G-usn"]+"\\foreign"}{
+  if _,err:=selectProducerRecoveryTarget(c,roots,id);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("uninstalled recovery target accepted",id,err)}
+ }
+ c.SharedSpillover=false
+ if _,err:=selectProducerRecoveryTarget(c,roots,ids["G-usn"]);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("disabled spillover admitted",err)}
+}
