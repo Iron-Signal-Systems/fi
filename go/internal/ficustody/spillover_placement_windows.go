@@ -180,6 +180,10 @@ func InspectSpilloverSpool(p BoundedPlacement,s IndependentWriterSIDs,lane Bound
   seen:=map[uint64]bool{w.Partition.FileIndex:true}
   for _,o:=range objects{
    leaf:=o.Object
+   // The sender-private frozen root is separately verified by installer,
+   // authority and sender admission. A producer token must not acquire
+   // READ_CONTROL there just to start its own publisher.
+   if leaf.LeafRole==ACLSenderFrozen{continue}
    got,acl,err:=inspectIndependentPath(p.SenderPool.Path,leaf.Path,leaf.Directory)
    if err!=nil{return "",err}
    if err:=ValidateBoundedLeafACL(acl,s,lane.Producer.ID,leaf.LeafRole);err!=nil{return "",err}
