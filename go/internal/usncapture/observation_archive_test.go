@@ -5,6 +5,7 @@ package usncapture
 
 import (
  "context"
+ "errors"
  "os"
  "path/filepath"
  "reflect"
@@ -61,10 +62,23 @@ func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t
  }
  replay,err:=DecodeObservationArchive(ctx,raw,w,anchor)
  if err!=nil||!reflect.DeepEqual(got,replay){t.Fatalf("archive replay changed: %v",err)}
- for _,seg:=range replay.Segments{
-  if err:=observer.AcceptArchivedSegment(replay,seg);err!=nil{t.Fatal("archive history",err)}
-  if err:=observer.AcceptArchivedSegment(replay,seg);err!=nil{t.Fatal("idempotent archive history",err)}
+ selected:=&ObservationInputReader{Read:func(before Cursor)(ObservationInput,error){
+  if before!=anchor{return ObservationInput{},ErrConflict}
+  return NewArchivedObservationInput(replay),nil
+ }}
+ checkpoint,err:=OpenIndependentObservationCheckpoint(filepath.Join(t.TempDir(),"observer"),dir,anchor)
+ if err!=nil{t.Fatal(err)}
+ if err:=checkpoint.BindCommittedGroupReader(selected.Next);err!=nil{t.Fatal(err)}
+ next,err:=checkpoint.Next()
+ if err!=nil||!reflect.DeepEqual(next,group){t.Fatal("checkpoint archive read",err)}
+ for _,seg:=range next{
+  if err:=selected.AcceptHistory(observer,seg);err!=nil{t.Fatal("archive history",err)}
+  if err:=selected.AcceptHistory(observer,seg);err!=nil{t.Fatal("idempotent archive history",err)}
  }
+ if err:=checkpoint.Begin(next);err!=nil{t.Fatal("archive source checkpoint intent",err)}
+ if _,err:=selected.Next(other);!errors.Is(err,ErrConflict){t.Fatal("foreign cursor accepted",err)}
+ if err:=selected.AcceptHistory(observer,next[0]);err==nil{t.Fatal("stale history after failed selection accepted")}
+
  if !reflect.DeepEqual(observer.transitions,history.transitions){t.Fatal("archive history differs from original")}
  badGroup:=replay;badGroup.history=append([]directorySegmentHistory(nil),replay.history...)
  badGroup.history[0].SourceBatchSHA256=retentionHash([]byte("changed"))

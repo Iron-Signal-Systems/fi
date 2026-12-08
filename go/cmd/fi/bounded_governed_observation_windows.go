@@ -78,13 +78,19 @@ func prepareGroupedGovernedObservations(ctx context.Context,segments []usncaptur
 // recover exact pending releases before invoking this function. It must
 // never switch to the legacy source-owned observation ledger on failure.
 func processBoundedGovernedObservationGroup(ctx context.Context,checkpoint *usncapture.IndependentObservationCheckpoint,history *usncapture.DirectoryHistoryIndex,roots []usncapture.GovernedProcessingPlan,paths map[string]string,collector spool.CollectorIdentity,policy usncapture.ObservationPolicy,workers int,publish func([]spool.ReleasedBatch)error)(bool,error){
+ return processBoundedGovernedObservationInput(ctx,checkpoint,history,roots,paths,collector,policy,workers,publish,nil)
+}
+
+func processBoundedGovernedObservationInput(ctx context.Context,checkpoint *usncapture.IndependentObservationCheckpoint,history *usncapture.DirectoryHistoryIndex,roots []usncapture.GovernedProcessingPlan,paths map[string]string,collector spool.CollectorIdentity,policy usncapture.ObservationPolicy,workers int,publish func([]spool.ReleasedBatch)error,input *usncapture.ObservationInputReader)(bool,error){
  if ctx==nil{return false,ficustody.ErrAccountingAccess}
  lane,ok:=baselineLaneFromContext(ctx)
  admission:=baselineAdmissionFromContext(ctx)
  if !ok||(lane.producer!=ficustody.GovernedProducer&&lane.producer!=ficustody.GovernedObservationProducer)||!lane.capacity.Valid()||admission==nil||checkpoint==nil||history==nil||publish==nil{return false,ficustody.ErrAccountingAccess}
  group,err:=checkpoint.Next()
  if err!=nil||len(group)==0{return false,err}
- prepared,err:=prepareGroupedGovernedObservations(ctx,group,roots,paths,policy,workers,admission,history.AcceptCommittedSegment,observeCurrentSelectedNTFS)
+ acceptHistory:=history.AcceptCommittedSegment
+ if input!=nil{acceptHistory=func(seg usncapture.Segment)error{return input.AcceptHistory(history,seg)}}
+ prepared,err:=prepareGroupedGovernedObservations(ctx,group,roots,paths,policy,workers,admission,acceptHistory,observeCurrentSelectedNTFS)
  if err!=nil{return false,err}
  if err:=checkpoint.PublishAccountedGroup(ctx,lane.spool,collector,prepared);err!=nil{return false,err}
  return true,nil

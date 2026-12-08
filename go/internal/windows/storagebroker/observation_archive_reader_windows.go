@@ -25,6 +25,38 @@ import(
 // The caller retains its own observation cursor and release contract.
 func ReadVerifiedObservationArchive(ctx context.Context,c StartupConfig,working ficustody.BoundedRootWitness,before usncapture.Cursor)(group usncapture.ArchivedObservationGroup,ok bool,retErr error){
  var zero usncapture.ArchivedObservationGroup
+ if ctx==nil{return zero,false,ficustody.ErrAccountingAccess}
+ guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,working,c.Writers)
+ if err!=nil{return zero,false,err}
+ defer func(){if err:=guard.Close();err!=nil{group=zero;ok=false;retErr=errors.Join(retErr,err)}}()
+ return readVerifiedObservationArchiveGuarded(ctx,c,working,before)
+}
+
+// ReadCommittedObservationInput selects archive or working custody while
+// holding one native shared cleanup guard across the entire selection.
+// Caller may use the guarded variant ONLY during admitted startup replay.
+func ReadCommittedObservationInput(ctx context.Context,c StartupConfig,working ficustody.BoundedRootWitness,before usncapture.Cursor)(out usncapture.ObservationInput,retErr error){
+ if ctx==nil{return out,ficustody.ErrAccountingAccess}
+ guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,working,c.Writers)
+ if err!=nil{return out,err}
+ defer func(){if err:=guard.Close();err!=nil{out=usncapture.ObservationInput{};retErr=errors.Join(retErr,err)}}()
+ return ReadCommittedObservationInputGuarded(ctx,c,working,before)
+}
+
+// ReadCommittedObservationInputGuarded requires the caller to retain its
+// startup shared cleanup guard for this exact working root.
+func ReadCommittedObservationInputGuarded(ctx context.Context,c StartupConfig,working ficustody.BoundedRootWitness,before usncapture.Cursor)(usncapture.ObservationInput,error){
+ var zero usncapture.ObservationInput
+ archive,ok,err:=readVerifiedObservationArchiveGuarded(ctx,c,working,before)
+ if err!=nil{return zero,errors.Join(err,usncapture.ErrCorrupt)}
+ if ok{return usncapture.NewArchivedObservationInput(archive),nil}
+ peer,err:=c.Placement.Lane(working.Spec.Drive,ficustody.USNProducer)
+ if err!=nil{return zero,err}
+ return usncapture.ReadWorkingObservationInput(filepath.Join(peer.Producer.Capture,before.ScopeID),before)
+}
+
+func readVerifiedObservationArchiveGuarded(ctx context.Context,c StartupConfig,working ficustody.BoundedRootWitness,before usncapture.Cursor)(group usncapture.ArchivedObservationGroup,ok bool,retErr error){
+ var zero usncapture.ArchivedObservationGroup
  if ctx==nil||!c.SharedSpillover||working.Spec.Role!=ficustody.BoundedWorkingRoot||c.SourceScopes[working.Spec.Drive]!=before.ScopeID||
   !strings.EqualFold(working.VolumeGUID,before.VolumeIdentity.VolumeGUID)||!strings.EqualFold(c.SourceGUIDs[working.Spec.Drive],working.VolumeGUID){return zero,false,ficustody.ErrAccountingAccess}
  if err:=ficustody.VerifyIndependentWriterIdentity(c.Writers,ficustody.GovernedObservationProducer,false);err!=nil{return zero,false,err}
@@ -32,9 +64,6 @@ func ReadVerifiedObservationArchive(ctx context.Context,c StartupConfig,working 
  if err!=nil||own.WorkingRoot!=working.Spec.Path{return zero,false,errors.Join(err,ficustody.ErrAccountingAccess)}
  peer,err:=c.Placement.Lane(working.Spec.Drive,ficustody.USNProducer)
  if err!=nil||peer.WorkingRoot!=working.Spec.Path{return zero,false,errors.Join(err,ficustody.ErrAccountingAccess)}
- guard,err:=ficustody.AcquireBoundedCleanupReadGuard(ctx,working,c.Writers)
- if err!=nil{return zero,false,err}
- defer func(){if err:=guard.Close();err!=nil{group=zero;ok=false;retErr=errors.Join(retErr,err)}}()
  source:=filepath.Join(peer.Producer.Capture,before.ScopeID)
  seed,err:=usncapture.ReadBoundedSourceSeed(source)
  if err!=nil{return zero,false,err}

@@ -32,6 +32,7 @@ type governedObservationRuntimeLane struct{
  paths map[string]string
  publish func([]spool.ReleasedBatch)error
  cleanup *storagebroker.USNWorkingCleanupReader
+ input *usncapture.ObservationInputReader
 }
 
 // The source owns raw data, history and group receipts. The governed
@@ -108,8 +109,21 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   for _,root:=range seed.MonitoredRoots[1:]{
    roots=append(roots,usncapture.GovernedProcessingPlan{ScopeID:root.ScopeID,RootIdentity:root.Identity,Resolve:history.Resolver(root.ScopeID,seed.Source.JournalID,root.Identity)})
   }
+  // Bind only the five-producer shared custody candidate. The legacy
+  // four-producer runtime retains its existing original working reader.
+  var input *usncapture.ObservationInputReader
+  startupRead:=true
+  if r.startup.SharedSpillover{
+   if r.producer!=ficustody.GovernedObservationProducer{return nil,ficustody.ErrAccountingAccess}
+   input=&usncapture.ObservationInputReader{Read:func(before usncapture.Cursor)(usncapture.ObservationInput,error){
+    if startupRead{return storagebroker.ReadCommittedObservationInputGuarded(ctx,r.startup,own.Witness.Root,before)}
+    return storagebroker.ReadCommittedObservationInput(ctx,r.startup,own.Witness.Root,before)
+   }}
+   if err:=checkpoint.BindCommittedGroupReader(input.Next);err!=nil{return nil,err}
+  }
   if err:=checkpoint.RecoverAndRelease(own.Spool.PublishRelease);err!=nil{return nil,err}
-  lanes=append(lanes,governedObservationRuntimeLane{local,source.CaptureScopeID,checkpoint,history,roots,paths,own.Spool.PublishRelease,&storagebroker.USNWorkingCleanupReader{Root:own.Witness.Root,Writers:r.startup.Writers,Source:queue,Seed:seed}})
+  startupRead=false
+  lanes=append(lanes,governedObservationRuntimeLane{local,source.CaptureScopeID,checkpoint,history,roots,paths,own.Spool.PublishRelease,&storagebroker.USNWorkingCleanupReader{Root:own.Witness.Root,Writers:r.startup.Writers,Source:queue,Seed:seed},input})
  }
  if len(lanes)==0||len(lanes)!=len(r.contexts){return nil,ficustody.ErrAccountingAccess}
  for len(guards)>0{
@@ -150,7 +164,7 @@ func runBoundedGovernedObservationLoop(ctx context.Context,l governedObservation
   worked:=false
   err:=l.checkpoint.RetryPendingRelease(l.publish)
   if err==nil{
-   worked,err=processBoundedGovernedObservationGroup(ctx,l.checkpoint,l.history,l.roots,l.paths,collector,policy,workers,l.publish)
+   worked,err=processBoundedGovernedObservationInput(ctx,l.checkpoint,l.history,l.roots,l.paths,collector,policy,workers,l.publish,l.input)
   }
   if ctx.Err()!=nil{return nil}
   if err!=nil{
