@@ -30,8 +30,15 @@ func snapshotIndependentRollover(source string)(map[string]bool,error){
 }
 
 func snapshotIndependentRolloverContext(ctx context.Context,source string)(map[string]bool,error){
+ return snapshotIndependentRolloverFrom(ctx,source,source)
+}
+
+// A spillover route must be supplied by the native admitted lane, never
+// by an untrusted batch or a directory discovered beside its payload.
+func snapshotIndependentRolloverFrom(ctx context.Context,source,releaseSource string)(map[string]bool,error){
+ if ctx==nil||!filepath.IsAbs(source)||!filepath.IsAbs(releaseSource){return nil,errors.New("FI rollover requires admitted absolute spool routes")}
  if err:=ctx.Err();err!=nil{return nil,err}
- released,err:=readIndependentRolloverReleases(ctx,source)
+ released,err:=readIndependentRolloverReleases(ctx,releaseSource)
  if err!=nil{return nil,err}
  paths,err:=scanPublishedBatchManifests(source)
  if err!=nil{return nil,err}
@@ -48,7 +55,11 @@ func nextIndependentClaim(ctx context.Context, source, root, sourceID string, li
  return nextIndependentClaimAccounted(ctx,source,root,sourceID,limit,eligible,nil)
 }
 func nextIndependentClaimAccounted(ctx context.Context,source,root,sourceID string,limit uint64,eligible map[string]bool,a *IndependentWorkingAccounting)(IndependentClaim,bool,error){
-	if ctx == nil || sourceID == "" {
+ return nextIndependentClaimFrom(ctx,source,root,source,sourceID,limit,eligible,a)
+}
+
+func nextIndependentClaimFrom(ctx context.Context,source,root,releaseSource,sourceID string,limit uint64,eligible map[string]bool,a *IndependentWorkingAccounting)(IndependentClaim,bool,error){
+	if ctx == nil || sourceID == "" || !filepath.IsAbs(releaseSource) {
 		return IndependentClaim{}, false, errors.New("FI independent queue requires context and source")
 	}
 	if err := ctx.Err(); err != nil {
@@ -67,7 +78,7 @@ func nextIndependentClaimAccounted(ctx context.Context,source,root,sourceID stri
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return IndependentClaim{}, false, err
 	}
-	released, err := readIndependentRolloverReleases(ctx,source)
+	released, err := readIndependentRolloverReleases(ctx,releaseSource)
 	if err != nil {
 		return IndependentClaim{}, false, err
 	}
@@ -124,7 +135,7 @@ func nextIndependentClaimAccounted(ctx context.Context,source,root,sourceID stri
 	if len(selected) == 0 {
 		return IndependentClaim{}, false, nil
 	}
-	c, err := beginIndependentClaimAccounted(ctx, source, root, sourceID, selected, budget,a)
+	c, err := beginIndependentClaimFrom(ctx, source, root, releaseSource, sourceID, selected, budget,a)
 	return c, err == nil, err
 }
 

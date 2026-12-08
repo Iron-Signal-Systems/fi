@@ -134,8 +134,14 @@ func loadIndependentClaimIntent(dir string)(IndependentClaim,error){
 func BeginIndependentClaim(ctx context.Context,source,root,sourceID string,manifests []string,maxDataBytes uint64)(IndependentClaim,error){
  return beginIndependentClaimAccounted(ctx,source,root,sourceID,manifests,maxDataBytes,nil)
 }
-func beginIndependentClaimAccounted(ctx context.Context,source,root,sourceID string,manifests []string,maxDataBytes uint64,a *IndependentWorkingAccounting)(result IndependentClaim,retErr error){
- if ctx==nil||sourceID==""||maxDataBytes==0{return IndependentClaim{},errors.New("FI claim requires context, source and bound")}
+func beginIndependentClaimAccounted(ctx context.Context,source,root,sourceID string,manifests []string,maxDataBytes uint64,a *IndependentWorkingAccounting)(IndependentClaim,error){
+ return beginIndependentClaimFrom(ctx,source,root,source,sourceID,manifests,maxDataBytes,a)
+}
+
+// The release source is the original producer's admitted working spool.
+// Payload identity remains bound to its actual physical spool in the intent.
+func beginIndependentClaimFrom(ctx context.Context,source,root,releaseSource,sourceID string,manifests []string,maxDataBytes uint64,a *IndependentWorkingAccounting)(result IndependentClaim,retErr error){
+ if ctx==nil||sourceID==""||maxDataBytes==0||!filepath.IsAbs(releaseSource){return IndependentClaim{},errors.New("FI claim requires context, source and bound")}
  if err:=ctx.Err();err!=nil{return IndependentClaim{},err}
  if err:=verifyIndependentClaimRoots(source,root);err!=nil{return IndependentClaim{},err}
  active:=independentClaimDir(root)
@@ -153,7 +159,7 @@ func beginIndependentClaimAccounted(ctx context.Context,source,root,sourceID str
  c:=IndependentClaim{Version:independentClaimVersion,SourceID:sourceID,ProducerSpool:physical,GenerationID:id,DirectPool:a!=nil&&a.DirectPool}
  // The sender has read-only access to this producer-owned catalog.
  // A finalized manifest is not by itself eligible for delivery.
- released,err:=spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(source),"release"))
+ released,err:=spool.ReadCheckpointReleases(filepath.Join(filepath.Dir(releaseSource),"release"))
  if err!=nil{return IndependentClaim{},fmt.Errorf("read exact producer checkpoint releases: %w",err)}
  var bytes uint64
  for _,path:=range manifests{
