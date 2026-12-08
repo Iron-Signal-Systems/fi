@@ -94,6 +94,25 @@ func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t
   if err:=selected.AcceptHistory(observer,seg);err!=nil{t.Fatal("idempotent archive history",err)}
  }
  if err:=checkpoint.Begin(next);err!=nil{t.Fatal("archive source checkpoint intent",err)}
+ protected:=strings.Repeat("c",64)
+ noSender:=func(context.Context,RetentionEvidenceLane,[]spool.ReleasedBatch)(RetentionCustodyWitness,error){t.Fatal("unobserved or no-work group requested sender custody");return RetentionCustodyWitness{},nil}
+ if _,ok,err:=PrepareObservationArchiveRetirement(ctx,dir,checkpoint.state,anchor,nil,w,protected,raw,noSender);err!=nil||ok{t.Fatal("unobserved archive eligible",ok,err)}
+ var observations []ObservationInterval
+ for _,seg:=range next{
+  proof,err:=VerifyNoWorkObservationProof(seg,nil,ObservationPolicy{Version:ObservationPolicyVersion,MaxObjectsPerSegment:1024})
+  if err!=nil{t.Fatal(err)}
+  observations=append(observations,ObservationInterval{Segment:seg,NoWork:proof})
+ }
+ observed,err:=VerifyIndependentObservationGroup(ctx,observations,nil)
+ if err!=nil{t.Fatal(err)}
+ if err:=checkpoint.Commit(observed);err!=nil{t.Fatal(err)}
+ retired,ok,err:=PrepareObservationArchiveRetirement(ctx,dir,checkpoint.state,anchor,nil,w,protected,raw,noSender)
+ if err!=nil||!ok||retired.History.After!=w.After||retired.ObservationMembers!=0{t.Fatal("completed archive retirement proof",ok,err)}
+ compact,err:=OpenObservationHistoryAtCursor(ctx,dir,anchor,w.After,&retired.History,&ObservationInputReader{Read:func(Cursor)(ObservationInput,error){t.Fatal("retired archive read during restart");return ObservationInput{},ErrGap}})
+ if err!=nil||compact.floorSHA256!=retired.History.SHA256{t.Fatal("compact restart",err)}
+ altered:=retired;altered.ProtectedReceiptSHA256=strings.Repeat("d",64)
+ if err:=ValidateObservationArchiveRetirement(altered,anchor);err==nil{t.Fatal("changed protected witness admitted")}
+
  if _,err:=selected.Next(other);!errors.Is(err,ErrConflict){t.Fatal("foreign cursor accepted",err)}
  if err:=selected.AcceptHistory(observer,next[0]);err==nil{t.Fatal("stale history after failed selection accepted")}
 
