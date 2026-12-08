@@ -38,6 +38,55 @@ func withPinnedSpilloverEvidence(ctx context.Context,p BoundedPlacement,s Indepe
  if ctx==nil||verify==nil||len(key)!=64{return ErrAccountingAccess}
  decoded,err:=hex.DecodeString(key)
  if err!=nil||hex.EncodeToString(decoded)!=key{return ErrAccountingAccess}
+ return withPinnedSpilloverDirectory(p,s,lane,guid,protected,func(path string,leaf IndependentObjectWitness)error{
+ var files []*os.File
+ defer func(){for _,f:=range files{_ =f.Close()}}()
+ var payloadWitness IndependentObjectWitness
+ read:=func(name string,max int64)([]byte,error){
+  if err:=ctx.Err();err!=nil{return nil,err}
+  full:=filepath.Join(path,name)
+  if _,err:=os.Lstat(full+".open");!errors.Is(err,os.ErrNotExist){return nil,errors.Join(err,ErrReclamationProof)}
+  wide,err:=windows.UTF16PtrFromString(full)
+  if err!=nil{return nil,err}
+  h,err:=windows.CreateFile(wide,windows.GENERIC_READ,windows.FILE_SHARE_READ,nil,windows.OPEN_EXISTING,windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
+  if err!=nil{return nil,err}
+  f:=os.NewFile(uintptr(h),full)
+  if f==nil{_ =windows.CloseHandle(h);return nil,ErrReclamationProof}
+  files=append(files,f)
+  var info windows.ByHandleFileInformation
+  if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return nil,err}
+  size:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
+  if size==0||size>uint64(max)||info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0||info.NumberOfLinks!=1||info.VolumeSerialNumber!=leaf.VolumeSerial{return nil,ErrReclamationProof}
+  buf:=make([]uint16,32768)
+  n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),1)
+  if err!=nil||n==0||n>=uint32(len(buf)){return nil,errors.Join(err,ErrReclamationProof)}
+  final:=windows.UTF16ToString(buf[:n])
+  if !strings.EqualFold(final,strings.TrimRight(leaf.FinalPath,"\\")+"\\"+name){return nil,ErrReclamationProof}
+  raw,err:=io.ReadAll(io.LimitReader(f,int64(size)+1))
+  if err!=nil||uint64(len(raw))!=size{return nil,errors.Join(err,ErrReclamationProof)}
+  if strings.HasSuffix(name,".payload"){payloadWitness=IndependentObjectWitness{FinalPath:final,VolumeSerial:info.VolumeSerialNumber,FileIndex:uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow)}}
+  return raw,nil
+ }
+ prefix:=".fi-route-"+key
+ intent,err:=read(prefix+".json",4096)
+ if err!=nil{return err}
+ payload,err:=read(prefix+".payload",512<<20)
+ if err!=nil{return err}
+ if payloadWitness.FileIndex==0{return ErrReclamationProof}
+ return verify(intent,payload,payloadWitness)
+ })
+}
+
+
+// WithPinnedProtectedUSNArchiveDirectory derives the exact protected
+// destination from installed placement. This does not grant write rights;
+// the storage authority's native token and accounting policy must do so.
+func WithPinnedProtectedUSNArchiveDirectory(p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid string,fn func(string,IndependentObjectWitness)error)error{
+ if lane.Producer.ID!=USNProducer||fn==nil{return ErrAccountingAccess}
+ return withPinnedSpilloverDirectory(p,s,lane,guid,true,fn)
+}
+
+func withPinnedSpilloverDirectory(p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid string,protected bool,fn func(string,IndependentObjectWitness)error)error{
  admitted,err:=InspectProducerSpillover(p,s,lane,guid)
  if err!=nil{return err}
  parts,err:=PlanSpilloverPartitions(p)
@@ -79,39 +128,5 @@ func withPinnedSpilloverEvidence(ctx context.Context,p BoundedPlacement,s Indepe
   if !sameBoundedIdentity(got,leaf){return ErrReclamationProof}
   if err:=exactRetirementACL(acl,want);err!=nil{return err}
  }
- var files []*os.File
- defer func(){for _,f:=range files{_ =f.Close()}}()
- var payloadWitness IndependentObjectWitness
- read:=func(name string,max int64)([]byte,error){
-  if err:=ctx.Err();err!=nil{return nil,err}
-  full:=filepath.Join(path,name)
-  if _,err:=os.Lstat(full+".open");!errors.Is(err,os.ErrNotExist){return nil,errors.Join(err,ErrReclamationProof)}
-  wide,err:=windows.UTF16PtrFromString(full)
-  if err!=nil{return nil,err}
-  h,err:=windows.CreateFile(wide,windows.GENERIC_READ,windows.FILE_SHARE_READ,nil,windows.OPEN_EXISTING,windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
-  if err!=nil{return nil,err}
-  f:=os.NewFile(uintptr(h),full)
-  if f==nil{_ =windows.CloseHandle(h);return nil,ErrReclamationProof}
-  files=append(files,f)
-  var info windows.ByHandleFileInformation
-  if err:=windows.GetFileInformationByHandle(h,&info);err!=nil{return nil,err}
-  size:=uint64(info.FileSizeHigh)<<32|uint64(info.FileSizeLow)
-  if size==0||size>uint64(max)||info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT)!=0||info.NumberOfLinks!=1||info.VolumeSerialNumber!=leaf.VolumeSerial{return nil,ErrReclamationProof}
-  buf:=make([]uint16,32768)
-  n,err:=windows.GetFinalPathNameByHandle(h,&buf[0],uint32(len(buf)),1)
-  if err!=nil||n==0||n>=uint32(len(buf)){return nil,errors.Join(err,ErrReclamationProof)}
-  final:=windows.UTF16ToString(buf[:n])
-  if !strings.EqualFold(final,strings.TrimRight(leaf.FinalPath,"\\")+"\\"+name){return nil,ErrReclamationProof}
-  raw,err:=io.ReadAll(io.LimitReader(f,int64(size)+1))
-  if err!=nil||uint64(len(raw))!=size{return nil,errors.Join(err,ErrReclamationProof)}
-  if strings.HasSuffix(name,".payload"){payloadWitness=IndependentObjectWitness{FinalPath:final,VolumeSerial:info.VolumeSerialNumber,FileIndex:uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow)}}
-  return raw,nil
- }
- prefix:=".fi-route-"+key
- intent,err:=read(prefix+".json",4096)
- if err!=nil{return err}
- payload,err:=read(prefix+".payload",512<<20)
- if err!=nil{return err}
- if payloadWitness.FileIndex==0{return ErrReclamationProof}
- return verify(intent,payload,payloadWitness)
+ return fn(path,leaf)
 }

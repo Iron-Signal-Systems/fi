@@ -108,7 +108,9 @@ func MeasureSharedPoolInventory(ctx context.Context,p BoundedPlacement,w Bounded
    if err!=nil{windows.CloseHandle(lh);return nil,err}
    ah,pinned,err:=openIndependentObject(archivePath,true,false)
    if err!=nil{windows.CloseHandle(lh);return nil,err}
-   if !sameBoundedIdentity(pinned,archiveBefore){windows.CloseHandle(ah);windows.CloseHandle(lh);return nil,ErrReclamationProof}
+   // A FILE_READ_ATTRIBUTES handle has no ACL digest. Compare its
+   // native identity, then independently re-read the exact ACL below.
+   if pinned.FileIndex!=archiveBefore.FileIndex||!nativePathMatch(pinned,archiveBefore,archiveBefore.FinalPath){windows.CloseHandle(ah);windows.CloseHandle(lh);return nil,ErrReclamationProof}
    // Keep the protected boundary pinned during the full native walk.
    defer windows.CloseHandle(ah)
   }
