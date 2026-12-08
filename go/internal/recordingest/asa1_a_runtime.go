@@ -21,6 +21,7 @@ type asa1ACompletion struct{
     SQLBatchID int64
     Records,Bytes int64
     Families [privateP6FamilyCount]int64
+    SourceEvidence asa1SourceEvidence // source component only, not B PASS
 }
 
 type asa1AConfig struct{
@@ -38,6 +39,7 @@ type asa1AWork struct{
     result asa1ACompletion
     demands map[c1V1Interval][]c1V1Demand
     triggers int
+    sourceProof *asa1SourceAccumulator
     complete bool
 }
 
@@ -61,6 +63,9 @@ func startASA1BatchA(ctx context.Context,c asa1AConfig,q *generationrecorder.Rol
     defer func(){if !ok{w.close()}}()
     begin:=func(in generationrecorder.RollingPreparedInput)error{
         if in.Ready!=want{return errors.New("ASA-1: READY identity changed at admission")}
+        var err error
+        w.sourceProof,err=newASA1SourceAccumulator(in)
+        if err!=nil{return err}
         // Serialize only registration and singleton health, not typed
         // preparation or family transactions.
         owner.mu.Lock()
@@ -94,6 +99,8 @@ func startASA1BatchA(ctx context.Context,c asa1AConfig,q *generationrecorder.Rol
         return nil
     }
     deliver:=func(r rollingPreparedRecord)error{
+        // Form the source commitment before the A writer can observe this row.
+        if err:=w.sourceProof.add(r);err!=nil{return err}
         switch r.source.Record.RecordKind{
         case "USNReadBoundary","USNObjectObservation","USNContinuityGap":
             return errors.New("ASA-1: legacy stateful USN requires native capture adaptation")
@@ -112,6 +119,10 @@ func startASA1BatchA(ctx context.Context,c asa1AConfig,q *generationrecorder.Rol
     prepared,err:=prepareRollingBatch(child,prep,q,name,c.CustodyRoot,c.Semantic,begin,deliver)
     if err!=nil{return nil,err}
     w.result.Records,w.result.Bytes,w.result.Families=prepared.Records,prepared.Bytes,prepared.Families
+    // Seal only after ConsumeOriginal confirmed the complete signed data SHA.
+    w.result.SourceEvidence,err=w.sourceProof.finish()
+    if err!=nil{return nil,err}
+    w.sourceProof=nil
     // Complete all independent transactions before any local dependency
     // read. WaitAll is intentionally NOT called with selective rows held.
     if err=w.buffers.flushIndependentInput(child);err!=nil{return nil,err}
@@ -154,6 +165,9 @@ func(w *asa1AWork)resume()error{
     if parents!=w.result.Records||typed!=w.result.Records||families!=w.result.Families{
         return errors.New("ASA-1: A committed totals differ from exact prepared input")
     }
+    // Separate source-row SQL proof now runs at the A-to-B boundary.
+    // This is not the full B verdict and cannot publish acceptance.
+    if err:=verifyASA1SourceOnLocalSQL(w.ctx,w.cfg.DSN,w.result.SQLBatchID,w.result.SourceEvidence);err!=nil{return err}
     w.complete=true
     w.demands=nil
     return nil

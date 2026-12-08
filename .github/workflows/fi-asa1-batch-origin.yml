@@ -7,6 +7,7 @@ on:
       - 'go/internal/recordingest/asa1_accepted_origin*'
       - 'go/internal/recordingest/asa1_native_sql*'
       - 'go/internal/recordingest/asa1_a_*'
+      - 'go/internal/recordingest/asa1_b_*'
       - 'go/internal/recordingest/private_p6_family_buffers.go'
       - 'go/internal/recordingest/projector_usn_selective.go'
       - 'go/internal/recordingest/c1_usn_selective_bulk.go'

@@ -77,6 +77,46 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     exec(asa1AcceptedOriginCandidate)
     exec(asa1AcceptedOriginRollback)
     exec(asa1AcceptedOriginCandidate)
+    // Exercise original-bound ordered source proof with a separate
+    // read-only PostgreSQL snapshot and a same-count field mutation.
+    accumulator,err:=newASA1SourceAccumulator(input)
+    if err!=nil{t.Fatal(err)}
+    for ordinal:=int64(1);ordinal<=10;ordinal++{
+        raw:=[]byte("012345678\n")
+        var source SourceRecord
+        source.Record=spool.Record{Version:SpoolRecordVersion,RecordKind:"CollectorIdentity",ScopeID:"proof-scope"}
+        source.WrittenAtUTC=time.Date(2026,12,8,12,0,0,123456789,time.UTC)
+        source.RecordBytes=len(raw)
+        source.RecordDigest=sha256.Sum256(raw)
+        if err=accumulator.add(rollingPreparedRecord{ordinal:ordinal,source:source});err!=nil{t.Fatal(err)}
+        _,err=conn.Exec(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'test')`,first.SQLBatchID,ordinal,source.Record.Version,source.Record.RecordKind,source.Record.ScopeID,source.WrittenAtUTC,source.RecordBytes,source.RecordDigest[:])
+        if err!=nil{t.Fatal(err)}
+    }
+    sourceEvidence,err:=accumulator.finish()
+    if err!=nil{t.Fatal(err)}
+    proveSource:=func()error{
+        t.Helper()
+        tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if err!=nil{return err}
+        defer tx.Rollback(context.Background())
+        return verifyASA1SourceSnapshot(ctx,tx,first.SQLBatchID,sourceEvidence)
+    }
+    if err=proveSource();err!=nil{t.Fatalf("exact source proof: %v",err)}
+    for _,mutation:=range []struct{change,restore string}{
+        {"scope_id='different-scope'","scope_id='proof-scope'"},
+        {"record_kind='FileObservation'","record_kind='CollectorIdentity'"},
+        {"written_at=written_at+interval '1 microsecond'","written_at=written_at-interval '1 microsecond'"},
+        {"record_sha256=decode(repeat('f',64),'hex')","record_sha256=decode('"+hex.EncodeToString(sha256SumFixture())+"','hex')"},
+    }{
+        // Admin fault injection in disposable CI only.
+        if _,err=conn.Exec(ctx,"UPDATE fi.source_record SET "+mutation.change+" WHERE source_batch_id=$1 AND record_ordinal=1",first.SQLBatchID);err!=nil{t.Fatal(err)}
+        if err=proveSource();err==nil{t.Fatalf("source mutation passed: %s",mutation.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi.source_record SET "+mutation.restore+" WHERE source_batch_id=$1 AND record_ordinal=1",first.SQLBatchID);err!=nil{t.Fatal(err)}
+    }
+    if err=proveSource();err!=nil{t.Fatal(err)}
+    // Dispose of only synthetic fixture rows before the USN tests.
+    if _,err=conn.Exec(ctx,"DELETE FROM fi.source_record WHERE source_batch_id=$1",first.SQLBatchID);err!=nil{t.Fatal(err)}
     var allowed bool
     if err=conn.QueryRow(ctx,`SELECT NOT has_table_privilege('fi_c1_writer','fi.asa1_batch_acceptance','INSERT')
       AND has_table_privilege('fi_c1_publisher','fi.asa1_batch_acceptance','INSERT')
@@ -182,3 +222,5 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if err=check(childID,demand);err==nil||errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("missing occurrence in complete interval not rejected: %v",err)}
     if _,err=conn.Exec(ctx,asa1AcceptedOriginRollback);err==nil{t.Fatal("rollback with accepted batch allowed")}
 }
+
+func sha256SumFixture()[]byte{h:=sha256.Sum256([]byte("012345678\n"));return h[:]}
