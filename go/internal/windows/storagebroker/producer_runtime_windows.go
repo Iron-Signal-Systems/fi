@@ -73,6 +73,11 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
   }
   lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:reserve,Poison:cap.Poison},c.StreamingTargetBatchBytes)
   if err!=nil{return fail(fmt.Errorf("construct accounted lane spool %s: %w",paths.Spool,err))}
+  if routes!=nil{
+   spillPath,err:=ficustody.InspectSpilloverSpool(c.Placement,c.Writers,w.Lane,c.SourceGUIDs[c.Placement.SenderPool.Drive])
+   if err!=nil{return fail(err)}
+   if err:=lane.BindSpillover(spillPath,spool.BatchCapacityAuthority{Reserve:routes.spillover.Reserve,Poison:routes.spillover.Poison},ficustody.IsCapacityDenial);err!=nil{return fail(err)}
+  }
   if continuity!=cap{
    if err:=lane.BindReleaseCapacity(spool.BatchCapacityAuthority{Reserve:continuity.Reserve,Poison:continuity.Poison});err!=nil{return fail(err)}
   }

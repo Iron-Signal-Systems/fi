@@ -23,10 +23,10 @@ func TestSpilloverInstallPlanExactLaneIsolation(t *testing.T){
  if err!=nil{t.Fatal(err)}
  usnLanes:=0
  for _,lane:=range p.Lanes{if lane.Producer.ID==USNProducer{usnLanes++}}
- if len(items)!=len(p.Lanes)+1+usnLanes{t.Fatal("missing spillover partitions or protected archive directories")}
+ if len(items)!=7*len(p.Lanes)+1+usnLanes{t.Fatal("missing spillover partitions or protected archive directories")}
  seen:=map[string]bool{}
  for _,o:=range items{
-  if o.Root!=p.SenderPool||!o.Object.Directory||!strings.HasPrefix(strings.ToLower(o.Object.Path),strings.ToLower(pool.Path+`\.fi-spillover`)){t.Fatalf("foreign partition %+v",o)}
+  if o.Root!=p.SenderPool||(!o.Object.Directory&&o.Object.LeafRole!=ACLPublicationLock)||!strings.HasPrefix(strings.ToLower(o.Object.Path),strings.ToLower(pool.Path+`\.fi-spillover`)){t.Fatalf("foreign partition %+v",o)}
   key:=strings.ToLower(o.Object.Path)
   if seen[key]{t.Fatal("duplicate partition")}
   seen[key]=true
@@ -38,7 +38,7 @@ func TestSpilloverInstallPlanExactLaneIsolation(t *testing.T){
   owner,_:=s.forProducer(lane.Producer.ID)
   foundRoot,foundChildren:=false,false
   for _,ace:=range w.Entries{
-   if ace.SID==s.Sender{t.Fatal("sender granted raw spillover access")}
+   if ace.SID==s.Sender&&(ace.Mask!=0x001000A0||ace.Flags!=0){t.Fatal("sender granted raw spillover access")}
    if ace.SID==s.GovernedObservation&&owner!=s.GovernedObservation{
     if lane.Producer.ID!=USNProducer||ace.Mask!=producerReadMask||ace.Flags!=producerInheritFlags{t.Fatal("observation peer access widened")}
    }

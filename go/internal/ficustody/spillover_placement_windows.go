@@ -70,6 +70,9 @@ func SpilloverPartitionACL(s IndependentWriterSIDs,id ProducerID)(CustodyACLWitn
  // capture. Admit the same read-only evidence in the USN spillover
  // partition, but no sender or other producer partition access.
  if id==USNProducer{add(s.GovernedObservation,producerReadMask,producerInheritFlags)}
+ // Sender may traverse this partition to the specifically admitted
+ // spool and claim leaves; this never inherits into private evidence.
+ add(s.Sender,0x001000A0,0)
  add(writer,producerModifyMask &^ uint32(0x00010000),0)
  add(writer,producerModifyMask,producerInheritFlags|windows.INHERIT_ONLY_ACE)
  add(rotatingOwnerRightsSID,producerOwnerRightsMask,producerInheritFlags)
@@ -126,6 +129,9 @@ func SpilloverInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]BoundedI
   out=append(out,BoundedInstallObject{Root:p.SenderPool,Object:IndependentInstallObject{
    Path:partition.Path,Directory:true,SDDL:spilloverSDDL(acl),Producer:partition.Lane.Producer.ID,
   }})
+  leaves,err:=spilloverSpoolInstallObjects(p,partition,s)
+  if err!=nil{return nil,err}
+  out=append(out,leaves...)
   if partition.Lane.Producer.ID==USNProducer{
    protected,err:=ProtectedUSNArchiveACL(s)
    if err!=nil{return nil,err}
@@ -135,4 +141,53 @@ func SpilloverInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]BoundedI
   }
  }
  return out,nil
+}
+
+
+// The same reviewed leaf ACLs used for working spools are used inside
+// each pool partition. The release leaf is provisioned for path policy
+// admission; existing producer checkpoints continue to release through
+// their original working release directory until sender handoff is ready.
+func spilloverSpoolInstallObjects(p BoundedPlacement,part SpilloverPartition,s IndependentWriterSIDs)([]BoundedInstallObject,error){
+ id:=part.Lane.Producer.ID
+ var out []BoundedInstallObject
+ for _,leaf:=range []struct{name string;role IndependentACLRole;dir bool}{
+  {"state",ACLProducerState,true},
+  {".fi-spool-collector-work",ACLProducerWork,true},
+  {"spool",ACLProducerSpool,true},
+  {"release",ACLProducerRelease,true},
+  {"generation-raw",ACLSenderFrozen,true},
+  {filepath.Join("state","spool-publish-boundary.lock"),ACLPublicationLock,false},
+ }{
+  acl,err:=BoundedLeafSDDL(s,id,leaf.role)
+  if err!=nil{return nil,err}
+  out=append(out,BoundedInstallObject{Root:p.SenderPool,Object:IndependentInstallObject{Path:filepath.Join(part.Path,leaf.name),Directory:leaf.dir,Producer:id,LeafRole:leaf.role,SDDL:acl}})
+ }
+ return out,nil
+}
+
+// InspectSpilloverSpool verifies every required installed leaf before a
+// producer binds the alternate writer. No caller-selected directories.
+func InspectSpilloverSpool(p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid string)(string,error){
+ w,err:=InspectProducerSpillover(p,s,lane,guid)
+ if err!=nil{return "",err}
+ parts,err:=PlanSpilloverPartitions(p)
+ if err!=nil{return "",err}
+ for _,part:=range parts{
+  if part.Lane!=lane{continue}
+  objects,err:=spilloverSpoolInstallObjects(p,part,s)
+  if err!=nil{return "",err}
+  seen:=map[uint64]bool{w.Partition.FileIndex:true}
+  for _,o:=range objects{
+   leaf:=o.Object
+   got,acl,err:=inspectIndependentPath(p.SenderPool.Path,leaf.Path,leaf.Directory)
+   if err!=nil{return "",err}
+   if err:=ValidateBoundedLeafACL(acl,s,lane.Producer.ID,leaf.LeafRole);err!=nil{return "",err}
+   rel,err:=filepath.Rel(part.Path,leaf.Path)
+   if err!=nil||!filepath.IsLocal(rel)||got.FileIndex==0||seen[got.FileIndex]||!nativePathMatch(got,w.Partition,strings.TrimRight(w.Partition.FinalPath,"\\")+"\\"+rel){return "",ErrReclamationProof}
+   seen[got.FileIndex]=true
+  }
+  return filepath.Join(part.Path,"spool"),nil
+ }
+ return "",ErrAccountingAccess
 }

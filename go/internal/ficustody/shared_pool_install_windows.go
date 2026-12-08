@@ -66,11 +66,13 @@ func VerifySharedPoolInstalledPlacement(p BoundedPlacement,s IndependentWriterSI
  }
  for i,item:=range plan{
   o:=item.Object
-  w,acl,err:=inspectIndependentPath(p.SenderPool.Path,o.Path,true)
+  w,acl,err:=inspectIndependentPath(p.SenderPool.Path,o.Path,o.Directory)
   if err!=nil{return nil,err}
   var want CustodyACLWitness
   if i==0{
    want,err=SpilloverParentACL(s)
+  }else if o.LeafRole!=""{
+   want,err=BoundedLeafACL(s,o.Producer,o.LeafRole)
   }else if filepath.Base(o.Path)==ProtectedUSNArchiveDirectoryName{
    if o.Producer!=USNProducer{return nil,ErrAccountingAccess}
    want,err=ProtectedUSNArchiveACL(s)
