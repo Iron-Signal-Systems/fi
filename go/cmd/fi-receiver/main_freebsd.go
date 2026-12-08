@@ -229,6 +229,9 @@ func runTransportCommand() {
 		0,
 		"maximum encoded bytes accepted in one FI generation; requires -generation-enable",
 	)
+ generationRecoveryMaxMembers:=flags.Int("generation-recovery-max-members",0,"maximum signed generations in one recovery session; zero disables")
+ generationRecoveryMaxCanonicalBytes:=flags.Uint64("generation-recovery-max-canonical-bytes",0,"maximum aggregate canonical bytes in a recovery session")
+ generationRecoveryMaxTransferBytes:=flags.Uint64("generation-recovery-max-transfer-bytes",0,"maximum aggregate FIGT transfer bytes in a recovery session")
 	generationMaxManifestBytes := flags.Uint64(
 		"generation-max-manifest-bytes",
 		0,
@@ -268,6 +271,9 @@ func runTransportCommand() {
 	generationOptions := generationRuntimeOptions{
 		CustodyRoot:       *generationCustodyRoot,
 		Enabled:           *generationEnable,
+ RecoveryMaxMembers:*generationRecoveryMaxMembers,
+ RecoveryMaxCanonicalBytes:*generationRecoveryMaxCanonicalBytes,
+ RecoveryMaxTransferBytes:*generationRecoveryMaxTransferBytes,
 		MaxCanonicalBytes: *generationMaxCanonicalBytes,
 		MaxEncodedBytes:   *generationMaxEncodedBytes,
 		MaxManifestBytes:  *generationMaxManifestBytes,

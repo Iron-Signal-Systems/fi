@@ -15,6 +15,9 @@ import (
 type generationRuntimeOptions struct {
 	CustodyRoot       string
 	Enabled           bool
+ RecoveryMaxMembers int
+ RecoveryMaxCanonicalBytes uint64
+ RecoveryMaxTransferBytes uint64
 	MaxCanonicalBytes uint64
 	MaxEncodedBytes   uint64
 	MaxManifestBytes  uint64
@@ -70,6 +73,9 @@ func (
 
 	config.GenerationEnabled =
 		options.Enabled
+ config.GenerationRecoveryMaxMembers=options.RecoveryMaxMembers
+ config.GenerationRecoveryMaxCanonicalBytes=options.RecoveryMaxCanonicalBytes
+ config.GenerationRecoveryMaxTransferBytes=options.RecoveryMaxTransferBytes
 	config.GenerationCustodyRoot =
 		options.CustodyRoot
 	config.GenerationReadyRoot =

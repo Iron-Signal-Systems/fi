@@ -105,6 +105,15 @@ func ReceiveGenerationAndAcknowledge(
 		)
 	}
 
+ return receiveOfferedGeneration(reader,writer,config,offer)
+}
+
+// Session admission has already checked the exact repeated member offer.
+// All ordinary custody, lifecycle, recorder and ACK checks remain intact.
+func receiveOfferedGeneration(reader io.Reader,writer io.Writer,config GenerationReceiveConfig,offer transportgeneration.Offer)(GenerationReceiveResult,error){
+ if err:=validateGenerationReceiveConfig(config);err!=nil{return GenerationReceiveResult{},err}
+ if err:=offer.Validate();err!=nil{return GenerationReceiveResult{},err}
+
     // Serialize retries and cleanup only for this generation identity.
     if config.lifecycle!=nil {
         lock:=config.lifecycle.lock(offer.Descriptor.SourceID,offer.Descriptor.GenerationID)
@@ -402,6 +411,7 @@ func generationReceiveConfigFromListener(
 func validateGenerationListenerConfig(
 	config Config,
 ) error {
+ if err:=validateGenerationRecoveryPolicy(config);err!=nil{return err}
 	configured :=
 		config.GenerationCustodyRoot != "" ||
 			config.GenerationReadyRoot != "" ||

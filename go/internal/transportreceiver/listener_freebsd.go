@@ -43,6 +43,9 @@ type Config struct {
 	BindAddress                 string
 	CustodyRoot                 string
 	GenerationEnabled           bool
+ GenerationRecoveryMaxMembers int
+ GenerationRecoveryMaxCanonicalBytes uint64
+ GenerationRecoveryMaxTransferBytes uint64
 	GenerationCustodyRoot       string
 	GenerationMaxCanonicalBytes uint64
 	GenerationMaxEncodedBytes   uint64
@@ -71,6 +74,10 @@ type Config struct {
 // Result describes one successfully authenticated, authorized, durably received,
 // and acknowledged FI transport connection.
 type Result struct {
+ // Session results are individual durable acknowledgements, including
+ // a successfully recorded prefix of an interrupted connection.
+ GenerationSessionResults []Result
+ GenerationSessionRejected bool
 	BatchID                   string
 	CipherSuite               string
 	CustodyDisposition        CustodyDisposition
@@ -414,15 +421,19 @@ func receiveConnection(
 			transactionConfig,
 			time.Now(),
 		)
+ for i:=range result.GenerationSessionResults{
+  result.GenerationSessionResults[i].CipherSuite=tls.CipherSuiteName(state.CipherSuite)
+  result.GenerationSessionResults[i].TLSVersion=tlsVersion(state.Version)
+ }
 	if err != nil {
 		if ctx.Err() != nil {
-			return Result{}, fmt.Errorf(
+			return result, fmt.Errorf(
 				"receive authenticated FI transport transaction: %w",
 				ctx.Err(),
 			)
 		}
 
-		return Result{}, fmt.Errorf(
+		return result, fmt.Errorf(
 			"receive authenticated FI transport transaction: %w",
 			err,
 		)
@@ -539,6 +550,11 @@ func serveListener(
 					connection,
 				)
 
+   if len(result.GenerationSessionResults)>0&&onResult!=nil{
+    callbackMutex.Lock()
+    for _,member:=range result.GenerationSessionResults{onResult(member)}
+    callbackMutex.Unlock()
+   }
 			if err != nil {
 				if ctx.Err() != nil ||
 					onConnectionError == nil {
@@ -559,7 +575,7 @@ func serveListener(
 			}
 
 			if ctx.Err() != nil ||
-				onResult == nil {
+				onResult == nil || len(result.GenerationSessionResults)>0 || result.GenerationSessionRejected {
 				return
 			}
 
@@ -674,6 +690,8 @@ func receiveAuthenticatedApplication(
 	}
 
 	switch string(magic) {
+ case transportgeneration.RecoverySessionOfferMagic:
+  return receiveAuthenticatedGenerationSession(reader,writer,config,currentTime)
 	case transportgeneration.OfferMagic:
 		generation, err := receiveAuthenticatedGeneration(
 			reader,
@@ -688,26 +706,7 @@ func receiveAuthenticatedApplication(
 			)
 		}
 
-		return Result{
-			CustodyDisposition: CustodyDisposition(
-				generation.Custody.Disposition,
-			),
-			Generation:                true,
-			GenerationAcknowledgement: generation.Acknowledgement.Outcome,
-			GenerationArtifactCount:   generation.Recorder.Receipt.Descriptor.ArtifactCount,
-			GenerationBatchCount:      generation.Recorder.Receipt.BatchCount,
-			GenerationCanonicalBytes:  generation.Recorder.Receipt.Descriptor.CanonicalBytes,
-			GenerationDataBytes:       generation.Recorder.Receipt.DataBytes,
-			GenerationEncodedBytes:    generation.Recorder.Receipt.Descriptor.EncodedDataBytes,
-			GenerationID:              generation.Recorder.Receipt.Descriptor.GenerationID,
-			GenerationRecordCount:     generation.Recorder.Receipt.RecordCount,
-			GenerationReadyWarning:    generation.ReadyWarning,
-			GenerationRecordedState: string(
-				generation.Recorder.Disposition,
-			),
-			GenerationTransferSHA256: generation.Custody.Transfer.TransferSHA256,
-			SourceID:                 generation.Recorder.Receipt.Descriptor.SourceID,
-		}, nil
+		return generationConnectionResult(generation),nil
 
 	case transportrecovery.OfferMagic:
 		recovery, err := receiveAuthenticatedRecovery(
