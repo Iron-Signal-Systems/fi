@@ -93,3 +93,21 @@ func TestClosedPoolRecoverySessionPartialAcknowledgementAndReplay(t *testing.T){
  assertWire(stream,1,3,3)
  for _,w:=range works[1:]{if err:=ReclaimClosedPoolGeneration(ctx,pool,sourceID,w);err!=nil{t.Fatal(err)}}
 }
+
+
+func TestRecoveryCompletionRequiresExactDurablePrefix(t *testing.T){
+ offered:=[]IndependentPoolWork{{ClaimRoot:"lane",GenerationID:"a"},{ClaimRoot:"lane",GenerationID:"b"},{ClaimRoot:"lane",GenerationID:"c"}}
+ failed:=io.ErrUnexpectedEOF
+ cases:=[]struct{r RecoverySessionResult;err error;ok bool}{
+  {RecoverySessionResult{},failed,true},
+  {RecoverySessionResult{Offered:3,Accepted:3,Completed:offered[:1]},failed,true},
+  {RecoverySessionResult{Offered:3,Accepted:2,Completed:offered[:2]},nil,true},
+  {RecoverySessionResult{Offered:3,Rejected:true},nil,true},
+  {RecoverySessionResult{Offered:3,Accepted:3,Completed:offered[:1]},nil,false},
+  {RecoverySessionResult{Offered:3,Accepted:2,Completed:offered[1:]},nil,false},
+  {RecoverySessionResult{Offered:3,Accepted:2,Completed:offered},nil,false},
+  {RecoverySessionResult{Offered:3,Accepted:1,Completed:offered[:1]},nil,false},
+  {RecoverySessionResult{Offered:3,Accepted:2,Rejected:true},nil,false},
+ }
+ for i,c:=range cases{if err:=validateRecoveryCompletion(offered,c.r,c.err);(err==nil)!=c.ok{t.Fatal(i,err)}}
+}

@@ -51,6 +51,10 @@ type IndependentPoolSchedule struct{
  Deliver func(context.Context,IndependentPoolWork)error
  // Required with Working. The runtime must use the accounted ACK path.
  DeliverAccounted func(context.Context,IndependentPoolWork,*IndependentWorkingAccounting)error
+ // RecoveryMembers is zero unless the installed peer contract enables
+ // multi-generation sessions. Use one existing delivery slot per session.
+ RecoveryMembers int
+ RecoverAccounted func(context.Context,[]IndependentPoolWork,*IndependentWorkingAccounting)(RecoverySessionResult,error)
  Retryable func(error)bool
  Report func(lane,stage string,err error)
 }
@@ -265,6 +269,31 @@ func(q *pendingPoolQueue) complete(w IndependentPoolWork)error{
  return nil
 }
 
+// Select only a contiguous unacknowledged prefix of the current finite
+// snapshot. Acknowledged or retired entries are processed by the normal
+// head path, not skipped to construct a larger recovery session.
+func(q *pendingPoolQueue) recoveryPrefix(pool,sourceID string,compact bool,max int)([]IndependentPoolWork,error){
+ if max<2||max>transportgeneration.MaxRecoverySessionMembers{return nil,errors.New("FI recovery prefix limit")}
+ var out []IndependentPoolWork
+ for i:=q.offset;i<len(q.works)&&len(out)<max;i++{
+  w:=q.works[i]
+  pending,acked,err:=pendingPoolWorkState(pool,sourceID,w,compact)
+  if err!=nil{return nil,err}
+  if !pending||acked{break}
+  out=append(out,w)
+ }
+ return out,nil
+}
+
+// Validate the entire callback result before reclaiming any member.
+// No callback count or successful return alone authorizes reclamation.
+func validateRecoveryCompletion(offered []IndependentPoolWork,r RecoverySessionResult,deliveryErr error)error{
+ if r.Offered==0&&r.Accepted==0&&len(r.Completed)==0&&!r.Rejected&&deliveryErr!=nil{return nil}
+ if r.Offered!=len(offered)||r.Accepted<0||r.Accepted==1||r.Accepted>len(offered)||len(r.Completed)>r.Accepted||
+  r.Rejected!=(r.Accepted==0&&deliveryErr==nil)||deliveryErr==nil&&!r.Rejected&&len(r.Completed)!=r.Accepted{return errors.New("FI invalid recovery session completion")}
+ for i,w:=range r.Completed{if w!=offered[i]{return errors.New("FI recovery session completed a foreign or out-of-order member")}}
+ return nil
+}
 func pendingPoolWorkState(pool,sourceID string,w IndependentPoolWork,compact bool)(bool,bool,error){
  dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
  if err!=nil{return false,false,err}
@@ -296,6 +325,7 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
   c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||(c.Seal==nil&&c.SealBounded==nil&&c.SealDirect==nil)||(c.Working==nil&&c.Deliver==nil)||(c.Working!=nil&&c.DeliverAccounted==nil)||c.Retryable==nil||c.Report==nil{
   return errors.New("invalid FI independent pool schedule")
  }
+ if c.RecoveryMembers!=0&&(c.RecoveryMembers<2||c.RecoveryMembers>transportgeneration.MaxRecoverySessionMembers||c.RecoverAccounted==nil||c.Working==nil)||c.RecoveryMembers==0&&c.RecoverAccounted!=nil{return errors.New("FI invalid accounted recovery session schedule")}
  if c.Accounting!=nil{
   if err:=c.Accounting.validate();err!=nil{return err}
  }
@@ -394,9 +424,43 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
    var queue pendingPoolQueue
    for ctx.Err()==nil{
     a:=c.Working[lane.ID]
-    w,found,acked,err:=queue.next(c.Pool,c.SourceID,lane.ClaimRoot,a!=nil&&a.DirectPool&&c.Accounting!=nil&&c.Accounting.ReclaimGeneration!=nil)
+    compact:=a!=nil&&a.DirectPool&&c.Accounting!=nil&&c.Accounting.ReclaimGeneration!=nil
+    w,found,acked,err:=queue.next(c.Pool,c.SourceID,lane.ClaimRoot,compact)
     if err!=nil{report(lane.ID,"delivery discovery",err);return}
     if !found{if !waitPoolSchedule(ctx,c.PollInterval){return};continue}
+    if !acked&&c.RecoveryMembers>=2{
+     prefix,err:=queue.recoveryPrefix(c.Pool,c.SourceID,compact,c.RecoveryMembers)
+     if err!=nil{report(lane.ID,"recovery discovery",err);return}
+     if len(prefix)>=2{
+      select{case <-ctx.Done():return;case slots<-struct{}{}:}
+      result,deliveryErr:=c.RecoverAccounted(ctx,prefix,a)
+      <-slots
+      if err:=validateRecoveryCompletion(prefix,result,deliveryErr);err!=nil{report(lane.ID,"recovery completion",err);return}
+      // A failed later member cannot erase durable earlier ACKs. Verify
+      // all completed members independently before reclaiming any.
+      for _,done:=range result.Completed{
+       ok,err:=poolWorkHasAcknowledgement(done,c.SourceID)
+       if err!=nil||!ok{report(lane.ID,"recovery ACK",errors.Join(err,errors.New("FI recovery lacks durable local ACK")));return}
+      }
+      for _,done:=range result.Completed{
+       if ctx.Err()!=nil{return} // durable ACK enables restart reclamation
+       var err error
+       if c.Accounting!=nil{err=reclaimAccountedPoolGeneration(ctx,c,done)}else{err=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,done)}
+       if err!=nil{report(lane.ID,"recovery reclamation",err);return}
+       if err:=queue.complete(done);err!=nil{report(lane.ID,"recovery completion",err);return}
+      }
+      if ctx.Err()!=nil{return}
+      if deliveryErr!=nil{
+       report(lane.ID,"recovery delivery",deliveryErr)
+       if !onlyIndependentPoolCapacity(deliveryErr)&&!c.Retryable(deliveryErr){return}
+       if !waitPoolSchedule(ctx,c.RetryBackoff){return}
+       continue
+      }
+      if !result.Rejected{continue}
+      // An exact negotiated refusal transfers nothing. Deliver this
+      // head using the ordinary protocol, on a fresh connection.
+     }
+    }
     if !acked{
      select{case <-ctx.Done():return;case slots<-struct{}{}:}
      if a:=c.Working[lane.ID];a!=nil{err=c.DeliverAccounted(ctx,w,a)}else{err=c.Deliver(ctx,w)}
@@ -404,7 +468,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
      if ctx.Err()!=nil{return}
      if err!=nil{
       report(lane.ID,"delivery",err)
-      if !errors.Is(err,ErrIndependentPoolCapacity)&&!c.Retryable(err){return}
+      if !onlyIndependentPoolCapacity(err)&&!c.Retryable(err){return}
       if !waitPoolSchedule(ctx,c.RetryBackoff){return}
       continue
      }
