@@ -68,7 +68,7 @@ exec "$BINARY" \
     -max-concurrent-connections "$fi_receiver_max_concurrent_connections" \
     -max-data-bytes "$fi_receiver_max_data_bytes" \
     -generation-enable \
-    -generation-decoder-concurrency "${fi_receiver_generation_decoder_concurrency:-2}" \
+    -generation-decoder-concurrency "${fi_receiver_generation_decoder_concurrency:-4}" \
     -generation-custody-root "$fi_receiver_generation_custody_root" \
     -generation-recorded-root "$fi_receiver_generation_recorded_root" \
     -generation-ready-root "$fi_receiver_generation_ready_root" \
