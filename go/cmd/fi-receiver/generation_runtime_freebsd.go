@@ -10,6 +10,7 @@ import (
 	"errors"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/transportreceiver"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
 )
 
 type generationRuntimeOptions struct {
@@ -29,6 +30,11 @@ type generationRuntimeOptions struct {
 func (
 	options generationRuntimeOptions,
 ) validate() error {
+ if options.RecoveryMaxMembers!=0||options.RecoveryMaxCanonicalBytes!=0||options.RecoveryMaxTransferBytes!=0{
+  if !options.Enabled||options.RecoveryMaxMembers<2||options.RecoveryMaxMembers>transportgeneration.MaxRecoverySessionMembers||
+   options.RecoveryMaxCanonicalBytes==0||options.RecoveryMaxTransferBytes==0||
+   options.RecoveryMaxCanonicalBytes>1<<63-1||options.RecoveryMaxTransferBytes>1<<63-1{return errors.New("generation recovery requires -generation-enable and all bounded recovery limits")}
+ }
 	configured :=
 		options.CustodyRoot != "" ||
 			options.ReadyRoot != "" ||

@@ -8,6 +8,7 @@ on:
       - 'backend-usn'
       - 'backend-usn-fix-volume-selective-binding'
       - 'dev/backend-usn-*'
+      - 'dev/generation-recovery-receiver-*'
       - 'main'
     paths:
       - '.github/workflows/fi-c1-freebsd-postgres-native.yml'
