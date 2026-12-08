@@ -91,9 +91,18 @@ func(l *RollingRecordedLedger)read(source,batch string)(RollingRecordedReceipt,[
     var zero RollingRecordedReceipt
     if l==nil{return zero,nil,errors.New("rolling recorded: ledger required")}
     path:=filepath.Join(l.root,rollingRecordedName(source,batch))
+    r,raw,err:=readRollingRecordedFile(path,l.mode)
+    if err!=nil{return zero,nil,err}
+    if r.Original.SourceID!=source||r.Original.Entry.BatchID!=batch{return zero,nil,errors.New("rolling recorded: receipt identity mismatch")}
+    return r,raw,nil
+}
+
+// Shared bounded reader for the immutable ledger and its hard-linked READY view.
+func readRollingRecordedFile(path string,mode os.FileMode)(RollingRecordedReceipt,[]byte,error){
+    var zero RollingRecordedReceipt
     st,err:=os.Lstat(path)
     if err!=nil{return zero,nil,err}
-    if !st.Mode().IsRegular()||st.Mode().Perm()!=l.mode||st.Size()<1||st.Size()>rollingRecordedMaxBytes{
+    if !st.Mode().IsRegular()||st.Mode().Perm()!=mode||st.Size()<1||st.Size()>rollingRecordedMaxBytes{
         return zero,nil,errors.New("rolling recorded: unsafe receipt file")
     }
     f,err:=os.Open(path)
@@ -110,7 +119,7 @@ func(l *RollingRecordedLedger)read(source,batch string)(RollingRecordedReceipt,[
     if err!=nil{return zero,nil,err}
     // Reject unknown, duplicate or noncanonical fields, as well as corrupt
     // metadata. The ledger is receiver-owned; no untrusted writer allowed.
-    if !bytes.Equal(raw,canonical)||r.Original.SourceID!=source||r.Original.Entry.BatchID!=batch{
+    if !bytes.Equal(raw,canonical){
         return zero,nil,errors.New("rolling recorded: receipt identity or canonical bytes mismatch")
     }
     return r,raw,nil
