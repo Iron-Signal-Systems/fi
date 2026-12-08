@@ -197,6 +197,13 @@ func c1V1AcceptedProof(ctx context.Context,tx pgx.Tx,source string,d c1V1Demand)
 // All demands in an interval share one header and one complete event count.
 // Deduplicate requested File-ID/USN keys, not occurrences in original evidence.
 func c1V1AcceptedIntervalProof(ctx context.Context,tx pgx.Tx,source string,demands []c1V1Demand)(c1V1Proof,error){
+    return c1V1IntervalProofQueries(ctx,tx,source,demands,0)
+}
+
+// nativeBatchID is nonzero ONLY for ASA-1 under its exact batch owner.
+// The historical generation query and native batch query share the same
+// bounded occurrence matcher; neither re-decodes a source payload.
+func c1V1IntervalProofQueries(ctx context.Context,tx pgx.Tx,source string,demands []c1V1Demand,nativeBatchID int64)(c1V1Proof,error){
     q:=c1V1Proof{triggers:make(map[c1V1Event]int64)}
     if len(demands)==0{return q,errors.New("FI v1 admission: empty interval demand")}
     d:=demands[0]
@@ -223,7 +230,7 @@ func c1V1AcceptedIntervalProof(ctx context.Context,tx pgx.Tx,source string,deman
         }
     }
     sha,err:=hex.DecodeString(k.digest);if err!=nil{return q,err}
-    err=tx.QueryRow(ctx,`
+    headerSQL:=`
 SELECT count(*),coalesce(max(h.source_record_count),0)::bigint,
  NOT coalesce(bool_and(v.source_id=$1 AND v.identity_method_version=$7 AND v.volume_guid=$8 AND v.volume_serial=$9::text::numeric),true)
 FROM fi.usn_volume_header h
@@ -237,12 +244,15 @@ WHERE h.source_id=$1 AND g.source_id=$1 AND h.capture_scope_id=$2
  AND (SELECT count(*) FROM fi.ingest_journal j WHERE j.source_id=g.source_id AND j.generation_id=g.generation_id AND j.outcome='Accepted')=1
  AND EXISTS(SELECT 1 FROM fi.ingest_journal j WHERE j.source_id=g.source_id AND j.generation_id=g.generation_id
   AND j.outcome='Accepted' AND j.transfer_sha256=g.transfer_sha256 AND j.records_committed=g.record_count)
-`,source,k.scope,k.journal,k.start,k.next,sha,d.volume.MethodVersion,d.volume.VolumeGUID,d.volume.VolumeSerial).Scan(&q.headers,&q.expected,&q.wrongVolume)
+`
+    headerArgs:=[]any{source,k.scope,k.journal,k.start,k.next,sha,d.volume.MethodVersion,d.volume.VolumeGUID,d.volume.VolumeSerial}
+    if nativeBatchID>0{headerSQL=asa1USNHeaderProofSQL;headerArgs=append(headerArgs,nativeBatchID)}
+    err=tx.QueryRow(ctx,headerSQL,headerArgs...).Scan(&q.headers,&q.expected,&q.wrongVolume)
     if err!=nil{return q,err}
     // Read one exact interval once. SQL proves original provenance and
     // Accepted journal identity; Go performs the linear occurrence match.
     // No JSON request conversion or cardinality-dependent claims/event join.
-    rows,err:=tx.Query(ctx,`
+    eventSQL:=`
 WITH interval_events AS MATERIALIZED (
  SELECT c.source_record_count,c.usn,c.file_identity_method,c.file_reference_number,c.file_sequence_number,
         g.recorded_generation_id
@@ -275,7 +285,10 @@ WITH interval_events AS MATERIALIZED (
 SELECT e.source_record_count::bigint,e.file_identity_method,e.file_reference_number::text,
        e.file_sequence_number::text,e.usn::text
 FROM interval_events e JOIN accepted_origins a USING(recorded_generation_id)
-`,source,k.scope,k.journal,k.start,k.next,sha)
+`
+    eventArgs:=[]any{source,k.scope,k.journal,k.start,k.next,sha}
+    if nativeBatchID>0{eventSQL=asa1USNEventProofSQL;eventArgs=append(eventArgs,nativeBatchID)}
+    rows,err:=tx.Query(ctx,eventSQL,eventArgs...)
     if err!=nil{return q,err}
     defer rows.Close()
     for rows.Next(){

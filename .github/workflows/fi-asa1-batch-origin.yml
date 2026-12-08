@@ -4,6 +4,9 @@ on:
     paths:
       - 'go/internal/recordingest/asa1_batch_origin*'
       - 'go/internal/recordingest/asa1_sql_cells*'
+      - 'go/internal/recordingest/asa1_accepted_origin*'
+      - 'go/internal/recordingest/c1_v1_usn_admission.go'
+      - 'database/candidates/0020_asa1_accepted_origin*'
       - 'go/internal/recordingest/private_c1_five_sql.go'
       - 'go/internal/recordingest/c1_sor_local_sql.go'
       - 'database/candidates/0019_asa1_batch_origin*'
@@ -45,6 +48,10 @@ jobs:
           code=Path('go/internal/recordingest/asa1_batch_origin.go').read_text()
           for suffix,name in [('','asa1BatchOriginCandidate'),('_rollback','asa1BatchOriginRollback')]:
               sql=Path('database/candidates/0019_asa1_batch_origin'+suffix+'.sql').read_text()
+              assert re.search(r'const '+name+r' = `([\s\S]*?)`',code).group(1)==sql
+          code=Path('go/internal/recordingest/asa1_accepted_origin.go').read_text()
+          for suffix,name in [('','asa1AcceptedOriginCandidate'),('_rollback','asa1AcceptedOriginRollback')]:
+              sql=Path('database/candidates/0020_asa1_accepted_origin'+suffix+'.sql').read_text()
               assert re.search(r'const '+name+r' = `([\s\S]*?)`',code).group(1)==sql
           PY
       - name: PostgreSQL18 native batch identity registration

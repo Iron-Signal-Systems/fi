@@ -11,12 +11,14 @@ import(
     "crypto/sha256"
     "encoding/hex"
     "encoding/json"
+    "errors"
     "os"
     "strings"
     "testing"
     "time"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/generationrecorder"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
     "github.com/Iron-Signal-Systems/fi/go/internal/spool"
     "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
     "github.com/jackc/pgx/v5"
@@ -38,8 +40,10 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if err=conn.QueryRow(ctx,`SELECT current_database(),current_setting('server_version_num'),to_regnamespace('fi') IS NULL`).Scan(&db,&version,&empty);err!=nil{t.Fatal(err)}
     if db!="fi"||!strings.HasPrefix(version,"18")||!empty{t.Fatal("requires empty isolated fi database on PostgreSQL18")}
     exec:=func(q string){t.Helper();if _,err:=conn.Exec(ctx,q);err!=nil{t.Fatal(err)}}
-    exec("CREATE ROLE fi_owner; CREATE ROLE fi_ingest")
+    exec("CREATE ROLE fi_owner; CREATE ROLE fi_ingest; CREATE ROLE fi_c1_writer; CREATE ROLE fi_c1_publisher")
     exec(sorPostgreSQLDatabaseMigration0001Asset)
+    // Use actual USN schema rather than mock tables for dependency proof.
+    for _,asset:=range sorPostgreSQLDatabaseMigrationAssets()[1:8]{exec(asset.SQL)}
     exec(asa1BatchOriginCandidate)
     // Rollback without native evidence is reversible.
     exec(asa1BatchOriginRollback)
@@ -70,4 +74,74 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     var n int
     if err=conn.QueryRow(ctx,"SELECT count(*) FROM fi.source_batch WHERE rolling_source_id='test.invalid'").Scan(&n);err!=nil||n!=1{t.Fatalf("parent count %d: %v",n,err)}
     if _,err=conn.Exec(ctx,asa1BatchOriginRollback);err==nil{t.Fatal("rollback with existing native evidence allowed")}
+    exec(asa1AcceptedOriginCandidate)
+    exec(asa1AcceptedOriginRollback)
+    exec(asa1AcceptedOriginCandidate)
+    var allowed bool
+    if err=conn.QueryRow(ctx,`SELECT NOT has_table_privilege('fi_c1_writer','fi.asa1_batch_acceptance','INSERT')
+      AND has_table_privilege('fi_c1_publisher','fi.asa1_batch_acceptance','INSERT')
+      AND NOT has_table_privilege('fi_c1_publisher','fi.asa1_batch_acceptance','UPDATE')`).Scan(&allowed);err!=nil||!allowed{t.Fatal("acceptance role isolation",err)}
+    // Structural SQL fixture only: admin seeds raw evidence, NOT a B pass.
+    // A separate native batch is the selective consumer.
+    var childID int64
+    err=conn.QueryRow(ctx,`INSERT INTO fi.source_batch
+       (rolling_source_id,batch_id,rolling_receipt_sha256,rolling_inventory_sha256,manifest_version,
+        target_batch_size,record_count,data_bytes,data_sha256,data_file,collector_executable_path,
+        collector_executable_sha256,created_at,completed_at,manifest_bytes,manifest_sha256,
+        manifest_artifact_name,data_artifact_name)
+       SELECT rolling_source_id,'consumer',decode(repeat('a',64),'hex'),rolling_inventory_sha256,manifest_version,
+        target_batch_size,record_count,data_bytes,data_sha256,'batch-consumer.jsonl',collector_executable_path,
+        collector_executable_sha256,created_at,completed_at,manifest_bytes,manifest_sha256,
+        'batch-consumer.manifest.json','batch-consumer.jsonl'
+       FROM fi.source_batch WHERE source_batch_id=$1 RETURNING source_batch_id`,first.SQLBatchID).Scan(&childID)
+    if err!=nil{t.Fatal(err)}
+    var volumeID int64
+    err=conn.QueryRow(ctx,`INSERT INTO fi.ntfs_volume(source_id,identity_method_version,volume_guid,volume_serial)
+      VALUES('test.invalid','volume-method','volume-guid',123) RETURNING ntfs_volume_id`).Scan(&volumeID)
+    if err!=nil{t.Fatal(err)}
+    parent:=func(ordinal int,kind string)int64{
+        t.Helper()
+        var id int64
+        err:=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
+           VALUES($1,$2,'fi-spool-record/0.1',$3,'volume-test',now(),10,decode(repeat('b',64),'hex'),'test') RETURNING source_record_id`,first.SQLBatchID,ordinal,kind).Scan(&id)
+        if err!=nil{t.Fatal(err)}
+        return id
+    }
+    hID,cID:=parent(1,"USNVolumeHeader"),parent(2,"USNVolumeChange")
+    _,err=conn.Exec(ctx,`INSERT INTO fi.usn_volume_header(source_record_id,source_id,captured_at,collection_method,capture_scope_id,ntfs_volume_id,journal_id,start_usn,next_usn,source_batch_sha256,source_record_count)
+       VALUES($1,'test.invalid',now(),'WindowsNTFSUSNJournalV0','volume-test',$2,1,100,200,decode(repeat('c',64),'hex'),1)`,hID,volumeID)
+    if err!=nil{t.Fatal(err)}
+    _,err=conn.Exec(ctx,`INSERT INTO fi.usn_volume_change(source_record_id,source_id,capture_scope_id,journal_id,start_usn,next_usn,source_batch_sha256,source_record_count,change_ordinal,file_identity_method,file_reference_number,file_sequence_number,parent_identity_method,parent_reference_number,parent_sequence_number,usn,event_timestamp,major_version,minor_version,reason_raw,source_info_raw,security_id,file_attributes_raw,file_name_utf16le)
+       VALUES($1,'test.invalid','volume-test',1,100,200,decode(repeat('c',64),'hex'),1,0,'file-method',42,2,'file-method',1,1,104,now(),2,0,0,0,0,0,decode('6100','hex'))`,cID)
+    if err!=nil{t.Fatal(err)}
+    demand:=c1V1Demand{interval:c1V1Interval{"volume-test","1","100","200",strings.Repeat("c",64)},volume:records.VolumeIdentity{MethodVersion:"volume-method",VolumeGUID:"volume-guid",VolumeSerial:"123"},identity:records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"42",SequenceNumber:"2"},triggers:[]string{"104"},counts:map[string]int64{"104":1}}
+    check:=func(batch int64,d c1V1Demand)error{
+        t.Helper()
+        tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if err!=nil{t.Fatal(err)}
+        defer tx.Rollback(context.Background())
+        return asa1CheckSelectiveInterval(ctx,tx,"test.invalid",batch,[]c1V1Demand{d})
+    }
+    if err=check(childID,demand);!errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("unaccepted external origin: %v",err)}
+    if err=check(first.SQLBatchID,demand);err!=nil{t.Fatalf("current committed origin: %v",err)}
+    // Simulated B marker with wrong receipt must not satisfy external
+    // proof. Admin writes fixtures only, no production publish API.
+    marker:=func(valid bool){
+        t.Helper()
+        digest:="decode(repeat('d',64),'hex')"
+        if valid{digest="rolling_receipt_sha256"}
+        _,err:=conn.Exec(ctx,`INSERT INTO fi.asa1_batch_acceptance(source_batch_id,receipt_sha256,inventory_sha256,records_committed,independent_proof_sha256,proof_version)
+          SELECT source_batch_id,`+digest+`,rolling_inventory_sha256,record_count,decode(repeat('e',64),'hex'),'fi-asa1-independent-b/1'
+          FROM fi.source_batch WHERE source_batch_id=$1`,first.SQLBatchID)
+        if err!=nil{t.Fatal(err)}
+    }
+    marker(false)
+    if err=check(childID,demand);!errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("mismatched receipt authorized: %v",err)}
+    // Disposable fixture correction only.
+    if _,err=conn.Exec(ctx,"DELETE FROM fi.asa1_batch_acceptance WHERE source_batch_id=$1",first.SQLBatchID);err!=nil{t.Fatal(err)}
+    marker(true)
+    if err=check(childID,demand);err!=nil{t.Fatalf("exact accepted origin: %v",err)}
+    demand.counts=map[string]int64{"104":2}
+    if err=check(childID,demand);err==nil||errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("missing occurrence in complete interval not rejected: %v",err)}
+    if _,err=conn.Exec(ctx,asa1AcceptedOriginRollback);err==nil{t.Fatal("rollback with accepted batch allowed")}
 }
