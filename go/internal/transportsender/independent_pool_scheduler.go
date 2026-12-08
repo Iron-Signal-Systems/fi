@@ -144,7 +144,7 @@ func rolloverIndependentPoolLaneRetry(ctx context.Context,c IndependentPoolSched
    c.MaxGenerationBytes=limit
   }
  }
- eligible,err:=snapshotIndependentRollover(lane.Spool)
+ eligible,err:=snapshotIndependentRolloverContext(ctx,lane.Spool)
  if err!=nil{return err}
  return retryIndependentPoolCapacity(ctx,c.RetryBackoff,backpressure,func()error{
  for ctx.Err()==nil{
