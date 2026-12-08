@@ -112,6 +112,13 @@ func(s *RollingOriginalStore)publishProof()error{
 // Exact retries retain the original proof reference even across envelopes.
 // No reclamation or ACK consumer is authorized by this library.
 func(s *RollingOriginalStore)Receive(r io.Reader,maxWireData uint64,decoderConcurrency int)(RollingOriginalReceipt,error){
+    return s.ReceiveArtifacts(r,maxWireData,decoderConcurrency,nil)
+}
+
+// ReceiveArtifacts runs an optional provisional streaming consumer within
+// the original custody pass. The caller must not publish semantic success
+// until this method has returned a durable original receipt.
+func(s *RollingOriginalStore)ReceiveArtifacts(r io.Reader,maxWireData uint64,decoderConcurrency int,consume RollingArtifactConsumer)(RollingOriginalReceipt,error){
     var empty RollingOriginalReceipt
     if s==nil||s.inventory==nil{return empty,errors.New("rolling custody: store required")}
     pending,err:=os.MkdirTemp(s.root,".batch-pending-")
@@ -126,7 +133,7 @@ func(s *RollingOriginalStore)Receive(r io.Reader,maxWireData uint64,decoderConcu
     if err!=nil{return empty,err}
     df,err:=os.OpenFile(filepath.Join(pending,"data.jsonl"),os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
     if err!=nil{_ = mf.Close();return empty,err}
-    entry,err:=s.inventory.ReadRollingBatchFrame(r,mf,df,maxWireData,decoderConcurrency)
+    entry,err:=s.inventory.ReadRollingBatchFrameArtifacts(r,mf,df,maxWireData,decoderConcurrency,consume)
     if err!=nil{_ = mf.Close();_ = df.Close();return empty,err}
     if err=errors.Join(rollingSealFile(mf,s.fileMode()),rollingSealFile(df,s.fileMode()));err!=nil{return empty,err}
     receipt:=RollingOriginalReceipt{Version:rollingCustodyVersion,SourceID:s.inventory.sourceID,Entry:entry,ProofSHA256:s.proofDigest}

@@ -6,6 +6,8 @@ package transportgeneration
 
 import (
     "encoding/binary"
+    "crypto/sha256"
+    "encoding/hex"
     "errors"
     "fmt"
     "io"
@@ -48,6 +50,15 @@ func WriteRollingBatchFrame(w io.Writer,b BatchInventoryEntry,manifest,data io.R
 // the exact original bytes. It does NOT grant custody or ACK authority.
 // Caller must discard provisional output and close the stream on any error.
 func(v *VerifiedBatchInventory)ReadRollingBatchFrame(r io.Reader,manifestOut,dataOut io.Writer,maxWireData uint64,decoderConcurrency int)(BatchInventoryEntry,error){
+    return v.ReadRollingBatchFrameArtifacts(r,manifestOut,dataOut,maxWireData,decoderConcurrency,nil)
+}
+
+// RollingArtifactConsumer consumes the same provisional stream as the
+// original writer, never a second disk read. Manifest arrives before data.
+// A callback must read through EOF; no side effect may authorize custody.
+type RollingArtifactConsumer func(entry BatchInventoryEntry,manifest bool,r io.Reader)error
+
+func(v *VerifiedBatchInventory)ReadRollingBatchFrameArtifacts(r io.Reader,manifestOut,dataOut io.Writer,maxWireData uint64,decoderConcurrency int,consume RollingArtifactConsumer)(BatchInventoryEntry,error){
     if v==nil||r==nil||manifestOut==nil||dataOut==nil||maxWireData<4{return BatchInventoryEntry{},errors.New("rolling batch frame: invalid reader or bound")}
     var header [9]byte
     if _,err:=io.ReadFull(r,header[:]);err!=nil{return BatchInventoryEntry{},err}
@@ -56,11 +67,11 @@ func(v *VerifiedBatchInventory)ReadRollingBatchFrame(r io.Reader,manifestOut,dat
     if _,err:=io.ReadFull(r,id);err!=nil{return BatchInventoryEntry{},err}
     b,ok:=v.entries[string(id)]
     if !ok{return BatchInventoryEntry{},errors.New("rolling batch frame: identity absent from authenticated inventory")}
-    if err:=copyInventoryArtifact(io.LimitReader(r,int64(b.ManifestBytes)),manifestOut,b.ManifestBytes,b.ManifestSHA256);err!=nil{return BatchInventoryEntry{},fmt.Errorf("rolling manifest: %w",err)}
+    if err:=rollingConsumeArtifact(io.LimitReader(r,int64(b.ManifestBytes)),manifestOut,b.ManifestBytes,b.ManifestSHA256,b,true,consume);err!=nil{return BatchInventoryEntry{},fmt.Errorf("rolling manifest: %w",err)}
     chunks:=&rollingChunkReader{r:r,remaining:maxWireData}
     decoder,err:=transportencoding.NewZstdDecoderWithConcurrency(chunks,decoderConcurrency)
     if err!=nil{return BatchInventoryEntry{},err}
-    err=copyInventoryArtifact(decoder,dataOut,b.DataBytes,b.DataSHA256)
+    err=rollingConsumeArtifact(decoder,dataOut,b.DataBytes,b.DataSHA256,b,false,consume)
     decoder.Close()
     if err!=nil{return BatchInventoryEntry{},fmt.Errorf("rolling data: %w",err)}
     if !chunks.ended{return BatchInventoryEntry{},errors.New("rolling batch frame: missing terminal chunk")}
@@ -124,4 +135,20 @@ func(r *rollingChunkReader)Read(p []byte)(int,error){
     r.remaining-=uint64(n)
     if err!=nil{return n,io.ErrUnexpectedEOF}
     return n,nil
+}
+
+// Limit the consumer to the authenticated artifact length. Hash and write
+// the same bytes as they are read by the semantic consumer. Explicit EOF
+// after the signed count rejects decompression beyond the signed bound.
+func rollingConsumeArtifact(r io.Reader,w io.Writer,size uint64,expected string,b BatchInventoryEntry,manifest bool,consume RollingArtifactConsumer)error{
+    if consume==nil{return copyInventoryArtifact(r,w,size,expected)}
+    h:=sha256.New()
+    limited:=&io.LimitedReader{R:r,N:int64(size)}
+    stream:=io.TeeReader(limited,io.MultiWriter(w,h))
+    if err:=consume(b,manifest,stream);err!=nil{return err}
+    if limited.N!=0{return errors.New("rolling batch consumer did not read exact artifact bytes")}
+    var extra [1]byte
+    if n,err:=io.ReadFull(r,extra[:]);n!=0||!errors.Is(err,io.EOF){return errors.New("rolling batch artifact trailing data or failed EOF")}
+    if hex.EncodeToString(h.Sum(nil))!=expected{return errors.New("rolling batch artifact hash mismatch")}
+    return nil
 }

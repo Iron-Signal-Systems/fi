@@ -50,3 +50,27 @@ func TestRollingBatchFrameIndependentAndBounded(t *testing.T){
     if err:=WriteRollingBatchFrame(io.Discard,a,bytes.NewReader(manifest),bytes.NewReader(data),4);err==nil{t.Fatal("sender limit bypassed")}
     if err:=WriteRollingBatchFrame(io.Discard,wrong,bytes.NewReader(manifest),bytes.NewReader(data),limit);err==nil{t.Fatal("sender source mutation accepted")}
 }
+
+func TestRollingBatchFrameInlineConsumer(t *testing.T){
+    data:=[]byte("{\"record\":1}\n")
+    manifest:=[]byte("{\"batch\":\"a\"}\n")
+    digest:=func(p []byte)string{h:=sha256.Sum256(p);return hex.EncodeToString(h[:])}
+    a:=BatchInventoryEntry{BatchID:"a",DataBytes:uint64(len(data)),DataSHA256:digest(data),ManifestBytes:uint64(len(manifest)),ManifestSHA256:digest(manifest)}
+    v:=&VerifiedBatchInventory{entries:map[string]BatchInventoryEntry{"a":a}}
+    var wire bytes.Buffer
+    if err:=WriteRollingBatchFrame(&wire,a,bytes.NewReader(manifest),bytes.NewReader(data),1<<20);err!=nil{t.Fatal(err)}
+    var m,d bytes.Buffer
+    calls:=0
+    consume:=func(entry BatchInventoryEntry,isManifest bool,r io.Reader)error{
+        calls++
+        got,err:=io.ReadAll(r)
+        if err!=nil{return err}
+        want:=data
+        if isManifest{want=manifest}
+        if entry!=a||!bytes.Equal(got,want){t.Fatal("consumer did not receive exact original")}
+        return nil
+    }
+    got,err:=v.ReadRollingBatchFrameArtifacts(bytes.NewReader(wire.Bytes()),&m,&d,1<<20,4,consume)
+    if err!=nil||got!=a||calls!=2||!bytes.Equal(m.Bytes(),manifest)||!bytes.Equal(d.Bytes(),data){t.Fatalf("inline consumer: %v",err)}
+    if _,err=v.ReadRollingBatchFrameArtifacts(bytes.NewReader(wire.Bytes()),io.Discard,io.Discard,1<<20,1,func(BatchInventoryEntry,bool,io.Reader)error{return nil});err==nil{t.Fatal("partial consumer accepted")}
+}
