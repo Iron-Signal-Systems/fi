@@ -247,11 +247,12 @@ func runTransportCommand() {
     rollingRecorded:=flags.String("rolling-recorded-root","","dedicated semantic ledger and READY root")
     rollingMin:=flags.Int("rolling-workers-min",1,"minimum concurrent rolling batch workers")
     rollingMax:=flags.Int("rolling-workers-max",4,"maximum concurrent rolling batch workers")
-    rollingBytes:=flags.Uint64("rolling-inflight-bytes",1<<30,"independent active original logical-byte limit")
-    rollingData:=flags.Uint64("rolling-max-batch-data-bytes",512<<20,"maximum original batch data bytes")
-    rollingManifest:=flags.Uint64("rolling-max-manifest-bytes",1<<20,"maximum original manifest bytes")
-    rollingEnvelope:=flags.Uint64("rolling-max-envelope-bytes",75<<30,"maximum original bytes in a signed inventory")
-    rollingWire:=flags.Uint64("rolling-max-wire-bytes",1<<30,"maximum encoded data framing bytes per batch")
+    rollingBytes:=flags.String("rolling-inflight-bytes","1g","independent active original logical-byte limit")
+    rollingData:=flags.String("rolling-max-batch-data-bytes","512m","maximum original batch data bytes")
+    rollingManifest:=flags.String("rolling-max-manifest-bytes","1m","maximum original manifest bytes")
+    rollingEnvelope:=flags.String("rolling-max-envelope-bytes","75g","maximum original bytes in a signed inventory")
+    rollingWire:=flags.String("rolling-max-wire-bytes","1g","maximum encoded data framing bytes per batch")
+    rollingCPU:=flags.Int("rolling-cpu-target-percent",85,"host CPU threshold for adaptive batch worker growth")
     rollingDecoder:=flags.Int("rolling-decoder-concurrency",4,"zstd concurrency per active batch, 1..4")
     rollingTimeout:=flags.Duration("rolling-session-timeout",time.Hour,"maximum rolling session duration")
     rollingGrowth:=flags.Duration("rolling-growth-interval",250*time.Millisecond,"adaptive batch capacity growth interval")
@@ -412,11 +413,16 @@ func runTransportCommand() {
 
     if *rollingEnable{
         if *generationBackfillSource!=""{fail(errors.New("rolling listener cannot be combined with legacy cache backfill"))}
+        parseSize:=func(name,raw string)uint64{
+            value,err:=parseRollingSize(raw)
+            if err!=nil{fail(fmt.Errorf("%s: %w",name,err))}
+            return value
+        }
         receiverConfig.Rolling=&transportreceiver.RollingListenerConfig{
             CustodyRoot:*rollingCustody,RecordedRoot:*rollingRecorded,
-            MaxEnvelopeBytes:*rollingEnvelope,MaxWireBytes:*rollingWire,MaxBatchDataBytes:*rollingData,MaxManifestBytes:*rollingManifest,
-            DecoderConcurrency:*rollingDecoder,SessionTimeout:*rollingTimeout,
-            Intake:generationrecorder.RollingIntakeLimits{MinWorkers:*rollingMin,MaxWorkers:*rollingMax,MaxInFlightBytes:*rollingBytes,GrowthInterval:*rollingGrowth,IdleRetirement:*rollingIdle},
+            MaxEnvelopeBytes:parseSize("rolling-max-envelope-bytes",*rollingEnvelope),MaxWireBytes:parseSize("rolling-max-wire-bytes",*rollingWire),MaxBatchDataBytes:parseSize("rolling-max-batch-data-bytes",*rollingData),MaxManifestBytes:parseSize("rolling-max-manifest-bytes",*rollingManifest),
+            DecoderConcurrency:*rollingDecoder,CPUTargetPercent:*rollingCPU,SessionTimeout:*rollingTimeout,
+            Intake:generationrecorder.RollingIntakeLimits{MinWorkers:*rollingMin,MaxWorkers:*rollingMax,MaxInFlightBytes:parseSize("rolling-inflight-bytes",*rollingBytes),GrowthInterval:*rollingGrowth,IdleRetirement:*rollingIdle},
         }
     }else{
         configured:=false

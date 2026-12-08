@@ -41,6 +41,7 @@ type Config struct {
     generationLifecycle *generationLifecycle
     Rolling *RollingListenerConfig
     rollingCoordinator *generationrecorder.RollingBatchCoordinator
+    rollingCPU *rollingCPUPolicy
 	BatchCRL                    *x509.RevocationList
 	BatchIssuer                 *x509.Certificate
 	BindAddress                 string

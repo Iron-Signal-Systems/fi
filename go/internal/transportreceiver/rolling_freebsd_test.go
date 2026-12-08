@@ -25,7 +25,7 @@ func TestRollingListenerExplicitIsolatedConfiguration(t *testing.T){
     if _,err:=receiveAuthenticatedApplication(bufio.NewReader(bytes.NewBufferString(transportgeneration.RollingInventoryMagic)),io.Discard,config,time.Now());err==nil{t.Fatal("disabled rolling protocol accepted")}
     custody,recorded:=t.TempDir(),t.TempDir()
     for _,dir:=range []string{custody,recorded}{if err:=os.Chmod(dir,0700);err!=nil{t.Fatal(err)}}
-    config.Rolling=&RollingListenerConfig{CustodyRoot:custody,RecordedRoot:recorded,MaxEnvelopeBytes:1<<30,MaxWireBytes:1<<30,MaxBatchDataBytes:512<<20,MaxManifestBytes:1<<20,DecoderConcurrency:4,SessionTimeout:time.Hour,Intake:generationrecorder.DefaultRollingIntakeLimits()}
+    config.Rolling=&RollingListenerConfig{CustodyRoot:custody,RecordedRoot:recorded,MaxEnvelopeBytes:1<<30,MaxWireBytes:1<<30,MaxBatchDataBytes:512<<20,MaxManifestBytes:1<<20,DecoderConcurrency:4,CPUTargetPercent:85,SessionTimeout:time.Hour,Intake:generationrecorder.DefaultRollingIntakeLimits()}
     if err:=validateRollingListener(config);err!=nil{t.Fatal(err)}
     if err:=prepareRollingListener(&config);err!=nil{t.Fatal(err)}
     if config.rollingCoordinator==nil{t.Fatal("coordinator not initialized")}

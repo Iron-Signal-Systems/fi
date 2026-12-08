@@ -27,6 +27,7 @@ type RollingListenerConfig struct{
     CustodyRoot,RecordedRoot string
     MaxEnvelopeBytes,MaxWireBytes,MaxBatchDataBytes,MaxManifestBytes uint64
     DecoderConcurrency int
+    CPUTargetPercent int
     SessionTimeout time.Duration
     Intake generationrecorder.RollingIntakeLimits
 }
@@ -64,6 +65,7 @@ func validateRollingListener(config Config)error{
        r.DecoderConcurrency<1||r.DecoderConcurrency>4||r.SessionTimeout<time.Minute||r.SessionTimeout>24*time.Hour{
         return errors.New("FI rolling transport limits invalid or batch exceeds independent byte budget")
     }
+    if r.CPUTargetPercent<1||r.CPUTargetPercent>100{return errors.New("FI rolling CPU growth threshold must be 1..100 percent")}
     if r.Intake.MinWorkers<1||r.Intake.MaxWorkers<r.Intake.MinWorkers||r.Intake.MaxWorkers>128||r.Intake.GrowthInterval<=0||r.Intake.IdleRetirement<=0{return errors.New("FI rolling adaptive worker limits invalid")}
     limit:=config.MaxConcurrentConnections
     if limit==0{limit=DefaultMaxConcurrentConnections}
@@ -75,14 +77,18 @@ func prepareRollingListener(config *Config)error{
     if config.Rolling==nil{return nil}
     // Freeze configuration before connection-local copies are made.
     r:=*config.Rolling
+    cpu:=newRollingCPUPolicy(r.CPUTargetPercent,readRollingHostCPU)
+    previousPolicy:=r.Intake.AllowGrowth
+    r.Intake.AllowGrowth=func()bool{return cpu.allow(time.Now())&&(previousPolicy==nil||previousPolicy())}
     config.Rolling=&r
+    config.rollingCPU=cpu
     ledger,err:=generationrecorder.NewRollingRecordedLedger(r.RecordedRoot)
     if err!=nil{return err}
     queue,err:=generationrecorder.NewRollingReadyQueue(ledger)
     if err!=nil{return err}
     config.rollingCoordinator,err=generationrecorder.NewRollingBatchCoordinatorWithLimits(queue,r.CustodyRoot,r.Intake)
     if err!=nil{return err}
-    fmt.Printf("FI RECEIVER ROLLING ENABLED workers_min=%d workers_max=%d inflight_bytes=%d decoder_concurrency=%d session_timeout=%s legacy_separate=true reclamation=false\n",r.Intake.MinWorkers,r.Intake.MaxWorkers,r.Intake.MaxInFlightBytes,r.DecoderConcurrency,r.SessionTimeout)
+    fmt.Printf("FI RECEIVER ROLLING ENABLED workers_min=%d workers_max=%d inflight_bytes=%d decoder_concurrency=%d cpu_target_percent=%d session_timeout=%s legacy_separate=true reclamation=false\n",r.Intake.MinWorkers,r.Intake.MaxWorkers,r.Intake.MaxInFlightBytes,r.DecoderConcurrency,r.CPUTargetPercent,r.SessionTimeout)
     return nil
 }
 func receiveRollingAuthenticated(ctx context.Context,reader io.Reader,writer io.Writer,config Config,currentTime time.Time)(Result,error){
@@ -106,5 +112,9 @@ func receiveRollingAuthenticated(ctx context.Context,reader io.Reader,writer io.
     })
     stats:=config.rollingCoordinator.IntakeStats()
     fmt.Printf("FI RECEIVER ROLLING SESSION source=%s new_batches=%d retry_batches=%d new_records=%d new_bytes=%d elapsed_ns=%d active=%d limit=%d waiting=%d peak_workers=%d peak_inflight_bytes=%d complete=%t\n",result.SourceID,result.RollingNewBatches,result.RollingRetryBatches,result.RollingNewRecords,result.RollingNewBytes,time.Since(started).Nanoseconds(),stats.Active,stats.Limit,stats.Waiting,stats.PeakActive,stats.PeakBytes,err==nil)
+    if config.rollingCPU!=nil{
+        s:=config.rollingCPU.snapshot()
+        fmt.Printf("FI RECEIVER ROLLING CPU target_percent=%d sample_valid=%t utilization_percent=%d growth_holds=%d unavailable=%d\n",r.CPUTargetPercent,s.valid,s.utilization,s.holds,s.unavailable)
+    }
     return result,err
 }

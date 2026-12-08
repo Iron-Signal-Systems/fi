@@ -89,11 +89,12 @@ case "${fi_receiver_rolling_enable:-NO}" in
             -rolling-recorded-root "$fi_receiver_rolling_recorded_root" \
             -rolling-workers-min "${fi_receiver_rolling_workers_min:-1}" \
             -rolling-workers-max "${fi_receiver_rolling_workers_max:-4}" \
-            -rolling-inflight-bytes "${fi_receiver_rolling_inflight_bytes:-1073741824}" \
-            -rolling-max-batch-data-bytes "${fi_receiver_rolling_max_batch_data_bytes:-536870912}" \
-            -rolling-max-manifest-bytes "${fi_receiver_rolling_max_manifest_bytes:-1048576}" \
-            -rolling-max-envelope-bytes "${fi_receiver_rolling_max_envelope_bytes:-80530636800}" \
-            -rolling-max-wire-bytes "${fi_receiver_rolling_max_wire_bytes:-1073741824}" \
+            -rolling-inflight-bytes "${fi_receiver_rolling_inflight_bytes:-1g}" \
+            -rolling-max-batch-data-bytes "${fi_receiver_rolling_max_batch_data_bytes:-512m}" \
+            -rolling-max-manifest-bytes "${fi_receiver_rolling_max_manifest_bytes:-1m}" \
+            -rolling-max-envelope-bytes "${fi_receiver_rolling_max_envelope_bytes:-75g}" \
+            -rolling-max-wire-bytes "${fi_receiver_rolling_max_wire_bytes:-1g}" \
+            -rolling-cpu-target-percent "${fi_receiver_rolling_cpu_target_percent:-85}" \
             -rolling-decoder-concurrency "${fi_receiver_rolling_decoder_concurrency:-4}" \
             -rolling-session-timeout "${fi_receiver_rolling_session_timeout:-1h}" \
             -rolling-growth-interval "${fi_receiver_rolling_growth_interval:-250ms}" \
