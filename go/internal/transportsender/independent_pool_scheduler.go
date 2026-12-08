@@ -204,6 +204,13 @@ func onlyIndependentPoolCapacity(err error)bool{
  return false
 }
 
+// Transport retry policy cannot override an ambiguous capacity settlement.
+func retryableIndependentPoolDelivery(err error,retryable func(error)bool)bool{
+ if onlyIndependentPoolCapacity(err){return true}
+ if err==nil||errors.Is(err,ErrIndependentPoolCapacity){return false}
+ return retryable!=nil&&retryable(err)
+}
+
 func retryIndependentPoolCapacity(ctx context.Context,delay time.Duration,backpressure func(error),attempt func()error)error{
  for{
   if err:=ctx.Err();err!=nil{return err}
@@ -452,7 +459,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
       if ctx.Err()!=nil{return}
       if deliveryErr!=nil{
        report(lane.ID,"recovery delivery",deliveryErr)
-       if !onlyIndependentPoolCapacity(deliveryErr)&&!c.Retryable(deliveryErr){return}
+       if !retryableIndependentPoolDelivery(deliveryErr,c.Retryable){return}
        if !waitPoolSchedule(ctx,c.RetryBackoff){return}
        continue
       }
@@ -468,7 +475,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
      if ctx.Err()!=nil{return}
      if err!=nil{
       report(lane.ID,"delivery",err)
-      if !onlyIndependentPoolCapacity(err)&&!c.Retryable(err){return}
+      if !retryableIndependentPoolDelivery(err,c.Retryable){return}
       if !waitPoolSchedule(ctx,c.RetryBackoff){return}
       continue
      }
