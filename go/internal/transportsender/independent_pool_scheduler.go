@@ -381,7 +381,7 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
    filepath.Base(alternate.Spool)!="spool"||filepath.Base(alternate.ClaimRoot)!="generation-raw"||
    filepath.Dir(alternate.Spool)!=filepath.Dir(alternate.ClaimRoot)||
    filepath.Base(filepath.Dir(alternate.Spool))!=strings.ToLower(primary.ID)||
-   verifyIndependentClaimRoots(primary.Spool,c.Pool)!=nil{
+   verifyIndependentPoolRoots(primary.Spool,c.Pool)!=nil||verifySpilloverPoolLeaf(primary.Spool,c.Pool)==nil{
    return errors.New("FI alternate sender lane lacks exact original release and native custody route")
   }
  }

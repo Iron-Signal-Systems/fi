@@ -72,7 +72,7 @@ func SpilloverPartitionACL(s IndependentWriterSIDs,id ProducerID)(CustodyACLWitn
  if id==USNProducer{add(s.GovernedObservation,producerReadMask,producerInheritFlags)}
  // Sender may traverse this partition to the specifically admitted
  // spool and claim leaves; this never inherits into private evidence.
- add(s.Sender,0x001000A0,0)
+ add(s.Sender,sharedPoolTraversalMask,0)
  add(writer,producerModifyMask &^ uint32(0x00010000),0)
  add(writer,producerModifyMask,producerInheritFlags|windows.INHERIT_ONLY_ACE)
  add(rotatingOwnerRightsSID,producerOwnerRightsMask,producerInheritFlags)
@@ -190,4 +190,51 @@ func InspectSpilloverSpool(p BoundedPlacement,s IndependentWriterSIDs,lane Bound
   return filepath.Join(part.Path,"spool"),nil
  }
  return "",ErrAccountingAccess
+}
+
+// SenderSpilloverWitness admits only the sender's published payload and
+// frozen claim leaves. Producer state, work and protected archive data
+// remain private. The exact original release directory was independently
+// admitted by the working lane's runtime witness.
+type SenderSpilloverWitness struct {
+ Partition ProducerSpilloverWitness
+ Spool, ClaimRoot, PublicationLock IndependentObjectWitness
+ SpoolPath, ClaimPath string
+}
+
+func InspectSenderSpillover(p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid string)(SenderSpilloverWitness,error){
+ var zero SenderSpilloverWitness
+ w,err:=InspectProducerSpillover(p,s,lane,guid)
+ if err!=nil{return zero,err}
+ parts,err:=PlanSpilloverPartitions(p)
+ if err!=nil{return zero,err}
+ for _,part:=range parts{
+  if part.Lane!=lane{continue}
+  out:=SenderSpilloverWitness{Partition:w,SpoolPath:filepath.Join(part.Path,"spool"),ClaimPath:filepath.Join(part.Path,"generation-raw")}
+  seen:=map[uint64]bool{w.Pool.Identity.FileIndex:true,w.Partition.FileIndex:true}
+  for _,leaf:=range []struct{path string;role IndependentACLRole;dir bool;target *IndependentObjectWitness}{
+   {out.SpoolPath,ACLProducerSpool,true,&out.Spool},
+   {out.ClaimPath,ACLSenderFrozen,true,&out.ClaimRoot},
+   {filepath.Join(part.Path,"state","spool-publish-boundary.lock"),ACLPublicationLock,false,&out.PublicationLock},
+  }{
+   got,acl,err:=inspectIndependentPath(p.SenderPool.Path,leaf.path,leaf.dir)
+   if err!=nil{return zero,err}
+   if err:=ValidateBoundedLeafACL(acl,s,lane.Producer.ID,leaf.role);err!=nil{return zero,err}
+   rel,err:=filepath.Rel(part.Path,leaf.path)
+   if err!=nil||!filepath.IsLocal(rel)||got.FileIndex==0||seen[got.FileIndex]||
+    !nativePathMatch(got,w.Partition,strings.TrimRight(w.Partition.FinalPath,"\\")+"\\"+rel){return zero,ErrReclamationProof}
+   seen[got.FileIndex]=true
+   *leaf.target=got
+  }
+  again,err:=InspectProducerSpillover(p,s,lane,guid)
+  if err!=nil{return zero,err}
+  if again!=w{return zero,ErrReclamationProof}
+  return out,nil
+ }
+ return zero,ErrAccountingAccess
+}
+
+func AdmitSenderSpillover(p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid string)(SenderSpilloverWitness,error){
+ if err:=VerifyIndependentWriterIdentity(s,"",true);err!=nil{return SenderSpilloverWitness{},err}
+ return InspectSenderSpillover(p,s,lane,guid)
 }
