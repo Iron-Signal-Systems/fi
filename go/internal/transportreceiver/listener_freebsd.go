@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/generationrecorder"
 	"github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
 	"github.com/Iron-Signal-Systems/fi/go/internal/transportrecovery"
 	"github.com/Iron-Signal-Systems/fi/go/internal/transporttrust"
@@ -38,6 +39,8 @@ type SourceResolver func(
 // Config defines the Phase 2 receiver transport-listener requirements.
 type Config struct {
     generationLifecycle *generationLifecycle
+    Rolling *RollingListenerConfig
+    rollingCoordinator *generationrecorder.RollingBatchCoordinator
 	BatchCRL                    *x509.RevocationList
 	BatchIssuer                 *x509.Certificate
 	BindAddress                 string
@@ -72,6 +75,8 @@ type Config struct {
 // Result describes one successfully authenticated, authorized, durably received,
 // and acknowledged FI transport connection.
 type Result struct {
+    Rolling bool
+    RollingNewBatches, RollingRetryBatches, RollingNewRecords, RollingNewBytes uint64
 	BatchID                   string
 	CipherSuite               string
 	CustodyDisposition        CustodyDisposition
@@ -127,6 +132,7 @@ func Listen(
 	if err := validateConfig(config); err != nil {
 		return err
 	}
+    if err:=prepareRollingListener(&config);err!=nil{return err}
 
 	listener, err := net.Listen(
 		"tcp",
@@ -202,6 +208,7 @@ func ListenOnce(
 	if err := validateConfig(config); err != nil {
 		return Result{}, err
 	}
+    if err:=prepareRollingListener(&config);err!=nil{return Result{},err}
 
 	listener, err := net.Listen(
 		"tcp",
@@ -408,13 +415,29 @@ func receiveConnection(
 			tlsConnection,
 		)
 
-	result, err :=
-		receiveAuthenticatedApplication(
-			buffered,
-			tlsConnection,
-			transactionConfig,
-			time.Now(),
-		)
+    var result Result
+    if config.Rolling!=nil{
+        // The explicit rolling candidate has a bounded initial protocol
+        // selection and a bounded session. Legacy traffic is unchanged
+        // after selection (and entirely unchanged when rolling is disabled).
+        if err=tlsConnection.SetDeadline(time.Now().Add(30*time.Second));err!=nil{return Result{},err}
+        var magic []byte
+        magic,err=buffered.Peek(8)
+        if err==nil&&string(magic)==transportgeneration.RollingInventoryMagic{
+            deadline:=time.Now().Add(config.Rolling.SessionTimeout)
+            sessionCtx,end:=context.WithDeadline(ctx,deadline)
+            defer end()
+            if err=tlsConnection.SetDeadline(deadline);err==nil{
+                result,err=receiveRollingAuthenticated(sessionCtx,buffered,tlsConnection,transactionConfig,time.Now())
+            }
+        }else if err==nil{
+            if err=tlsConnection.SetDeadline(time.Time{});err==nil{
+                result,err=receiveAuthenticatedApplication(buffered,tlsConnection,transactionConfig,time.Now())
+            }
+        }
+    }else{
+        result,err=receiveAuthenticatedApplication(buffered,tlsConnection,transactionConfig,time.Now())
+    }
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, fmt.Errorf(
@@ -675,6 +698,8 @@ func receiveAuthenticatedApplication(
 	}
 
 	switch string(magic) {
+    case transportgeneration.RollingInventoryMagic:
+        return Result{},errors.New("FI rolling transport requires explicit enabled authenticated listener")
 	case transportgeneration.OfferMagic:
 		generation, err := receiveAuthenticatedGeneration(
 			reader,
@@ -891,6 +916,7 @@ func validateConfig(config Config) error {
 	if config.ServerCertificate.PrivateKey == nil {
 		return errors.New("receiver TLS private key is required")
 	}
+    if err:=validateRollingListener(config);err!=nil{return err}
 	if err := validateGenerationListenerConfig(config); err != nil {
 		return err
 	}

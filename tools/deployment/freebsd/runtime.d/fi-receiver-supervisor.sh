@@ -61,7 +61,7 @@ fail()
 [ -x "$BINARY" ] ||
     fail "receiver binary is absent or not executable: $BINARY"
 
-exec "$BINARY" \
+set -- \
     -transport-listen \
     -bind "$fi_receiver_bind" \
     -custody-root "$fi_receiver_custody_root" \
@@ -76,3 +76,30 @@ exec "$BINARY" \
     -generation-max-canonical-bytes "$fi_receiver_generation_max_canonical_bytes" \
     -generation-max-encoded-bytes "$fi_receiver_generation_max_encoded_bytes" \
     -generation-max-manifest-bytes "$fi_receiver_generation_max_manifest_bytes"
+
+# ASA-1 is opt-in and uses dedicated, pre-provisioned roots. No automatic
+# migration or changes to the existing FIGT custody/receipt/READY roots.
+case "${fi_receiver_rolling_enable:-NO}" in
+    NO) ;;
+    YES)
+        [ -n "${fi_receiver_rolling_custody_root:-}" ] || fail "rolling custody root required"
+        [ -n "${fi_receiver_rolling_recorded_root:-}" ] || fail "rolling recorded root required"
+        set -- "$@" -rolling-enable \
+            -rolling-custody-root "$fi_receiver_rolling_custody_root" \
+            -rolling-recorded-root "$fi_receiver_rolling_recorded_root" \
+            -rolling-workers-min "${fi_receiver_rolling_workers_min:-1}" \
+            -rolling-workers-max "${fi_receiver_rolling_workers_max:-4}" \
+            -rolling-inflight-bytes "${fi_receiver_rolling_inflight_bytes:-1073741824}" \
+            -rolling-max-batch-data-bytes "${fi_receiver_rolling_max_batch_data_bytes:-536870912}" \
+            -rolling-max-manifest-bytes "${fi_receiver_rolling_max_manifest_bytes:-1048576}" \
+            -rolling-max-envelope-bytes "${fi_receiver_rolling_max_envelope_bytes:-80530636800}" \
+            -rolling-max-wire-bytes "${fi_receiver_rolling_max_wire_bytes:-1073741824}" \
+            -rolling-decoder-concurrency "${fi_receiver_rolling_decoder_concurrency:-4}" \
+            -rolling-session-timeout "${fi_receiver_rolling_session_timeout:-1h}" \
+            -rolling-growth-interval "${fi_receiver_rolling_growth_interval:-250ms}" \
+            -rolling-idle-retirement "${fi_receiver_rolling_idle_retirement:-30s}"
+        ;;
+    *) fail "fi_receiver_rolling_enable must be YES or NO" ;;
+esac
+
+exec "$BINARY" "$@"

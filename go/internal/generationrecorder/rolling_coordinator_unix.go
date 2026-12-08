@@ -74,6 +74,10 @@ type RollingSessionConfig struct{
     MaxWireData uint64
     DecoderConcurrency int
     Accepted RollingAcceptedLookup
+    // Notification after a successful individual wire reply. Connection-
+    // local counters are the listener's responsibility; callback must not
+    // mutate custody or block. Receipt remains durable if ACK write fails.
+    OnAcknowledged func(RollingRecordedReceipt,bool)
 }
 
 // ServeAuthenticatedRollingSession operates only AFTER the listener's
@@ -116,7 +120,9 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
                     if ready.Receipt!=prior{return errors.New("rolling coordinator: READY/ledger mismatch")}
                     if err=syncReceiverVerifiedDirectory(c.queue.ledger.root);err!=nil{return err}
                     if err=syncReceiverVerifiedDirectory(c.queue.dir);err!=nil{return err}
-                    return reply(transportgeneration.RollingReplyAlreadyRecorded,ready.ReceiptSHA256)
+                    if err=reply(transportgeneration.RollingReplyAlreadyRecorded,ready.ReceiptSHA256);err!=nil{return err}
+                    if cfg.OnAcknowledged!=nil{cfg.OnAcknowledged(prior,true)}
+                    return nil
                 }
                 if !errors.Is(err,os.ErrNotExist){return err}
                 // Recorded-only is ambiguous: crash before READY, or B
@@ -132,7 +138,9 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
                 accepted,err:=cfg.Accepted(ctx,prior,digest)
                 if err!=nil{return err}
                 if !accepted{return errors.New("rolling coordinator: recorded-only state needs reconciliation")}
-                return reply(transportgeneration.RollingReplyAlreadyRecorded,digest)
+                if err=reply(transportgeneration.RollingReplyAlreadyRecorded,digest);err!=nil{return err}
+                if cfg.OnAcknowledged!=nil{cfg.OnAcknowledged(prior,true)}
+                return nil
             }
             // A READY entry without its ledger is a consistency failure,
             // not a fresh batch. Check before receiving or writing data.
@@ -155,7 +163,9 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
             ready,err:=ReceiveRollingReadyDurably(store,c.queue,reader,cfg.Semantic,cfg.MaxWireData,cfg.DecoderConcurrency)
             if err!=nil{return err}
             if ready.Receipt.Original.SourceID!=session.SourceID()||ready.Receipt.Original.Entry!=entry{return errors.New("rolling coordinator: published batch mismatch")}
-            return reply(transportgeneration.RollingReplyRecorded,ready.ReceiptSHA256)
+            if err=reply(transportgeneration.RollingReplyRecorded,ready.ReceiptSHA256);err!=nil{return err}
+            if cfg.OnAcknowledged!=nil{cfg.OnAcknowledged(ready.Receipt,false)}
+            return nil
         })
         if err!=nil{return fmt.Errorf("rolling session ordinal %d: %w",ordinal,err)}
     }

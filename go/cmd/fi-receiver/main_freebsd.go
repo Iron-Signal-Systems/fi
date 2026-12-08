@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Iron-Signal-Systems/fi/go/internal/generationrecorder"
 	"github.com/Iron-Signal-Systems/fi/go/internal/receivertrust"
 	"github.com/Iron-Signal-Systems/fi/go/internal/transportreceiver"
 )
@@ -95,7 +96,9 @@ func printTransportResult(
 ) {
 	fmt.Printf("Source:        %s\n", result.SourceID)
 
-	if result.Generation {
+    if result.Rolling {
+        fmt.Printf("Rolling: new_batches=%d retry_batches=%d new_records=%d new_bytes=%d\n",result.RollingNewBatches,result.RollingRetryBatches,result.RollingNewRecords,result.RollingNewBytes)
+    } else if result.Generation {
 		fmt.Printf("GenerationID:  %s\n", result.GenerationID)
 		fmt.Printf("Artifacts:     %d\n", result.GenerationArtifactCount)
 		fmt.Printf("Batches:       %d\n", result.GenerationBatchCount)
@@ -238,6 +241,21 @@ func runTransportCommand() {
 		0,
 		"maximum collector manifest bytes accepted inside one FI generation; requires -generation-enable",
 	)
+
+    rollingEnable:=flags.Bool("rolling-enable",false,"explicit isolated ASA-1 receiver development transport")
+    rollingCustody:=flags.String("rolling-custody-root","","dedicated uncompressed original custody root")
+    rollingRecorded:=flags.String("rolling-recorded-root","","dedicated semantic ledger and READY root")
+    rollingMin:=flags.Int("rolling-workers-min",1,"minimum concurrent rolling batch workers")
+    rollingMax:=flags.Int("rolling-workers-max",4,"maximum concurrent rolling batch workers")
+    rollingBytes:=flags.Uint64("rolling-inflight-bytes",1<<30,"independent active original logical-byte limit")
+    rollingData:=flags.Uint64("rolling-max-batch-data-bytes",512<<20,"maximum original batch data bytes")
+    rollingManifest:=flags.Uint64("rolling-max-manifest-bytes",1<<20,"maximum original manifest bytes")
+    rollingEnvelope:=flags.Uint64("rolling-max-envelope-bytes",75<<30,"maximum original bytes in a signed inventory")
+    rollingWire:=flags.Uint64("rolling-max-wire-bytes",1<<30,"maximum encoded data framing bytes per batch")
+    rollingDecoder:=flags.Int("rolling-decoder-concurrency",4,"zstd concurrency per active batch, 1..4")
+    rollingTimeout:=flags.Duration("rolling-session-timeout",time.Hour,"maximum rolling session duration")
+    rollingGrowth:=flags.Duration("rolling-growth-interval",250*time.Millisecond,"adaptive batch capacity growth interval")
+    rollingIdle:=flags.Duration("rolling-idle-retirement",30*time.Second,"idle capacity retirement interval")
 
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
@@ -390,6 +408,20 @@ func runTransportCommand() {
         receiverConfig.GenerationDecoderConcurrency=*generationDecoderConcurrency
         if receiverConfig.GenerationDecoderConcurrency==0{receiverConfig.GenerationDecoderConcurrency=4}
         fmt.Printf("FI RECEIVER DECODER concurrency=%d max_per_stream=4 window_bytes=16777216\n",receiverConfig.GenerationDecoderConcurrency)
+    }
+
+    if *rollingEnable{
+        if *generationBackfillSource!=""{fail(errors.New("rolling listener cannot be combined with legacy cache backfill"))}
+        receiverConfig.Rolling=&transportreceiver.RollingListenerConfig{
+            CustodyRoot:*rollingCustody,RecordedRoot:*rollingRecorded,
+            MaxEnvelopeBytes:*rollingEnvelope,MaxWireBytes:*rollingWire,MaxBatchDataBytes:*rollingData,MaxManifestBytes:*rollingManifest,
+            DecoderConcurrency:*rollingDecoder,SessionTimeout:*rollingTimeout,
+            Intake:generationrecorder.RollingIntakeLimits{MinWorkers:*rollingMin,MaxWorkers:*rollingMax,MaxInFlightBytes:*rollingBytes,GrowthInterval:*rollingGrowth,IdleRetirement:*rollingIdle},
+        }
+    }else{
+        configured:=false
+        flags.Visit(func(f *flag.Flag){if f.Name!="rolling-enable"&&len(f.Name)>=8&&f.Name[:8]=="rolling-"{configured=true}})
+        if configured{fail(errors.New("rolling settings require explicit -rolling-enable"))}
     }
 
 	if *generationBackfillSource!="" {
