@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - 'go/internal/recordingest/asa1_batch_origin*'
+      - 'go/internal/recordingest/asa1_sql_cells*'
+      - 'go/internal/recordingest/private_c1_five_sql.go'
+      - 'go/internal/recordingest/c1_sor_local_sql.go'
       - 'database/candidates/0019_asa1_batch_origin*'
       - '.github/workflows/fi-asa1-batch-origin.yml'
   workflow_dispatch:
@@ -46,4 +49,4 @@ jobs:
           PY
       - name: PostgreSQL18 native batch identity registration
         working-directory: go
-        run: go test -tags fi_c1_sor_dev -count=1 -v -run '^TestASA1BatchRegistrationPostgres18$' ./internal/recordingest
+        run: go test -tags fi_c1_sor_dev -count=1 -v -run '^TestASA1(BatchRegistrationPostgres18|SQLCells)' ./internal/recordingest

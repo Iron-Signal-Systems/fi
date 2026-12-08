@@ -89,6 +89,16 @@ type c1SharedPrepContextKey struct{}
 // state lives on this executor. The caller joins every admitted generation
 // before calling close. The original local-socket/role checks remain.
 func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGenerations int)(context.Context,func(),error){
+    return newC1SoRSharedSQLContext(ctx,dsn,maxWorkers,maxGenerations,false)
+}
+
+// ASA-1 selects independent family holding cells with the same process
+// lock, SQL role, connection cap, CPU policy and signed-byte budget.
+// No live caller until the native batch ownership/USN path is integrated.
+func newASA1SharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxBatches int)(context.Context,func(),error){
+    return newC1SoRSharedSQLContext(ctx,dsn,maxWorkers,maxBatches,true)
+}
+func newC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGenerations int,asa1 bool)(context.Context,func(),error){
     if ctx==nil||maxWorkers<1||maxWorkers>privateC1HardSQLWorkersMax||maxGenerations<1||maxGenerations>C1MaxReadyGenerations{
         return nil,nil,errors.New("C1 fi-sor: invalid process SQL worker budget")
     }
@@ -108,17 +118,18 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
     owner,cancel:=context.WithCancel(ctx)
     executor:=&privateC1FiveSQL{
         ctx:owner,cancel:cancel,dsn:dsn,maxWorkers:maxWorkers,
-        openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,slots),
+        openSQL:openC1SoRLocalSQL,
         readyByteBudget:newC1SQLByteBudget(budget),
         committedNTFS:newNTFSCommittedIdentityCache(),
         cpuGrowth:newC1SQLCPUGrowth(target,c1ReadHostCPUTicks),
         pids:make(map[int64]bool),
     }
+    if asa1{executor.asa1Cells=newASA1SQLHoldingCells(slots)}else{executor.jobs=make(chan privateC1SQLJob,slots)}
     if err:=executor.startWorker(owner);err!=nil{cancel();lockSession.Close();return nil,nil,err}
     prep,err:=newC1SharedP5RuntimePool(ctx,c1SharedP5WorkerLimit())
     if err!=nil{executor.Close();lockSession.Close();return nil,nil,err}
-    fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d ready_queue_max=%d admitted_signed_bytes_max=%d persistent=true generation_state=false\n",
-        maxWorkers,cap(executor.jobs),executor.readyByteBudget.limit)
+    fmt.Printf("FI C1 PROCESS SQL EXECUTOR START workers_min=1 workers_max=%d ready_queue_max=%d admitted_signed_bytes_max=%d persistent=true generation_state=false independent_family_cells=%t\n",
+        maxWorkers,executor.sqlQueueCapacity(),executor.readyByteBudget.limit,asa1)
     shared:=context.WithValue(ctx,c1SharedSQLContextKey{},executor)
     shared=context.WithValue(shared,c1SharedPrepContextKey{},prep)
     shared=context.WithValue(shared,c1ReadyOwnerContextKey{},ownership)

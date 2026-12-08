@@ -112,7 +112,8 @@ type privateC1FiveSQL struct {
     sourceBackpressureWaits int64
     sourceBackpressureWall time.Duration
     lanes [privateP6FamilyCount]*privateC1SQLLane
-    jobs chan privateC1SQLJob // ONE shared ready queue; no family owns a SQL worker
+    jobs chan privateC1SQLJob // legacy shared ready queue
+    asa1Cells *asa1SQLHoldingCells // optional process-owned independent family holding cells
     sharedExecutor *privateC1FiveSQL // process-owned executor, no generation state
     readyByteBudget *c1SQLByteBudget // process-wide admitted ready + executing signed bytes
     committedNTFS *ntfsCommittedIdentityCache // canonical process-owned committed identity accelerator
@@ -310,6 +311,7 @@ func newC1SQLWithOpener(ctx context.Context,dsn,pgdata,sourceID string,
         }
         w.sharedExecutor=shared
         w.jobs=shared.jobs
+        w.asa1Cells=shared.asa1Cells
         w.usnPending=make(chan privateC1SQLJob,w.familyHandoffLimit(privateP6USN))
         w.sourceGatedJobs=make(chan privateC1SQLJob,privateC1SourceGateQueueLimit(max))
         // Preserve the previous envelope: queued jobs plus one gate-owned job.
@@ -370,7 +372,7 @@ func (w *privateC1FiveSQL) growWorkersFor(ctx context.Context,incoming int)error
     defer w.scaleMu.Unlock()
     for {
         w.mu.Lock()
-        needed:=len(w.jobs)+incoming-(w.workerCount-w.busyWorkers)
+        needed:=w.sqlQueueLen()+incoming-(w.workerCount-w.busyWorkers)
         if w.readyByteBudget!=nil{
             // Reservations precede scaling and survive channel dequeue.
             // Do not double-count incoming: it already owns a reservation.
@@ -396,10 +398,11 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
     idleRetire:=w.workerIdleRetire()
     timer:=time.NewTimer(idleRetire)
     defer timer.Stop()
+    nextFamily:=int(pid%int64(privateP6FamilyCount))
     for {
-        select {
-        case job,ok:=<-w.jobs:
-            if !ok{return}
+        job,ok,idle:=w.nextSQLJob(timer.C,&nextFamily)
+        if !ok{return}
+        if !idle{
             w.mu.Lock()
             w.busyWorkers++
             w.mu.Unlock()
@@ -471,9 +474,9 @@ func (w *privateC1FiveSQL) runWorker(conn *pgx.Conn,pid int64){
             if owner!=w{owner.submittedWG.Done()}
             if !timer.Stop(){select{case <-timer.C:default:}}
             timer.Reset(idleRetire)
-        case <-timer.C:
+        }else{
             w.mu.Lock()
-            if w.workerCount>1&&len(w.jobs)==0&&w.readyDemand==0{
+            if w.workerCount>1&&w.sqlQueueLen()==0&&w.readyDemand==0{
                 w.workerCount--
                 w.scaleDowns++
                 retired=true
@@ -1016,7 +1019,7 @@ func privateC1NativeJobEnd(rows []privateP6Record,maxRows int,maxBytes int64) in
 }
 
 func(w *privateC1FiveSQL) Family(ctx context.Context,f privateP6Family,rows []privateP6Record)error{
-    if w==nil||w.closed||f>=privateP6FamilyCount||len(rows)==0||w.jobs==nil{
+    if w==nil||w.closed||f>=privateP6FamilyCount||len(rows)==0||!w.hasSQLQueue(){
         return errors.New("FI C1: invalid shared SQL family handoff")
     }
     if w.failed!=nil{return w.failed}
@@ -1263,12 +1266,8 @@ func(w *privateC1FiveSQL) submitReadySQLJob(ctx context.Context,job privateC1SQL
         }
         w.submittedWG.Add(1)
     }
-    var err error
-    select{
-    case <-ctx.Done():err=ctx.Err()
-    case <-w.ctx.Done():err=w.ctx.Err()
-    case w.jobs<-job:return nil
-    }
+    err:=w.enqueueReadySQLJob(ctx,job)
+    if err==nil{return nil}
     if shared{
         w.sharedExecutor.releaseReadyDemand()
         if job.reservedBytes>0{w.sharedExecutor.readyByteBudget.release(job.reservedBytes)}
@@ -1496,7 +1495,10 @@ func(w *privateC1FiveSQL) Close(){
         w.sourceGateWG.Wait() // all source-gated submissions and failures resolved
     }
     if w.sourceJobs!=nil {close(w.sourceJobs)}
-    if w.jobs!=nil&&w.sharedExecutor==nil {close(w.jobs)}
+    if w.sharedExecutor==nil {
+        if w.jobs!=nil{close(w.jobs)}
+        if w.asa1Cells!=nil{w.asa1Cells.close()}
+    }
     // Never close a process-owned executor from a generation. Join only
     // the jobs belonging to this signed generation after all submissions
     // and parent ACKs are complete.
