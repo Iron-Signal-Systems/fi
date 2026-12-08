@@ -10,6 +10,7 @@ import (
  "os"
  "path/filepath"
  "sync"
+ "strings"
  "time"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
@@ -28,6 +29,9 @@ type IndependentPoolSchedule struct{
  RolloverInterval,PollInterval,RetryBackoff time.Duration
  DeliveryWorkers int
  Lanes []IndependentPoolLane
+ // SpilloverReleaseSources maps admitted alternate lane IDs to their
+ // original working spool. The durable release catalog never moves.
+ SpilloverReleaseSources map[string]string
  // AdmitLane runs once per lane before either rollover or delivery can
  // read that lane. An absent USN proof may wait without blocking peers.
  AdmitLane func(context.Context,IndependentPoolLane)error
@@ -147,7 +151,9 @@ func rolloverIndependentPoolLaneRetry(ctx context.Context,c IndependentPoolSched
    c.MaxGenerationBytes=limit
   }
  }
- eligible,err:=snapshotIndependentRolloverContext(ctx,lane.Spool)
+ releaseSource:=lane.Spool
+ if original:=c.SpilloverReleaseSources[lane.ID];original!=""{releaseSource=original}
+ eligible,err:=snapshotIndependentRolloverFrom(ctx,lane.Spool,releaseSource)
  if err!=nil{return err}
  return retryIndependentPoolCapacity(ctx,c.RetryBackoff,backpressure,func()error{
  for ctx.Err()==nil{
@@ -158,7 +164,7 @@ func rolloverIndependentPoolLaneRetry(ctx context.Context,c IndependentPoolSched
   if c.Working[lane.ID]!=nil&&c.Working[lane.ID].TransactionBudget!=0{
    claimCtx=context.WithoutCancel(ctx)
   }
-  claim,found,err:=nextIndependentClaimAccounted(claimCtx,lane.Spool,lane.ClaimRoot,c.SourceID,c.MaxGenerationBytes,eligible,c.Working[lane.ID])
+  claim,found,err:=nextIndependentClaimFrom(claimCtx,lane.Spool,lane.ClaimRoot,releaseSource,c.SourceID,c.MaxGenerationBytes,eligible,c.Working[lane.ID])
   if err!=nil{return err}
   if !found{return nil}
   staged:=filepath.Join(c.Pool,"generation-"+claim.GenerationID)
@@ -359,6 +365,30 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
   ids[l.ID],spools[l.Spool],claims[l.ClaimRoot]=true,true,true
   if err:=verifyIndependentClaimRoots(l.Spool,l.ClaimRoot);err!=nil{return err}
   for _,local:=range []string{l.Spool,l.ClaimRoot}{if err:=verifyIndependentPoolRoots(local,c.Pool);err!=nil{return err}}
+ }
+ // An alternate route is legal only beside its corresponding admitted
+ // working lane, and only in bounded direct-pool mode.
+ for id,original:=range c.SpilloverReleaseSources{
+  var alternate,primary IndependentPoolLane
+  for _,l:=range c.Lanes{
+   if l.ID==id{alternate=l}
+   if l.Spool==original{primary=l}
+  }
+  a:=c.Working[id]
+  if alternate.ID==""||primary.ID==""||id==primary.ID||c.SpilloverReleaseSources[primary.ID]!=""||
+   a==nil||!a.DirectPool||c.Accounting==nil||c.AdmitLane==nil||
+   verifySpilloverPoolLeaf(alternate.Spool,c.Pool)!=nil||verifySpilloverPoolLeaf(alternate.ClaimRoot,c.Pool)!=nil||
+   filepath.Base(alternate.Spool)!="spool"||filepath.Base(alternate.ClaimRoot)!="generation-raw"||
+   filepath.Dir(alternate.Spool)!=filepath.Dir(alternate.ClaimRoot)||
+   filepath.Base(filepath.Dir(alternate.Spool))!=strings.ToLower(primary.ID)||
+   verifyIndependentClaimRoots(primary.Spool,c.Pool)!=nil{
+   return errors.New("FI alternate sender lane lacks exact original release and native custody route")
+  }
+ }
+ for _,l:=range c.Lanes{
+  if verifySpilloverPoolLeaf(l.Spool,c.Pool)==nil||verifySpilloverPoolLeaf(l.ClaimRoot,c.Pool)==nil{
+   if c.SpilloverReleaseSources[l.ID]==""{return errors.New("FI spillover lane missing original release source")}
+  }
  }
  return nil
 }

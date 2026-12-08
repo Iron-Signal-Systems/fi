@@ -84,7 +84,11 @@ func StageIndependentPoolGeneration(ctx context.Context,claimRoot,pool,sourceID 
 func verifyIndependentPoolRoots(local,pool string)error{
  if !filepath.IsAbs(local)||!filepath.IsAbs(pool){return errors.New("FI pool requires absolute roots")}
  if strings.EqualFold(filepath.VolumeName(local),filepath.VolumeName(pool)){
-  return verifyIndependentClaimRoots(local,pool)
+  if err:=verifyIndependentClaimRoots(local,pool);err==nil{return nil}
+  // The only permitted overlap is the installed producer spillover
+  // namespace. Native callers must still independently admit its ACLs
+  // and identities; this structural guard is not native authorization.
+  return verifySpilloverPoolLeaf(local,pool)
  }
  a,err:=os.Lstat(local)
  if err!=nil{return err}
@@ -92,6 +96,32 @@ func verifyIndependentPoolRoots(local,pool string)error{
  if err!=nil{return err}
  if !a.IsDir()||!b.IsDir()||a.Mode()&os.ModeSymlink!=0||b.Mode()&os.ModeSymlink!=0||os.SameFile(a,b){
   return errors.New("FI pool roots must be distinct established directories")
+ }
+ return nil
+}
+
+// A pool's transport objects and a producer's spilled originals are
+// disjoint namespaces. Permit precisely the two reviewed leaf names
+// beneath an installed drive/producer partition, not arbitrary children.
+func verifySpilloverPoolLeaf(local,pool string)error{
+ rel,err:=filepath.Rel(pool,local)
+ if err!=nil||!filepath.IsLocal(rel){return errors.New("FI pool roots overlap or are not admitted spillover leaves")}
+ parts:=strings.Split(rel,string(filepath.Separator))
+ if len(parts)!=3||parts[0]!=".fi-spillover"||len(parts[1])<3||parts[1][0]<'a'||parts[1][0]>'z'||parts[1][1]!='-'||
+  (parts[2]!="spool"&&parts[2]!="generation-raw"){return errors.New("FI invalid pool spillover leaf")}
+ switch parts[1][2:]{
+ case "collector","governed-collector","governed-observation","usn","security":
+ default:return errors.New("FI invalid pool spillover producer")
+ }
+ path:=pool
+ var seen []os.FileInfo
+ for _,part:=range append([]string{""},parts...){
+  path=filepath.Join(path,part)
+  info,err:=os.Lstat(path)
+  if err!=nil{return err}
+  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return errors.New("FI spillover path is not a real directory")}
+  for _,prior:=range seen{if os.SameFile(info,prior){return errors.New("FI spillover path aliases an ancestor")}}
+  seen=append(seen,info)
  }
  return nil
 }
