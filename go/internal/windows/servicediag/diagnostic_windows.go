@@ -10,6 +10,7 @@ package servicediag
 
 import(
  "encoding/xml"
+ "encoding/json"
  "errors"
  "fmt"
  "strings"
@@ -63,6 +64,17 @@ func ReportRecovery(service,reason string)error{
  if err!=nil{return err}
  bounded:=strings.TrimPrefix(message(reason),prefix)
  return errors.Join(log.Info(7103,bounded),log.Close())
+}
+// ReportOperationalSample emits bounded locally retrievable advisory
+// counters, not accepted FI source evidence. SCM and disk I/O must never
+// depend on successful event-log delivery.
+func ReportOperationalSample(service string,sample any)error{
+ if !Supported(service){return errors.New("invalid FI operational sample source")}
+ raw,err:=json.Marshal(sample)
+ if err!=nil||len(raw)>maxMessage{return errors.Join(err,errors.New("FI operational sample exceeds diagnostic bound"))}
+ log,err:=eventlog.Open(service)
+ if err!=nil{return err}
+ return errors.Join(log.Info(7104,string(raw)),log.Close())
 }
 var api=syscall.NewLazyDLL("wevtapi.dll")
 var query=api.NewProc("EvtQuery")

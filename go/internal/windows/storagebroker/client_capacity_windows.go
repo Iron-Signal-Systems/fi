@@ -157,3 +157,11 @@ func(s *CapacitySession) bindSecurityContinuity(w ficustody.BoundedRuntimeLaneWi
  if r.headroom!=0||r.processing!=0{return nil,ficustody.ErrAccountingAccess}
  return r,nil
 }
+
+
+// Usage reads only the already authenticated root capability. Diagnostics
+// cannot change capacity or select another producer's root.
+func(r *RootCapacity) Usage()(ficustody.StorageUsage,error){
+ if r==nil||r.client==nil{return ficustody.StorageUsage{},ficustody.ErrAccountingAccess}
+ return r.client.Usage(r.root)
+}

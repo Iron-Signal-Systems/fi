@@ -57,6 +57,9 @@ type IndependentPoolSchedule struct{
  RecoverAccounted func(context.Context,[]IndependentPoolWork,*IndependentWorkingAccounting)(RecoverySessionResult,error)
  Retryable func(error)bool
  Report func(lane,stage string,err error)
+ // Progress receives exact generation completion, not an estimate of
+ // source record counts. A failure report remains a separate event.
+ Progress func(lane,stage string)
 }
 
 // PoolReservation tracks conservative physical file-length occupancy and
@@ -386,6 +389,9 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
  report:=func(lane,stage string,err error){
   reportMu.Lock();defer reportMu.Unlock();c.Report(lane,stage,err)
  }
+ progress:=func(lane,stage string){
+  if c.Progress!=nil{reportMu.Lock();defer reportMu.Unlock();c.Progress(lane,stage)}
+ }
  start:=time.Now()
  for _,lane:=range c.Lanes{
   lane:=lane
@@ -419,6 +425,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
      report(lane.ID,"rollover",err)
      return
     }
+    progress(lane.ID,"rollover")
     // Skip elapsed timer ticks; no concurrent claim owner per lane.
     next=next.Add(c.RolloverInterval)
     now:=time.Now()
@@ -455,11 +462,12 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
        if c.Accounting!=nil{err=reclaimAccountedPoolGeneration(ctx,c,done)}else{err=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,done)}
        if err!=nil{report(lane.ID,"recovery reclamation",err);return}
        if err:=queue.complete(done);err!=nil{report(lane.ID,"recovery completion",err);return}
+       progress(lane.ID,"reclaimed")
       }
       if ctx.Err()!=nil{return}
       if deliveryErr!=nil{
        report(lane.ID,"recovery delivery",deliveryErr)
-       if !retryableIndependentPoolDelivery(deliveryErr,c.Retryable){return}
+       if !retryableIndependentPoolDelivery(deliveryErr,c.Retryable){report(lane.ID,"terminal recovery delivery",deliveryErr);return}
        if !waitPoolSchedule(ctx,c.RetryBackoff){return}
        continue
       }
@@ -475,7 +483,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
      if ctx.Err()!=nil{return}
      if err!=nil{
       report(lane.ID,"delivery",err)
-      if !retryableIndependentPoolDelivery(err,c.Retryable){return}
+      if !retryableIndependentPoolDelivery(err,c.Retryable){report(lane.ID,"terminal delivery",err);return}
       if !waitPoolSchedule(ctx,c.RetryBackoff){return}
       continue
      }
@@ -491,6 +499,7 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
      return
     }
     if err:=queue.complete(w);err!=nil{report(lane.ID,"delivery completion",err);return}
+    progress(lane.ID,"reclaimed")
    }
   }()
  }

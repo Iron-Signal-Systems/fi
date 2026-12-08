@@ -204,6 +204,32 @@ func runBoundedUSNEngine(ctx context.Context,base config.Config,snapshot service
  workerCtx:=context.WithValue(ctx,usnPublicationSettingsKey{},base.ProducerResources.Publication)
  workers,stop:=context.WithCancel(context.WithValue(workerCtx,usnAdaptiveKey{},&usnAdaptiveAdmission{controller:controller,sample:sampler.Sample}))
  defer stop()
+ // Sample independent live counters using the existing authenticated
+ // accounting connection. Do not scan the queue, open a second sender,
+ // or report inferred record counts. A missing sample is advisory.
+ healthDone:=make(chan struct{})
+ go func(){
+  defer close(healthDone)
+  ticker:=time.NewTicker(30*time.Second)
+  defer ticker.Stop()
+  for{
+   select{case <-workers.Done():return;case <-ticker.C:}
+   for _,b:=range bundles{
+    usage,err:=b.lane.Capacity.Usage()
+    sample:=struct{
+     Version,Scope,CaptureUSN,ProcessedUSN string
+     At time.Time
+     PendingRawBytes uint64
+     Working ficustody.StorageUsage
+     Workers adaptivework.Snapshot
+     UsageError string
+    }{Version:"fi-local-usn-health/1",Scope:b.route.Group.CaptureScopeID,CaptureUSN:b.store.CaptureCursor().NextUSN,ProcessedUSN:b.store.ProcessingCursor().NextUSN,At:time.Now().UTC(),PendingRawBytes:b.store.PendingBytes(),Working:usage,Workers:controller.Stats()}
+    if err!=nil{sample.UsageError=err.Error()}
+    _=servicediag.ReportOperationalSample("FIUSNEngine",sample)
+   }
+  }
+ }()
+ defer func(){stop();<-healthDone}()
  count:=3*len(bundles)
  if count==0{return ficustody.ErrAccountingAccess}
  exits:=make(chan serviceUSNSourceWorkerExit,count)

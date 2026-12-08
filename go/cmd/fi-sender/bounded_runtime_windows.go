@@ -101,6 +101,10 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
   byID[lane.Schedule.ID]=lane
   routes=append(routes,lane.Schedule)
  }
+ // Scheduler callbacks are serialized by the scheduler. Track repeated
+ // transient warnings per lane/stage without delaying the retry itself.
+ diagnostics:=newSenderRuntimeDiagnostics()
+ defer diagnostics.flush()
  schedule:=transportsender.IndependentPoolSchedule{
   Pool:startup.Placement.SenderPool.Path,SourceID:cfg.SourceID,
   MaxPoolBytes:startup.Placement.SenderPool.MaxBytes,MaxGenerationBytes:cfg.GenerationMaxEncodedBytes,
@@ -139,14 +143,8 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
    return err
   },
   Retryable:retryableSenderTransportState,
-  Report:func(lane,stage string,err error){
-   reason:=fmt.Sprintf("FI bounded sender %s %s: %v",lane,stage,err)
-   // A failed lane may exit while SCM still reports Running. Persist
-   // the advisory failure through the OS-managed bounded event channel.
-   // Diagnostic failure must not stop or authorize another lane.
-   _=servicediag.ReportRuntimeFailure("FISender",reason)
-   _,_=fmt.Fprintln(os.Stderr,reason)
-  },
+  Progress:diagnostics.progress,
+  Report:diagnostics.report,
  }
  // The approved installed configuration is the peer capability
  // contract. Do not probe an older receiver with an unknown magic.
