@@ -12,6 +12,7 @@ import (
     "crypto/x509"
     "encoding/binary"
     "encoding/hex"
+    "encoding/json"
     "errors"
     "fmt"
     "io"
@@ -23,6 +24,7 @@ import (
 const (
     BatchInventoryVersion = "fi-batch-inventory/1"
     MaxBatchInventoryEntries = 8192
+    rollingInventoryProofMax = 16 << 20
 )
 
 // BatchInventoryEntry binds both original artifacts, not merely a hash
@@ -110,6 +112,7 @@ type VerifiedBatchInventory struct {
     sourceID string
     envelopeID string
     entries map[string]BatchInventoryEntry
+    proof []byte // exact authenticated inventory representation, immutable
 }
 
 func VerifyBatchInventory(s SignedBatchInventory,config ReceiveConfig,maxDataBytes,maxManifestBytes uint64)(*VerifiedBatchInventory,error){
@@ -136,7 +139,10 @@ func VerifyBatchInventory(s SignedBatchInventory,config ReceiveConfig,maxDataByt
         if total>config.MaxCanonicalBytes{return nil,errors.New("batch inventory exceeds configured canonical byte limit")}
         entries[b.BatchID]=b
     }
-    return &VerifiedBatchInventory{sourceID:v.SourceID,envelopeID:v.EnvelopeID,entries:entries},nil
+    proof,err:=json.Marshal(s)
+    if err!=nil{return nil,err}
+    if len(proof)>rollingInventoryProofMax{return nil,errors.New("batch inventory proof exceeds bound")}
+    return &VerifiedBatchInventory{sourceID:v.SourceID,envelopeID:v.EnvelopeID,entries:entries,proof:proof},nil
 }
 
 // VerifyBatchArtifacts copies each exact artifact once to private provisional
