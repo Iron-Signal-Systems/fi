@@ -78,7 +78,14 @@ func(w *Writer) openAccountedBatch(first int64)error{
  if err!=nil{return err}
  id,err:=newBatchID()
  if err!=nil{return err}
+ // Select at a new batch boundary only. An ambiguous failure cannot
+ // redirect the batch or authorize a second reservation.
+ if w.route!=nil{w.dir,w.workDir,w.capacity=w.route.workingDir,w.route.workingWork,w.route.working}
  finish,err:=w.capacity.Reserve(bytes)
+ if err!=nil&&finish==nil&&w.route!=nil&&w.route.denied(err){
+  w.dir,w.workDir,w.capacity=w.route.spillDir,w.route.spillWork,w.route.spill
+  finish,err=w.capacity.Reserve(bytes)
+ }
  if err!=nil{return err}
  if finish==nil{return w.capacityFailure(errors.New("FI batch reservation missing settlement"))}
  w.allocation=&batchAllocation{id:id,reserved:bytes,finish:finish}
@@ -134,4 +141,12 @@ func(w *Writer) settleBatchAllocation()error{
  if err:=a.finish(growth);err!=nil{return w.capacityFailure(err)}
  w.allocation=nil
  return nil
+}
+
+type batchDestinationRoute struct{
+ workingDir,workingWork string
+ working *BatchCapacityAuthority
+ spillDir,spillWork string
+ spill *BatchCapacityAuthority
+ denied func(error)bool
 }

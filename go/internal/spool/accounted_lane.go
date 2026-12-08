@@ -23,6 +23,8 @@ type AccountedLane struct{
  releaseCapacity *BatchCapacityAuthority
  releaseMu sync.Mutex
  streamingTargetBatchBytes int64
+ spillover *AccountedLane
+ capacityDenied func(error)bool
 }
 
 func NewAccountedLane(p Policy,a BatchCapacityAuthority,streamingTarget ...int64)(*AccountedLane,error){
@@ -55,7 +57,7 @@ func(l *AccountedLane) NewWriter(collector CollectorIdentity)(*Writer,error){
  p:=l.policy
  if l.streamingTargetBatchBytes<=0||l.streamingTargetBatchBytes>p.TargetBatchBytes{return nil,ErrBatchCapacityAuthority}
  p.TargetBatchBytes=l.streamingTargetBatchBytes
- return newWriter(p.Directory,p.MaxBatchRecords,collector,p,true,&l.capacity,true)
+ return l.newRoutedWriter(p,collector)
 }
 // NewTaskWriter uses the common publication target rather than the old
 // streaming checkpoint-specific size. Its source coordinator controls
@@ -63,7 +65,7 @@ func(l *AccountedLane) NewWriter(collector CollectorIdentity)(*Writer,error){
 func(l *AccountedLane) NewTaskWriter(collector CollectorIdentity)(*Writer,error){
  if l==nil||!laneAdmitted(l){return nil,ErrBatchCapacityAuthority}
  p:=l.policy
- return newWriter(p.Directory,p.MaxBatchRecords,collector,p,true,&l.capacity,true)
+ return l.newRoutedWriter(p,collector)
 }
 func(l *AccountedLane) ReplayLimits()ReplayLimits{
  return ReplayLimits{l.policy.MaxBatchRecords,l.policy.MaxRecordBytes,l.policy.TargetBatchBytes}
@@ -136,7 +138,10 @@ func(l *AccountedLane) publishReleaseAccounted(members []ReleasedBatch,capacity 
 func(l *AccountedLane) RecoverPrepared()(int,error){
  if l==nil{return 0,ErrBatchCapacityAuthority}
  if !laneAdmitted(l){return 0,ErrBatchCapacityAuthority}
- return recoverIndependentPreparedPairsAccounted(l.policy.Directory,&l.capacity)
+ n,err:=recoverIndependentPreparedPairsAccounted(l.policy.Directory,&l.capacity)
+ if err!=nil||l.spillover==nil{return n,err}
+ extra,err:=recoverIndependentPreparedPairsAccounted(l.spillover.policy.Directory,&l.spillover.capacity)
+ return n+extra,err
 }
 
 // ConfigureAccountedLanes is a once-per-process startup bind. Ordinary
@@ -149,7 +154,13 @@ func ConfigureAccountedLanes(lanes []*AccountedLane)error{
   if l==nil||l.policy.ReleaseDirectory==""||l.capacity.Reserve==nil||l.capacity.Poison==nil{return ErrBatchCapacityAuthority}
   physical,err:=PhysicalSpoolDir(l.policy.Directory)
   if err!=nil{return err}
-  for _,dir:=range []string{l.policy.Directory,physical}{
+  dirs:=[]string{l.policy.Directory,physical}
+  if l.spillover!=nil{
+   alt,err:=PhysicalSpoolDir(l.spillover.policy.Directory)
+   if err!=nil{return err}
+   dirs=append(dirs,l.spillover.policy.Directory,alt)
+  }
+  for _,dir:=range dirs{
    key:=accountedLaneKey(dir)
    if prior:=next[key];prior!=nil&&prior!=l{return ErrBatchCapacityAuthority}
    next[key]=l
@@ -196,4 +207,38 @@ func(l *AccountedLane) ReplayOutstandingPeak(g ReplayGroup)(uint64,error){
 func(l *AccountedLane) PublishReplayReserved(ctx context.Context,g ReplayGroup,a BatchCapacityAuthority)([]ReleasedBatch,error){
  if l==nil||ctx==nil||!laneAdmitted(l)||g.Limits!=l.ReplayLimits()||a.Reserve==nil||a.Poison==nil{return nil,ErrBatchCapacityAuthority}
  return publishReplayGroupAccounted(ctx,l.policy.Directory,g,&a)
+}
+
+
+// BindSpillover is startup-only. Both physical destinations must already
+// be admitted and accounted. The owner retains its original checkpoint
+// and release directory; only new payload transactions may switch paths.
+func(l *AccountedLane) BindSpillover(dir string,a BatchCapacityAuthority,denied func(error)bool)error{
+ if l==nil||l.spillover!=nil||denied==nil||accountedLaneMode(){return ErrBatchCapacityAuthority}
+ p:=l.policy
+ p.Directory=dir
+ p.ReleaseDirectory=filepath.Join(filepath.Dir(dir),"release")
+ alt,err:=NewAccountedLane(p,a,l.streamingTargetBatchBytes)
+ if err!=nil{return err}
+ primary,err:=PhysicalSpoolDir(l.policy.Directory)
+ if err!=nil{return err}
+ secondary,err:=PhysicalSpoolDir(dir)
+ if err!=nil{return err}
+ for _,pair:=range [][2]string{{primary,secondary},{secondary,primary}}{
+  if rel,err:=filepath.Rel(pair[0],pair[1]);err==nil&&(rel=="."||filepath.IsLocal(rel)){return ErrBatchCapacityAuthority}
+ }
+ l.spillover=alt
+ l.capacityDenied=denied
+ return nil
+}
+func(l *AccountedLane)newRoutedWriter(p Policy,collector CollectorIdentity)(*Writer,error){
+ w,err:=newWriter(p.Directory,p.MaxBatchRecords,collector,p,true,&l.capacity,true)
+ if err!=nil||l.spillover==nil{return w,err}
+ alt:=l.spillover
+ d,err:=PhysicalSpoolDir(alt.policy.Directory)
+ if err!=nil{return nil,err}
+ work,err:=CollectorWorkDir(alt.policy.Directory)
+ if err!=nil{return nil,err}
+ w.route=&batchDestinationRoute{workingDir:w.dir,workingWork:w.workDir,working:&l.capacity,spillDir:d,spillWork:work,spill:&alt.capacity,denied:l.capacityDenied}
+ return w,nil
 }

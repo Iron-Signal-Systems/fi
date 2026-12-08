@@ -8,6 +8,7 @@ import (
 	"errors"
  "fmt"
 	"os"
+ "path/filepath"
 	"strings"
 	"testing"
 
@@ -193,4 +194,55 @@ func TestReleaseMembershipReservationBoundsMaximumValidEncoding(t *testing.T){
  }
  if b,err:=releaseReservationBound(0);err!=nil||b!=0{t.Fatal("no-work release reserved storage",b,err)}
  if _,err:=ReleaseMembershipBytesBound(MaxCheckpointReleaseMembers+1);err==nil{t.Fatal("unbounded member count accepted")}
+}
+
+
+func TestSpilloverPublicationUsesPhysicalPoolAndReturnsToWorking(t *testing.T){
+ denied:=errors.New("fixture working capacity full")
+ uncertain:=errors.New("fixture ambiguous reservation")
+ workingFull:=true
+ fatal:=false
+ var workingUsed,poolUsed uint64
+ lane:=explicitLaneFixture(t,BatchCapacityAuthority{
+  Reserve:func(n uint64)(func(uint64)error,error){
+   if fatal{return nil,uncertain}
+   if workingFull&&n>1<<20{return nil,denied}
+   return func(actual uint64)error{workingUsed+=actual;return nil},nil
+  },
+  Poison:func()error{t.Fatal("working poison");return nil},
+ })
+ alt:=explicitLaneFixture(t,BatchCapacityAuthority{
+  Reserve:func(n uint64)(func(uint64)error,error){return func(actual uint64)error{poolUsed+=actual;return nil},nil},
+  Poison:func()error{t.Fatal("pool poison");return nil},
+ })
+ if err:=lane.BindSpillover(alt.policy.Directory,alt.capacity,func(e error)bool{return e==denied});err!=nil{t.Fatal(err)}
+ id:=CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)}
+ records:=[]ReplayRecord{{Kind:"fixture",ScopeID:"scope",Payload:json.RawMessage(`{"x":1}`)}}
+ checkpoint:=func(a capturecapacity.Authority)error{f,e:=a.Begin(32);if e!=nil{return e};return f(16)}
+ var out []FinalizedBatch
+ var begins int
+ publish:=func()error{return lane.publishReservedTransaction(context.Background(),id,records,func(int)(uint64,error){return 64,nil},func(a capturecapacity.Authority)error{begins++;return checkpoint(a)},func(b []FinalizedBatch,a capturecapacity.Authority,release func([]ReleasedBatch)error)error{
+  out=b
+  if err:=checkpoint(a);err!=nil{return err}
+  m,err:=ReleasedBatchReference(b[0].ManifestPath,b[0].ManifestSHA256,b[0].Manifest.DataSHA256,b[0].Manifest.RecordCount);if err!=nil{return err}
+  return release([]ReleasedBatch{m})
+ })}
+ if err:=publish();err!=nil{t.Fatal(err)}
+ pool,err:=PhysicalSpoolDir(alt.policy.Directory);if err!=nil{t.Fatal(err)}
+ working,err:=PhysicalSpoolDir(lane.policy.Directory);if err!=nil{t.Fatal(err)}
+ if len(out)!=1||filepath.Dir(out[0].DataPath)!=pool||workingUsed==0||poolUsed==0||begins!=1{t.Fatal("wrong physical/accounting destination")}
+ if got,err:=ReadCheckpointReleases(lane.policy.ReleaseDirectory);err!=nil||len(got)!=1{t.Fatal("working release absent",err)}
+ if got,err:=os.ReadDir(working);err!=nil||len(got)!=0{t.Fatal("spillover wrote working payload",err)}
+ w,err:=lane.NewWriter(id);if err!=nil{t.Fatal(err)}
+ if err:=w.Append("fixture","scope",map[string]int{"x":2});err!=nil{t.Fatal(err)}
+ if err:=w.Flush();err!=nil{t.Fatal(err)}
+ if got:=w.FinalizedBatches();len(got)!=1||filepath.Dir(got[0].DataPath)!=pool{t.Fatal("streaming did not spill")}
+ workingFull=false
+ if err:=w.Append("fixture","scope",map[string]int{"x":3});err!=nil{t.Fatal(err)}
+ if err:=w.Close();err!=nil{t.Fatal(err)}
+ if got:=w.FinalizedBatches();len(got)!=2||filepath.Dir(got[1].DataPath)!=working{t.Fatal("streaming failed to return working")}
+ if err:=publish();err!=nil||filepath.Dir(out[0].DataPath)!=working{t.Fatal("group failed to return working",err)}
+ prior:=poolUsed
+ fatal=true
+ if err:=publish();!errors.Is(err,uncertain)||poolUsed!=prior||begins!=2{t.Fatal("uncertain failure switched route",err)}
 }

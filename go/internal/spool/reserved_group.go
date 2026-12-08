@@ -147,7 +147,11 @@ func (lane *AccountedLane) publishReservedGroup(ctx context.Context, collector C
 	if err != nil {
 		return nil, false, err
 	}
-	return lane.publishReservedGroupPlan(ctx,collector,records,begin,plan,peak,lane.capacity)
+ batches,attempted,err=lane.publishReservedGroupPlan(ctx,collector,records,begin,plan,peak,lane.capacity)
+ if !attempted&&err!=nil&&lane.spillover!=nil&&lane.capacityDenied(err){
+  return lane.spillover.publishReservedGroupPlan(ctx,collector,records,begin,plan,peak,lane.spillover.capacity)
+ }
+ return batches,attempted,err
 }
 
 func(lane *AccountedLane)publishReservedGroupPlan(ctx context.Context,collector CollectorIdentity,records []ReplayRecord,begin func()error,plan []reservedGroupBatch,peak uint64,capacity BatchCapacityAuthority)(batches []FinalizedBatch,attempted bool,retErr error){
@@ -277,7 +281,12 @@ func(lane *AccountedLane)publishReservedTransaction(ctx context.Context,collecto
  if checkpointPeak>^uint64(0)-releasePeak||dataPeak>^uint64(0)-checkpointPeak-releasePeak{return ErrReservedGroupTooLarge}
  peak:=dataPeak+checkpointPeak+releasePeak
  finish,err:=lane.capacity.Reserve(peak)
- if err!=nil{return err}
+ if err!=nil{
+  if finish==nil&&dataPeak>0&&lane.spillover!=nil&&lane.capacityDenied(err){
+   return lane.publishSpilloverTransaction(ctx,collector,records,plan,dataPeak,checkpointPeak+releasePeak,begin,commit)
+  }
+  return err
+ }
  if finish==nil{return errors.Join(ErrBatchCapacityAuthority,lane.capacity.Poison())}
  var used uint64
  outstanding,poisoned,closed:=false,false,false
@@ -322,6 +331,52 @@ func(lane *AccountedLane)publishReservedTransaction(ctx context.Context,collecto
   lane.releaseMu.Lock()
   defer lane.releaseMu.Unlock()
   return lane.publishReleaseAccounted(m,local)
+ }
+ return commit(batches,metadata,release)
+}
+
+
+// Reserve both destinations before intent. Metadata remains on the
+// original working authority; data must settle against the pool.
+func(lane *AccountedLane)publishSpilloverTransaction(ctx context.Context,collector CollectorIdentity,records []ReplayRecord,plan []reservedGroupBatch,dataPeak,metadataPeak uint64,begin func(capturecapacity.Authority)error,commit func([]FinalizedBatch,capturecapacity.Authority,func([]ReleasedBatch)error)error)(retErr error){
+ alt:=lane.spillover
+ if alt==nil||dataPeak==0||metadataPeak==0{return ErrBatchCapacityAuthority}
+ metadataFinish,err:=lane.capacity.Reserve(metadataPeak)
+ if err!=nil{return err}
+ if metadataFinish==nil{return errors.Join(ErrBatchCapacityAuthority,lane.capacity.Poison())}
+ var used uint64
+ var outstanding,poisoned,closed bool
+ poison:=func()error{
+  if poisoned||closed{return ErrBatchCapacityAuthority}
+  poisoned=true
+  return lane.capacity.Poison()
+ }
+ defer func(){
+  if poisoned||outstanding{retErr=errors.Join(retErr,ErrBatchCapacityAuthority,poison())}else if err:=metadataFinish(used);err!=nil{retErr=errors.Join(retErr,ErrBatchCapacityAuthority,poison(),err)}
+  closed=true
+ }()
+ meta:=BatchCapacityAuthority{Poison:poison,Reserve:func(n uint64)(func(uint64)error,error){
+  if closed||poisoned||outstanding||n==0||n>metadataPeak-used{return nil,errors.Join(ErrBatchCapacityAuthority,poison())}
+  outstanding=true
+  settled:=false
+  return func(actual uint64)error{
+   if closed||poisoned||settled||!outstanding||actual>n{return errors.Join(ErrBatchCapacityAuthority,poison())}
+   used+=actual;settled=true;outstanding=false
+   return nil
+  },nil
+ }}
+ metadata:=capturecapacity.Authority{Reserve:meta.Reserve,Poison:meta.Poison}
+ batches,_,err:=alt.publishReservedGroupPlan(context.WithoutCancel(ctx),collector,records,func()error{
+  if err:=ctx.Err();err!=nil{return err}
+  return begin(metadata)
+ },plan,dataPeak,alt.capacity)
+ if err!=nil{return err}
+ release:=func(m []ReleasedBatch)error{
+  if len(m)==0{return nil}
+  if len(m)>MaxCheckpointReleaseMembers{return ErrReservedGroupTooLarge}
+  lane.releaseMu.Lock()
+  defer lane.releaseMu.Unlock()
+  return lane.publishReleaseAccounted(m,meta)
  }
  return commit(batches,metadata,release)
 }

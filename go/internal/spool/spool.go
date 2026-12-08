@@ -169,6 +169,7 @@ type Writer struct {
     independent bool
 	allocation *batchAllocation
 	capacityFailed bool
+ route *batchDestinationRoute
 }
 
 func DefaultDir() (string, error) {
