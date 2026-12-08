@@ -12,6 +12,7 @@ import (
     "crypto/sha256"
     "encoding/hex"
     "encoding/json"
+    "io"
     "net"
     "os"
     "path/filepath"
@@ -84,6 +85,19 @@ func TestRollingCoordinatorSessionRetryAndWrongOrder(t *testing.T){
         if err!=nil||len(names)!=i+1{t.Fatalf("ACK before durable READY: %v",err)}
     }
     if err=<-done;err!=nil{t.Fatal(err)}
+    // The exact READY entry provides one downstream stream with original
+    // metadata. This is a preparation handoff, not an Accepted receipt.
+    for _,e:=range entries{
+        name:=rollingRecordedName(sourceID,e.BatchID)
+        err=q.ConsumeOriginal(name,custody,cfg.Semantic,func(input RollingPreparedInput,r io.Reader)error{
+            if input.Ready.Receipt.Original.Entry!=e||input.Manifest.BatchID!=e.BatchID||input.Manifest.RecordCount!=1||input.SignedInventory.Inventory.SourceID!=sourceID{t.Fatal("wrong prepared input")}
+            p,err:=io.ReadAll(r)
+            if err!=nil{return err}
+            if !bytes.Equal(p,data){t.Fatal("wrong original stream")}
+            return nil
+        })
+        if err!=nil{t.Fatal(err)}
+    }
     client,session,done=connect("retry",entries,cfg)
     for i:=range entries{decision(client,session,uint32(i),transportgeneration.RollingReplyAlreadyRecorded)}
     if err=<-done;err!=nil{t.Fatal(err)}

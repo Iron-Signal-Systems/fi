@@ -8,6 +8,7 @@ package transportgeneration
 
 import (
     "bytes"
+    "io"
     "os"
     "path/filepath"
     "testing"
@@ -59,10 +60,22 @@ func TestRollingOriginalCustodyIndependentRetryAndConflict(t *testing.T){
     entries,err:=os.ReadDir(dir)
     if err!=nil{t.Fatal(err)}
     for _,e:=range entries{if e.Name()[0]=='.'{t.Fatalf("provisional object leaked: %s",e.Name())}}
+    consume:=func(e RollingOriginalEvidence,r io.Reader)error{
+        if e.Receipt!=first||e.Inventory.Inventory.EnvelopeID!="first"||!bytes.Equal(e.Manifest,manifest){t.Fatal("handoff did not bind exact original metadata")}
+        p,err:=io.ReadAll(r)
+        if err!=nil{return err}
+        if !bytes.Equal(p,data){t.Fatal("unexpected original data")}
+        return nil
+    }
+    if err=ConsumeRollingOriginal(dir,first,1<<16,consume);err!=nil{t.Fatal(err)}
+    if err=ConsumeRollingOriginal(dir,first,1<<16,func(RollingOriginalEvidence,io.Reader)error{return nil});err==nil{t.Fatal("short consumer authorized")}
+    wrong:=first;wrong.Entry.DataSHA256=rollingSHA(changed)
+    if err=ConsumeRollingOriginal(dir,wrong,1<<16,consume);err==nil{t.Fatal("conflicting receipt admitted")}
     // Same-size corruption of a retained artifact cannot authorize a retry.
     path:=filepath.Join(target,"data.jsonl")
     if err=os.Chmod(path,0600);err!=nil{t.Fatal(err)}
     if err=os.WriteFile(path,changed,0600);err!=nil{t.Fatal(err)}
     if err=os.Chmod(path,0400);err!=nil{t.Fatal(err)}
     if _,err=retry.Receive(bytes.NewReader(frame(a,data)),1<<20,4);err==nil{t.Fatal("corrupted original reused")}
+    if err=ConsumeRollingOriginal(dir,first,1<<16,func(_ RollingOriginalEvidence,r io.Reader)error{_,e:=io.Copy(io.Discard,r);return e});err==nil{t.Fatal("same-size corrupted original passed handoff")}
 }
