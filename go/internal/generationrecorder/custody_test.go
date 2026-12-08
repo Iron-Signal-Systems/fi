@@ -498,10 +498,11 @@ func TestReceiveAndRecordDurablyMatchesIndependentReread(t *testing.T){
     fixture:=newCustodyRecorderFixture(t,false)
     fixture.recorderConfig.VerifiedBatchRoot=filepath.Join(t.TempDir(),"verified-cache")
     if err:=os.Mkdir(fixture.recorderConfig.VerifiedBatchRoot,0700);err!=nil{t.Fatal(err)}
+    fixture.custodyConfig.Receive.DecoderConcurrency=2
     firstCustody,first,timing,err:=ReceiveAndRecordDurably(bytes.NewReader(fixture.wire),fixture.offer,fixture.custodyConfig,fixture.recorderConfig)
     if err!=nil{t.Fatal(err)}
     if firstCustody.CustodySHA256!=fixture.custody.CustodySHA256||firstCustody.Disposition!=transportgeneration.CustodyDispositionDuplicate{t.Fatal("live stream did not bind exact original custody")}
-    if timing.Ingress<=0||timing.Semantic<=0{t.Fatal("missing stage measurements")}
+    if timing.Ingress<=0||timing.Semantic<=0||timing.ArtifactRead<=0||timing.CacheWrite<=0||timing.CacheSync<=0{t.Fatal("missing stage measurements")}
     second,err:=RecordCustodyDurably(firstCustody,fixture.custodyConfig,fixture.recorderConfig)
     if err!=nil{t.Fatal(err)}
     if second.ReceiptSHA256!=first.ReceiptSHA256||second.Semantic!=first.Semantic||second.Disposition!=RecordedDispositionAlreadyRecorded{t.Fatal("single pass differs from independent reread")}

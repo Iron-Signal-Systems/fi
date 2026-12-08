@@ -184,10 +184,10 @@ func ReceiveGenerationAndAcknowledge(
 		)
 	}
 
-    fmt.Printf("FI RECEIVER GENERATION PERFORMANCE source=%s generation=%s records=%d batches=%d canonical_bytes=%d encoded_bytes=%d ingress_ns=%d semantic_inline_ns=%d receipt_publish_ns=%d cache_publish_ns=%d ready_publish_ns=%d ack_write_ns=%d total_ns=%d single_pass=true\n",
+    fmt.Printf("FI RECEIVER GENERATION PERFORMANCE source=%s generation=%s records=%d batches=%d canonical_bytes=%d encoded_bytes=%d ingress_ns=%d semantic_inline_ns=%d artifact_read_ns=%d cache_write_ns=%d cache_sync_ns=%d decoder_concurrency=%d receipt_publish_ns=%d cache_publish_ns=%d ready_publish_ns=%d ack_write_ns=%d total_ns=%d single_pass=true\n",
         custody.Transfer.Descriptor.SourceID,custody.Transfer.Descriptor.GenerationID,
         recorded.Receipt.RecordCount,recorded.Receipt.BatchCount,custody.Transfer.Descriptor.CanonicalBytes,custody.Transfer.Descriptor.EncodedDataBytes,
-        timing.Ingress.Nanoseconds(),timing.Semantic.Nanoseconds(),timing.Receipt.Nanoseconds(),timing.CachePublish.Nanoseconds(),readyElapsed.Nanoseconds(),time.Since(ackStarted).Nanoseconds(),time.Since(started).Nanoseconds())
+        timing.Ingress.Nanoseconds(),timing.Semantic.Nanoseconds(),timing.ArtifactRead.Nanoseconds(),timing.CacheWrite.Nanoseconds(),timing.CacheSync.Nanoseconds(),config.Custody.Receive.DecoderConcurrency,timing.Receipt.Nanoseconds(),timing.CachePublish.Nanoseconds(),readyElapsed.Nanoseconds(),time.Since(ackStarted).Nanoseconds(),time.Since(started).Nanoseconds())
 	return result, nil
 }
 
@@ -371,6 +371,7 @@ func generationReceiveConfigFromListener(
 				BatchCRL:          config.BatchCRL,
 				BatchIssuer:       config.BatchIssuer,
 				CurrentTime:       currentTime,
+                DecoderConcurrency: config.GenerationDecoderConcurrency,
 				MaxCanonicalBytes: config.GenerationMaxCanonicalBytes,
 				MaxEncodedBytes:   config.GenerationMaxEncodedBytes,
 				Root:              config.Root,
@@ -393,12 +394,16 @@ func generationReceiveConfigFromListener(
 func validateGenerationListenerConfig(
 	config Config,
 ) error {
+    if config.GenerationDecoderConcurrency<0||config.GenerationDecoderConcurrency>4{
+        return errors.New("FI receiver generation decoder concurrency must be 0..4")
+    }
 	configured :=
 		config.GenerationCustodyRoot != "" ||
 			config.GenerationReadyRoot != "" ||
 			config.GenerationRecordedRoot != "" ||
 			config.GenerationVerifiedCacheRoot != "" ||
 			config.GenerationSourceNamespaces ||
+            config.GenerationDecoderConcurrency != 0 ||
 			config.GenerationMaxCanonicalBytes != 0 ||
 			config.GenerationMaxEncodedBytes != 0 ||
 			config.GenerationMaxManifestBytes != 0

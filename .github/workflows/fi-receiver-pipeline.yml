@@ -2,6 +2,7 @@ name: FI Receiver Streaming Pipeline Gates
 on:
   push:
     paths:
+      - 'go/internal/transportencoding/**'
       - 'go/internal/transportgeneration/**'
       - 'go/internal/generationrecorder/**'
       - 'go/internal/transportreceiver/**'
@@ -9,6 +10,7 @@ on:
       - '.github/workflows/fi-receiver-pipeline.yml'
   pull_request:
     paths:
+      - 'go/internal/transportencoding/**'
       - 'go/internal/transportgeneration/**'
       - 'go/internal/generationrecorder/**'
       - 'go/internal/transportreceiver/**'
@@ -31,7 +33,7 @@ jobs:
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum
       - name: Transport and recorder regression tests
-        run: go test -race -count=1 ./internal/transportgeneration ./internal/generationrecorder
+        run: go test -race -count=1 ./internal/transportencoding ./internal/transportgeneration ./internal/generationrecorder
       - name: FreeBSD receiver build and test compilation
         run: |
           set -eu

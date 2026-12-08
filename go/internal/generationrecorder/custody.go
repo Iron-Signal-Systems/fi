@@ -90,8 +90,25 @@ func RecordCustodyDurably(
 type ReceiveRecordTiming struct {
     Ingress time.Duration
     Semantic time.Duration
+    ArtifactRead time.Duration
+    CacheWrite time.Duration
+    CacheSync time.Duration
     Receipt time.Duration
     CachePublish time.Duration
+}
+
+// timedCanonicalRead measures ordered artifact input, including waiting for
+// asynchronous decoder output and canonical hashing. It excludes the cache
+// and semantic consumer's own work.
+type timedCanonicalRead struct{
+    reader io.Reader
+    elapsed *time.Duration
+}
+func(r timedCanonicalRead)Read(p []byte)(int,error){
+    started:=time.Now()
+    n,err:=r.reader.Read(p)
+    *r.elapsed+=time.Since(started)
+    return n,err
 }
 
 // ReceiveAndRecordDurably avoids reopening and decoding the complete transfer
@@ -117,8 +134,9 @@ func ReceiveAndRecordDurably(reader io.Reader, offer transportgeneration.Offer,
     consume:=func(name string,artifact io.Reader)error{
         if semanticErr==nil {
             begin:=time.Now()
-            if cache!=nil {semanticErr=cache.Consume(name,artifact,state.consumeArtifact)} else {
-                semanticErr=state.consumeArtifact(name,artifact)
+            measured:=timedCanonicalRead{reader:artifact,elapsed:&timing.ArtifactRead}
+            if cache!=nil {semanticErr=cache.Consume(name,measured,state.consumeArtifact)} else {
+                semanticErr=state.consumeArtifact(name,measured)
             }
             timing.Semantic+=time.Since(begin)
         }
@@ -127,6 +145,7 @@ func ReceiveAndRecordDurably(reader io.Reader, offer transportgeneration.Offer,
     }
     custody,err=transportgeneration.ReceiveToDurableCustodyArtifacts(reader,offer,custodyConfig,consume)
     timing.Ingress=time.Since(started)
+    if cache!=nil {timing.CacheWrite=cache.writeElapsed;timing.CacheSync=cache.syncElapsed}
     if err!=nil{return}
     if semanticErr!=nil {err=fmt.Errorf("record FI generation semantic gate: %w",semanticErr);return}
     semantic,err:=state.result(custody.Transfer.Descriptor,custody.Transfer.Descriptor.SourceBytes)

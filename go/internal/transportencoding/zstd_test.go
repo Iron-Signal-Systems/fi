@@ -97,3 +97,23 @@ func TestZstdRoundTrip(t *testing.T) {
 		t.Fatal("zstd round-trip changed FI data bytes")
 	}
 }
+
+func TestZstdBoundedConcurrentDecoder(t *testing.T) {
+    original:=bytes.Repeat([]byte("FI representative canonical artifact bytes\n"),65536)
+    var encoded bytes.Buffer
+    encoder,err:=NewZstdEncoder(&encoded)
+    if err!=nil{t.Fatal(err)}
+    if _,err=encoder.Write(original);err!=nil{t.Fatal(err)}
+    if err=encoder.Close();err!=nil{t.Fatal(err)}
+    for _,n:=range []int{1,2,4}{
+        d,err:=NewZstdDecoderWithConcurrency(bytes.NewReader(encoded.Bytes()),n)
+        if err!=nil{t.Fatal(err)}
+        decoded,err:=io.ReadAll(d)
+        d.Close()
+        if err!=nil||!bytes.Equal(decoded,original){t.Fatalf("concurrency %d changed exact bytes: %v",n,err)}
+    }
+    for _,n:=range []int{-1,0,5}{
+        d,err:=NewZstdDecoderWithConcurrency(bytes.NewReader(encoded.Bytes()),n)
+        if err==nil{d.Close();t.Fatalf("invalid decoder concurrency %d accepted",n)}
+    }
+}

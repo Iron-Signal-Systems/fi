@@ -219,6 +219,10 @@ func runTransportCommand() {
 		"",
 		"non-authoritative FI generation ingest-ready root; requires -generation-enable",
 	)
+    generationDecoderConcurrency := flags.Int(
+        "generation-decoder-concurrency",0,
+        "bounded live generation decoder concurrency (0=default 2; 1=serial; maximum 4)",
+    )
 	generationMaxCanonicalBytes := flags.Uint64(
 		"generation-max-canonical-bytes",
 		0,
@@ -377,9 +381,16 @@ func runTransportCommand() {
 		ReloadCRLs: receivertrust.NewCRLSnapshotLoader(transportIssuer, batchIssuer, transportCRL, batchCRL),
 	}
 
-	generationOptions.apply(
-		&receiverConfig,
-	)
+    generationOptions.apply(&receiverConfig)
+    if *generationDecoderConcurrency<0||*generationDecoderConcurrency>4||
+        (!generationOptions.Enabled&&*generationDecoderConcurrency!=0){
+        fail(errors.New("FI receiver: generation decoder concurrency requires generation enablement and range 0..4"))
+    }
+    if generationOptions.Enabled{
+        receiverConfig.GenerationDecoderConcurrency=*generationDecoderConcurrency
+        if receiverConfig.GenerationDecoderConcurrency==0{receiverConfig.GenerationDecoderConcurrency=2}
+        fmt.Printf("FI RECEIVER DECODER concurrency=%d max_per_stream=4 window_bytes=16777216\n",receiverConfig.GenerationDecoderConcurrency)
+    }
 
 	if *generationBackfillSource!="" {
 		// No listener, sender ACK, READY mutation, bulk restart sweep, or SQL.

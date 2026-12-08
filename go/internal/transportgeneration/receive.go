@@ -29,6 +29,8 @@ const (
 )
 
 type ReceiveConfig struct {
+    // Zero retains the legacy single-worker decoder for non-live callers.
+    DecoderConcurrency int
 	BatchCRL    *x509.RevocationList
 	BatchIssuer *x509.Certificate
 	CurrentTime time.Time
@@ -323,12 +325,15 @@ func readValidatedTransfer(
 	encodedHasher :=
 		sha256.New()
 
+    decoderConcurrency:=config.DecoderConcurrency
+    if decoderConcurrency==0{decoderConcurrency=1}
 	decoder, err :=
-		transportencoding.NewZstdDecoder(
+		transportencoding.NewZstdDecoderWithConcurrency(
 			io.TeeReader(
 				limited,
 				encodedHasher,
 			),
+            decoderConcurrency,
 		)
 	if err != nil {
 		return TransferResult{}, err
@@ -520,6 +525,9 @@ func readCanonicalGeneration(
 func validateReceiveConfig(
 	config ReceiveConfig,
 ) error {
+    if config.DecoderConcurrency<0||config.DecoderConcurrency>transportencoding.MaxZstdDecoderConcurrency{
+        return errors.New("FI generation decoder concurrency outside supported bounds")
+    }
 	if config.BatchCRL == nil {
 		return errors.New(
 			"FI generation batch-signing CRL is required",

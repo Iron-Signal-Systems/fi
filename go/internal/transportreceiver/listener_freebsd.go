@@ -44,6 +44,7 @@ type Config struct {
 	CustodyRoot                 string
 	GenerationEnabled           bool
 	GenerationCustodyRoot       string
+    GenerationDecoderConcurrency int
 	GenerationMaxCanonicalBytes uint64
 	GenerationMaxEncodedBytes   uint64
 	GenerationMaxManifestBytes  uint64

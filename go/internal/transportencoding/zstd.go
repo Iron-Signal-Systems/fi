@@ -23,13 +23,24 @@ const (
 // before payload decoding begins. Callers must still enforce the signed logical
 // byte count and hash while consuming decoded data.
 func NewZstdDecoder(reader io.Reader) (*zstd.Decoder, error) {
+    return NewZstdDecoderWithConcurrency(reader,1)
+}
+
+// MaxZstdDecoderConcurrency bounds the per-stream decode pipeline.
+// The frame window and signed logical byte limits are unchanged.
+const MaxZstdDecoderConcurrency = 4
+
+func NewZstdDecoderWithConcurrency(reader io.Reader, concurrency int) (*zstd.Decoder, error) {
+    if concurrency<1 || concurrency>MaxZstdDecoderConcurrency {
+        return nil,fmt.Errorf("FI zstd decoder concurrency must be 1..%d",MaxZstdDecoderConcurrency)
+    }
 	if reader == nil {
 		return nil, fmt.Errorf("zstd reader is required")
 	}
 
 	decoder, err := zstd.NewReader(
 		reader,
-		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderConcurrency(concurrency),
 		zstd.WithDecoderMaxMemory(MaxZstdWindowBytes),
 		zstd.WithDecoderMaxWindow(MaxZstdWindowBytes),
 	)

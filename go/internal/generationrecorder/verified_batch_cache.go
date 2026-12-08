@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+    "time"
 )
 
 type receiverVerifiedBatchWriter struct {
@@ -25,6 +26,8 @@ type receiverVerifiedBatchWriter struct {
 	lastDataID string
 	shared bool
     kindIndex []ReceiverUSNBatchKinds
+    writeElapsed time.Duration
+    syncElapsed time.Duration
 }
 type receiverVerifiedBatchMarker struct {
 	ReceiptSHA256 string `json:"receipt_sha256"`
@@ -68,6 +71,17 @@ func(w *receiverVerifiedBatchWriter)Discard(){
 		w.pending=""
 	}
 }
+type measuredCacheOutput struct{
+    output io.Writer
+    elapsed *time.Duration
+}
+func(w measuredCacheOutput)Write(p []byte)(int,error){
+    started:=time.Now()
+    n,err:=w.output.Write(p)
+    *w.elapsed+=time.Since(started)
+    return n,err
+}
+
 func(w *receiverVerifiedBatchWriter)Consume(name string,reader io.Reader,
 	validate func(string,io.Reader)error)error{
 	if w==nil||w.pending==""||reader==nil||validate==nil{
@@ -96,15 +110,17 @@ func(w *receiverVerifiedBatchWriter)Consume(name string,reader io.Reader,
     if kind==artifactKindData{
         output=io.MultiWriter(file,&inventory)
     }
-	validateErr:=validate(name,io.TeeReader(reader,output))
+	validateErr:=validate(name,io.TeeReader(reader,measuredCacheOutput{output:output,elapsed:&w.writeElapsed}))
 	// The receiver service may run with umask 077. Explicitly restore only
 	// the approved shared-group readability before the durable sync; never
 	// grant any group or world write access to authenticated batch artifacts.
-	chmodErr:=error(nil)
+	syncStarted:=time.Now()
+    chmodErr:=error(nil)
 	if validateErr==nil && w.shared { chmodErr=file.Chmod(0640) }
 	syncErr:=error(nil)
 	if validateErr==nil && chmodErr==nil { syncErr=file.Sync() }
 	closeErr:=file.Close()
+    w.syncElapsed+=time.Since(syncStarted)
 	if err:=errors.Join(validateErr,chmodErr,syncErr,closeErr);err!=nil{return err}
 	if kind==artifactKindData{
 		w.lastDataID=batchID
