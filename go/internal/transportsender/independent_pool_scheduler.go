@@ -157,16 +157,18 @@ func rolloverIndependentPoolLaneRetry(ctx context.Context,c IndependentPoolSched
  if err!=nil{return err}
  return retryIndependentPoolCapacity(ctx,c.RetryBackoff,backpressure,func()error{
  for ctx.Err()==nil{
-  // A controlled stop closes admission, not an already admitted bounded
-  // custody transaction. Drain one claim, including settlement and durable
-  // closure, then observe cancellation before admitting another claim.
+  // Selection can wait on the producer publication boundary, including
+  // after a capacity denial. Keep it cancellable until a durable claim
+  // exists. Claim creation settles its reservation even on failure.
+  claim,found,err:=nextIndependentClaimFrom(ctx,lane.Spool,lane.ClaimRoot,releaseSource,c.SourceID,c.MaxGenerationBytes,eligible,c.Working[lane.ID])
+  if err!=nil{return err}
+  if !found{return nil}
+  // Once admitted, drain the exact claim through durable closure before
+  // observing cancellation. No new admission uses this detached context.
   claimCtx:=ctx
   if c.Working[lane.ID]!=nil&&c.Working[lane.ID].TransactionBudget!=0{
    claimCtx=context.WithoutCancel(ctx)
   }
-  claim,found,err:=nextIndependentClaimFrom(claimCtx,lane.Spool,lane.ClaimRoot,releaseSource,c.SourceID,c.MaxGenerationBytes,eligible,c.Working[lane.ID])
-  if err!=nil{return err}
-  if !found{return nil}
   staged:=filepath.Join(c.Pool,"generation-"+claim.GenerationID)
   if _,err:=os.Lstat(staged);errors.Is(err,os.ErrNotExist){
    if claim.DirectPool{
