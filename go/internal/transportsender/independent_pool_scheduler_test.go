@@ -184,3 +184,13 @@ func TestPendingPoolSnapshotRetainsHeadUntilCompletion(t *testing.T){
  next,found,_,err:=q.next(pool,sourceID,lane.ClaimRoot,false)
  if err!=nil||!found||next!=second||len(q.works)!=2{t.Fatal(next,err)}
 }
+
+func TestPoolDeliveryRetryPolicyCannotOverrideUncertainCustody(t *testing.T){
+ calls:=0
+ retry:=func(error)bool{calls++;return true}
+ mixed:=errors.Join(ErrIndependentPoolCapacity,errors.New("uncertain ACK settlement"))
+ if retryableIndependentPoolDelivery(mixed,retry)||calls!=0{t.Fatal("mixed custody error reached transport retry policy")}
+ if !retryableIndependentPoolDelivery(ErrIndependentPoolCapacity,retry)||calls!=0{t.Fatal("ordinary capacity denial not retried")}
+ if !retryableIndependentPoolDelivery(errors.New("connection lost"),retry)||calls!=1{t.Fatal("transport retry policy not consulted")}
+ if retryableIndependentPoolDelivery(nil,retry)||calls!=1{t.Fatal("nil error reached retry policy")}
+}
