@@ -6,6 +6,8 @@ on:
       - 'go/internal/recordingest/asa1_sql_cells*'
       - 'go/internal/recordingest/asa1_accepted_origin*'
       - 'go/internal/recordingest/asa1_native_sql*'
+      - 'go/internal/recordingest/asa1_a_*'
+      - 'go/internal/recordingest/private_p6_family_buffers.go'
       - 'go/internal/recordingest/projector_usn_selective.go'
       - 'go/internal/recordingest/c1_usn_selective_bulk.go'
       - 'go/internal/recordingest/c1_v1_usn_admission.go'
@@ -59,4 +61,4 @@ jobs:
           PY
       - name: PostgreSQL18 native batch identity registration
         working-directory: go
-        run: go test -tags fi_c1_sor_dev -count=1 -v -run '^TestASA1(BatchRegistrationPostgres18|SQLCells)' ./internal/recordingest
+        run: go test -tags fi_c1_sor_dev -count=1 -v -run '^TestASA1(BatchRegistrationPostgres18|SQLCells|ScheduleA)' ./internal/recordingest

@@ -396,7 +396,7 @@ func(b *privateP6Buffers) flushFamilyLane(ctx context.Context,f privateP6Family,
 // This is the only unconditional drain at the true end of signed input.
 // Signed batch, K32 and W512 reporting boundaries do NOT call Finish.
 // All five families must ACK before a typed completion marker can advance.
-func(b *privateP6Buffers) Finish(ctx context.Context)error{
+func(b *privateP6Buffers) flushIndependentInput(ctx context.Context)error{
     if b==nil||ctx==nil||b.finished||b.failed!=nil{return errors.New("FI P6: invalid final window barrier")}
     if err:=b.flushSource(ctx);err!=nil{return err}
     // File before USN is a real relational prerequisite, not an
@@ -407,6 +407,11 @@ func(b *privateP6Buffers) Finish(ctx context.Context)error{
         if err:=b.flushFamily(ctx,f,"end-of-input");err!=nil{return err}
     }
     if err:=b.flushUSNVolume(ctx,"end-of-input");err!=nil{return err}
+    return nil
+}
+
+func(b *privateP6Buffers) Finish(ctx context.Context)error{
+    if err:=b.flushIndependentInput(ctx);err!=nil{return err}
     // Only observations whose exact dependencies include this generation
     // use this tail. Original source ordinals remain unchanged.
     lane:=&b.lanes[privateP6USN]
