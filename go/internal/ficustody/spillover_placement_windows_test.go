@@ -21,7 +21,9 @@ func TestSpilloverInstallPlanExactLaneIsolation(t *testing.T){
  s.GovernedObservation="S-1-5-21-111111111-222222222-333333333-1006"
  items,err:=SpilloverInstallPlan(p,s)
  if err!=nil{t.Fatal(err)}
- if len(items)!=len(p.Lanes)+1{t.Fatal("missing spillover partitions")}
+ usnLanes:=0
+ for _,lane:=range p.Lanes{if lane.Producer.ID==USNProducer{usnLanes++}}
+ if len(items)!=len(p.Lanes)+1+usnLanes{t.Fatal("missing spillover partitions or protected archive directories")}
  seen:=map[string]bool{}
  for _,o:=range items{
   if o.Root!=p.SenderPool||!o.Object.Directory||!strings.HasPrefix(strings.ToLower(o.Object.Path),strings.ToLower(pool.Path+`\.fi-spillover`)){t.Fatalf("foreign partition %+v",o)}
@@ -58,4 +60,30 @@ func TestSpilloverRequiresDedicatedObservationAccount(t *testing.T){
  if _,err:=SpilloverParentACL(s);err==nil{t.Fatal("incomplete producer identity accepted")}
  s.GovernedObservation=s.Governed
  if _,err:=SpilloverPartitionACL(s,USNProducer);err==nil{t.Fatal("shared identity accepted")}
+}
+
+
+func TestProtectedUSNArchiveCannotBeModifiedByProducers(t *testing.T){
+ s:=independentACLFixture()
+ s.Security="S-1-5-21-111111111-222222222-333333333-1005"
+ s.GovernedObservation="S-1-5-21-111111111-222222222-333333333-1006"
+ parent,err:=SpilloverPartitionACL(s,USNProducer)
+ if err!=nil{t.Fatal(err)}
+ for _,ace:=range parent.Entries{
+  if ace.SID==s.USN&&ace.Flags==0&&ace.Mask&(0x40|0x10000|0x40000|0x80000)!=0{t.Fatal("producer could remove protected child or change parent ACL")}
+ }
+ w,err:=ProtectedUSNArchiveACL(s)
+ if err!=nil||!w.Protected||w.OwnerSID!=localAdminSID{t.Fatal(w,err)}
+ owner,observer,authority:=false,false,false
+ for _,ace:=range w.Entries{
+  if ace.SID==s.USN{owner=true}
+  if ace.SID==s.GovernedObservation{observer=true}
+  if ace.SID==StorageAuthorityServiceSID{
+   if ace.Flags==0&&ace.Mask&0x10000!=0{t.Fatal("authority could delete archive directory")}
+   if ace.Flags&windows.INHERIT_ONLY_ACE!=0&&ace.Mask==producerModifyMask{authority=true}
+  }else if ace.Mask&(0x2|0x4|0x40|0x10000|0x40000|0x80000)!=0{t.Fatal("non-authority archive mutation granted")}
+  if ace.SID==s.Sender{t.Fatal("sender granted archive access")}
+ }
+ if !owner||!observer||!authority{t.Fatal("missing archive custody roles")}
+ if _,err:=windows.SecurityDescriptorFromString(spilloverSDDL(w));err!=nil{t.Fatal(err)}
 }

@@ -16,6 +16,7 @@ import (
 // SpilloverDirectoryName is an authority-installed, protected namespace
 // beneath the existing pool. Ordinary delivery remains at the pool root.
 const SpilloverDirectoryName = ".fi-spillover"
+const ProtectedUSNArchiveDirectoryName = ".fi-archive"
 
 type SpilloverPartition struct {
  Lane BoundedProducerLane
@@ -75,6 +76,26 @@ func SpilloverPartitionACL(s IndependentWriterSIDs,id ProducerID)(CustodyACLWitn
  return w,nil
 }
 
+// The protected child lives within the existing USN accounting domain.
+// The producer parent has neither DELETE_CHILD nor WRITE_DAC. The
+// child grants no producer write, delete or ownership rights. Authority
+// files inherit the read-only observer and explicit Owner Rights ACE.
+func ProtectedUSNArchiveACL(s IndependentWriterSIDs)(CustodyACLWitness,error){
+ if err:=s.validate();err!=nil{return CustodyACLWitness{},err}
+ if s.Security==""||s.GovernedObservation==""{return CustodyACLWitness{},ErrAccountingAccess}
+ w:=CustodyACLWitness{OwnerSID:localAdminSID,Protected:true}
+ add:=func(sid string,mask uint32,flags uint8){
+  w.Entries=append(w.Entries,CustodyACLEntry{Type:windows.ACCESS_ALLOWED_ACE_TYPE,SID:sid,Mask:mask,Flags:flags})
+ }
+ for _,sid:=range []string{localAdminSID,localSystemSID,s.USN,s.GovernedObservation}{add(sid,producerReadMask,producerInheritFlags)}
+ add(rotatingOwnerRightsSID,producerOwnerRightsMask,producerInheritFlags)
+ // Only the storage authority may create and remove the retained files.
+ // It may not remove the preinstalled directory itself.
+ add(StorageAuthorityServiceSID,producerModifyMask &^ uint32(0x00010000),0)
+ add(StorageAuthorityServiceSID,producerModifyMask,producerInheritFlags|windows.INHERIT_ONLY_ACE)
+ return w,nil
+}
+
 func spilloverSDDL(w CustodyACLWitness)string{
  var out strings.Builder
  out.WriteString("O:BAD:P")
@@ -105,6 +126,13 @@ func SpilloverInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]BoundedI
   out=append(out,BoundedInstallObject{Root:p.SenderPool,Object:IndependentInstallObject{
    Path:partition.Path,Directory:true,SDDL:spilloverSDDL(acl),Producer:partition.Lane.Producer.ID,
   }})
+  if partition.Lane.Producer.ID==USNProducer{
+   protected,err:=ProtectedUSNArchiveACL(s)
+   if err!=nil{return nil,err}
+   out=append(out,BoundedInstallObject{Root:p.SenderPool,Object:IndependentInstallObject{
+    Path:filepath.Join(partition.Path,ProtectedUSNArchiveDirectoryName),Directory:true,SDDL:spilloverSDDL(protected),Producer:USNProducer,
+   }})
+  }
  }
  return out,nil
 }

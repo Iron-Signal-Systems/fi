@@ -87,8 +87,37 @@ func MeasureSharedPoolInventory(ctx context.Context,p BoundedPlacement,w Bounded
   lh,lane,err:=openIndependentObject(part.Path,true,false)
   if err!=nil{return nil,err}
   if lane.FileIndex!=before.FileIndex||!nativePathMatch(lane,root,before.FinalPath){windows.CloseHandle(lh);return nil,ErrReclamationProof}
+  // The archive is a protected subdirectory of the same charged USN
+  // partition, not a second independent pool allowance. Validate its
+  // boundary before inventory and recheck while the lane remains pinned.
+  var archiveBefore IndependentObjectWitness
+  var archivePath string
+  verifyArchive:=func()(IndependentObjectWitness,error){
+   path:=filepath.Join(part.Path,ProtectedUSNArchiveDirectoryName)
+   got,acl,err:=inspectIndependentPath(w.Spec.Path,path,true)
+   if err!=nil{return got,err}
+   want,err:=ProtectedUSNArchiveACL(s)
+   if err!=nil{return got,err}
+   if err:=exactRetirementACL(acl,want);err!=nil{return got,err}
+   if got.FileIndex==0||seen[got.FileIndex]||!nativePathMatch(got,root,strings.TrimRight(before.FinalPath,"\\")+"\\"+ProtectedUSNArchiveDirectoryName){return got,ErrReclamationProof}
+   return got,nil
+  }
+  if part.Lane.Producer.ID==USNProducer{
+   archivePath=filepath.Join(part.Path,ProtectedUSNArchiveDirectoryName)
+   archiveBefore,err=verifyArchive()
+   if err!=nil{windows.CloseHandle(lh);return nil,err}
+   ah,pinned,err:=openIndependentObject(archivePath,true,false)
+   if err!=nil{windows.CloseHandle(lh);return nil,err}
+   if !sameBoundedIdentity(pinned,archiveBefore){windows.CloseHandle(ah);windows.CloseHandle(lh);return nil,ErrReclamationProof}
+   // Keep the protected boundary pinned during the full native walk.
+   defer windows.CloseHandle(ah)
+  }
   m:=nativeOccupancy{maxNodes:maxNodes-nodes}
   err=m.measureNativeTree(ctx,part.Path,before.FinalPath,root,true,2)
+  if err==nil&&archivePath!=""{
+   after,e:=verifyArchive()
+   if e!=nil{err=e}else if !sameBoundedIdentity(after,archiveBefore){err=ErrReclamationProof}
+  }
   if err==nil{
    var after IndependentObjectWitness
    after,_,err=inspectIndependentPath(w.Spec.Path,part.Path,true)
