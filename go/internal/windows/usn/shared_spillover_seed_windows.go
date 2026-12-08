@@ -45,22 +45,44 @@ func verifySpilloverSeedAncestry(r BoundedFreshSeedRoute,plan []ficustody.Bounde
  tainted:=map[uint64]bool{}
  for _,id:=range snapshot.Tainted{n,err:=index(id);if err!=nil{return err};tainted[n]=true}
  parentPath:=filepath.Join(pool.Path,ficustody.SpilloverDirectoryName)
+ // The full installer plan now includes nested spool, state, frozen
+ // and archive directories, plus an actual publication lock file.
+ // Bind each directory edge; files are native-verified by the installer
+ // and included in its boundary digest, not directory ancestry edges.
+ byPath:=map[string]uint64{}
+ seen:=map[uint64]bool{}
  var parent uint64
- children:=map[uint64]bool{}
+ partitions:=0
  for i,item:=range plan{
   if item.Root!=pool{continue}
   path:=item.Object.Path
+  key:=strings.ToLower(path)
   n:=objects[i].FileIndex
-  if strings.EqualFold(path,pool.Path){if n!=poolIndex{return ficustody.ErrReclamationProof};continue}
-  if strings.EqualFold(path,parentPath){
-   if parent!=0||n==0||tainted[n]||edges[n]!=poolIndex{return ficustody.ErrReclamationProof}
-   parent=n
+  if n==0||seen[n]||byPath[key]!=0||tainted[n]{return ficustody.ErrReclamationProof}
+  seen[n]=true
+  if strings.EqualFold(path,pool.Path){
+   if n!=poolIndex||!item.Object.Directory{return ficustody.ErrReclamationProof}
+   byPath[key]=n
    continue
   }
-  if !strings.EqualFold(filepath.Dir(path),parentPath)||n==0||tainted[n]||children[n]{return ficustody.ErrReclamationProof}
-  children[n]=true
+  rel,err:=filepath.Rel(parentPath,path)
+  if err!=nil||!filepath.IsLocal(rel){return ficustody.ErrReclamationProof}
+  ancestor:=byPath[strings.ToLower(filepath.Dir(path))]
+  if ancestor==0{return ficustody.ErrReclamationProof}
+  if !item.Object.Directory{
+   if item.Object.LeafRole!=ficustody.ACLPublicationLock||filepath.Base(path)!="spool-publish-boundary.lock"||filepath.Base(filepath.Dir(path))!="state"||edges[n]!=0{return ficustody.ErrReclamationProof}
+   continue
+  }
+  if edges[n]!=ancestor{return ficustody.ErrReclamationProof}
+  if rel=="."{
+   if parent!=0||ancestor!=poolIndex{return ficustody.ErrReclamationProof}
+   parent=n
+  }else if strings.EqualFold(filepath.Dir(path),parentPath){
+   if parent==0||ancestor!=parent{return ficustody.ErrReclamationProof}
+   partitions++
+  }
+  byPath[key]=n
  }
- if parent==0||len(children)==0{return ficustody.ErrReclamationProof}
- for n:=range children{if n==parent||edges[n]!=parent{return ficustody.ErrReclamationProof}}
+ if parent==0||partitions==0{return ficustody.ErrReclamationProof}
  return nil
 }

@@ -25,16 +25,19 @@ func TestSharedSpilloverSeedNativeAncestryAndBoundary(t *testing.T){
  parent:=pool.Path+`\.fi-spillover`
  route:=BoundedFreshSeedRoute{Drive:"G",Source:volumecoverage.Source{VolumeIdentity:volume},CustodyRoots:[]ficustody.BoundedRootSpec{working,pool}}
  plan:=[]ficustody.BoundedInstallObject{
-  {Root:working,Object:ficustody.IndependentInstallObject{Path:working.Path}},
-  {Root:pool,Object:ficustody.IndependentInstallObject{Path:pool.Path}},
-  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent}},
-  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent+`\c-usn`}},
-  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent+`\g-usn`}},
+  {Root:working,Object:ficustody.IndependentInstallObject{Path:working.Path,Directory:true}},
+  {Root:pool,Object:ficustody.IndependentInstallObject{Path:pool.Path,Directory:true}},
+  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent,Directory:true}},
+  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent+`\c-usn`,Directory:true}},
+  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent+`\g-usn`,Directory:true}},
+  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent+`\g-usn\state`,Directory:true}},
+  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent+`\g-usn\state\spool-publish-boundary.lock`,LeafRole:ficustody.ACLPublicationLock}},
+  {Root:pool,Object:ficustody.IndependentInstallObject{Path:parent+`\g-usn\generation-raw`,Directory:true}},
  }
  var witnesses []ficustody.IndependentObjectWitness
  for i,item:=range plan{witnesses=append(witnesses,ficustody.IndependentObjectWitness{FileIndex:uint64(i+5)|(1<<48),FinalPath:item.Object.Path,ACLSHA256:strings.Repeat("a",64)})}
  snap:=ficustody.Snapshot{Volume:volume,Root:id(5),AdditionalRoots:[]records.NTFSObjectIdentity{id(6)},Directories:[]ficustody.DirectoryEdge{
-  {Directory:id(7),Parent:id(6)},{Directory:id(8),Parent:id(7)},{Directory:id(9),Parent:id(7)},
+  {Directory:id(7),Parent:id(6)},{Directory:id(8),Parent:id(7)},{Directory:id(9),Parent:id(7)},{Directory:id(10),Parent:id(9)},{Directory:id(12),Parent:id(9)},
  }}
  if err:=verifySpilloverSeedAncestry(route,plan,witnesses,snap);err!=nil{t.Fatal(err)}
  before,err:=BoundedVolumeBoundaryHash("G",route.CustodyRoots,plan,witnesses);if err!=nil{t.Fatal(err)}
@@ -48,6 +51,8 @@ func TestSharedSpilloverSeedNativeAncestryAndBoundary(t *testing.T){
   "missing child":func(s *ficustody.Snapshot){s.Directories=s.Directories[:2]},
   "wrong parent":func(s *ficustody.Snapshot){s.Directories[1].Parent=id(5)},
   "tainted child":func(s *ficustody.Snapshot){s.Tainted=[]records.NTFSObjectIdentity{id(8)}},
+  "wrong nested parent":func(s *ficustody.Snapshot){s.Directories[3].Parent=id(7)},
+  "missing nested leaf":func(s *ficustody.Snapshot){s.Directories=s.Directories[:4]},
   "wrong pool":func(s *ficustody.Snapshot){s.AdditionalRoots=[]records.NTFSObjectIdentity{id(12)}},
  }{
   t.Run(name,func(t *testing.T){bad:=snap;bad.Directories=append([]ficustody.DirectoryEdge(nil),snap.Directories...);mutate(&bad);if err:=verifySpilloverSeedAncestry(route,plan,witnesses,bad);err==nil{t.Fatal("invalid native seed accepted")}})
