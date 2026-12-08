@@ -26,12 +26,18 @@ func NextIndependentClaim(ctx context.Context, source, root, sourceID string, li
 // snapshotIndependentRollover admits only the released membership visible
 // at this rollover. Subsequent releases wait for the next interval.
 func snapshotIndependentRollover(source string)(map[string]bool,error){
- released,err:=readIndependentRolloverReleases(context.Background(),source)
+ return snapshotIndependentRolloverContext(context.Background(),source)
+}
+
+func snapshotIndependentRolloverContext(ctx context.Context,source string)(map[string]bool,error){
+ if err:=ctx.Err();err!=nil{return nil,err}
+ released,err:=readIndependentRolloverReleases(ctx,source)
  if err!=nil{return nil,err}
  paths,err:=scanPublishedBatchManifests(source)
  if err!=nil{return nil,err}
  ids:=map[string]bool{}
  for _,path:=range paths{
+  if err:=ctx.Err();err!=nil{return nil,err}
   id:=strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path),publishedBatchPrefix),publishedBatchManifestSuffix))
   if _,ok:=released[id];ok{ids[id]=true}
  }
