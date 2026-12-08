@@ -7,6 +7,7 @@ package ficustody
 
 import (
  "fmt"
+ "path/filepath"
  "strings"
 )
 
@@ -68,7 +69,14 @@ func VerifySharedPoolInstalledPlacement(p BoundedPlacement,s IndependentWriterSI
   w,acl,err:=inspectIndependentPath(p.SenderPool.Path,o.Path,true)
   if err!=nil{return nil,err}
   var want CustodyACLWitness
-  if i==0{want,err=SpilloverParentACL(s)}else{want,err=SpilloverPartitionACL(s,o.Producer)}
+  if i==0{
+   want,err=SpilloverParentACL(s)
+  }else if filepath.Base(o.Path)==ProtectedUSNArchiveDirectoryName{
+   if o.Producer!=USNProducer{return nil,ErrAccountingAccess}
+   want,err=ProtectedUSNArchiveACL(s)
+  }else{
+   want,err=SpilloverPartitionACL(s,o.Producer)
+  }
   if err!=nil{return nil,err}
   if err:=exactRetirementACL(acl,want);err!=nil{return nil,fmt.Errorf("FI spillover object ACL %s: %w",o.Path,err)}
   relative:=strings.TrimPrefix(strings.ToLower(o.Path),strings.ToLower(p.SenderPool.Path))
