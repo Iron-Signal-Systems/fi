@@ -21,7 +21,7 @@ import(
 
 type BoundedFreshSourcePlacement struct{
  Placement ficustody.BoundedPlacement
- // Internal candidate selector; activation must bind this to approved config.
+ // Explicit selection bound to the approved fresh-install topology.
  SharedSpillover bool
  SourceGUIDs map[string]string
  Sources []volumecoverage.Source
@@ -76,6 +76,7 @@ func verifyBoundedFreshSourcePlacement(value config.Config,sources []volumecover
   governed=append(governed,drive)
  }
  five:=value.ProducerResources.FiveProducerConfigured()
+ if value.BoundedStorage.SharedSpillover&&!five{return zero,ficustody.ErrAccountingAccess}
  if five!=value.BoundedStorage.FiveProducerConfigured(){return zero,ficustody.ErrAccountingAccess}
  placement,err:=ficustody.PlanBoundedPlacement(value.Storage.CustodyRoot,working,pool,drives,governed)
  if five{placement,err=ficustody.PlanFiveProducerBoundedPlacement(value.Storage.CustodyRoot,working,pool,drives,governed)}
@@ -98,7 +99,7 @@ func verifyBoundedFreshSourcePlacement(value config.Config,sources []volumecover
   }
   for _,root:=range working{if configuredAuditOverlap(audit,root.Path){return zero,errors.New("FI privileged audit overlaps bounded working root")}}
  }
- return BoundedFreshSourcePlacement{Placement:placement,SourceGUIDs:guids,Sources:append([]volumecoverage.Source(nil),sources...),RetainedInventory:value.Storage.RetainedInventory,PrivilegedAuditPath:audit},nil
+ return BoundedFreshSourcePlacement{Placement:placement,SharedSpillover:value.BoundedStorage.SharedSpillover,SourceGUIDs:guids,Sources:append([]volumecoverage.Source(nil),sources...),RetainedInventory:value.Storage.RetainedInventory,PrivilegedAuditPath:audit},nil
 }
 
 // Verify every retained identity against the current admitted source

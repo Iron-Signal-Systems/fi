@@ -27,6 +27,8 @@ type BoundedStorageSettings struct{
  Volumes []WorkingVolumeSettings
  PoolPath,PoolMode string
  PoolMaxSize uint64
+ // Explicit fresh-install storage topology. Never infer from directory presence.
+ SharedSpillover bool
  PoolOutageWindow time.Duration
  DeliveryWorkers int
  // Zero preserves ordinary delivery to an older receiver. Nonzero
@@ -36,7 +38,7 @@ type BoundedStorageSettings struct{
 
 func (b BoundedStorageSettings) Configured()bool{
  return b.IndependentProducerCapacityConfigured()||b.WorkingMultiplier!=0||len(b.Volumes)!=0||b.PoolPath!=""||b.PoolMode!=""||
- b.PoolMaxSize!=0||b.PoolOutageWindow!=0||b.DeliveryWorkers!=0||b.RecoveryMembers!=0
+ b.PoolMaxSize!=0||b.SharedSpillover||b.PoolOutageWindow!=0||b.DeliveryWorkers!=0||b.RecoveryMembers!=0
 }
 
 func assignBoundedStorageSetting(b *BoundedStorageSettings,key,raw string)(bool,error){
@@ -46,6 +48,12 @@ func assignBoundedStorageSetting(b *BoundedStorageSettings,key,raw string)(bool,
   n,err:=strconv.ParseUint(raw,10,64)
   if err!=nil||n<3||n>16{return true,errors.New("FI working rollover multiplier must be an integer from 3 to 16")}
   b.WorkingMultiplier=n
+ case "sender.pool.shared_spillover":
+  switch raw{
+  case "true":b.SharedSpillover=true
+  case "false":b.SharedSpillover=false
+  default:return true,errors.New("FI shared spillover must be true or false")
+  }
  case "sender.pool.path":
   b.PoolPath=raw
  case "sender.pool.mode":
@@ -116,6 +124,9 @@ func validateBoundedStorage(c *Config,deployment bool)error{
  if c.Sender.GenerationInterval<=0||b.WorkingMultiplier<3||b.WorkingMultiplier>16||
   len(b.Volumes)==0||b.PoolMaxSize==0||b.DeliveryWorkers<1||b.DeliveryWorkers>16{
   return errors.New("FI bounded storage requires rollover cadence, multiplier, volume inventory, hard pool bound and delivery workers")
+ }
+ if b.SharedSpillover&&(!b.FiveProducerConfigured()||!c.ProducerResources.FiveProducerConfigured()){
+  return errors.New("FI shared spillover requires all five independent producer policies and resources")
  }
  if b.RecoveryMembers<0||b.RecoveryMembers==1||b.RecoveryMembers>transportgeneration.MaxRecoverySessionMembers{return errors.New("invalid FI generation recovery member limit")}
  switch b.PoolMode{

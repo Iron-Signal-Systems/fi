@@ -30,6 +30,6 @@ func provisionApprovedBoundedCustody(report Report,value config.Config,ids Indep
  routes,err:=usn.BoundedFreshSeedRoutes(native,native.Sources,value.GovernedRoots)
  if err!=nil{return nil,err}
  setup:=&freshNativeSeedInstall{placement:native,routes:routes,auditWriterSID:ids.USNReader.SID}
- _,rollback,err:=provisionBoundedFreshCustodyWithNativeSeeds(native.Placement,ids,value.Source.ID,native.SourceGUIDs,&seed,setup)
+ _,rollback,err:=provisionBoundedFreshCustodyTransaction(native.Placement,ids,value.Source.ID,native.SourceGUIDs,&seed,setup,native.SharedSpillover)
  return rollback,err
 }

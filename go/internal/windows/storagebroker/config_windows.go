@@ -47,6 +47,7 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
   governedDrives=append(governedDrives,strings.ToUpper(root[:1]))
  }
  five:=c.ProducerResources.FiveProducerConfigured()
+ if c.BoundedStorage.SharedSpillover&&!five{return zero,ficustody.ErrAccountingAccess}
  if five!=c.BoundedStorage.FiveProducerConfigured(){return zero,ficustody.ErrAccountingAccess}
  placement,err:=ficustody.PlanBoundedPlacement(c.Storage.CustodyRoot,working,pool,sourceDrives,governedDrives)
  if five{placement,err=ficustody.PlanFiveProducerBoundedPlacement(c.Storage.CustodyRoot,working,pool,sourceDrives,governedDrives)}
@@ -72,6 +73,6 @@ func StartupConfigFromSources(c config.Config,sources []volumecoverage.Source)(S
   if err!=nil{return zero,err}
   if len(auditPath)<3||guids[strings.ToUpper(auditPath[:1])]==""{return zero,errors.New("FI configured audit path is outside admitted source inventory")}
  }
- return StartupConfig{Retirement:c.ProducerResources.Retirement,PrivilegedAuditPath:auditPath,RetainedInventory:c.Storage.RetainedInventory,RetainedInventorySHA256:retainedDigest,ProducerCapacity:c.BoundedStorage.ProducerCapacity,StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security,GovernedObservation:w.GovernedObservation}},nil
+ return StartupConfig{SharedSpillover:c.BoundedStorage.SharedSpillover,Retirement:c.ProducerResources.Retirement,PrivilegedAuditPath:auditPath,RetainedInventory:c.Storage.RetainedInventory,RetainedInventorySHA256:retainedDigest,ProducerCapacity:c.BoundedStorage.ProducerCapacity,StreamingTargetBatchBytes:c.ProducerResources.Publication.StreamingTargetBatchBytes,TransactionHeadroom:headroom,SourceID:c.Source.ID,Placement:placement,SourceGUIDs:guids,SourceScopes:scopes,GovernedRoots:append([]string(nil),c.GovernedRoots...),MaxInventoryNodes:storageInventoryNodeLimit,Writers:ficustody.IndependentWriterSIDs{Server:w.Server,Governed:w.Governed,USN:w.USN,Sender:w.Sender,Security:w.Security,GovernedObservation:w.GovernedObservation}},nil
 }
 

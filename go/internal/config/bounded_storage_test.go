@@ -98,3 +98,18 @@ func TestBoundedStorageTimeCapacity(t *testing.T){
  got,err=b.EstimatePoolCapacity(1,time.Hour)
  if err!=nil||got.Limit!=b.PoolMaxSize{t.Fatalf("fixed cap: %+v %v",got,err)}
 }
+
+
+func TestSharedSpilloverExplicitBooleanAndTopology(t *testing.T){
+ var b BoundedStorageSettings
+ if b.SharedSpillover||b.Configured(){t.Fatal("unconfigured storage activated")}
+ for _,raw:=range []string{"true","false","true"}{
+  handled,err:=assignBoundedStorageSetting(&b,"sender.pool.shared_spillover",raw)
+  if err!=nil||!handled||b.SharedSpillover!=(raw=="true"){t.Fatal("wrong explicit selection",raw,err)}
+ }
+ for _,raw:=range []string{"1","yes","TRUE",""}{
+  if handled,err:=assignBoundedStorageSetting(&b,"sender.pool.shared_spillover",raw);!handled||err==nil{t.Fatal("invalid selection",raw)}
+ }
+ if !b.Configured(){t.Fatal("spillover-only config silently ignored")}
+ if err:=validateBoundedStorage(&Config{BoundedStorage:b},true);err==nil{t.Fatal("incomplete spillover topology accepted")}
+}

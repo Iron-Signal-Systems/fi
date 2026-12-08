@@ -56,6 +56,7 @@ func prepareBoundedUSNSeeds(ctx context.Context,c storagebroker.StartupConfig,gr
  if ctx==nil||r.Query==nil||r.Roots==nil||r.VerifyPlacement==nil||r.Scan==nil{return nil,ficustody.ErrAccountingAccess}
  // The old standalone bootstrap cannot seal the approved helper ACL.
  // Only the fresh installer transaction may create this expanded seed.
+ if c.SharedSpillover{return nil,errors.New("FI shared spillover requires fresh installer native seed transaction")}
  if c.PrivilegedAuditPath!=""{return nil,errors.New("FI configured audit requires fresh installer native seed transaction")}
  retainedDigest,err:=usn.VerifyRetainedSeedInventory(c.RetainedInventory,c.SourceGUIDs)
  if err!=nil||retainedDigest!=c.RetainedInventorySHA256{return nil,errors.Join(err,usncapture.ErrConflict)}
