@@ -496,7 +496,8 @@ func TestRecordCustodyDurablyPublishesReceiverVerifiedBatchCache(t *testing.T) {
 
 func TestReceiveAndRecordDurablyMatchesIndependentReread(t *testing.T){
     fixture:=newCustodyRecorderFixture(t,false)
-    fixture.recorderConfig.VerifiedBatchRoot=t.TempDir()
+    fixture.recorderConfig.VerifiedBatchRoot=filepath.Join(t.TempDir(),"verified-cache")
+    if err:=os.Mkdir(fixture.recorderConfig.VerifiedBatchRoot,0700);err!=nil{t.Fatal(err)}
     firstCustody,first,timing,err:=ReceiveAndRecordDurably(bytes.NewReader(fixture.wire),fixture.offer,fixture.custodyConfig,fixture.recorderConfig)
     if err!=nil{t.Fatal(err)}
     if firstCustody.CustodySHA256!=fixture.custody.CustodySHA256||firstCustody.Disposition!=transportgeneration.CustodyDispositionDuplicate{t.Fatal("live stream did not bind exact original custody")}
@@ -507,7 +508,8 @@ func TestReceiveAndRecordDurablyMatchesIndependentReread(t *testing.T){
 }
 func TestReceiveAndRecordDurablyRetainsSemanticFailureWithoutReceipt(t *testing.T){
     fixture:=newCustodyRecorderFixture(t,true)
-    fixture.recorderConfig.VerifiedBatchRoot=t.TempDir()
+    fixture.recorderConfig.VerifiedBatchRoot=filepath.Join(t.TempDir(),"verified-cache")
+    if err:=os.Mkdir(fixture.recorderConfig.VerifiedBatchRoot,0700);err!=nil{t.Fatal(err)}
     custody,recorded,_,err:=ReceiveAndRecordDurably(bytes.NewReader(fixture.wire),fixture.offer,fixture.custodyConfig,fixture.recorderConfig)
     if err==nil||custody.CustodyPath==""||recorded.ReceiptPath!=""{t.Fatalf("wrong failure boundary: %v",err)}
     assertRecordedRootEmpty(t,fixture.recorderConfig.RootDir)
@@ -516,7 +518,8 @@ func TestReceiveAndRecordDurablyRetainsSemanticFailureWithoutReceipt(t *testing.
 }
 func TestReceiveAndRecordDurablyRejectsTamperedTransfer(t *testing.T){
     fixture:=newCustodyRecorderFixture(t,false)
-    fixture.recorderConfig.VerifiedBatchRoot=t.TempDir()
+    fixture.recorderConfig.VerifiedBatchRoot=filepath.Join(t.TempDir(),"verified-cache")
+    if err:=os.Mkdir(fixture.recorderConfig.VerifiedBatchRoot,0700);err!=nil{t.Fatal(err)}
     wire:=append([]byte(nil),fixture.wire...)
     wire[len(wire)-1]^=0xff
     custody,recorded,_,err:=ReceiveAndRecordDurably(bytes.NewReader(wire),fixture.offer,fixture.custodyConfig,fixture.recorderConfig)
