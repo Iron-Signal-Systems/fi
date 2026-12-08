@@ -15,9 +15,10 @@ import (
 // sharedSpilloverGrants extends the existing native service SID grants
 // using only the quiescent, verified shared pool inventory. No caller
 // can select a partition, volume, budget or service identity. The
-// sender retains normal delivery authority but gets no raw spillover
-// reservation or poison capability. Explicit handoff comes separately.
-// This is staged until installer, exclusion and recovery are integrated.
+// sender shares each partition's accounting capability for its private
+// receipt allocations and authenticated reclamation. Native leaf ACLs
+// continue to deny private producer writes and protected archive access.
+// No protected processing allocation is granted to the sender.
 func sharedSpilloverGrants(c StartupConfig,roots []ficustody.BoundedRootWitness,principals map[string]string,poolInventory []ficustody.AccountedRoot)([]ficustody.AccountingGrant,error){
  grants,err:=independentPlacementGrants(c,roots,principals)
  if err!=nil{return nil,err}
@@ -47,6 +48,17 @@ func sharedSpilloverGrants(c StartupConfig,roots []ficustody.BoundedRootWitness,
   found:=false
   for i:=range grants{
    if grants[i].Principal!=principal{continue}
+   for _,id:=range grants[i].Roots{if id==r.ID{return nil,ficustody.ErrAccountingAccess}}
+   grants[i].Roots=append(grants[i].Roots,r.ID)
+   found=true
+   break
+  }
+  if !found{return nil,ficustody.ErrAccountingAccess}
+  // Both authorized service identities settle actual bytes in the same
+  // physical partition. No second allowance or independent pool exists.
+  found=false
+  for i:=range grants{
+   if grants[i].Principal!=principals["FISender"]{continue}
    for _,id:=range grants[i].Roots{if id==r.ID{return nil,ficustody.ErrAccountingAccess}}
    grants[i].Roots=append(grants[i].Roots,r.ID)
    found=true

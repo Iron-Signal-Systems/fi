@@ -95,10 +95,12 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
  if err!=nil{return err}
  routes:=make([]transportsender.IndependentPoolLane,0,len(runtime.Lanes))
  byID:=map[string]storagebroker.SenderRuntimeLane{}
+ releaseSources:=map[string]string{}
  for _,lane:=range runtime.Lanes{
   if lane.Schedule.ID==""||byID[lane.Schedule.ID].Schedule.ID!=""{return ficustody.ErrAccountingAccess}
   byID[lane.Schedule.ID]=lane
   routes=append(routes,lane.Schedule)
+  if lane.SpilloverReleaseSource!=""{releaseSources[lane.Schedule.ID]=lane.SpilloverReleaseSource}
  }
  // Scheduler callbacks are serialized by the scheduler. Track repeated
  // transient warnings per lane/stage without delaying the retry itself.
@@ -108,7 +110,7 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
   Pool:startup.Placement.SenderPool.Path,SourceID:cfg.SourceID,
   MaxPoolBytes:startup.Placement.SenderPool.MaxBytes,MaxGenerationBytes:cfg.GenerationMaxEncodedBytes,
   RolloverInterval:cfg.GenerationInterval,PollInterval:cfg.PollInterval,RetryBackoff:cfg.RetryBackoff,
-  DeliveryWorkers:installed.BoundedStorage.DeliveryWorkers,Lanes:routes,Accounting:pool,Working:working,Ready:ready,
+  DeliveryWorkers:installed.BoundedStorage.DeliveryWorkers,Lanes:routes,Accounting:pool,Working:working,Ready:ready,SpilloverReleaseSources:releaseSources,
   AdmitLane:func(ctx context.Context,route transportsender.IndependentPoolLane)error{
    lane,ok:=byID[route.ID]
    if !ok||lane.Schedule!=route{return ficustody.ErrAccountingAccess}

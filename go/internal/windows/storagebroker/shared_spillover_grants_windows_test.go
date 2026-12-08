@@ -64,7 +64,7 @@ func TestSharedSpilloverGrantsExactSessionIsolation(t *testing.T){
    root:=ids[lane.Drive+"-"+string(lane.Producer.ID)]
    if root==""{t.Fatal("missing spillover root")}
    id,err:=s.Reserve(root,1)
-   if role==roleForProducer(lane.Producer.ID){
+   if role==roleForProducer(lane.Producer.ID)||role=="FISender"{
     if err!=nil{t.Fatal("owner denied",role,err)}
     if err:=s.Finish(id,1);err!=nil{t.Fatal(err)}
     if _,err:=s.ReserveProcessing(root,1);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatal("protected processing grant leaked",err)}
@@ -79,7 +79,7 @@ func TestSharedSpilloverGrantsExactSessionIsolation(t *testing.T){
   if err:=s.Close();err!=nil{t.Fatal(err)}
  }
  u,err:=a.SharedPoolUsage(pool[0].ID)
- if err!=nil||u.UsedBytes!=uint64(len(pool))||u.ReservedBytes!=0{t.Fatal(u,err)}
+ if err!=nil||u.UsedBytes!=uint64(2*len(pool)-1)||u.ReservedBytes!=0{t.Fatal(u,err)}
 }
 
 func TestSharedSpilloverGrantsRejectMalformedInventory(t *testing.T){

@@ -9,6 +9,7 @@ import (
  "context"
  "errors"
  "fmt"
+ "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
@@ -22,6 +23,9 @@ type SenderRuntimeLane struct{
  Schedule transportsender.IndependentPoolLane
  Capacity *RootCapacity
  ReceiptCapacity *RootCapacity
+ // Nonempty only for a natively admitted alternate lane. The original
+ // working witness remains the authority for source release and USN proof.
+ SpilloverReleaseSource string
 }
 type SenderRuntime struct{
  directPool bool
@@ -94,6 +98,23 @@ func OpenSenderRuntime(ctx context.Context,c StartupConfig,poolGUID string)(*Sen
    if receiptCap.headroom!=0||receiptCap.processing!=0||receiptCap.root==cap.root{return fail(ficustody.ErrAccountingAccess)}
   }
   out.Lanes=append(out.Lanes,SenderRuntimeLane{Witness:w,Schedule:routes[i],Capacity:cap,ReceiptCapacity:receiptCap})
+  if c.SharedSpillover{
+   if !out.directPool{return fail(ficustody.ErrAccountingAccess)}
+   alt,err:=ficustody.AdmitSenderSpillover(c.Placement,c.Writers,w.Lane,poolGUID)
+   if err!=nil{return fail(err)}
+   if alt.Partition.Pool!=pool{return fail(ficustody.ErrReclamationProof)}
+   partition,err:=bindCapacityRoot(session.client,pool)
+   if err!=nil{return fail(err)}
+   partition.root=strings.ToLower(alt.Partition.Partition.FinalPath)
+   if partition.root==poolCap.root||len(partition.root)>256{return fail(ficustody.ErrAccountingAccess)}
+   partition,err=session.verifyCapacity(partition,pool.Spec.MaxBytes,pool.Spec.MinFreeBytes)
+   if err!=nil{return fail(err)}
+   if partition.headroom!=0||partition.processing!=0{return fail(ficustody.ErrAccountingAccess)}
+   out.Lanes=append(out.Lanes,SenderRuntimeLane{
+    Witness:w,Schedule:transportsender.IndependentPoolLane{ID:routes[i].ID+"-spillover",Spool:alt.SpoolPath,ClaimRoot:alt.ClaimPath},
+    Capacity:partition,ReceiptCapacity:partition,SpilloverReleaseSource:routes[i].Spool,
+   })
+  }
  }
  return out,nil
 }
@@ -143,7 +164,13 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
    // The fixed eight MiB is an operation-format ceiling, NOT a
    // protected allocation. Actual writes reserve exact metadata bytes.
    receipt=lane.ReceiptCapacity
-   if counts[cap.root]!=1||receipt==nil||receipt.root==cap.root||receipt.limit<8<<20{return nil,ficustody.ErrAccountingAccess}
+   if counts[cap.root]!=1||receipt==nil||receipt.limit<8<<20{return nil,ficustody.ErrAccountingAccess}
+   if lane.SpilloverReleaseSource!=""{
+    // The spillover partition owns both originals and sender receipts;
+    // their accounting is intentionally shared. Native leaf ACLs still
+    // isolate producer and sender writes.
+    if receipt!=cap||!strings.HasSuffix(lane.Schedule.ID,"-spillover")||cap.headroom!=0||cap.processing!=0{return nil,ficustody.ErrAccountingAccess}
+   }else if receipt.root==cap.root{return nil,ficustody.ErrAccountingAccess}
    budget=8<<20
   }else if _,err:=transportsender.WorkingGenerationCeiling(budget,^uint64(0));err!=nil{return nil,err}
   out[lane.Schedule.ID]=&transportsender.IndependentWorkingAccounting{

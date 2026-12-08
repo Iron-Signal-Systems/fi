@@ -92,3 +92,16 @@ func TestFiveProducerSenderRoutesObservationOnGovernedVolumeOnly(t *testing.T){
  }
  if !found{t.Fatal("observation route missing")}
 }
+
+func TestSpilloverSenderReceiptsChargeExactSharedPartition(t *testing.T){
+ cap:=&RootCapacity{client:&capacityFixture{},root:"partition",limit:50<<30}
+ lane:=SenderRuntimeLane{Schedule:transportsender.IndependentPoolLane{ID:"G-collector-spillover"},Capacity:cap,ReceiptCapacity:cap,SpilloverReleaseSource:`G:\FI-Work\collector\spool`}
+ r:=&SenderRuntime{directPool:true,Lanes:[]SenderRuntimeLane{lane}}
+ a,err:=r.WorkingAccounting()
+ if err!=nil||!a[lane.Schedule.ID].DirectPool||a[lane.Schedule.ID].TransactionBudget!=8<<20{t.Fatal("alternate accounting not admitted",err)}
+ r.Lanes[0].SpilloverReleaseSource=""
+ if _,err:=r.WorkingAccounting();err==nil{t.Fatal("ordinary lane allowed producer receipt charging")}
+ r.Lanes[0]=lane
+ r.Lanes[0].ReceiptCapacity=&RootCapacity{client:&capacityFixture{},root:"other",limit:50<<30}
+ if _,err:=r.WorkingAccounting();err==nil{t.Fatal("alternate lane can charge a different partition")}
+}
