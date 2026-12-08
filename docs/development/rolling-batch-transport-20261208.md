@@ -36,3 +36,6 @@ Normal path: one receiver decompression and one immutable source decode shared b
 
 ## Transitional SQL capacity
 The existing shared SQL executor now accepts independently configurable signed-byte and queued-job capacity (default 1g and 64 jobs). This removes the max-worker multiplier but does not yet remove the intermediate queues or bound full process RSS. ASA-1 final holding cells will own eligibility, lifetime and resource accounting directly.
+
+## Rolling frame primitive
+FIBAT001 development frame: bounded batch identity, exact signed original manifest bytes, independently zstd-compressed data chunks, terminal zero chunk. No precompressed file or known compressed length required. Both endpoints enforce encoded wire bound including chunk headers. Receiver consumes and verifies one frame without reading any later frame, with exact original data and manifest hashes from the authenticated inventory. A frame error requires disconnect and discard of that provisional batch, not earlier completed batches. This is a library primitive only: inventory wire negotiation, durable custody receipt, ACK, semantic validation, replay ledger and live endpoint integration remain outstanding.
