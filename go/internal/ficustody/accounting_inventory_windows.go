@@ -289,12 +289,24 @@ func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,l
  if err!=nil{return zero,err}
  defer windows.CloseHandle(h)
  if current.FileIndex!=frozen.FileIndex||!nativePathMatch(current,root.Identity,frozen.FinalPath){return zero,ErrReclamationProof}
- path:=filepath.Join(lane.Producer.FrozenRaw,"active-claim")
+ out,err:=measurePinnedActiveClaim(ctx,lane.Producer.FrozenRaw,frozen,root.Identity,maxNodes)
+ if err!=nil{return zero,err}
+ after,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ if err!=nil{return zero,err}
+ if !sameBoundedIdentity(after.Identity,w.Identity){return zero,ErrReclamationProof}
+ return out,nil
+}
+
+// Measure only the exact active claim under an already pinned, verified
+// sender-frozen leaf. The caller owns native ancestry admission.
+func measurePinnedActiveClaim(ctx context.Context,frozenPath string,frozen,root IndependentObjectWitness,maxNodes uint64)(BoundedWorkingClaimFootprint,error){
+ var zero BoundedWorkingClaimFootprint
+ path:=filepath.Join(frozenPath,"active-claim")
  expected:=strings.TrimRight(frozen.FinalPath,"\\")+"\\active-claim"
  ch,cw,err:=openIndependentObject(path,true,false)
  if err!=nil{return zero,err}
  defer windows.CloseHandle(ch)
- if !nativePathMatch(cw,root.Identity,expected){return zero,ErrReclamationProof}
+ if !nativePathMatch(cw,root,expected){return zero,ErrReclamationProof}
  entries,err:=os.ReadDir(path)
  if err!=nil{return zero,err}
  for _,entry:=range entries{
@@ -309,7 +321,7 @@ func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,l
  receipts:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
  fmt.Fprintf(receipts.digest,"claim:%d\n",cw.FileIndex)
  for _,name:=range []string{"intent.json","pool-handoff.json","pool-source-retired.json"}{
-  if err:=receipts.measureNativeTree(ctx,filepath.Join(path,name),expected+"\\"+name,root.Identity,false,0);err!=nil{return zero,err}
+  if err:=receipts.measureNativeTree(ctx,filepath.Join(path,name),expected+"\\"+name,root,false,0);err!=nil{return zero,err}
  }
  if receipts.bytes==0{return zero,ErrReclamationProof}
  out:=BoundedWorkingClaimFootprint{Receipts:ReclamationFootprint{Identity:hex.EncodeToString(receipts.digest.Sum(nil)),Bytes:receipts.bytes}}
@@ -319,11 +331,71 @@ func MeasureBoundedActiveWorkingClaim(ctx context.Context,w BoundedRootWitness,l
   child:=filepath.Join(path,target.name)
   if _,err:=os.Lstat(child);errors.Is(err,os.ErrNotExist){continue}else if err!=nil{return zero,err}
   m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
-  if err:=m.measureNativeTree(ctx,child,expected+"\\"+target.name,root.Identity,true,0);err!=nil{return zero,err}
+  if err:=m.measureNativeTree(ctx,child,expected+"\\"+target.name,root,true,0);err!=nil{return zero,err}
   *target.value=ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes}
  }
- after,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
- if err!=nil{return zero,err}
- if !sameBoundedIdentity(after.Identity,w.Identity){return zero,ErrReclamationProof}
  return out,nil
+}
+
+
+// withPinnedSenderSpilloverClaim independently admits the exact installed
+// spillover partition, spool and frozen leaf. Native handles pin the
+// namespace during measurement; the caller excludes a competing sender
+// claim transaction. No client paths are accepted.
+func withPinnedSenderSpilloverClaim(p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid string,fn func(SenderSpilloverWitness)error)error{
+ if fn==nil{return ErrReclamationProof}
+ before,err:=InspectSenderSpillover(p,s,lane,guid)
+ if err!=nil{return err}
+ paths:=[]struct{path string;w IndependentObjectWitness}{
+  {p.SenderPool.Path,before.Partition.Pool.Identity},
+  {filepath.Dir(before.ClaimPath),before.Partition.Partition},
+  {before.SpoolPath,before.Spool},
+  {before.ClaimPath,before.ClaimRoot},
+ }
+ var handles []windows.Handle
+ defer func(){for i:=len(handles)-1;i>=0;i--{_ =windows.CloseHandle(handles[i])}}()
+ for _,item:=range paths{
+  h,got,err:=openIndependentObject(item.path,true,false)
+  if err!=nil{return err}
+  handles=append(handles,h)
+  if got.FileIndex!=item.w.FileIndex||!nativePathMatch(got,item.w,item.w.FinalPath){return ErrReclamationProof}
+ }
+ again,err:=InspectSenderSpillover(p,s,lane,guid)
+ if err!=nil{return err}
+ if before!=again{return ErrReclamationProof}
+ if err:=fn(before);err!=nil{return err}
+ after,err:=InspectSenderSpillover(p,s,lane,guid)
+ if err!=nil{return err}
+ if after!=before{return ErrReclamationProof}
+ return nil
+}
+
+func MeasureSpilloverActiveClaim(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid string,maxNodes uint64)(BoundedWorkingClaimFootprint,error){
+ var out BoundedWorkingClaimFootprint
+ if ctx==nil||maxNodes==0{return out,ErrReclamationProof}
+ err:=withPinnedSenderSpilloverClaim(p,s,lane,guid,func(w SenderSpilloverWitness)error{
+  var err error
+  out,err=measurePinnedActiveClaim(ctx,w.ClaimPath,w.ClaimRoot,w.Partition.Pool.Identity,maxNodes)
+  return err
+ })
+ return out,err
+}
+
+func MeasureSpilloverClosedReceipt(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,id string,maxNodes uint64)(ReclamationFootprint,error){
+ var out ReclamationFootprint
+ if ctx==nil||maxNodes==0||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return out,ErrReclamationProof}
+ err:=withPinnedSenderSpilloverClaim(p,s,lane,guid,func(w SenderSpilloverWitness)error{
+  name:="pool-closed-"+id
+  path:=filepath.Join(w.ClaimPath,name)
+  h,got,err:=openIndependentObject(path,true,false)
+  if err!=nil{return err}
+  defer windows.CloseHandle(h)
+  if !nativePathMatch(got,w.ClaimRoot,strings.TrimRight(w.ClaimRoot.FinalPath,"\\")+"\\"+name){return ErrReclamationProof}
+  m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
+  if err:=m.measureNativeTree(ctx,path,got.FinalPath,got,true,0);err!=nil{return err}
+  if m.bytes==0{return ErrReclamationProof}
+  out=ReclamationFootprint{Identity:hex.EncodeToString(m.digest.Sum(nil)),Bytes:m.bytes}
+  return nil
+ })
+ return out,err
 }
