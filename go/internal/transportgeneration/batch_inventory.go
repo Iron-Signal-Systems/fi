@@ -113,6 +113,7 @@ type VerifiedBatchInventory struct {
     envelopeID string
     entries map[string]BatchInventoryEntry
     proof []byte // exact authenticated inventory representation, immutable
+    ordered []BatchInventoryEntry
 }
 
 func VerifyBatchInventory(s SignedBatchInventory,config ReceiveConfig,maxDataBytes,maxManifestBytes uint64)(*VerifiedBatchInventory,error){
@@ -142,7 +143,7 @@ func VerifyBatchInventory(s SignedBatchInventory,config ReceiveConfig,maxDataByt
     proof,err:=json.Marshal(s)
     if err!=nil{return nil,err}
     if len(proof)>rollingInventoryProofMax{return nil,errors.New("batch inventory proof exceeds bound")}
-    return &VerifiedBatchInventory{sourceID:v.SourceID,envelopeID:v.EnvelopeID,entries:entries,proof:proof},nil
+    return &VerifiedBatchInventory{sourceID:v.SourceID,envelopeID:v.EnvelopeID,entries:entries,proof:proof,ordered:append([]BatchInventoryEntry(nil),v.Batches...)},nil
 }
 
 // VerifyBatchArtifacts copies each exact artifact once to private provisional
