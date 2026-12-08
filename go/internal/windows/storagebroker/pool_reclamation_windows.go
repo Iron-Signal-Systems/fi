@@ -8,6 +8,7 @@ package storagebroker
 import (
  "context"
  "errors"
+ "path/filepath"
  "strings"
  "time"
 
@@ -24,6 +25,8 @@ type poolReclaimScope struct{
  writers ficustody.IndependentWriterSIDs
  source string
  accountingID string
+ spillover bool
+ placement ficustody.BoundedPlacement
  maxNodes uint64
 }
 
@@ -60,7 +63,44 @@ func(s poolReclaimScope) workingRootID()string{
  if s.accountingID!=""{return s.accountingID}
  return strings.ToLower(s.working.Identity.FinalPath)
 }
-func(s poolReclaimScope) metadataRootID()string{return strings.ToLower(s.working.Identity.FinalPath)}
+func(s poolReclaimScope) metadataRootID()string{
+ if s.spillover{return s.accountingID}
+ return strings.ToLower(s.working.Identity.FinalPath)
+}
+
+// Derive the alternate sender scope exclusively from installed placement.
+// The same physical partition owns both its raw originals and its frozen
+// receipts. The ordinary compressed generation remains in the pool root.
+func newSpilloverReclaimScope(c StartupConfig,roots []ficustody.BoundedRootWitness,source,primaryID string)(poolReclaimScope,error){
+ var zero poolReclaimScope
+ if !c.SharedSpillover||!c.independentCapacity(){return zero,ficustody.ErrAccountingAccess}
+ s,err:=newPoolReclaimScope(c,roots,source,primaryID)
+ if err!=nil{return zero,err}
+ parts,err:=ficustody.PlanSpilloverPartitions(c.Placement)
+ if err!=nil{return zero,err}
+ for _,part:=range parts{
+  if part.Lane!=s.lane{continue}
+  if s.pool.Identity.FinalPath==""||!strings.EqualFold(s.pool.VolumeGUID,c.SourceGUIDs[c.Placement.SenderPool.Drive]){return zero,ficustody.ErrAccountingAccess}
+  s.spillover=true
+  s.placement=c.Placement
+  s.accountingID=strings.ToLower(strings.TrimRight(s.pool.Identity.FinalPath,"\\")+"\\"+ficustody.SpilloverDirectoryName+"\\"+filepath.Base(part.Path))
+  s.route.ID=primaryID+"-spillover"
+  s.route.Spool=filepath.Join(part.Path,"spool")
+  s.route.ClaimRoot=filepath.Join(part.Path,"generation-raw")
+  return s,nil
+ }
+ return zero,ficustody.ErrAccountingAccess
+}
+
+func(s poolReclaimScope) measureClosedReceipt(ctx context.Context,id string)(ficustody.ReclamationFootprint,error){
+ if s.spillover{return ficustody.MeasureSpilloverClosedReceipt(ctx,s.placement,s.writers,s.lane,s.pool.VolumeGUID,id,s.maxNodes)}
+ return ficustody.MeasureBoundedClosedPoolReceipt(ctx,s.working,s.lane,s.writers,id,s.maxNodes)
+}
+
+func(s poolReclaimScope) measureActiveClaim(ctx context.Context)(ficustody.BoundedWorkingClaimFootprint,error){
+ if s.spillover{return ficustody.MeasureSpilloverActiveClaim(ctx,s.placement,s.writers,s.lane,s.pool.VolumeGUID,s.maxNodes)}
+ return ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
+}
 
 // inspect verifies both the durable ACK's native receipt and the exact
 // pool artifacts before and after content validation. The caller must
@@ -72,7 +112,7 @@ type poolReclaimWitness struct{
 func(s poolReclaimScope) inspect(ctx context.Context,root,id string,w *poolReclaimWitness)(ficustody.ReclamationFootprint,error){
  var zero ficustody.ReclamationFootprint
  if root!=strings.ToLower(s.pool.Identity.FinalPath){return zero,ficustody.ErrAccountingAccess}
- receiptBefore,err:=ficustody.MeasureBoundedClosedPoolReceipt(ctx,s.working,s.lane,s.writers,id,s.maxNodes)
+ receiptBefore,err:=s.measureClosedReceipt(ctx,id)
  if err!=nil{return zero,err}
  before,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
  if err!=nil{return zero,err}
@@ -80,7 +120,7 @@ func(s poolReclaimScope) inspect(ctx context.Context,root,id string,w *poolRecla
  if err!=nil{return zero,err}
  after,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
  if err!=nil{return zero,err}
- receiptAfter,err:=ficustody.MeasureBoundedClosedPoolReceipt(ctx,s.working,s.lane,s.writers,id,s.maxNodes)
+ receiptAfter,err:=s.measureClosedReceipt(ctx,id)
  if err!=nil{return zero,err}
  if receiptBefore!=receiptAfter||before!=after||proof.Active!=(after.Active.Identity!="")||proof.Delivered!=(after.Delivered.Identity!=""){
   return zero,ficustody.ErrReclamationProof
@@ -93,7 +133,7 @@ func(s poolReclaimScope) inspect(ctx context.Context,root,id string,w *poolRecla
 
 func(s poolReclaimScope) checkPoolWitness(ctx context.Context,root,id string,w poolReclaimWitness,absent bool)error{
  if root!=strings.ToLower(s.pool.Identity.FinalPath){return ficustody.ErrAccountingAccess}
- receipt,err:=ficustody.MeasureBoundedClosedPoolReceipt(ctx,s.working,s.lane,s.writers,id,s.maxNodes)
+ receipt,err:=s.measureClosedReceipt(ctx,id)
  if err!=nil{return err}
  generation,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
  if err!=nil{return err}

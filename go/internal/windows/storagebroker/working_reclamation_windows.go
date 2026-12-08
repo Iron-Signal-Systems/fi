@@ -46,14 +46,14 @@ type workingReclaimWitness struct{
 func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string,w *workingReclaimWitness)(ficustody.ReclamationFootprint,error){
  var zero ficustody.ReclamationFootprint
  if root!=s.workingRootID(){return zero,ficustody.ErrAccountingAccess}
- before,err:=ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
+ before,err:=s.measureActiveClaim(ctx)
  if err!=nil{return zero,err}
  poolBefore,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
  if err!=nil{return zero,err}
  if poolBefore.Active.Identity==""||poolBefore.Delivered.Identity!=""{return zero,ficustody.ErrReclamationProof}
  proof,err:=transportsender.InspectWorkingReclamation(ctx,s.pool.Spec.Path,s.source,s.route,id)
  if err!=nil{return zero,err}
- after,err:=ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
+ after,err:=s.measureActiveClaim(ctx)
  if err!=nil{return zero,err}
  poolAfter,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
  if err!=nil{return zero,err}
@@ -70,7 +70,7 @@ func(s poolReclaimScope) inspectWorking(ctx context.Context,root,id string,w *wo
 // transport deletion operation still independently validates exact content.
 func(s poolReclaimScope) checkWorkingWitness(ctx context.Context,root,id string,w workingReclaimWitness,absent bool)error{
  if root!=s.workingRootID(){return ficustody.ErrAccountingAccess}
- claim,err:=ficustody.MeasureBoundedActiveWorkingClaim(ctx,s.working,s.lane,s.writers,s.maxNodes)
+ claim,err:=s.measureActiveClaim(ctx)
  if err!=nil{return err}
  pool,err:=ficustody.MeasureBoundedPoolGeneration(ctx,s.pool,id,s.maxNodes)
  if err!=nil{return err}

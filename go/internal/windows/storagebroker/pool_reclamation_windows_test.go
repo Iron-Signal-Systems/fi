@@ -9,6 +9,7 @@ import (
  "testing"
  "context"
  "errors"
+ "path/filepath"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/usncapture"
@@ -100,4 +101,23 @@ func TestFiveProducerUSNRetirementUsesIndependentObservationCustody(t *testing.T
  for _,lane:=range p.Lanes{if lane.Producer.ID!=ficustody.GovernedObservationProducer{c.Placement.Lanes=append(c.Placement.Lanes,lane)}}
  if _,err:=usnRetentionCoverageScopes(c,roots,"G");err==nil{t.Fatal("missing fifth lane fell back to baseline")}
  if _,err:=usnRetentionCoverageScopesForPolicy(c,roots,"G",true);err==nil{t.Fatal("missing fifth lane waived observation")}
+}
+
+
+func TestSpilloverScopeCreditsPhysicalPartitionNotWorkingRoot(t *testing.T){
+ c,roots,_,_,ids:=spilloverGrantFixture(t)
+ c.SharedSpillover=true
+ c.SourceID="source"
+ for _,lane:=range c.Placement.Lanes{
+  id:=lane.Drive+"-"+string(lane.Producer.ID)
+  s,err:=newSpilloverReclaimScope(c,roots,c.SourceID,id)
+  if err!=nil{t.Fatal(err)}
+  if !s.spillover||s.route.ID!=id+"-spillover"||s.workingRootID()!=ids[id]||s.metadataRootID()!=ids[id]{t.Fatalf("wrong accounting domain for %s: %+v",id,s)}
+  if filepath.Dir(s.route.Spool)!=filepath.Dir(s.route.ClaimRoot)||filepath.Base(s.route.Spool)!="spool"||filepath.Base(s.route.ClaimRoot)!="generation-raw"{t.Fatal("spillover claim crosses partition")}
+  primary,err:=newPoolReclaimScope(c,roots,c.SourceID,id)
+  if err!=nil||primary.workingRootID()==s.workingRootID()||primary.metadataRootID()==s.metadataRootID(){t.Fatal("spillover used working ledger",err)}
+ }
+ if _,err:=newSpilloverReclaimScope(c,roots,c.SourceID,"G-foreign");err==nil{t.Fatal("uninstalled scope accepted")}
+ c.SharedSpillover=false
+ if _,err:=newSpilloverReclaimScope(c,roots,c.SourceID,"G-usn");err==nil{t.Fatal("disabled scope accepted")}
 }
