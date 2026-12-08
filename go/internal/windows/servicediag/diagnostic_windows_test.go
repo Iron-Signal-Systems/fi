@@ -22,3 +22,20 @@ func TestDedicatedGovernedObservationDiagnosticSupported(t *testing.T) {
  raw:=`<Event><System><Provider Name="FIGovernedObservationEngine"/><EventID>7101</EventID><TimeCreated SystemTime="2026-12-04T10:00:00Z"/></System><EventData><Data>FI bounded service failure: observation failure</Data></EventData></Event>`
  if got,ok:=decodeFailure(raw,"FIGovernedObservationEngine",now.Add(-time.Second),now);!ok||got!="observation failure"{t.Fatalf("missing observation diagnostic %q %t",got,ok)}
 }
+
+
+func TestOperationalEventBoundedIdentityAndExactRecordOrder(t *testing.T){
+ now:=time.Date(2026,12,8,10,0,0,0,time.UTC)
+ raw:=`<Event><System><Provider Name="FIStorageAuthority"/><EventID>7104</EventID><EventRecordID>91</EventRecordID><TimeCreated SystemTime="2026-12-08T10:00:00Z"/></System><EventData><Data>{"valid":true}</Data></EventData></Event>`
+ e,err:=decodeOperationalEvent(raw,"FIStorageAuthority",90,now)
+ if err!=nil||e.RecordID!=91||string(e.Data)!=`{"valid":true}`||!e.ObservedAt.Equal(now){t.Fatal("valid native sample denied",e,err)}
+ for _,bad:=range []string{
+  strings.Replace(raw,"7104","7101",1),
+  strings.Replace(raw,"FIStorageAuthority","FICollector",1),
+  strings.Replace(raw,">91<",">90<",1),
+  strings.Replace(raw,`{"valid":true}`,`null`,1),
+  strings.Replace(raw,`{"valid":true}`,`{"bad":}`,1),
+ }{
+  if _,err:=decodeOperationalEvent(bad,"FIStorageAuthority",90,now);err==nil{t.Fatal("invalid event admitted",bad)}
+ }
+}

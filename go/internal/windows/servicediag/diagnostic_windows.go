@@ -85,6 +85,7 @@ type failureEvent struct{
  System struct{
   Provider struct{Name string `xml:"Name,attr"`} `xml:"Provider"`
   ID uint32 `xml:"EventID"`
+  RecordID uint64 `xml:"EventRecordID"`
   Created struct{Time string `xml:"SystemTime,attr"`} `xml:"TimeCreated"`
  } `xml:"System"`
  Data []string `xml:"EventData>Data"`
@@ -132,4 +133,59 @@ func LatestFailure(service string,startedAt time.Time)(string,error){
   if detail,ok:=decodeFailure(raw,service,startedAt.Add(-time.Second),now);ok{return detail,nil}
  }
  return "",fmt.Errorf("no matching %s Application failure event since %s",service,startedAt.UTC().Format(time.RFC3339Nano))
+}
+
+
+// OperationalEvent is a bounded read-only projection of the native event
+// channel. RecordID is the OS event identity, not a transport ACK or a
+// cursor that permits deletion. The caller must durably publish before
+// recording a delivery checkpoint.
+type OperationalEvent struct{
+ Service string
+ RecordID uint64
+ ObservedAt time.Time
+ Data json.RawMessage
+}
+func decodeOperationalEvent(raw,service string,after uint64,now time.Time)(OperationalEvent,error){
+ var e failureEvent
+ var zero OperationalEvent
+ if err:=xml.Unmarshal([]byte(raw),&e);err!=nil{return zero,err}
+ if !Supported(service)||e.System.Provider.Name!=service||e.System.ID!=7104||e.System.RecordID<=after{return zero,errors.New("FI operational event identity differs")}
+ at,err:=time.Parse(time.RFC3339Nano,e.System.Created.Time)
+ if err!=nil||at.After(now.Add(time.Minute)){return zero,errors.New("FI operational event timestamp invalid")}
+ if len(e.Data)!=1||len(e.Data[0])>maxMessage||len(e.Data[0])==0||!json.Valid([]byte(e.Data[0]))||!strings.HasPrefix(strings.TrimSpace(e.Data[0]),"{"){return zero,errors.New("FI operational event data invalid")}
+ return OperationalEvent{service,e.System.RecordID,at.UTC(),json.RawMessage(e.Data[0])},nil
+}
+
+// ReadOperationalEvents reads the oldest matching retained events first,
+// after an explicit OS record ID. No write, event clear or acknowledgement
+// is performed. A channel reset/overwrite must be handled by the caller
+// with a separate coverage check; an empty result is not continuity proof.
+func ReadOperationalEvents(service string,after uint64,limit int)([]OperationalEvent,error){
+ if !Supported(service)||limit<1||limit>256{return nil,errors.New("invalid FI operational event query")}
+ channel,_:=syscall.UTF16PtrFromString("Application")
+ expression,_:=syscall.UTF16PtrFromString(fmt.Sprintf("*[System[Provider[@Name='%s'] and EventID=7104 and EventRecordID > %d]]",service,after))
+ h,_,e:=query.Call(0,uintptr(unsafe.Pointer(channel)),uintptr(unsafe.Pointer(expression)),0x101)
+ if h==0{return nil,fmt.Errorf("FI operational EvtQuery: %v",e)}
+ defer closeEvent.Call(h)
+ now:=time.Now().UTC()
+ out:=make([]OperationalEvent,0,limit)
+ for len(out)<limit{
+  var event uintptr
+  var count uint32
+  ok,_,e:=next.Call(h,1,uintptr(unsafe.Pointer(&event)),0,0,uintptr(unsafe.Pointer(&count)))
+  if ok==0{
+   if errors.Is(e,syscall.Errno(259)){break}
+   return nil,fmt.Errorf("FI operational EvtNext: %v",e)
+  }
+  if count!=1||event==0{return nil,errors.New("invalid FI operational event handle")}
+  raw,err:=readXML(event)
+  closeEvent.Call(event)
+  if err!=nil{return nil,err}
+  item,err:=decodeOperationalEvent(raw,service,after,now)
+  if err!=nil{return nil,err}
+  out=append(out,item)
+  after=item.RecordID
+ }
+ return out,nil
 }

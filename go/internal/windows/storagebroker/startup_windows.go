@@ -270,6 +270,8 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
   mark("listener-ready")
   ready()
   joined.Add(1)
+  go func(){defer joined.Done();runAuthorityOperationalSamples(child,a,c.SourceID,inventory)}()
+  joined.Add(1)
   go func(){defer joined.Done();securityCleanup.run(child)}()
   for _,b:=range baselineCleanup{joined.Add(1);go func(b *baselineWorkingCleanup){defer joined.Done();b.run(child)}(b)}
   for _,t:=range cleanup{joined.Add(1);go func(t *usnRetirementTransaction){defer joined.Done();t.run(child)}(t)}
