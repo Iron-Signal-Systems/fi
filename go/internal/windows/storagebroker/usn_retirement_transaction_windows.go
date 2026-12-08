@@ -42,6 +42,7 @@ type usnRetirementTransaction struct{
  idleBoundary usncapture.Cursor
  idleUntil time.Time
  schedule config.RetirementSettings
+ archiveConfig *StartupConfig
 }
 func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,roots []ficustody.BoundedRootWitness,drive string)(*usnRetirementTransaction,error){
  if a==nil||c.SourceScopes[drive]==""{return nil,ficustody.ErrAccountingAccess}
@@ -65,7 +66,9 @@ func newUSNRetirementTransaction(a *ficustody.StorageAccounting,c StartupConfig,
  if _,err:=ficustody.InspectBoundedRetirementState(working,c.Writers);err!=nil{return nil,err}
  schedule:=c.Retirement
  if err:=schedule.Resolve();err!=nil{return nil,err}
- return &usnRetirementTransaction{schedule:schedule,a:a,working:working,writers:c.Writers,scope:scope,source:source,state:state,accountingID:scopes[usncapture.RetentionSourceLane].workingRootID(),verify:verify,original:seed.Source},nil
+ t:=&usnRetirementTransaction{schedule:schedule,a:a,working:working,writers:c.Writers,scope:scope,source:source,state:state,accountingID:scopes[usncapture.RetentionSourceLane].workingRootID(),verify:verify,original:seed.Source}
+ if c.SharedSpillover&&!sourceOnly{t.archiveConfig=&c}
+ return t,nil
 }
 func(t *usnRetirementTransaction)rootID()string{if t.accountingID!=""{return t.accountingID};return t.metadataRootID()}
 func(t *usnRetirementTransaction)metadataRootID()string{return strings.ToLower(t.working.Identity.FinalPath)}
@@ -127,6 +130,13 @@ func(t *usnRetirementTransaction)cleanup(ctx context.Context,r usncapture.Bounde
  var reclaimed uint64
  remaining,err:=usncapture.RemainingBoundedRetirementFiles(t.source,r)
  if err!=nil{return 0,err}
+ reclaimed,err=t.cleanupExactFiles(ctx,remaining)
+ if err!=nil{return reclaimed,err}
+ if remaining,err:=usncapture.RemainingBoundedRetirementFiles(t.source,r);err!=nil||len(remaining)!=0{return reclaimed,errors.Join(err,ficustody.ErrReclamationProof)}
+ return reclaimed,nil
+}
+func(t *usnRetirementTransaction)cleanupExactFiles(ctx context.Context,remaining []usncapture.RetirementFile)(uint64,error){
+ var reclaimed uint64
  for _,file:=range remaining{
   if err:=ctx.Err();err!=nil{return reclaimed,err}
   f:=file
@@ -144,7 +154,6 @@ func(t *usnRetirementTransaction)cleanup(ctx context.Context,r usncapture.Bounde
   if err!=nil{return reclaimed,err}
   reclaimed+=n
  }
- if remaining,err:=usncapture.RemainingBoundedRetirementFiles(t.source,r);err!=nil||len(remaining)!=0{return reclaimed,errors.Join(err,ficustody.ErrReclamationProof)}
  return reclaimed,nil
 }
 
@@ -178,6 +187,19 @@ func(t *usnRetirementTransaction)step(ctx context.Context)(reclaimed uint64,adva
   }
  }()
  err=ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
+  if t.archiveConfig!=nil{
+   reclaimed,advanced,err=t.stepRawArchiveGuarded(ctx,dir)
+   if err==nil&&!advanced{
+    prior,_,e:=readRawArchiveFloorState(dir,t.source,false)
+    if e!=nil{return e}
+    before:=t.original
+    if prior!=nil{before=prior.After()}
+    caught,e:=usncapture.RetirementSourceCaughtUp(t.source,before)
+    if e!=nil{return e}
+    if caught{idle=before}
+   }
+   return err
+  }
   prior,old,err:=t.readFloor(dir)
   if err!=nil{return err}
   if prior!=nil{
@@ -217,6 +239,7 @@ func(t *usnRetirementTransaction)recoverCommitted(ctx context.Context)error{
 // Caller owns the exclusive native cleanup guard.
 func(t *usnRetirementTransaction)recoverCommittedGuarded(ctx context.Context)error{
  return ficustody.WithPinnedBoundedRetirementState(t.working,t.writers,func(dir string)error{
+  if t.archiveConfig!=nil{return t.recoverRawArchiveGuarded(ctx,dir)}
   prior,_,err:=t.readFloorWithHistory(dir,true)
   if err!=nil||prior==nil{return err}
   _,err=t.cleanup(ctx,*prior)
