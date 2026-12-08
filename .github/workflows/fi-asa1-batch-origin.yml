@@ -1,0 +1,49 @@
+name: FI ASA-1 batch origin PostgreSQL18 candidate
+on:
+  push:
+    paths:
+      - 'go/internal/recordingest/asa1_batch_origin*'
+      - 'database/candidates/0019_asa1_batch_origin*'
+      - '.github/workflows/fi-asa1-batch-origin.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-pg18:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: fi
+          POSTGRES_PASSWORD: isolated-fi-asa1-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d fi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      FI_ASA1_DISPOSABLE_PG: "1"
+      FI_ASA1_DISPOSABLE_PG_DSN: "postgres://postgres:isolated-fi-asa1-ci@127.0.0.1:5432/fi?sslmode=disable"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Match candidate SQL assets
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          code=Path('go/internal/recordingest/asa1_batch_origin.go').read_text()
+          for suffix,name in [('','asa1BatchOriginCandidate'),('_rollback','asa1BatchOriginRollback')]:
+              sql=Path('database/candidates/0019_asa1_batch_origin'+suffix+'.sql').read_text()
+              assert re.search(r'const '+name+r' = `([\s\S]*?)`',code).group(1)==sql
+          PY
+      - name: PostgreSQL18 native batch identity registration
+        working-directory: go
+        run: go test -tags fi_c1_sor_dev -count=1 -v -run '^TestASA1BatchRegistrationPostgres18$' ./internal/recordingest
