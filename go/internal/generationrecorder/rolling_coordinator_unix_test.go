@@ -92,6 +92,14 @@ func TestRollingCoordinatorSessionRetryAndWrongOrder(t *testing.T){
     client,_,done=connect("ambiguous",entries[:1],cfg)
     if _,err=transportgeneration.ReadRollingBatchReply(client);err==nil{t.Fatal("recorded-only ACK without B authority")}
     if err=<-done;err==nil{t.Fatal("ambiguous recorded-only state accepted")}
+    // Isolated receiver-only recovery may restore exact retained custody.
+    cfg.RecoverRecordedOnly=true
+    client,session,done=connect("receiver-recovery",entries[:1],cfg)
+    decision(client,session,0,transportgeneration.RollingReplyAlreadyRecorded)
+    if err=<-done;err!=nil{t.Fatal(err)}
+    if names,err:=q.Names(2);err!=nil||len(names)!=2{t.Fatal("retained original not recovered")}
+    cfg.RecoverRecordedOnly=false
+    if err=os.Remove(filepath.Join(q.dir,rollingRecordedName(sourceID,ids[0])));err!=nil{t.Fatal(err)}
     // Simulate a future exact durable B authority; do not recreate READY.
     cfg.Accepted=func(_ context.Context,r RollingRecordedReceipt,h string)(bool,error){return r.Original.Entry==entries[0]&&len(h)==64,nil}
     client,session,done=connect("accepted-retry",entries[:1],cfg)

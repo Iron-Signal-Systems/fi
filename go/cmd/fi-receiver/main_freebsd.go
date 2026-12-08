@@ -252,6 +252,7 @@ func runTransportCommand() {
     rollingManifest:=flags.String("rolling-max-manifest-bytes","1m","maximum original manifest bytes")
     rollingEnvelope:=flags.String("rolling-max-envelope-bytes","75g","maximum original bytes in a signed inventory")
     rollingWire:=flags.String("rolling-max-wire-bytes","1g","maximum encoded data framing bytes per batch")
+    rollingFree:=flags.String("rolling-min-free-bytes","10g","minimum available custody and ledger filesystem space")
     rollingCPU:=flags.Int("rolling-cpu-target-percent",85,"host CPU threshold for adaptive batch worker growth")
     rollingDecoder:=flags.Int("rolling-decoder-concurrency",4,"zstd concurrency per active batch, 1..4")
     rollingTimeout:=flags.Duration("rolling-session-timeout",time.Hour,"maximum rolling session duration")
@@ -421,7 +422,7 @@ func runTransportCommand() {
         receiverConfig.Rolling=&transportreceiver.RollingListenerConfig{
             CustodyRoot:*rollingCustody,RecordedRoot:*rollingRecorded,
             MaxEnvelopeBytes:parseSize("rolling-max-envelope-bytes",*rollingEnvelope),MaxWireBytes:parseSize("rolling-max-wire-bytes",*rollingWire),MaxBatchDataBytes:parseSize("rolling-max-batch-data-bytes",*rollingData),MaxManifestBytes:parseSize("rolling-max-manifest-bytes",*rollingManifest),
-            DecoderConcurrency:*rollingDecoder,CPUTargetPercent:*rollingCPU,SessionTimeout:*rollingTimeout,
+            DecoderConcurrency:*rollingDecoder,CPUTargetPercent:*rollingCPU,MinFreeBytes:parseSize("rolling-min-free-bytes",*rollingFree),SessionTimeout:*rollingTimeout,
             Intake:generationrecorder.RollingIntakeLimits{MinWorkers:*rollingMin,MaxWorkers:*rollingMax,MaxInFlightBytes:parseSize("rolling-inflight-bytes",*rollingBytes),GrowthInterval:*rollingGrowth,IdleRetirement:*rollingIdle},
         }
     }else{

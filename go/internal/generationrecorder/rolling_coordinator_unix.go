@@ -74,6 +74,10 @@ type RollingSessionConfig struct{
     MaxWireData uint64
     DecoderConcurrency int
     Accepted RollingAcceptedLookup
+    // Receiver-only isolated test mode: no B or reclamation exists. Under
+    // batch ownership, exact retained original can restore a missing READY.
+    RecoverRecordedOnly bool
+    ReserveStorage func(uint64)(func(),error)
     // Notification after a successful individual wire reply. Connection-
     // local counters are the listener's responsibility; callback must not
     // mutate custody or block. Receipt remains durable if ACK write fails.
@@ -89,6 +93,7 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
     if c==nil||ctx==nil||r==nil||w==nil||cfg.MaxDataBytes==0||cfg.MaxWireData<4||cfg.MaxWireData>cfg.Receive.MaxEncodedBytes||cfg.DecoderConcurrency<1||cfg.DecoderConcurrency>4{
         return errors.New("rolling coordinator: invalid session configuration")
     }
+    if cfg.RecoverRecordedOnly&&cfg.Accepted!=nil{return errors.New("rolling coordinator: receiver-only recovery cannot coexist with B authority")}
     if err:=validateConfig(cfg.Semantic);err!=nil{return err}
     reader:=bufio.NewReaderSize(r,4096)
     signed,err:=transportgeneration.ReadRollingInventory(reader)
@@ -130,6 +135,15 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
                 // Only the exact independent B acceptance can authorize
                 // already_recorded here. Recovery of unaccepted recorded-
                 // only originals remains a separate startup reconciler.
+                if cfg.RecoverRecordedOnly{
+                    if err:=transportgeneration.VerifyRetainedRollingOriginal(c.custodyRoot,verified,prior.Original);err!=nil{return err}
+                    if err:=syncReceiverVerifiedDirectory(c.queue.ledger.root);err!=nil{return err}
+                    restored,err:=c.queue.publish(prior)
+                    if err!=nil{return err}
+                    if err=reply(transportgeneration.RollingReplyAlreadyRecorded,restored.ReceiptSHA256);err!=nil{return err}
+                    if cfg.OnAcknowledged!=nil{cfg.OnAcknowledged(prior,true)}
+                    return nil
+                }
                 if cfg.Accepted==nil{return errors.New("rolling coordinator: recorded-only state needs reconciliation")}
                 raw,err:=marshalRollingRecorded(prior)
                 if err!=nil{return err}
@@ -154,6 +168,12 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
             release,err:=c.intake.acquire(ctx,entry.DataBytes+entry.ManifestBytes)
             if err!=nil{return err}
             defer release()
+            if cfg.ReserveStorage!=nil{
+                releaseStorage,err:=cfg.ReserveStorage(entry.DataBytes+entry.ManifestBytes)
+                if err!=nil{return err}
+                if releaseStorage==nil{return errors.New("rolling coordinator: missing storage reservation release")}
+                defer releaseStorage()
+            }
             if store==nil{
                 store,err=transportgeneration.NewRollingOriginalStore(c.custodyRoot,verified)
                 if err!=nil{return err}

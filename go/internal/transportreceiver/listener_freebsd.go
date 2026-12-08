@@ -42,6 +42,7 @@ type Config struct {
     Rolling *RollingListenerConfig
     rollingCoordinator *generationrecorder.RollingBatchCoordinator
     rollingCPU *rollingCPUPolicy
+    rollingDisk *rollingDiskGuard
 	BatchCRL                    *x509.RevocationList
 	BatchIssuer                 *x509.Certificate
 	BindAddress                 string

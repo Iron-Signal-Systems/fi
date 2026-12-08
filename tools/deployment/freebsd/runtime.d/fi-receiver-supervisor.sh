@@ -94,6 +94,7 @@ case "${fi_receiver_rolling_enable:-NO}" in
             -rolling-max-manifest-bytes "${fi_receiver_rolling_max_manifest_bytes:-1m}" \
             -rolling-max-envelope-bytes "${fi_receiver_rolling_max_envelope_bytes:-75g}" \
             -rolling-max-wire-bytes "${fi_receiver_rolling_max_wire_bytes:-1g}" \
+            -rolling-min-free-bytes "${fi_receiver_rolling_min_free_bytes:-10g}" \
             -rolling-cpu-target-percent "${fi_receiver_rolling_cpu_target_percent:-85}" \
             -rolling-decoder-concurrency "${fi_receiver_rolling_decoder_concurrency:-4}" \
             -rolling-session-timeout "${fi_receiver_rolling_session_timeout:-1h}" \

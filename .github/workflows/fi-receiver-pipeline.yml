@@ -33,7 +33,7 @@ jobs:
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum
       - name: Transport and recorder regression tests
-        run: go test -race -count=1 ./internal/transportencoding ./internal/transportgeneration ./internal/generationrecorder
+        run: go test -race -count=1 ./internal/transportencoding ./internal/transportgeneration ./internal/generationrecorder ./internal/transportreceiver ./cmd/fi-receiver
       - name: FreeBSD receiver build and test compilation
         run: |
           set -eu

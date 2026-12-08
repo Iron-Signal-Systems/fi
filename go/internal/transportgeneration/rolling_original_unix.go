@@ -196,3 +196,28 @@ func(s *RollingOriginalStore)exactExisting(dir string,want RollingOriginalReceip
     }
     return prior,nil
 }
+
+
+// VerifyRetainedRollingOriginal is recovery-only. A freshly authenticated
+// inventory must authorize the exact original identity and both hashes.
+// Revalidate retained files, rather than accepting metadata alone. Never
+// create a new proof, decompress or replace the original. The caller must
+// exclude concurrent reclamation and establish semantic receipt authority.
+func VerifyRetainedRollingOriginal(root string,v *VerifiedBatchInventory,want RollingOriginalReceipt)error{
+    if v==nil||want.Version!=rollingCustodyVersion||v.sourceID!=want.SourceID{return errors.New("rolling recovery: original source mismatch")}
+    entry,ok:=v.entries[want.Entry.BatchID]
+    if !ok||entry!=want.Entry{return errors.New("rolling recovery: original not authorized by current inventory")}
+    if !filepath.IsAbs(root)||filepath.Clean(root)!=root{return errors.New("rolling recovery: absolute clean root required")}
+    resolved,err:=filepath.EvalSymlinks(root)
+    if err!=nil{return err}
+    if resolved!=root{return errors.New("rolling recovery: symlink root forbidden")}
+    st,err:=os.Lstat(root)
+    if err!=nil{return err}
+    shared:=st.Mode().Perm()==0750&&st.Mode()&os.ModeSetgid!=0
+    if !st.IsDir()||(!shared&&st.Mode().Perm()!=0700){return errors.New("rolling recovery: unsafe custody root")}
+    store:=&RollingOriginalStore{root:root,shared:shared,inventory:v}
+    actual,err:=store.exactExisting(filepath.Join(root,rollingBatchObjectName(want.SourceID,want.Entry.BatchID)),want)
+    if err!=nil{return err}
+    if actual!=want{return errors.New("rolling recovery: original receipt differs from durable semantic receipt")}
+    return syncGenerationCustodyDirectory(root)
+}

@@ -28,6 +28,7 @@ type RollingListenerConfig struct{
     MaxEnvelopeBytes,MaxWireBytes,MaxBatchDataBytes,MaxManifestBytes uint64
     DecoderConcurrency int
     CPUTargetPercent int
+    MinFreeBytes uint64
     SessionTimeout time.Duration
     Intake generationrecorder.RollingIntakeLimits
 }
@@ -65,6 +66,7 @@ func validateRollingListener(config Config)error{
        r.DecoderConcurrency<1||r.DecoderConcurrency>4||r.SessionTimeout<time.Minute||r.SessionTimeout>24*time.Hour{
         return errors.New("FI rolling transport limits invalid or batch exceeds independent byte budget")
     }
+    if r.MinFreeBytes==0{return errors.New("FI rolling free-space floor must be positive")}
     if r.CPUTargetPercent<1||r.CPUTargetPercent>100{return errors.New("FI rolling CPU growth threshold must be 1..100 percent")}
     if r.Intake.MinWorkers<1||r.Intake.MaxWorkers<r.Intake.MinWorkers||r.Intake.MaxWorkers>128||r.Intake.GrowthInterval<=0||r.Intake.IdleRetirement<=0{return errors.New("FI rolling adaptive worker limits invalid")}
     limit:=config.MaxConcurrentConnections
@@ -82,6 +84,7 @@ func prepareRollingListener(config *Config)error{
     r.Intake.AllowGrowth=func()bool{return cpu.allow(time.Now())&&(previousPolicy==nil||previousPolicy())}
     config.Rolling=&r
     config.rollingCPU=cpu
+    config.rollingDisk=newRollingDiskGuard(r.MinFreeBytes,func()(uint64,error){return rollingAvailableBytes(r.CustodyRoot,r.RecordedRoot)})
     ledger,err:=generationrecorder.NewRollingRecordedLedger(r.RecordedRoot)
     if err!=nil{return err}
     queue,err:=generationrecorder.NewRollingReadyQueue(ledger)
@@ -101,6 +104,7 @@ func receiveRollingAuthenticated(ctx context.Context,reader io.Reader,writer io.
         Semantic:generationrecorder.Config{MaxManifestBytes:r.MaxManifestBytes},
         MaxDataBytes:r.MaxBatchDataBytes,MaxWireData:r.MaxWireBytes,DecoderConcurrency:r.DecoderConcurrency,
         // No B authority or reclamation for this receiver-only candidate.
+        RecoverRecordedOnly:true,ReserveStorage:config.rollingDisk.reserve,
         OnAcknowledged:func(receipt generationrecorder.RollingRecordedReceipt,retry bool){
             if retry{result.RollingRetryBatches++}else{
                 result.RollingNewBatches++
@@ -115,6 +119,10 @@ func receiveRollingAuthenticated(ctx context.Context,reader io.Reader,writer io.
     if config.rollingCPU!=nil{
         s:=config.rollingCPU.snapshot()
         fmt.Printf("FI RECEIVER ROLLING CPU target_percent=%d sample_valid=%t utilization_percent=%d growth_holds=%d unavailable=%d\n",r.CPUTargetPercent,s.valid,s.utilization,s.holds,s.unavailable)
+    }
+    if config.rollingDisk!=nil{
+        s:=config.rollingDisk.snapshot()
+        fmt.Printf("FI RECEIVER ROLLING DISK min_free_bytes=%d available_bytes=%d reserved_bytes=%d holds=%d unavailable=%d\n",r.MinFreeBytes,s.available,s.reserved,s.holds,s.unavailable)
     }
     return result,err
 }
