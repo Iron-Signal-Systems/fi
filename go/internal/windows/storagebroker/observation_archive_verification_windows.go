@@ -35,6 +35,15 @@ func verifyObservationArchive(ctx context.Context,c StartupConfig,working ficust
 // The authority receipt publisher runs within the pinned native archive
 // callback, not after its handles have been released.
 func verifyObservationArchivePinned(ctx context.Context,c StartupConfig,working ficustody.BoundedRootWitness,before usncapture.Cursor,commit func(verifiedObservationArchive,usncapture.BoundedSourceSeed)error)(verifiedObservationArchive,error){
+ return withVerifiedObservationArchiveCandidate(ctx,c,working,before,func(v verifiedObservationArchive,seed usncapture.BoundedSourceSeed,_ ficustody.BoundedProducerLane,_,_ []byte)error{
+  if commit!=nil{return commit(v,seed)}
+  return nil
+ })
+}
+
+// The producer candidate is pinned throughout the authority callback.
+// It is never itself the retained custody named in a durable receipt.
+func withVerifiedObservationArchiveCandidate(ctx context.Context,c StartupConfig,working ficustody.BoundedRootWitness,before usncapture.Cursor,commit func(verifiedObservationArchive,usncapture.BoundedSourceSeed,ficustody.BoundedProducerLane,[]byte,[]byte)error)(verifiedObservationArchive,error){
  var zero verifiedObservationArchive
  if ctx==nil||!c.SharedSpillover||working.Spec.Role!=ficustody.BoundedWorkingRoot||c.SourceScopes[working.Spec.Drive]!=before.ScopeID||
   !strings.EqualFold(working.VolumeGUID,before.VolumeIdentity.VolumeGUID)||!strings.EqualFold(c.SourceGUIDs[working.Spec.Drive],working.VolumeGUID){return zero,ficustody.ErrAccountingAccess}
@@ -53,7 +62,7 @@ func verifyObservationArchivePinned(ctx context.Context,c StartupConfig,working 
   raw,err:=json.Marshal(custodyRouteIntent{custodyRouteVersion,key,ficustody.SpilloverDestination,w.SHA256,w.Bytes})
   if err!=nil||!bytes.Equal(intent,raw){return errors.Join(err,ficustody.ErrReclamationProof)}
   out=verifiedObservationArchive{Key:key,Witness:w,Native:native}
-  if commit!=nil{return commit(out,seed)}
+  if commit!=nil{return commit(out,seed,lane,intent,payload)}
   return nil
  })
  if err!=nil{return zero,err}

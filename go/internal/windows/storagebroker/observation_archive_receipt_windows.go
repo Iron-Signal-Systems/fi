@@ -23,13 +23,13 @@ import(
  "golang.org/x/sys/windows"
 )
 
-const observationArchiveReceiptVersion="fi-authority-observation-archive/1"
+const observationArchiveReceiptVersion="fi-authority-observation-archive/2"
 const maxObservationArchiveReceiptBytes=32<<10
 
 // ObservationArchiveReceipt is a local authority witness, not a sender
 // ACK, consumer checkpoint or retirement floor. In particular, native
-// archive content MUST be revalidated under a pin before future use;
-// the current producer-owned archive is not yet authority-frozen.
+// archive content MUST be revalidated under a pin before future use.
+// Only the authority-controlled replacement may be named here.
 type ObservationArchiveReceipt struct{
  Version string
  Key string
@@ -65,7 +65,7 @@ func validateArchiveReceipt(r ObservationArchiveReceipt,before usncapture.Cursor
   w.Version!="fi-usn-observation-archive/1"||w.Before!=before||normalized!=before||next<=start||strconv.FormatUint(next,10)!=after.NextUSN||
   !archiveReceiptHash(w.SourceReceiptSHA256)||!archiveReceiptHash(w.SHA256)||w.Bytes==0||w.Bytes>512<<20||
   r.Native.FileIndex==0||!strings.HasPrefix(strings.ToLower(r.Native.FinalPath),`\\?\volume{`)||
-  !strings.HasSuffix(strings.ToLower(r.Native.FinalPath),`\.fi-route-`+key+".payload"){return ficustody.ErrReclamationProof}
+  !strings.HasSuffix(strings.ToLower(r.Native.FinalPath),`\`+ficustody.ProtectedUSNArchiveDirectoryName+`\.fi-route-`+key+".payload"){return ficustody.ErrReclamationProof}
  digest,err:=archiveReceiptDigest(r)
  if err!=nil||r.SHA256!=digest{return errors.Join(err,ficustody.ErrReclamationProof)}
  return nil
@@ -141,12 +141,37 @@ func commitObservationArchiveReceipt(ctx context.Context,a *ficustody.StorageAcc
  if err!=nil{return out,err}
  defer func(){if err:=guard.Close();err!=nil{out=ObservationArchiveReceipt{};retErr=errors.Join(retErr,err)}}()
  err=ficustody.WithPinnedBoundedRetirementState(working,c.Writers,func(dir string)error{
-  _,err:=verifyObservationArchivePinned(ctx,c,working,before,func(v verifiedObservationArchive,seed usncapture.BoundedSourceSeed)error{
+  // Recover a previously committed exact receipt directly from protected
+  // custody, even when the producer candidate is no longer present.
+  lane,err:=c.Placement.Lane(working.Spec.Drive,ficustody.USNProducer)
+  if err!=nil||lane.WorkingRoot!=working.Spec.Path{return errors.Join(err,ficustody.ErrAccountingAccess)}
+  if working.Spec.Role!=ficustody.BoundedWorkingRoot||c.SourceScopes[working.Spec.Drive]!=before.ScopeID||
+   !strings.EqualFold(working.VolumeGUID,before.VolumeIdentity.VolumeGUID)||!strings.EqualFold(c.SourceGUIDs[working.Spec.Drive],working.VolumeGUID){return ficustody.ErrAccountingAccess}
+  seed,err:=usncapture.ReadBoundedSourceSeed(filepath.Join(lane.Producer.Capture,before.ScopeID))
+  if err!=nil{return err}
+  if seed.Source.ScopeID!=before.ScopeID||seed.Source.JournalID!=before.JournalID||seed.Source.VolumeIdentity!=before.VolumeIdentity{return ficustody.ErrReclamationProof}
+  prior,exists,err:=lookupArchiveReceipt(dir,before,seed.WitnessSHA256)
+  if err!=nil{return err}
+  if exists{
+   return ficustody.WithPinnedProtectedUSNArchive(ctx,c.Placement,c.Writers,lane,c.SourceGUIDs[c.Placement.SenderPool.Drive],prior.Key,func(intent,payload []byte,native ficustody.IndependentObjectWitness)error{
+    if _,err:=decodeReceiptedObservationArchive(ctx,before,seed.WitnessSHA256,prior,intent,payload,native);err!=nil{return err}
+    out=prior
+    return nil
+   })
+  }
+  _,err=withVerifiedObservationArchiveCandidate(ctx,c,working,before,func(v verifiedObservationArchive,seed usncapture.BoundedSourceSeed,lane ficustody.BoundedProducerLane,intent,payload []byte)error{
+   native,err:=copyProtectedUSNArchive(ctx,a,c,lane,v.Key,intent,payload)
+   if err!=nil{return err}
+   v.Native=native
    r,err:=newArchiveReceipt(v,seed)
    if err!=nil{return err}
-   if err:=publishArchiveReceipt(a,working,dir,r);err!=nil{return err}
-   out=r
-   return nil
+   // Retain the protected native handle through receipt publication.
+   return ficustody.WithPinnedProtectedUSNArchive(ctx,c.Placement,c.Writers,lane,c.SourceGUIDs[c.Placement.SenderPool.Drive],r.Key,func(gotIntent,gotPayload []byte,gotNative ficustody.IndependentObjectWitness)error{
+    if gotNative!=r.Native||!bytes.Equal(gotIntent,intent)||!bytes.Equal(gotPayload,payload){return ficustody.ErrReclamationProof}
+    if err:=publishArchiveReceipt(a,working,dir,r);err!=nil{return err}
+    out=r
+    return nil
+   })
   })
   return err
  })

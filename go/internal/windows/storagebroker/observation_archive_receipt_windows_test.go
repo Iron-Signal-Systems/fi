@@ -25,7 +25,7 @@ func archiveReceiptFixture(t *testing.T)ObservationArchiveReceipt{
  after:=before;after.NextUSN="20"
  key,err:=usncapture.ObservationArchiveKey(before)
  if err!=nil{t.Fatal(err)}
- v:=verifiedObservationArchive{Key:key,Witness:usncapture.ObservationArchiveWitness{Version:"fi-usn-observation-archive/1",Before:before,After:after,SourceReceiptSHA256:strings.Repeat("b",64),SHA256:strings.Repeat("c",64),Bytes:100},Native:ficustody.IndependentObjectWitness{FinalPath:volume.VolumeGUID+`pool\.fi-spillover\g-usn\.fi-route-`+key+".payload",FileIndex:1}}
+ v:=verifiedObservationArchive{Key:key,Witness:usncapture.ObservationArchiveWitness{Version:"fi-usn-observation-archive/1",Before:before,After:after,SourceReceiptSHA256:strings.Repeat("b",64),SHA256:strings.Repeat("c",64),Bytes:100},Native:ficustody.IndependentObjectWitness{FinalPath:volume.VolumeGUID+`pool\.fi-spillover\g-usn\.fi-archive\.fi-route-`+key+".payload",FileIndex:1}}
  r,err:=newArchiveReceipt(v,usncapture.BoundedSourceSeed{WitnessSHA256:strings.Repeat("a",64)})
  if err!=nil{t.Fatal(err)}
  return r
@@ -75,4 +75,14 @@ func TestArchiveLookupNeverFallsBackOnProvisionalOrCorruptReceipt(t *testing.T){
  if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
  got,exists,err:=lookupArchiveReceipt(dir,r.Archive.Before,r.SourceSeedSHA256)
  if err!=nil||!exists||got!=r{t.Fatal(got,exists,err)}
+}
+
+
+func TestArchiveReceiptRejectsProducerOwnedCandidateEvenWithValidDigest(t *testing.T){
+ r:=archiveReceiptFixture(t)
+ r.Native.FinalPath=strings.Replace(r.Native.FinalPath,`\.fi-archive\`,`\`,1)
+ var err error
+ r.SHA256,err=archiveReceiptDigest(r)
+ if err!=nil{t.Fatal(err)}
+ if err:=validateArchiveReceipt(r,r.Archive.Before,r.SourceSeedSHA256);err==nil{t.Fatal("producer-owned candidate admitted as retained custody")}
 }

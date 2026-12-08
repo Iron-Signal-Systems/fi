@@ -88,7 +88,7 @@ func readVerifiedObservationArchiveForRole(ctx context.Context,c StartupConfig,w
   receipt,exists,err:=lookupArchiveReceipt(dir,before,seed.WitnessSHA256)
   if err!=nil{return err}
   if !exists{return nil}
-  err=ficustody.WithPinnedSpilloverEvidence(ctx,c.Placement,c.Writers,peer,c.SourceGUIDs[c.Placement.SenderPool.Drive],receipt.Key,func(intent,payload []byte,native ficustody.IndependentObjectWitness)error{
+  err=ficustody.WithPinnedProtectedUSNArchive(ctx,c.Placement,c.Writers,peer,c.SourceGUIDs[c.Placement.SenderPool.Drive],receipt.Key,func(intent,payload []byte,native ficustody.IndependentObjectWitness)error{
    var e error
    group,e=decodeReceiptedObservationArchive(ctx,before,seed.WitnessSHA256,receipt,intent,payload,native)
    return e
