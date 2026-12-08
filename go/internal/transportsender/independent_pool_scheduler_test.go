@@ -5,6 +5,7 @@ package transportsender
 import (
  "context"
  "errors"
+ "fmt"
  "os"
  "path/filepath"
  "strings"
@@ -159,4 +160,15 @@ func TestPoolRolloverFreezesCompleteReleasedBacklog(t *testing.T){
  if err=rolloverIndependentPoolLane(ctx,c,lane,p);err!=nil{t.Fatal(err)}
  works,err=ListIndependentPoolWork(lane.ClaimRoot,sourceID)
  if err!=nil||len(works)!=2||calls!=2{t.Fatalf("next rollover did not admit retained batch: works=%d calls=%d err=%v",len(works),calls,err)}
+}
+
+func TestIndependentPoolCapacityDenialDoesNotHideCustodyFailure(t *testing.T){
+ capacity:=fmt.Errorf("reservation refused: %w",ErrIndependentPoolCapacity)
+ poison:=errors.New("accounting settlement uncertain")
+ for _,err:=range []error{ErrIndependentPoolCapacity,capacity,errors.Join(capacity,ErrIndependentPoolCapacity)}{
+  if !isIndependentPoolCapacityDenial(err){t.Fatalf("ordinary backpressure rejected: %v",err)}
+ }
+ for _,err:=range []error{nil,poison,errors.Join(capacity,poison),fmt.Errorf("operation: %w",errors.Join(capacity,poison)),errors.Join(poison,capacity)}{
+  if isIndependentPoolCapacityDenial(err){t.Fatalf("uncertain custody treated as backpressure: %v",err)}
+ }
 }
