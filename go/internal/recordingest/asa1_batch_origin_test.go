@@ -122,6 +122,41 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         defer tx.Rollback(context.Background())
         return asa1CheckSelectiveInterval(ctx,tx,"test.invalid",batch,[]c1V1Demand{d})
     }
+    // Upgrade the fixture's selective FK to the original volume header.
+    exec(sorPostgreSQLDatabaseMigration0015Asset)
+    var objectID int64
+    err=conn.QueryRow(ctx,`INSERT INTO fi.ntfs_object(ntfs_volume_id,identity_method_version,file_reference_number,sequence_number)
+      VALUES($1,'file-method',42,2) RETURNING ntfs_object_id`,volumeID).Scan(&objectID)
+    if err!=nil{t.Fatal(err)}
+    var observationID int64
+    err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
+      VALUES($1,1,'fi-spool-record/0.1','USNSelectiveObservation','governed-test',now(),10,decode(repeat('f',64),'hex'),'test') RETURNING source_record_id`,childID).Scan(&observationID)
+    if err!=nil{t.Fatal(err)}
+    project:=func(eligible bool,batchID int64){
+        t.Helper()
+        for _,bulk:=range []bool{false,true}{
+            tx,e:=conn.Begin(ctx)
+            if e!=nil{t.Fatal(e)}
+            func(){
+                defer tx.Rollback(context.Background())
+                var parents,triggers int64
+                if bulk{
+                    payload,e:=json.Marshal([]c1SelectiveBulkInput{{ID:observationID,Capture:"volume-test",Scope:"governed-test",Volume:volumeID,Root:objectID,Object:objectID,Journal:"1",Start:"100",End:"200",Digest:strings.Repeat("c",64),At:time.Now().UTC(),Status:"Unavailable",Reason:"fixture",Triggers:[]string{"104"}}})
+                    if e!=nil{t.Fatal(e)}
+                    var proven bool
+                    e=tx.QueryRow(ctx,asa1SelectiveBulkSQL,"test.invalid",string(payload),int64(1),batchID).Scan(&proven,&parents,&triggers)
+                    if e!=nil||proven!=eligible{t.Fatalf("bulk eligible=%t proven=%t: %v",eligible,proven,e)}
+                }else{
+                    digest,_:=hex.DecodeString(strings.Repeat("c",64))
+                    e=tx.QueryRow(ctx,asa1SelectiveSingleSQL,observationID,"test.invalid","volume-test","governed-test",volumeID,objectID,objectID,"1","100","200",digest,time.Now().UTC(),"Unavailable","fixture","",false,false,1,[]string{"104"},batchID).Scan(&parents,&triggers)
+                    if e!=nil{t.Fatal(e)}
+                }
+                want:=int64(0);if eligible{want=1}
+                if parents!=want||triggers!=want{t.Fatalf("projection bulk=%t eligible=%t parents=%d triggers=%d",bulk,eligible,parents,triggers)}
+            }()
+        }
+    }
+    project(false,childID)
     if err=check(childID,demand);!errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("unaccepted external origin: %v",err)}
     if err=check(first.SQLBatchID,demand);err!=nil{t.Fatalf("current committed origin: %v",err)}
     // Simulated B marker with wrong receipt must not satisfy external
@@ -140,6 +175,8 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // Disposable fixture correction only.
     if _,err=conn.Exec(ctx,"DELETE FROM fi.asa1_batch_acceptance WHERE source_batch_id=$1",first.SQLBatchID);err!=nil{t.Fatal(err)}
     marker(true)
+    project(true,childID)
+    project(false,first.SQLBatchID)
     if err=check(childID,demand);err!=nil{t.Fatalf("exact accepted origin: %v",err)}
     demand.counts=map[string]int64{"104":2}
     if err=check(childID,demand);err==nil||errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("missing occurrence in complete interval not rejected: %v",err)}

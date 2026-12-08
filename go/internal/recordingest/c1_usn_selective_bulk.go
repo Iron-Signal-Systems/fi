@@ -250,7 +250,14 @@ func c1ProjectSelectiveBulkWithLimits(ctx context.Context,tx pgx.Tx,sourceID str
     }
     var proven bool
     var parents,triggers int64
-    if err=tx.QueryRow(ctx,c1SelectiveBulkSQL,sourceID,string(encoded),int64(len(items))).Scan(&proven,&parents,&triggers);err!=nil{
+    query:=c1SelectiveBulkSQL
+    args:=[]any{sourceID,string(encoded),int64(len(items))}
+    if batchID,ok:=ctx.Value(asa1ProjectionBatchKey{}).(int64);ok{
+        if batchID<=0{return errors.New("ASA-1 selective: invalid native batch identity")}
+        query=asa1SelectiveBulkSQL
+        args=append(args,batchID)
+    }
+    if err=tx.QueryRow(ctx,query,args...).Scan(&proven,&parents,&triggers);err!=nil{
         return fmt.Errorf("FI C1 selective bulk SQL: %w",err)
     }
     if !proven||parents!=int64(len(items))||triggers!=expected{
@@ -267,3 +274,120 @@ func c1ProjectSelectiveBulkWithLimits(ctx context.Context,tx pgx.Tx,sourceID str
     }
     return nil
 }
+
+// Same typed INSERT and trigger multiplicity as legacy bulk, but exact
+// native batch provenance and independently accepted external origins.
+const asa1SelectiveBulkSQL = `
+WITH input AS MATERIALIZED (
+ SELECT * FROM jsonb_to_recordset($2::jsonb) AS i(
+ id bigint,capture text,scope text,volume bigint,root bigint,object bigint,
+ journal numeric,start_usn numeric,next_usn numeric,digest text,observed_at timestamptz,
+ status text,reason text,error_text text,has_ntfs boolean,has_hashes boolean,triggers jsonb)
+), header_keys AS MATERIALIZED (
+ SELECT DISTINCT capture,volume,journal,start_usn,next_usn,digest FROM input
+), resolved_headers AS MATERIALIZED (
+ SELECT k.*,h.source_record_id
+ FROM header_keys k CROSS JOIN LATERAL (
+  SELECT min(candidate.source_record_id) AS source_record_id
+  FROM (
+   SELECT h.source_record_id FROM fi.usn_volume_header h
+   JOIN fi.source_record sr ON sr.source_record_id=h.source_record_id
+   JOIN fi.source_batch sb ON sb.source_batch_id=sr.source_batch_id
+   WHERE h.source_id=$1
+    AND ((sb.source_batch_id=$4 AND sb.rolling_source_id=$1)
+      OR EXISTS(SELECT 1 FROM fi.asa1_accepted_batch_origin a
+        WHERE a.source_batch_id=sb.source_batch_id AND a.source_id=$1))
+    AND sr.record_kind='USNVolumeHeader' AND sr.scope_id=k.capture
+    AND h.capture_scope_id=k.capture AND h.ntfs_volume_id=k.volume
+    AND h.journal_id=k.journal AND h.start_usn=k.start_usn
+    AND h.next_usn=k.next_usn AND h.source_batch_sha256=decode(k.digest,'hex')
+   ORDER BY h.source_record_id LIMIT 2
+  ) candidate HAVING count(*)=1
+ ) h
+), exact_headers AS MATERIALIZED (
+ SELECT i.id,h.source_record_id
+ FROM input i JOIN resolved_headers h USING(capture,volume,journal,start_usn,next_usn,digest)
+), requested AS MATERIALIZED (
+ SELECT i.id,t.usn::numeric AS usn,t.ordinality::integer AS ordinal
+ FROM input i CROSS JOIN LATERAL jsonb_array_elements_text(i.triggers)
+ WITH ORDINALITY AS t(usn,ordinality)
+), requested_counts AS MATERIALIZED (
+ SELECT id,usn,count(*) AS claimed FROM requested GROUP BY id,usn
+), identities AS MATERIALIZED (
+ SELECT i.id,h.source_record_id AS header_id,obj.identity_method_version AS method,
+        obj.file_reference_number AS frn,obj.sequence_number AS seq
+ FROM input i JOIN exact_headers h USING(id)
+ CROSS JOIN LATERAL (
+  SELECT obj.identity_method_version,obj.file_reference_number,obj.sequence_number
+  FROM fi.ntfs_object obj WHERE obj.ntfs_object_id=i.object AND obj.ntfs_volume_id=i.volume
+  OFFSET 0
+ ) obj
+), original_events AS MATERIALIZED (
+ -- Scan each required original interval once per statement. Fenced
+ -- ledger lookups prevent stale estimates from reordering the proof.
+ SELECT h.source_record_id AS header_id,c.file_identity_method AS method,
+        c.file_reference_number AS frn,c.file_sequence_number::numeric AS seq,c.usn
+ FROM (SELECT DISTINCT source_record_id FROM exact_headers) needed
+ CROSS JOIN LATERAL (
+  SELECT h.* FROM fi.usn_volume_header h
+  WHERE h.source_record_id=needed.source_record_id OFFSET 0
+ ) h
+ CROSS JOIN LATERAL (
+  SELECT c.source_record_id,c.file_identity_method,c.file_reference_number,c.file_sequence_number,c.usn
+  FROM fi.usn_volume_change c
+  WHERE c.source_id=h.source_id AND c.capture_scope_id=h.capture_scope_id
+   AND c.journal_id=h.journal_id AND c.start_usn=h.start_usn AND c.next_usn=h.next_usn
+   AND c.source_batch_sha256=h.source_batch_sha256 AND c.source_record_count=h.source_record_count
+  OFFSET 0
+ ) c
+ CROSS JOIN LATERAL (
+  SELECT sr.source_batch_id FROM fi.source_record sr
+  WHERE sr.source_record_id=c.source_record_id AND sr.record_kind='USNVolumeChange'
+   AND sr.scope_id=h.capture_scope_id OFFSET 0
+ ) sr
+ CROSS JOIN LATERAL (
+  SELECT sb.source_batch_id,sb.rolling_source_id FROM fi.source_batch sb
+  WHERE sb.source_batch_id=sr.source_batch_id OFFSET 0
+ ) sb
+ WHERE (sb.source_batch_id=$4 AND sb.rolling_source_id=$1)
+    OR EXISTS(SELECT 1 FROM fi.asa1_accepted_batch_origin a
+        WHERE a.source_batch_id=sb.source_batch_id AND a.source_id=$1)
+), combined AS (
+ SELECT i.header_id,i.method,i.frn,i.seq,r.usn,r.id,r.claimed,0::bigint AS available
+ FROM requested_counts r JOIN identities i USING(id)
+ UNION ALL
+ SELECT header_id,method,frn,seq,usn,NULL::bigint,0::bigint,1::bigint
+ FROM original_events
+), counted AS (
+ SELECT id,claimed,sum(available) OVER(PARTITION BY header_id,method,frn,seq,usn) AS available
+ FROM combined
+), proven AS (
+ SELECT id,bool_and(available>=claimed) AS ok
+ FROM counted WHERE id IS NOT NULL GROUP BY id
+), guard AS MATERIALIZED (
+ SELECT count(*)=$3 AND count(DISTINCT i.id)=$3
+ AND COALESCE(bool_and(h.source_record_id IS NOT NULL AND COALESCE(p.ok,false)
+   AND EXISTS(SELECT 1 FROM fi.source_record cr JOIN fi.source_batch cb USING(source_batch_id)
+       WHERE cr.source_record_id=i.id AND cr.record_kind='USNSelectiveObservation'
+       AND cr.scope_id=i.scope AND cb.source_batch_id=$4 AND cb.rolling_source_id=$1)),false) AS ok
+ FROM input i LEFT JOIN exact_headers h USING(id) LEFT JOIN proven p USING(id)
+), inserted_observation AS (
+ INSERT INTO fi.usn_selective_observation(
+ source_record_id,original_capture_source_record_id,capture_scope_id,governed_scope_id,
+ ntfs_volume_id,root_ntfs_object_id,file_ntfs_object_id,
+ journal_id,start_usn,next_usn,source_batch_sha256,observed_at,
+ observation_status,reason_code,error_text,has_ntfs_observation,has_content_hashes,trigger_count)
+ SELECT i.id,h.source_record_id,i.capture,i.scope,i.volume,i.root,i.object,
+ i.journal,i.start_usn,i.next_usn,decode(i.digest,'hex'),i.observed_at,
+ i.status,i.reason,i.error_text,i.has_ntfs,i.has_hashes,jsonb_array_length(i.triggers)
+ FROM input i JOIN exact_headers h USING(id) WHERE (SELECT ok FROM guard)
+ RETURNING source_record_id
+), inserted_triggers AS (
+ INSERT INTO fi.usn_selective_observation_trigger(source_record_id,trigger_ordinal,usn)
+ SELECT o.source_record_id,r.ordinal,r.usn FROM requested r
+ JOIN inserted_observation o ON o.source_record_id=r.id
+ RETURNING source_record_id
+)
+SELECT (SELECT ok FROM guard),(SELECT count(*) FROM inserted_observation),
+ (SELECT count(*) FROM inserted_triggers)
+`

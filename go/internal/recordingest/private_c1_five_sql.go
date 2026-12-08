@@ -152,6 +152,7 @@ type privateC1FiveSQL struct {
     // capture state and restores prior committed boundaries from Pending SQL.
     // Never share a mutable USN capture map between SQL transactions.
     usnGenerationID string
+    asa1BatchID int64 // immutable native source_batch_id before first dispatch
     ctx context.Context
     cancel context.CancelFunc
     wg sync.WaitGroup
@@ -765,7 +766,17 @@ func(w *privateC1FiveSQL) writeFamilyAttempt(ctx context.Context,lane *privateC1
         committed=w.sharedExecutor.committedNTFS
         if committed!=nil{committed.attach(writeCtx)}
     }
-    if lane.family==privateP6USN && !w.cloneOnly {
+    if w.asa1BatchID>0 {
+        if w.cloneOnly||w.projectionSchema!="fi"||w.asa1Cells==nil{return errors.New("ASA-1: canonical native SQL owner required")}
+        if err:=asa1ValidateNativeRows(w.asa1BatchID,rows);err!=nil{return err}
+        // Modern raw and selective USN projectors do not require the
+        // generation-scoped legacy capture context. Unsupported legacy
+        // stateful kinds fail closed until native capture adaptation.
+        if lane.family==privateP6USN&&privateC1USNJobDependencies(rows)&privateC1USNLegacy!=0{
+            return errors.New("ASA-1: legacy stateful USN requires native capture adaptation")
+        }
+        writeCtx=context.WithValue(writeCtx,asa1ProjectionBatchKey{},w.asa1BatchID)
+    }else if lane.family==privateP6USN && !w.cloneOnly {
         // The C1 fi-sor worker reuses the original P6 USN projector, which
         // requires signed generation-scoped M6.1 capture state. The ordered
         // USN dispatcher persists each handoff independently; a fresh context
@@ -946,6 +957,9 @@ func(w *privateC1FiveSQL) Source(ctx context.Context,rows []privateP6Record)erro
         return errors.New("FI C1: invalid source parent handoff")
     }
     if w.failed!=nil{return w.failed}
+    if w.asa1BatchID>0{
+        if err:=asa1ValidateNativeRows(w.asa1BatchID,rows);err!=nil{return err}
+    }
     if len(w.sourceOutstanding)>=privateC1MaxFamilyHandoffsInFlight {
         started:=time.Now()
         w.sourceBackpressureWaits++
