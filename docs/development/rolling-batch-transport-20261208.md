@@ -30,3 +30,9 @@ The sender signs an ordered bounded inventory before transmitting payloads. Bind
 5. Tests: partial stream, corrupt data or manifest, invalid signer, reordered/duplicate/conflicting identity, disk failure, restart before/after ACK, independent B mismatch, bounded backpressure, mixed versions. Prove overlap on physical C220 and 22B before deployment approval.
 
 This commit provides only the inventory cryptographic contract and independent artifact hash checking. No listener, sender, SQL, READY, receipt, or reclamation change. Not deployable as a rolling batch transport.
+
+## Shared source decode and independent proof
+Normal path: one receiver decompression and one immutable source decode shared by A and B. A prepares relational data, resolves insertion dependencies and writes; B uses original-bound source values, independently computes expected evidence and compares actual committed SQL in one bounded set-based verification pass. B does not repeat insertion preparation, identity allocation, COPY, or updates. Do not use A-generated digests alone as B proof. Shared decode must preserve source identity, original bytes/digest, ordinal, all typed values, and fail-closed binding; recover from original durable custody on restart. Reference counts and independently configured byte bounds govern decoded lifetime. Do not persist an extra decoded copy merely to avoid recovery re-decode. Any common decoder limitation remains a common-mode risk and requires independent original-binding/semantic acceptance tests. No shared decode runtime implemented yet.
+
+## Transitional SQL capacity
+The existing shared SQL executor now accepts independently configurable signed-byte and queued-job capacity (default 1g and 64 jobs). This removes the max-worker multiplier but does not yet remove the intermediate queues or bound full process RSS. ASA-1 final holding cells will own eligibility, lifetime and resource accounting directly.

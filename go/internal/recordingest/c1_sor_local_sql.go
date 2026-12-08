@@ -94,6 +94,10 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
     }
     target,err:=c1SQLCPUTarget(os.Getenv("FI_C1_SQL_CPU_TARGET_PERCENT"))
     if err!=nil{return nil,nil,err}
+    budget,err:=c1SQLHoldingCapacity(os.Getenv("FI_C1_SQL_HOLDING_BYTES"))
+    if err!=nil{return nil,nil,err}
+    slots,err:=c1SQLHoldingSlots(os.Getenv("FI_C1_SQL_HOLDING_JOBS"))
+    if err!=nil{return nil,nil,err}
     if ctx.Value(c1SharedSQLContextKey{})!=nil{return nil,nil,errors.New("C1 fi-sor: shared executor already installed")}
     if _,err:=c1SoRLocalConnectionConfig(dsn);err!=nil{return nil,nil,err}
     // Use the same advisory lock as explicit generation/recovery mode;
@@ -104,8 +108,8 @@ func NewC1SoRSharedSQLContext(ctx context.Context,dsn string,maxWorkers,maxGener
     owner,cancel:=context.WithCancel(ctx)
     executor:=&privateC1FiveSQL{
         ctx:owner,cancel:cancel,dsn:dsn,maxWorkers:maxWorkers,
-        openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,maxWorkers),
-        readyByteBudget:newC1SQLByteBudget(int64(maxWorkers)*(32<<20)),
+        openSQL:openC1SoRLocalSQL,jobs:make(chan privateC1SQLJob,slots),
+        readyByteBudget:newC1SQLByteBudget(budget),
         committedNTFS:newNTFSCommittedIdentityCache(),
         cpuGrowth:newC1SQLCPUGrowth(target,c1ReadHostCPUTicks),
         pids:make(map[int64]bool),

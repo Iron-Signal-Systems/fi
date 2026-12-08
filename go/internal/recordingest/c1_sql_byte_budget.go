@@ -9,6 +9,9 @@ import (
     "context"
     "errors"
     "math"
+    "strconv"
+    "strings"
+    "fmt"
     "sync"
 )
 
@@ -69,4 +72,29 @@ func(b *c1SQLByteBudget)snapshot()(used,peak,waits int64){
     b.mu.Lock()
     defer b.mu.Unlock()
     return b.used,b.peak,b.waits
+}
+
+const c1SQLDefaultHoldingBytes int64 = 1<<30
+const c1SQLDefaultHoldingJobs = 64
+
+// Independent process-wide ready-work capacity. No worker-count multiplier.
+// Signed bytes are a reservation metric, not a bound on complete process RSS.
+func c1SQLHoldingCapacity(raw string)(int64,error){
+    if raw==""{return c1SQLDefaultHoldingBytes,nil}
+    v:=strings.ToLower(strings.TrimSpace(raw))
+    var unit int64
+    switch{
+    case strings.HasSuffix(v,"g"):unit=1<<30
+    case strings.HasSuffix(v,"m"):unit=1<<20
+    default:return 0,errors.New("FI C1 SQL holding capacity requires m or g suffix")
+    }
+    n,err:=strconv.ParseInt(v[:len(v)-1],10,64)
+    if err!=nil||n<1||n>(16<<30)/unit{return 0,fmt.Errorf("FI C1 SQL holding capacity %q outside 1m..16g",raw)}
+    return n*unit,nil
+}
+func c1SQLHoldingSlots(raw string)(int,error){
+    if raw==""{return c1SQLDefaultHoldingJobs,nil}
+    n,err:=strconv.Atoi(raw)
+    if err!=nil||n<1||n>4096{return 0,fmt.Errorf("FI C1 SQL holding jobs %q outside 1..4096",raw)}
+    return n,nil
 }

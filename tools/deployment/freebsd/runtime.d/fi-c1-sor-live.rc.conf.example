@@ -8,6 +8,9 @@ fi_c1_sor_live_cache_root="/var/db/fi/verified-cache"
 fi_c1_sor_live_staging_root="/var/tmp/fi-c1-sor-local-scratch"
 # Shared process resource controls. Generation slots remain bounded 1..8.
 fi_c1_sor_live_sql_workers_max="32"
+# Independent process-wide signed-byte and queued-job limits.
+fi_c1_sor_live_sql_holding_bytes="1g"
+fi_c1_sor_live_sql_holding_jobs="64"
 fi_c1_sor_live_generation_workers="4"
 fi_c1_sor_live_cpu_target_percent="85"
 fi_c1_sor_live_identity_cache_budget="256m"

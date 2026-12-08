@@ -27,6 +27,9 @@ fi
 FI_C1_SQL_CPU_TARGET_PERCENT=${fi_c1_sor_live_cpu_target_percent:-85}
 FI_C1_NTFS_COMMITTED_CACHE_BUDGET=${fi_c1_sor_live_identity_cache_budget:-256m}
 export FI_C1_SQL_CPU_TARGET_PERCENT FI_C1_NTFS_COMMITTED_CACHE_BUDGET
+FI_C1_SQL_HOLDING_BYTES=${fi_c1_sor_live_sql_holding_bytes:-1g}
+FI_C1_SQL_HOLDING_JOBS=${fi_c1_sor_live_sql_holding_jobs:-64}
+export FI_C1_SQL_HOLDING_BYTES FI_C1_SQL_HOLDING_JOBS
 FI_C1_SECURITY_FIELD_COPY_ROWS=${fi_c1_sor_live_security_field_copy_rows:-65536}
 FI_C1_SECURITY_FIELD_COPY_MIB=${fi_c1_sor_live_security_field_copy_mib:-16}
 export FI_C1_SECURITY_FIELD_COPY_ROWS FI_C1_SECURITY_FIELD_COPY_MIB
