@@ -5,6 +5,7 @@ on:
       - 'go/internal/transportencoding/**'
       - 'go/internal/transportgeneration/**'
       - 'go/internal/generationrecorder/**'
+      - 'go/internal/recordingest/asa1_rolling_prepare*'
       - 'go/internal/transportreceiver/**'
       - 'go/cmd/fi-receiver/**'
       - '.github/workflows/fi-receiver-pipeline.yml'
@@ -13,6 +14,7 @@ on:
       - 'go/internal/transportencoding/**'
       - 'go/internal/transportgeneration/**'
       - 'go/internal/generationrecorder/**'
+      - 'go/internal/recordingest/asa1_rolling_prepare*'
       - 'go/internal/transportreceiver/**'
       - 'go/cmd/fi-receiver/**'
       - '.github/workflows/fi-receiver-pipeline.yml'
@@ -34,6 +36,8 @@ jobs:
           cache-dependency-path: go/go.sum
       - name: Transport and recorder regression tests
         run: go test -race -count=1 ./internal/transportencoding ./internal/transportgeneration ./internal/generationrecorder ./internal/transportreceiver ./cmd/fi-receiver
+      - name: ASA-1 typed preparation boundary
+        run: go test -tags fi_c1_sor_dev -count=1 -run '^TestASA1RollingPrepared' ./internal/recordingest
       - name: FreeBSD receiver build and test compilation
         run: |
           set -eu
