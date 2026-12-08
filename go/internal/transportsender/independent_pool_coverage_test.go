@@ -116,6 +116,8 @@ func TestCheckpointCoverageAcrossWorkingAndSpillover(t *testing.T){
  ctx:=context.Background()
  root:=t.TempDir()
  pool:=filepath.Join(root,"pool")
+ // Production placement admits an existing pool before any claim is staged.
+ if err:=os.MkdirAll(pool,0700);err!=nil{t.Fatal(err)}
  primary:=IndependentPoolLane{Spool:filepath.Join(root,"primary","spool"),ClaimRoot:filepath.Join(root,"primary","claims")}
  alt:=IndependentPoolLane{Spool:filepath.Join(pool,".fi-spillover","g-usn","spool"),ClaimRoot:filepath.Join(pool,".fi-spillover","g-usn","generation-raw")}
  routes:=[]IndependentPoolLane{primary,alt}
