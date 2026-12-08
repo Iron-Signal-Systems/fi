@@ -462,6 +462,14 @@ func observationCheckpointReservationBound(cursor Cursor,group []Segment,batchCo
 // producer remains responsible for replaying committed receipts.
 // Caller excludes source retirement and mutation of observation state.
 func VerifyBoundedObservationRecovery(ctx context.Context,state,source string,seed BoundedSourceSeed,floor *BoundedRetirementRecord)error{
+ return VerifyBoundedObservationRecoveryWithReader(ctx,state,source,seed,floor,nil)
+}
+
+// VerifyBoundedObservationRecoveryWithReader uses the authority-admitted
+// exact source selector for receipt-ahead recovery and history readback.
+// The authority must retain its exclusive cleanup lease. This path
+// never advances the actual producer cursor or releases any spool member.
+func VerifyBoundedObservationRecoveryWithReader(ctx context.Context,state,source string,seed BoundedSourceSeed,floor *BoundedRetirementRecord,input *ObservationInputReader)error{
  if ctx==nil||!filepath.IsAbs(source)||filepath.Base(source)!=seed.Source.ScopeID||state==source{return ErrConflict}
  if err:=VerifyBoundedObservationSeed(state,seed);err!=nil{return err}
  cursor,err:=readCursor(filepath.Join(state,observationCursorName))
@@ -474,12 +482,17 @@ func VerifyBoundedObservationRecovery(ctx context.Context,state,source string,se
  // Simulate the exact receipt-ahead recovery without writing the cursor.
  // An intent without a durable receipt is ambiguous, not a reset request.
  l:=IndependentObservationCheckpoint{state:state,source:source,cursor:cursor}
+ if input!=nil{if err:=l.BindCommittedGroupReader(input.Next);err!=nil{return err}}
  for {
   if err:=ctx.Err();err!=nil{return err}
   var r independentObservationReceipt
   err:=readGroupJSON(l.receiptPath(l.cursor.NextUSN),&r)
   if errors.Is(err,os.ErrNotExist){
    if _,err:=os.Lstat(l.intentPath(l.cursor.NextUSN));err==nil{return ErrAmbiguousObservation}else if !errors.Is(err,os.ErrNotExist){return err}
+   if input!=nil{
+    _,err:=OpenBoundedObservationHistoryAtCursor(ctx,source,seed,l.cursor,floor,input)
+    return err
+   }
    return nil
   }
   if err!=nil{return err}
@@ -487,7 +500,7 @@ func VerifyBoundedObservationRecovery(ctx context.Context,state,source string,se
   var intent groupIntent
   if err:=readGroupJSON(l.intentPath(l.cursor.NextUSN),&intent);err!=nil{return err}
   if !reflect.DeepEqual(intent,r.Intent){return ErrCorrupt}
-  actual,err:=ReadCommittedObservationGroup(source,l.cursor)
+  actual,err:=l.readCommittedGroup()
   if err!=nil{return err}
   if !reflect.DeepEqual(groupIDs(actual),intent.Intervals){return ErrCorrupt}
   l.cursor.NextUSN=r.Intent.Intervals[len(r.Intent.Intervals)-1].Next

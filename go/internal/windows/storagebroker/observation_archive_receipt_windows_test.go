@@ -59,3 +59,20 @@ func TestArchiveReceiptRejectsChangedNativeIdentityAndInterval(t *testing.T){
  bad:=r;bad.Archive.After.NextUSN="9";bad.SHA256,_=archiveReceiptDigest(bad)
  if err:=validateArchiveReceipt(bad,r.Archive.Before,r.SourceSeedSHA256);err==nil{t.Fatal("regressed interval admitted")}
 }
+
+
+func TestArchiveLookupNeverFallsBackOnProvisionalOrCorruptReceipt(t *testing.T){
+ r:=archiveReceiptFixture(t)
+ dir:=t.TempDir()
+ path:=archiveReceiptPath(dir,r.Key)
+ if _,exists,err:=lookupArchiveReceipt(dir,r.Archive.Before,r.SourceSeedSHA256);exists||err!=nil{t.Fatal("clean absence",exists,err)}
+ if err:=os.WriteFile(path+".open",[]byte("unfinished"),0600);err!=nil{t.Fatal(err)}
+ if _,exists,err:=lookupArchiveReceipt(dir,r.Archive.Before,r.SourceSeedSHA256);exists||err==nil{t.Fatal("provisional treated as clean absence",exists,err)}
+ if err:=os.Remove(path+".open");err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(path,[]byte("broken"),0600);err!=nil{t.Fatal(err)}
+ if _,exists,err:=lookupArchiveReceipt(dir,r.Archive.Before,r.SourceSeedSHA256);exists||err==nil{t.Fatal("corrupt receipt treated as clean absence",exists,err)}
+ raw,err:=json.Marshal(r);if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
+ got,exists,err:=lookupArchiveReceipt(dir,r.Archive.Before,r.SourceSeedSHA256)
+ if err!=nil||!exists||got!=r{t.Fatal(got,exists,err)}
+}

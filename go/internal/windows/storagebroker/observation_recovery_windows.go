@@ -44,5 +44,11 @@ func verifyObservationPartitionRecovery(ctx context.Context,c StartupConfig,targ
  if seed.Source.ScopeID!=scope||!strings.EqualFold(seed.Source.VolumeIdentity.VolumeGUID,target.root.VolumeGUID){return ficustody.ErrAccountingAccess}
  floor,err:=ReadUSNRetirementForStartup(target.root,c.Writers,source,seed)
  if err!=nil{return err}
+ if c.SharedSpillover{
+  input:=&usncapture.ObservationInputReader{Read:func(before usncapture.Cursor)(usncapture.ObservationInput,error){
+   return readAuthorityObservationInputGuarded(ctx,c,target.root,before)
+  }}
+  return usncapture.VerifyBoundedObservationRecoveryWithReader(ctx,state,source,seed,floor,input)
+ }
  return usncapture.VerifyBoundedObservationRecovery(ctx,state,source,seed,floor)
 }
