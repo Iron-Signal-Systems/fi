@@ -45,6 +45,20 @@ func TestBoundedRetirementBindsNativeHistoryAndSenderCustody(t *testing.T){
   if lane!=RetentionSourceLane||len(m)!=len(publication.ReleaseMembers()){t.Fatal("wrong custody members")}
   return RetentionCustodyWitness{true,strings.Repeat("b",64)},nil
  }
+ archive,_,available,err:=PrepareObservationArchive(ctx,source,seed.Source)
+ if err!=nil||!available{t.Fatal("prepare source archive",err)}
+ transfer,available,err:=PrepareRawArchiveTransfer(ctx,source,seed.Source,archive,verify)
+ if err!=nil||!available{t.Fatal("prepare raw transfer",err)}
+ protectedReceipt:=strings.Repeat("d",64)
+ transferFloor,err:=PrepareRawArchiveFloor(ctx,source,nil,transfer,protectedReceipt)
+ if err!=nil||transferFloor.After()!=s.ProcessingCursor()||transferFloor.ProtectedReceiptSHA256!=protectedReceipt||transferFloor.Floor.ObservationReceiptSHA256!=""{t.Fatal("raw archive floor",err)}
+ transferPath:=filepath.Join(t.TempDir(),"raw-transfer-floor.json")
+ encodedTransfer,err:=transferFloor.Encoded()
+ if err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(transferPath,encodedTransfer,0600);err!=nil{t.Fatal(err)}
+ if got,err:=ReadRawArchiveFloor(source,transferPath,true);err!=nil||got.SHA256!=transferFloor.SHA256{t.Fatal("raw transfer readback",err)}
+ if _,err:=ReadBoundedRetirementRecord(source,transferPath);err==nil{t.Fatal("raw transfer masqueraded as full retirement")}
+ if _,err:=PrepareRawArchiveFloor(ctx,source,&transferFloor,transfer,protectedReceipt);err==nil{t.Fatal("unfinished transfer deletion skipped")}
  r,ok,err:=PrepareBoundedRetirement(ctx,source,"",nil,verify)
  if err!=nil||!ok||len(r.Files())!=2||len(r.History.Edges)!=1||r.After()!=s.ProcessingCursor(){t.Fatalf("retirement plan: %t %v",ok,err)}
  // Preparing never removes working files.
@@ -61,6 +75,8 @@ func TestBoundedRetirementBindsNativeHistoryAndSenderCustody(t *testing.T){
  if _,err:=bad.Encoded();err==nil{t.Fatal("modified custody accepted")}
  for _,f:=range r.Files(){if err:=os.Remove(filepath.Join(source,f.Name));err!=nil{t.Fatal(err)}}
  if remaining,err:=RemainingBoundedRetirementFiles(source,r);err!=nil||len(remaining)!=0{t.Fatal("retirement replay",err)}
+ if remaining,err:=RemainingRawArchiveFiles(source,transferFloor);err!=nil||len(remaining)!=0{t.Fatal("raw transfer deletion replay",err)}
+ if _,err:=ReadRawArchiveFloor(source,transferPath,true);err!=nil{t.Fatal("raw transfer requires deleted original",err)}
  if r.ReclaimedRawPrefixBytes!=r.Custody.Group.RawBytes||r.ReclaimedRawPrefixBytes!=s.PendingBytes(){t.Fatal("raw byte commitment differs")}
  if err:=s.AdoptCompletedWorkingCleanup(r);err!=nil||s.PendingBytes()!=0{t.Fatal("live cleanup occupancy",err)}
  if err:=s.AdoptCompletedWorkingCleanup(r);err!=nil||s.PendingBytes()!=0{t.Fatal("duplicate live cleanup",err)}

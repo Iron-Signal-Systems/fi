@@ -69,10 +69,19 @@ func retentionSourceReceipt(dir string,before Cursor)(groupReceipt,error){
 }
 
 func (s *Store) validateRetentionFloor(f retentionFloor,checkHistory bool)error{
- if f.Version!=retentionFloorVersion||!sameIdentity(f.Original,s.capture)||!sameIdentity(f.Before,s.capture)||!sameIdentity(f.After,s.capture)||
+ return s.validateSourceFloor(f,checkHistory,false)
+}
+
+// Raw transfer has its own version and deliberately has no observation
+// receipt. Only the explicitly archive-aware source path may adopt it.
+func (s *Store) validateSourceFloor(f retentionFloor,checkHistory,archive bool)error{
+ version:=retentionFloorVersion
+ if archive{version=rawArchiveSourceFloorVersion}
+ if f.Version!=version||!sameIdentity(f.Original,s.capture)||!sameIdentity(f.Before,s.capture)||!sameIdentity(f.After,s.capture)||
   !cursorAtOrBefore(f.Original.NextUSN,f.Before.NextUSN)||!cursorAtOrBefore(f.Before.NextUSN,f.After.NextUSN)||f.Before.NextUSN==f.After.NextUSN||
   !cursorAtOrBefore(f.After.NextUSN,s.processed.NextUSN)||!cursorAtOrBefore(s.processed.NextUSN,s.capture.NextUSN)||
-  !validCaptureSHA256(f.SourceReceiptSHA256)||!validCaptureSHA256(f.ObservationReceiptSHA256)||!validCaptureSHA256(f.SourceChainSHA256)||
+  !validCaptureSHA256(f.SourceReceiptSHA256)||
+  (archive&&f.ObservationReceiptSHA256!="")||(!archive&&!validCaptureSHA256(f.ObservationReceiptSHA256))||!validCaptureSHA256(f.SourceChainSHA256)||
   len(f.Files)==0||len(f.Files)>MaxPublicationGroupSegments{return ErrCorrupt}
  for _,c:=range []Cursor{f.Original,f.Before,f.After}{if err:=validateCursor(c);err!=nil{return err}}
  digest,err:=retentionFloorDigest(f)
