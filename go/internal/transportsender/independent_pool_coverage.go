@@ -107,14 +107,27 @@ func checkpointCoverageDigest(sourceID string,members []spool.ReleasedBatch,clai
 // proceed concurrently: an exact durable ACK is the only fallback for a
 // failed compressed read. No producer publication or global reservation lock.
 func VerifyPoolCheckpointCoverage(ctx context.Context,source,claimRoot,pool,sourceID string,members []spool.ReleasedBatch)(PoolCheckpointCoverage,error){
+ return VerifyPoolCheckpointCoverageRoutes(ctx,[]IndependentPoolLane{{Spool:source,ClaimRoot:claimRoot}},pool,sourceID,members)
+}
+
+// VerifyPoolCheckpointCoverageRoutes binds a single checkpoint across
+// the admitted physical locations of ONE producer and source volume.
+// Duplicate claims across locations are contradictions, not extra coverage.
+func VerifyPoolCheckpointCoverageRoutes(ctx context.Context,routes []IndependentPoolLane,pool,sourceID string,members []spool.ReleasedBatch)(PoolCheckpointCoverage,error){
  var zero PoolCheckpointCoverage
- if ctx==nil||sourceID==""||len(members)==0||len(members)>spool.MaxCheckpointReleaseMembers{
+ if ctx==nil||sourceID==""||len(routes)==0||len(routes)>2||len(members)==0||len(members)>spool.MaxCheckpointReleaseMembers{
   return zero,errors.New("FI custody coverage requires exact nonempty checkpoint membership")
  }
  if err:=ctx.Err();err!=nil{return zero,err}
- if err:=verifyIndependentClaimRoots(source,claimRoot);err!=nil{return zero,err}
- for _,local:=range []string{source,claimRoot}{
-  if err:=verifyIndependentPoolRoots(local,pool);err!=nil{return zero,err}
+ seenRoots:=map[string]bool{}
+ for _,route:=range routes{
+  if err:=verifyIndependentClaimRoots(route.Spool,route.ClaimRoot);err!=nil{return zero,err}
+  for _,local:=range []string{route.Spool,route.ClaimRoot}{
+   if err:=verifyIndependentPoolRoots(local,pool);err!=nil{return zero,err}
+   key:=strings.ToLower(filepath.Clean(local))
+   if seenRoots[key]{return zero,errors.New("FI custody coverage routes overlap")}
+   seenRoots[key]=true
+  }
  }
  requested:=map[string]spool.ReleasedBatch{}
  for _,m:=range members{
@@ -124,16 +137,20 @@ func VerifyPoolCheckpointCoverage(ctx context.Context,source,claimRoot,pool,sour
   if _,ok:=requested[key];ok{return zero,errors.New("FI custody coverage duplicate checkpoint member")}
   requested[key]=m
  }
- works,err:=ListIndependentPoolWork(claimRoot,sourceID)
- if err!=nil{return zero,err}
  covered:=map[string]bool{}
+ seenGenerations:=map[string]bool{}
  generations:=0
  var claims []checkpointCoverageClaim
+ for _,route:=range routes{
+ works,err:=ListIndependentPoolWork(route.ClaimRoot,sourceID)
+ if err!=nil{return zero,err}
  for _,w:=range works{
+  if seenGenerations[w.GenerationID]{return zero,errors.New("FI custody generation exists in multiple admitted routes")}
+  seenGenerations[w.GenerationID]=true
   if err:=ctx.Err();err!=nil{return zero,err}
   dir,c,r,err:=verifyClosedPoolWork(w,sourceID)
   if err!=nil{return zero,err}
-  if err:=verifyIndependentClaimSource(c,source);err!=nil{return zero,err}
+  if err:=verifyIndependentClaimSource(c,route.Spool);err!=nil{return zero,err}
   var matched []string
   for _,m:=range c.Members{
    key:=strings.ToLower(m.BatchID)
@@ -156,12 +173,14 @@ func VerifyPoolCheckpointCoverage(ctx context.Context,source,claimRoot,pool,sour
   for _,key:=range matched{covered[key]=true}
   generations++
  }
+ }
  result:=PoolCheckpointCoverage{Generations:generations}
  for _,m:=range members{
   if !covered[strings.ToLower(m.BatchID)]{result.Missing=append(result.Missing,m)}
  }
  result.Complete=len(result.Missing)==0
  if result.Complete{
+  var err error
   result.ProofSHA256,err=checkpointCoverageDigest(sourceID,members,claims)
   if err!=nil{return zero,err}
  }

@@ -110,3 +110,40 @@ func TestCoverageDuringConcurrentAcknowledgedRetirement(t *testing.T){
  err:=verifyCoverageDuringDelivery(ctx,func()(bool,error){reads++;return reads>1,nil},func()error{cancel();return missing})
  if !errors.Is(err,context.Canceled)||reads!=1{t.Fatal("cancelled coverage accepted",err)}
 }
+
+
+func TestCheckpointCoverageAcrossWorkingAndSpillover(t *testing.T){
+ ctx:=context.Background()
+ root:=t.TempDir()
+ pool:=filepath.Join(root,"pool")
+ primary:=IndependentPoolLane{Spool:filepath.Join(root,"primary","spool"),ClaimRoot:filepath.Join(root,"primary","claims")}
+ alt:=IndependentPoolLane{Spool:filepath.Join(pool,".fi-spillover","g-usn","spool"),ClaimRoot:filepath.Join(pool,".fi-spillover","g-usn","generation-raw")}
+ routes:=[]IndependentPoolLane{primary,alt}
+ const sourceID="iss-fs-01.iss.local"
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ var members []spool.ReleasedBatch
+ for i,r:=range routes{
+  if err:=os.MkdirAll(r.ClaimRoot,0700);err!=nil{t.Fatal(err)}
+  w,err:=spool.NewWriter(r.Spool,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+  if err!=nil{t.Fatal(err)}
+  if err:=w.Append("Fixture","scope",map[string]int{"i":i});err!=nil{t.Fatal(err)}
+  if err:=w.Close();err!=nil{t.Fatal(err)}
+  b:=w.FinalizedBatches()[0]
+  m,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.Manifest.DataSHA256,b.Manifest.RecordCount)
+  if err!=nil{t.Fatal(err)}
+  members=append(members,m)
+  releaseClaimFixtures(t,primary.Spool,[]spool.FinalizedBatch{b})
+  c,found,err:=nextIndependentClaimFrom(ctx,r.Spool,r.ClaimRoot,primary.Spool,sourceID,1<<20,nil,nil)
+  if err!=nil||!found||len(c.Members)!=1{t.Fatal("claim failed",err)}
+  if _,err:=SealIndependentClaim(ctx,r.Spool,r.ClaimRoot,GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:1<<20,MaxEncodedBytes:1<<20});err!=nil{t.Fatal(err)}
+  if _,err:=StageIndependentPoolGeneration(ctx,r.ClaimRoot,pool,sourceID,1<<20);err!=nil{t.Fatal(err)}
+  if _,err:=CloseIndependentPoolClaim(ctx,r.Spool,r.ClaimRoot,pool,sourceID);err!=nil{t.Fatal(err)}
+ }
+ partial,err:=VerifyPoolCheckpointCoverage(ctx,primary.Spool,primary.ClaimRoot,pool,sourceID,members)
+ if err!=nil||partial.Complete||len(partial.Missing)!=1{t.Fatal("working-only proof accepted incomplete checkpoint",err)}
+ full,err:=VerifyPoolCheckpointCoverageRoutes(ctx,routes,pool,sourceID,members)
+ if err!=nil||!full.Complete||full.Generations!=2||len(full.ProofSHA256)!=64{t.Fatal("mixed physical coverage failed",full,err)}
+ reversed,err:=VerifyPoolCheckpointCoverageRoutes(ctx,[]IndependentPoolLane{alt,primary},pool,sourceID,members)
+ if err!=nil||reversed.ProofSHA256!=full.ProofSHA256{t.Fatal("route order changed evidence digest",err)}
+ if _,err:=VerifyPoolCheckpointCoverageRoutes(ctx,[]IndependentPoolLane{primary,primary},pool,sourceID,members);err==nil{t.Fatal("duplicate route accepted")}
+}

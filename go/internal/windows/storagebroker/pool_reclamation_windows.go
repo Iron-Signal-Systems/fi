@@ -53,6 +53,7 @@ func newPoolReclaimScope(c StartupConfig,roots []ficustody.BoundedRootWitness,so
   scope.accountingID,err=ficustody.ProducerAccountingRootID(scope.working.Identity.FinalPath,scope.lane.Producer.ID)
   if err!=nil{return zero,err}
  }
+ if c.SharedSpillover{scope.placement=c.Placement}
  scope.writers=c.Writers
  scope.source=source
  scope.maxNodes=c.MaxInventoryNodes

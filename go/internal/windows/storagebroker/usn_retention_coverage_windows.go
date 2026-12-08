@@ -89,10 +89,36 @@ func newUSNRetentionCoverageForPolicy(c StartupConfig,roots []ficustody.BoundedR
   var zero usncapture.RetentionCustodyWitness
   s,ok:=scopes[lane]
   if !ok||ctx==nil||len(members)==0{return zero,ficustody.ErrAccountingAccess}
-  if err:=s.verifyRetentionRoots();err!=nil{return zero,err}
-  covered,err:=transportsender.VerifyPoolCheckpointCoverage(ctx,s.route.Spool,s.route.ClaimRoot,s.pool.Spec.Path,s.source,members)
+  covered,err:=s.verifyCheckpointCoverage(ctx,members)
   if err!=nil{return zero,err}
-  if err:=s.verifyRetentionRoots();err!=nil{return zero,err}
   return usncapture.RetentionCustodyWitness{Complete:covered.Complete,ProofSHA256:covered.ProofSHA256},nil
  },nil
+}
+
+
+// Both routes must remain bound to the same installed producer and
+// original source volume. The existing cleanup guard protects compaction
+// across both claim directories. The digest is stable under ACK/reclaim.
+func(s poolReclaimScope) verifyCheckpointCoverage(ctx context.Context,members []spool.ReleasedBatch)(transportsender.PoolCheckpointCoverage,error){
+ var zero transportsender.PoolCheckpointCoverage
+ if s.spillover{return zero,ficustody.ErrAccountingAccess}
+ if err:=s.verifyRetentionRoots();err!=nil{return zero,err}
+ routes:=[]transportsender.IndependentPoolLane{s.route}
+ var before ficustody.SenderSpilloverWitness
+ if len(s.placement.Lanes)!=0{
+  var err error
+  before,err=ficustody.InspectSenderSpillover(s.placement,s.writers,s.lane,s.pool.VolumeGUID)
+  if err!=nil{return zero,err}
+  if !sameCoverageRoot(before.Partition.Pool,s.pool){return zero,ficustody.ErrReclamationProof}
+  routes=append(routes,transportsender.IndependentPoolLane{ID:s.route.ID+"-spillover",Spool:before.SpoolPath,ClaimRoot:before.ClaimPath})
+ }
+ result,err:=transportsender.VerifyPoolCheckpointCoverageRoutes(ctx,routes,s.pool.Spec.Path,s.source,members)
+ if err!=nil{return zero,err}
+ if err:=s.verifyRetentionRoots();err!=nil{return zero,err}
+ if len(routes)==2{
+  after,err:=ficustody.InspectSenderSpillover(s.placement,s.writers,s.lane,s.pool.VolumeGUID)
+  if err!=nil{return zero,err}
+  if after!=before{return zero,ficustody.ErrReclamationProof}
+ }
+ return result,nil
 }

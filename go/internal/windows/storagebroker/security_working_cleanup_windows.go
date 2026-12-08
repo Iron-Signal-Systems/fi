@@ -20,7 +20,6 @@ import(
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/securitycapture"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
- "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
  "github.com/Iron-Signal-Systems/fi/go/internal/windows/securityevent"
  "golang.org/x/sys/windows"
 )
@@ -152,10 +151,8 @@ func(t *securityWorkingCleanup)stepGuarded(ctx context.Context,recoveryOnly bool
   if err!=nil||!ok{return err}
   verify:=func(ctx context.Context,b,e securitycapture.Cursor,segs []securitycapture.Segment)(string,bool,error){
    return securityevent.VerifyWorkingCleanupSource(ctx,receipt,b,e,segs,func(ctx context.Context,m []spool.ReleasedBatch)(string,bool,error){
-    if err:=t.scope.verifyRetentionRoots();err!=nil{return "",false,err}
-    covered,err:=transportsender.VerifyPoolCheckpointCoverage(ctx,t.scope.route.Spool,t.scope.route.ClaimRoot,t.scope.pool.Spec.Path,t.scope.source,m)
+    covered,err:=t.scope.verifyCheckpointCoverage(ctx,m)
     if err!=nil{return "",false,err}
-    if err:=t.scope.verifyRetentionRoots();err!=nil{return "",false,err}
     return covered.ProofSHA256,covered.Complete,nil
    })
   }
