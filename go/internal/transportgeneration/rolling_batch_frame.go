@@ -5,6 +5,7 @@
 package transportgeneration
 
 import (
+    "bufio"
     "encoding/binary"
     "crypto/sha256"
     "encoding/hex"
@@ -150,5 +151,19 @@ func rollingConsumeArtifact(r io.Reader,w io.Writer,size uint64,expected string,
     var extra [1]byte
     if n,err:=io.ReadFull(r,extra[:]);n!=0||!errors.Is(err,io.EOF){return errors.New("rolling batch artifact trailing data or failed EOF")}
     if hex.EncodeToString(h.Sum(nil))!=expected{return errors.New("rolling batch artifact hash mismatch")}
+    return nil
+}
+
+// CheckRollingFrameIdentity peeks the bounded header before any custody
+// publication. The same buffered reader MUST be passed to the frame reader.
+// A valid but out-of-order inventory member is not the negotiated batch.
+func CheckRollingFrameIdentity(r *bufio.Reader,b BatchInventoryEntry)error{
+    if r==nil||len(b.BatchID)<1||len(b.BatchID)>255{return errors.New("rolling batch frame: expected identity required")}
+    header,err:=r.Peek(9)
+    if err!=nil{return err}
+    if string(header[:8])!=rollingBatchFrameMagic||int(header[8])!=len(b.BatchID){return errors.New("rolling batch frame: unexpected negotiated identity")}
+    header,err=r.Peek(9+len(b.BatchID))
+    if err!=nil{return err}
+    if string(header[9:])!=b.BatchID{return errors.New("rolling batch frame: unexpected negotiated identity")}
     return nil
 }
