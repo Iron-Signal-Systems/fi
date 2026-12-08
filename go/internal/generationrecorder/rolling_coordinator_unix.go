@@ -28,12 +28,19 @@ const rollingOwnershipStripes=256
 type RollingBatchCoordinator struct{
     queue *RollingReadyQueue
     custodyRoot string
+    intake *rollingIntakeGate
     stripes [rollingOwnershipStripes]chan struct{}
 }
 
 func NewRollingBatchCoordinator(q *RollingReadyQueue,custodyRoot string)(*RollingBatchCoordinator,error){
+    return NewRollingBatchCoordinatorWithLimits(q,custodyRoot,DefaultRollingIntakeLimits())
+}
+
+func NewRollingBatchCoordinatorWithLimits(q *RollingReadyQueue,custodyRoot string,limits RollingIntakeLimits)(*RollingBatchCoordinator,error){
     if q==nil||custodyRoot==""||custodyRoot==q.ledger.root{return nil,errors.New("rolling coordinator: distinct custody and READY roots required")}
-    c:=&RollingBatchCoordinator{queue:q,custodyRoot:custodyRoot}
+    intake,err:=newRollingIntakeGate(limits)
+    if err!=nil{return nil,err}
+    c:=&RollingBatchCoordinator{queue:q,custodyRoot:custodyRoot,intake:intake}
     for i:=range c.stripes{c.stripes[i]=make(chan struct{},1)}
     return c,nil
 }
@@ -132,6 +139,13 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
             if _,err=os.Lstat(c.queue.dir+string(os.PathSeparator)+name);err==nil{
                 return errors.New("rolling coordinator: orphan READY without ledger")
             }else if !errors.Is(err,os.ErrNotExist){return err}
+            // Reserve independent logical-byte and worker capacity before
+            // asking the sender for payload. Retry-only replies bypass this
+            // gate entirely. Release after the full durable publication path.
+            if entry.ManifestBytes>^uint64(0)-entry.DataBytes{return errors.New("rolling coordinator: batch byte overflow")}
+            release,err:=c.intake.acquire(ctx,entry.DataBytes+entry.ManifestBytes)
+            if err!=nil{return err}
+            defer release()
             if store==nil{
                 store,err=transportgeneration.NewRollingOriginalStore(c.custodyRoot,verified)
                 if err!=nil{return err}
