@@ -67,6 +67,10 @@ type senderResult struct {
 }
 
 func main() {
+    if len(os.Args)>1&&os.Args[1]=="rolling-test"{
+        if err:=runRollingCorpusTest(os.Args[2:]);err!=nil{fail(err)}
+        return
+    }
 	isService, err := runWindowsSenderServiceIfNeeded()
 	if err != nil {
 		fail(err)

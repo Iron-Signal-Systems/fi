@@ -19,6 +19,10 @@ import (
 )
 
 func parseSenderConfig() (senderConfig, error) {
+    return parseSenderConfigArgs(os.Args[1:])
+}
+
+func parseSenderConfigArgs(args []string) (senderConfig, error) {
 	operational, operationalPath, err := config.LoadDefault()
 	if err != nil {
 		return senderConfig{}, err
@@ -87,7 +91,7 @@ func parseSenderConfig() (senderConfig, error) {
 	flags.StringVar(&value.TransportCertificateSHA256, "transport-cert-sha256", value.TransportCertificateSHA256, "troubleshooting override for FI source transport certificate SHA-256")
 	flags.StringVar(&value.TransportIssuerSHA256, "transport-issuer-sha256", value.TransportIssuerSHA256, "troubleshooting override for FI transport issuer SHA-256")
 
-	if err := flags.Parse(os.Args[1:]); err != nil {
+	if err := flags.Parse(args); err != nil {
 		return senderConfig{}, err
 	}
 	if flags.NArg() != 0 {

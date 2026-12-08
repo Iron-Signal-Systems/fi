@@ -1,0 +1,26 @@
+name: FI ASA-1 Windows Test Sender Gates
+on:
+  push:
+    paths:
+      - 'go/cmd/fi-sender/**'
+      - 'go/internal/transportgeneration/**'
+      - 'go/internal/transportencoding/**'
+      - '.github/workflows/fi-asa1-windows-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - run: go test -count=1 ./internal/transportgeneration ./internal/transportencoding
+      - run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/fi-sender-asa1-test.exe ./cmd/fi-sender
