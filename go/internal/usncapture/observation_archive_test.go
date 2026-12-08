@@ -9,9 +9,11 @@ import (
  "os"
  "path/filepath"
  "reflect"
+ "strings"
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/records"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
 )
 
 func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t *testing.T){
@@ -44,6 +46,22 @@ func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t
  if err!=nil||!reflect.DeepEqual(group,got.Segments)||len(got.history)!=len(group){t.Fatalf("decode: %v",err)}
  verified,err:=VerifyObservationArchiveAgainstSource(ctx,dir,anchor,raw)
  if err!=nil||verified!=w{t.Fatal("independent original verification",err)}
+ // The raw transfer candidate needs only the original processed
+ // receipt, a verified archive and exact source sender custody.
+ // No governed observer exists yet.
+ sourceProof:=func(_ context.Context,lane RetentionEvidenceLane,m []spool.ReleasedBatch)(RetentionCustodyWitness,error){
+  if lane!=RetentionSourceLane||!reflect.DeepEqual(m,p.ReleaseMembers()){t.Fatal("unexpected source custody request")}
+  return RetentionCustodyWitness{Complete:true,ProofSHA256:strings.Repeat("a",64)},nil
+ }
+ transfer,ok,err:=PrepareRawArchiveTransfer(ctx,dir,anchor,raw,sourceProof)
+ if err!=nil||!ok||transfer.Archive!=w||transfer.RawBytes==0||len(transfer.Files)!=2*len(group)||!validCaptureSHA256(transfer.SHA256){t.Fatal("raw transfer candidate",ok,err)}
+ retry,ok,err:=PrepareRawArchiveTransfer(ctx,dir,anchor,raw,sourceProof)
+ if err!=nil||!ok||!reflect.DeepEqual(retry,transfer){t.Fatal("raw transfer retry differs",err)}
+ if _,ok,err:=PrepareRawArchiveTransfer(ctx,dir,anchor,raw,func(context.Context,RetentionEvidenceLane,[]spool.ReleasedBatch)(RetentionCustodyWitness,error){return RetentionCustodyWitness{},nil});ok||err!=nil{t.Fatal("missing sender custody accepted",err)}
+ tampered:=append([]byte(nil),raw...);tampered[len(tampered)/2]^=1
+ if _,ok,err:=PrepareRawArchiveTransfer(ctx,dir,anchor,tampered,sourceProof);ok||err==nil{t.Fatal("changed archive authorized transfer")}
+ for _,file:=range transfer.Files{if _,err:=os.Stat(filepath.Join(dir,file.Name));err!=nil{t.Fatal("proof removed source file",err)}}
+
  // Even a valid gzip archive with equivalent JSON records must retain
  // the exact original envelope and directory history bytes.
  historyName:=historyPath(dir,group[0])
