@@ -80,6 +80,12 @@ func TestObservationArchivePreservesCommittedInputWithoutObservationCheckpoint(t
  if err:=selected.AcceptHistory(observer,next[0]);err==nil{t.Fatal("stale history after failed selection accepted")}
 
  if !reflect.DeepEqual(observer.transitions,history.transitions){t.Fatal("archive history differs from original")}
+ restarted,err:=OpenObservationHistoryAtCursor(ctx,dir,anchor,w.After,nil,selected)
+ if err!=nil||!reflect.DeepEqual(restarted.transitions,history.transitions){t.Fatal("cold archive replay differs",err)}
+ calls:=0
+ behind:=&ObservationInputReader{Read:func(Cursor)(ObservationInput,error){calls++;return ObservationInput{},ErrGap}}
+ if _,err:=OpenObservationHistoryAtCursor(ctx,dir,anchor,anchor,nil,behind);err!=nil||calls!=0{t.Fatal("startup read unobserved backlog",err)}
+ if _,err:=OpenObservationHistoryAtCursor(ctx,dir,anchor,w.After,nil,behind);!errors.Is(err,ErrGap){t.Fatal("missing committed group not rejected",err)}
  badGroup:=replay;badGroup.history=append([]directorySegmentHistory(nil),replay.history...)
  badGroup.history[0].SourceBatchSHA256=retentionHash([]byte("changed"))
  if err:=observer.AcceptArchivedSegment(badGroup,replay.Segments[0]);err==nil{t.Fatal("changed archive history accepted")}

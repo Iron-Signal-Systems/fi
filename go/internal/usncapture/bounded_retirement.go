@@ -320,3 +320,23 @@ func RetirementSourceCaughtUp(source string,before Cursor)(bool,error){
  if !sameIdentity(before,processed)||!cursorAtOrBefore(before.NextUSN,processed.NextUSN){return false,ErrConflict}
  return processed==before,nil
 }
+
+
+// OpenBoundedObservationHistoryAtCursor is the read-only shared-pool
+// observer startup path. Validate the existing full-retirement floor
+// without requiring already-transferred original working files to exist.
+func OpenBoundedObservationHistoryAtCursor(ctx context.Context,source string,seed BoundedSourceSeed,target Cursor,retired *BoundedRetirementRecord,reader *ObservationInputReader)(*DirectoryHistoryIndex,error){
+ if err:=ValidateBoundedSourceSeed(seed);err!=nil{return nil,err}
+ var floor *DirectoryHistoryFloor
+ if retired!=nil{
+  s,err:=boundedRetirementStore(source)
+  if err!=nil{return nil,err}
+  if s.boundedOriginal.WitnessSHA256!=seed.WitnessSHA256{return nil,ErrConflict}
+  if err:=validateBoundedRetirement(s,*retired,true);err!=nil{return nil,err}
+  remaining,err:=remainingVerifiedRetirementFiles(source,*retired)
+  if err!=nil||len(remaining)!=0{return nil,errors.Join(err,ErrRetentionNotAuthorized)}
+  if err:=VerifyObservationRetirementBoundary(target,*retired);err!=nil{return nil,err}
+  floor=&retired.History
+ }
+ return OpenObservationHistoryAtCursor(ctx,source,seed.Source,target,floor,reader)
+}

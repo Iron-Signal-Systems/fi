@@ -33,6 +33,7 @@ type governedObservationRuntimeLane struct{
  publish func([]spool.ReleasedBatch)error
  cleanup *storagebroker.USNWorkingCleanupReader
  input *usncapture.ObservationInputReader
+ bindLiveInput func(context.Context)
 }
 
 // The source owns raw data, history and group receipts. The governed
@@ -103,27 +104,34 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
   if err!=nil{return nil,err}
   if retired!=nil&&checkpoint.Cursor().NextUSN==seed.Source.NextUSN{return nil,usncapture.ErrConflict}
   if retired!=nil{if err:=checkpoint.AdoptCompletedWorkingCleanup(*retired);err!=nil{return nil,err}}
-  history,err:=usncapture.OpenBoundedDirectoryHistoryAtRetirement(queue,seed,bounded.capacity,true,retired)
+  var input *usncapture.ObservationInputReader
+  var history *usncapture.DirectoryHistoryIndex
+  if r.startup.SharedSpillover{
+   if r.producer!=ficustody.GovernedObservationProducer{return nil,ficustody.ErrAccountingAccess}
+   input=&usncapture.ObservationInputReader{Read:func(before usncapture.Cursor)(usncapture.ObservationInput,error){
+    return storagebroker.ReadCommittedObservationInputGuarded(ctx,r.startup,own.Witness.Root,before)
+   }}
+   if err:=checkpoint.BindCommittedGroupReader(input.Next);err!=nil{return nil,err}
+   if err:=checkpoint.RecoverAndRelease(own.Spool.PublishRelease);err!=nil{return nil,err}
+   history,err=usncapture.OpenBoundedObservationHistoryAtCursor(ctx,queue,seed,checkpoint.Cursor(),retired,input)
+  }else{
+   history,err=usncapture.OpenBoundedDirectoryHistoryAtRetirement(queue,seed,bounded.capacity,true,retired)
+   if err==nil{err=checkpoint.RecoverAndRelease(own.Spool.PublishRelease)}
+  }
   if err!=nil{return nil,err}
   var roots []usncapture.GovernedProcessingPlan
   for _,root:=range seed.MonitoredRoots[1:]{
    roots=append(roots,usncapture.GovernedProcessingPlan{ScopeID:root.ScopeID,RootIdentity:root.Identity,Resolve:history.Resolver(root.ScopeID,seed.Source.JournalID,root.Identity)})
   }
-  // Bind only the five-producer shared custody candidate. The legacy
-  // four-producer runtime retains its existing original working reader.
-  var input *usncapture.ObservationInputReader
-  startupRead:=true
-  if r.startup.SharedSpillover{
-   if r.producer!=ficustody.GovernedObservationProducer{return nil,ficustody.ErrAccountingAccess}
-   input=&usncapture.ObservationInputReader{Read:func(before usncapture.Cursor)(usncapture.ObservationInput,error){
-    if startupRead{return storagebroker.ReadCommittedObservationInputGuarded(ctx,r.startup,own.Witness.Root,before)}
-    return storagebroker.ReadCommittedObservationInput(ctx,r.startup,own.Witness.Root,before)
-   }}
-   if err:=checkpoint.BindCommittedGroupReader(input.Next);err!=nil{return nil,err}
+  var bindLive func(context.Context)
+  if input!=nil{
+   bindLive=func(live context.Context){
+    input.Read=func(before usncapture.Cursor)(usncapture.ObservationInput,error){
+     return storagebroker.ReadCommittedObservationInput(live,r.startup,own.Witness.Root,before)
+    }
+   }
   }
-  if err:=checkpoint.RecoverAndRelease(own.Spool.PublishRelease);err!=nil{return nil,err}
-  startupRead=false
-  lanes=append(lanes,governedObservationRuntimeLane{local,source.CaptureScopeID,checkpoint,history,roots,paths,own.Spool.PublishRelease,&storagebroker.USNWorkingCleanupReader{Root:own.Witness.Root,Writers:r.startup.Writers,Source:queue,Seed:seed},input})
+  lanes=append(lanes,governedObservationRuntimeLane{local,source.CaptureScopeID,checkpoint,history,roots,paths,own.Spool.PublishRelease,&storagebroker.USNWorkingCleanupReader{Root:own.Witness.Root,Writers:r.startup.Writers,Source:queue,Seed:seed},input,bindLive})
  }
  if len(lanes)==0||len(lanes)!=len(r.contexts){return nil,ficustody.ErrAccountingAccess}
  for len(guards)>0{
@@ -138,6 +146,7 @@ func openBoundedGovernedObservationRuntime(ctx context.Context,r *boundedBaselin
    go func(l governedObservationRuntimeLane){
     bound,_:=baselineLaneFromContext(l.local)
     local:=context.WithValue(context.WithValue(child,baselineAdmissionKey{},baselineAdmissionFromContext(l.local)),boundedBaselineLaneKey{},bound)
+    if l.bindLiveInput!=nil{l.bindLiveInput(local)}
     exits<-runBoundedGovernedObservationLoop(local,l,collector,policy,r.workers,interval,report)
    }(lane)
   }
