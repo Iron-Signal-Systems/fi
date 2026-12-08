@@ -11,6 +11,7 @@ import (
  "encoding/hex"
  "errors"
  "fmt"
+ "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
@@ -117,6 +118,16 @@ func newWorkingReclamationHandler(ctx context.Context,a *ficustody.StorageAccoun
   if err!=nil{return nil,err}
   if _,err:=ficustody.InspectBoundedLeaf(layout,c.Writers,scope.lane.Producer.ID,ficustody.ACLSenderFrozen);err!=nil{return nil,err}
   scopes[route.ID]=scope
+  if c.SharedSpillover{
+   alternate,err:=newSpilloverReclaimScope(c,roots,source,route.ID)
+   if err!=nil{return nil,err}
+   witness,err:=ficustody.InspectSenderSpillover(c.Placement,c.Writers,scope.lane,scope.pool.VolumeGUID)
+   if err!=nil{return nil,err}
+   if witness.SpoolPath!=alternate.route.Spool||witness.ClaimPath!=alternate.route.ClaimRoot||
+    witness.Partition.Pool!=scope.pool||!strings.EqualFold(witness.Partition.Partition.FinalPath,alternate.workingRootID()){return nil,ficustody.ErrReclamationProof}
+   if _,exists:=scopes[alternate.route.ID];exists{return nil,ficustody.ErrAccountingAccess}
+   scopes[alternate.route.ID]=alternate
+  }
  }
  return func(principal,root,lane,id string)error{
   if principal!=senderSID{return ficustody.ErrAccountingAccess}

@@ -178,6 +178,12 @@ func newPoolReclamationHandler(ctx context.Context,a *ficustody.StorageAccountin
   if err!=nil{return nil,err}
   if scope.pool.Identity.FinalPath==""||scope.working.Identity.FinalPath==""{return nil,ficustody.ErrAccountingAccess}
   scopes[route.ID]=scope
+  if c.SharedSpillover{
+   alternate,err:=newSpilloverReclaimScope(c,roots,source,route.ID)
+   if err!=nil{return nil,err}
+   if _,exists:=scopes[alternate.route.ID];exists{return nil,ficustody.ErrAccountingAccess}
+   scopes[alternate.route.ID]=alternate
+  }
  }
  return func(principal,root,lane,id string)error{
   if principal!=senderSID{return ficustody.ErrAccountingAccess}

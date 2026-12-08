@@ -121,3 +121,22 @@ func TestSpilloverScopeCreditsPhysicalPartitionNotWorkingRoot(t *testing.T){
  c.SharedSpillover=false
  if _,err:=newSpilloverReclaimScope(c,roots,c.SourceID,"G-usn");err==nil{t.Fatal("disabled scope accepted")}
 }
+
+func TestSpilloverPoolHandlerRejectsCrossRootAndUnknownLanes(t *testing.T){
+ c,roots,_,pool,ids:=spilloverGrantFixture(t)
+ c.SharedSpillover=true
+ a,err:=ficustody.NewStorageAccounting(pool,func(string)(uint64,error){return 200<<30,nil})
+ if err!=nil{t.Fatal(err)}
+ h,err:=newPoolReclamationHandler(context.Background(),a,c,roots,"source","sender")
+ if err!=nil{t.Fatal(err)}
+ for _,q:=range [][4]string{
+  {"producer",pool[0].ID,"G-usn-spillover","generation-1"},
+  {"sender",ids["G-usn"],"G-usn-spillover","generation-1"},
+  {"sender",pool[0].ID,"Z-usn-spillover","generation-1"},
+  {"sender",pool[0].ID,"G-usn-spillover-spillover","generation-1"},
+ }{
+  if err:=h(q[0],q[1],q[2],q[3]);!errors.Is(err,ficustody.ErrAccountingAccess){t.Fatalf("unexpected scope admission %v: %v",q,err)}
+ }
+ u,err:=a.SharedPoolUsage(pool[0].ID)
+ if err!=nil||u.UsedBytes!=0||u.ReservedBytes!=0{t.Fatal("rejected request changed pool",u,err)}
+}
