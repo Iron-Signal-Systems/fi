@@ -678,3 +678,24 @@ func DeleteProtectedUSNArchiveFile(ctx context.Context,p BoundedPlacement,s Inde
   return err
  })
 }
+
+
+func MeasureSpilloverClosedHandoff(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,id,sha string,size uint64)(ReclamationFootprint,error){
+ var out ReclamationFootprint
+ if size==0||size>1<<20{return out,ErrReclamationProof}
+ err:=withPinnedSpilloverClosedReceipt(p,s,lane,guid,id,func(dir string,anchor IndependentObjectWitness)error{
+  var err error
+  out,err=boundedUSNFile(ctx,dir,anchor,"pool-handoff.json",sha,size,false,ReclamationFootprint{})
+  return err
+ })
+ return out,err
+}
+
+func DeleteSpilloverClosedHandoff(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,id,sha string,size uint64,expected ReclamationFootprint)error{
+ if size==0||size>1<<20||expected.Identity==""||expected.Bytes!=size{return ErrReclamationProof}
+ return withPinnedSpilloverClosedReceipt(p,s,lane,guid,id,func(dir string,anchor IndependentObjectWitness)error{
+  got,err:=boundedUSNFile(ctx,dir,anchor,"pool-handoff.json",sha,size,true,expected)
+  if err==nil&&got!=expected{return ErrReclamationProof}
+  return err
+ })
+}

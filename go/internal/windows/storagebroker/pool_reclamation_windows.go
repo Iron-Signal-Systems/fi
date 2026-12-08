@@ -209,10 +209,12 @@ func reclaimRedundantClosedHandoff(ctx context.Context,a *ficustody.StorageAccou
    _,err=a.ReclaimVerifiedObject(ctx,root,id,ficustody.VerifiedReclamation{
     Inspect:func(ctx context.Context,account,object string)(ficustody.ReclamationFootprint,error){
      if account!=root||object!=id{return ficustody.ReclamationFootprint{},ficustody.ErrAccountingAccess}
+     if s.spillover{return ficustody.MeasureSpilloverClosedHandoff(ctx,s.placement,s.writers,s.lane,s.pool.VolumeGUID,id,sha,size)}
      return ficustody.MeasureBoundedClosedPoolHandoff(ctx,s.working,s.lane,s.writers,id,sha,size)
     },
     Reclaim:func(ctx context.Context,account,object string,before ficustody.ReclamationFootprint)error{
      if account!=root||object!=id{return ficustody.ErrAccountingAccess}
+     if s.spillover{return ficustody.DeleteSpilloverClosedHandoff(ctx,s.placement,s.writers,s.lane,s.pool.VolumeGUID,id,sha,size,before)}
      return ficustody.DeleteBoundedClosedPoolHandoff(ctx,s.working,s.lane,s.writers,id,sha,size,before)
     },
    })

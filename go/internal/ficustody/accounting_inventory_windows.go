@@ -381,16 +381,23 @@ func MeasureSpilloverActiveClaim(ctx context.Context,p BoundedPlacement,s Indepe
  return out,err
 }
 
-func MeasureSpilloverClosedReceipt(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,id string,maxNodes uint64)(ReclamationFootprint,error){
- var out ReclamationFootprint
- if ctx==nil||maxNodes==0||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return out,ErrReclamationProof}
- err:=withPinnedSenderSpilloverClaim(p,s,lane,guid,func(w SenderSpilloverWitness)error{
+func withPinnedSpilloverClosedReceipt(p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,id string,fn func(string,IndependentObjectWitness)error)error{
+ if fn==nil||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return ErrReclamationProof}
+ return withPinnedSenderSpilloverClaim(p,s,lane,guid,func(w SenderSpilloverWitness)error{
   name:="pool-closed-"+id
   path:=filepath.Join(w.ClaimPath,name)
   h,got,err:=openIndependentObject(path,true,false)
   if err!=nil{return err}
   defer windows.CloseHandle(h)
   if !nativePathMatch(got,w.ClaimRoot,strings.TrimRight(w.ClaimRoot.FinalPath,"\\")+"\\"+name){return ErrReclamationProof}
+  return fn(path,got)
+ })
+}
+
+func MeasureSpilloverClosedReceipt(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,id string,maxNodes uint64)(ReclamationFootprint,error){
+ var out ReclamationFootprint
+ if ctx==nil||maxNodes==0{return out,ErrReclamationProof}
+ err:=withPinnedSpilloverClosedReceipt(p,s,lane,guid,id,func(path string,got IndependentObjectWitness)error{
   m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
   if err:=m.measureNativeTree(ctx,path,got.FinalPath,got,true,0);err!=nil{return err}
   if m.bytes==0{return ErrReclamationProof}
