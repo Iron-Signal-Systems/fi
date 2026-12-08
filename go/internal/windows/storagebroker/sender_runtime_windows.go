@@ -127,7 +127,7 @@ func(s *SenderRuntime) WorkingAccounting()(map[string]*transportsender.Independe
    DirectPool:s.directPool,
    Reserve:func(n uint64)(func(uint64)error,error){
     finish,err:=cap.Reserve(n)
-    if errors.Is(err,ficustody.ErrWorkingCapacity)||errors.Is(err,ficustody.ErrVolumeReserve){return nil,errors.Join(transportsender.ErrIndependentPoolCapacity,err)}
+    if ficustody.IsCapacityDenial(err){return nil,fmt.Errorf("%w: %v",transportsender.ErrIndependentPoolCapacity,err)}
     return finish,err
    },
    Poison:cap.Poison,
@@ -161,7 +161,7 @@ func(s *SenderRuntime) PoolAccounting()(*transportsender.IndependentPoolAccounti
  return &transportsender.IndependentPoolAccounting{
   Reserve:func(n uint64)(func(uint64)error,error){
    finish,err:=cap.Reserve(n)
-   if errors.Is(err,ficustody.ErrWorkingCapacity)||errors.Is(err,ficustody.ErrVolumeReserve){return nil,errors.Join(transportsender.ErrIndependentPoolCapacity,err)}
+   if ficustody.IsCapacityDenial(err){return nil,fmt.Errorf("%w: %v",transportsender.ErrIndependentPoolCapacity,err)}
    return finish,err
   },
   Poison:cap.Poison,
