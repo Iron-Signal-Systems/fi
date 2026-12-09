@@ -148,8 +148,8 @@ func asa1ScheduleB(ctx context.Context,c asa1BConfig,input <-chan asa1ACompletio
 // onVerified is not acceptance by itself and this wrapper never sends
 // an evidence epoch. Both A and B are joined on error or shutdown.
 func runASA1ContinuousAB(ctx context.Context,a asa1AConfig,b asa1BConfig,q *generationrecorder.RollingReadyQueue,
-    activeLimit,parkLimit int,poll time.Duration,evidence <-chan string,onVerified func(context.Context,asa1BVerified)error)error{
-    if ctx==nil||b.DSN==""||b.Trust.CustodyRoot!=a.CustodyRoot||q==nil||evidence==nil||onVerified==nil{
+    activeLimit,parkLimit int,poll time.Duration,evidence <-chan string,onRecovered func(context.Context,asa1Acceptance)error,onVerified func(context.Context,asa1BVerified)error)error{
+    if ctx==nil||b.DSN==""||b.Trust.CustodyRoot!=a.CustodyRoot||q==nil||evidence==nil||onRecovered==nil||onVerified==nil{
         return errors.New("ASA-1 AB: incomplete or mismatched configuration")
     }
     if err:=validateASA1BConfig(b);err!=nil{return err}
@@ -158,7 +158,7 @@ func runASA1ContinuousAB(ctx context.Context,a asa1AConfig,b asa1BConfig,q *gene
     aDone:=make(chan error,1)
     go func(){
         defer close(input)
-        aDone<-runASA1ContinuousA(child,a,q,activeLimit,parkLimit,poll,evidence,func(result asa1ACompletion)error{
+        aDone<-runASA1ContinuousA(child,a,q,activeLimit,parkLimit,poll,evidence,onRecovered,func(result asa1ACompletion)error{
             select{case input<-result:return nil;case <-child.Done():return child.Err()}
         })
         cancel()

@@ -729,6 +729,23 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if err=insertASA1AcceptanceTx(ctx,txPublish,publication);err!=nil{t.Fatal(err)}
     if err=txPublish.Commit(ctx);err!=nil{t.Fatal(err)}
     if err=readASA1Acceptance(ctx,conn,publication);err!=nil{t.Fatal(err)}
+    // Restart classification exercises the real indexed SQL query.
+    // No A or B replay, no new marker. A changed receipt and a
+    // registered unaccepted batch must not become retirement authority.
+    classify:=func(items []asa1AItem)([]asa1RestartMarker,error){
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly});if e!=nil{return nil,e}
+        defer tx.Rollback(context.Background())
+        result,e:=classifyASA1Restart(ctx,tx,items);if e!=nil{return nil,e}
+        return result,tx.Commit(ctx)
+    }
+    fresh:=r;fresh.Original.Entry.BatchID="fresh"
+    partial:=r;partial.Original.Entry.BatchID="consumer"
+    restartItems:=[]asa1AItem{{name:"accepted",ready:input.Ready},{name:"fresh",ready:receipt(fresh)}}
+    restarted,eRestart:=classify(restartItems)
+    if eRestart!=nil||len(restarted)!=1||restarted[0].name!="accepted"||restarted[0].acceptance!=publication{t.Fatalf("restart accepted classification: %+v %v",restarted,eRestart)}
+    if _,eRestart=classify([]asa1AItem{{name:"partial",ready:receipt(partial)}});eRestart==nil||!strings.Contains(eRestart.Error(),"registered unaccepted"){t.Fatalf("partial restart admitted: %v",eRestart)}
+    changed:=r;changed.Original.Entry.DataSHA256=strings.Repeat("f",64)
+    if _,eRestart=classify([]asa1AItem{{name:"conflict",ready:receipt(changed)}});eRestart==nil{t.Fatal("changed accepted original admitted")}
     wrongPublication:=publication;wrongPublication.Proof[0]^=1
     if err=readASA1Acceptance(ctx,conn,wrongPublication);err==nil{t.Fatal("wrong proof readback passed")}
     txDuplicate,err:=conn.Begin(ctx);if err!=nil{t.Fatal(err)}

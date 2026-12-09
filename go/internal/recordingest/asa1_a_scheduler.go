@@ -9,6 +9,7 @@ import (
     "context"
     "errors"
     "fmt"
+    "os"
     "sort"
     "time"
 
@@ -39,8 +40,8 @@ type asa1AParked struct{
 // source. A completion never increments this epoch. The future B
 // coordinator owns the notification and the independent proof itself.
 // This scheduler is an internal development runtime, not installed.
-func runASA1ContinuousA(ctx context.Context,c asa1AConfig,q *generationrecorder.RollingReadyQueue,activeLimit,parkLimit int,poll time.Duration,evidence <-chan string,onComplete func(asa1ACompletion)error)error{
-    if q==nil||onComplete==nil||evidence==nil{return errors.New("ASA-1: READY, independent evidence signal and B handoff required")}
+func runASA1ContinuousA(ctx context.Context,c asa1AConfig,q *generationrecorder.RollingReadyQueue,activeLimit,parkLimit int,poll time.Duration,evidence <-chan string,onRecovered func(context.Context,asa1Acceptance)error,onComplete func(asa1ACompletion)error)error{
+    if q==nil||onComplete==nil||onRecovered==nil||evidence==nil{return errors.New("ASA-1: READY, independent evidence signal and B handoff required")}
     owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)
     if owner==nil||activeLimit>owner.maxGenerations{return errors.New("ASA-1: process ownership required")}
     owner.mu.Lock()
@@ -48,7 +49,35 @@ func runASA1ContinuousA(ctx context.Context,c asa1AConfig,q *generationrecorder.
     owner.rollingInFlightMax=activeLimit+parkLimit
     owner.mu.Unlock()
     defer func(){owner.mu.Lock();owner.rollingInFlightMax=0;owner.mu.Unlock()}()
-    scan:=func()([]string,error){return q.Names(65536)}
+    // One bounded initial inventory classification under the same SoR
+    // singleton. Never reopen a committed accepted batch merely because
+    // the receiver has not yet removed its READY hard link.
+    recovered:=make(map[string]bool)
+    initial:=true
+    scan:=func()([]string,error){
+        names,err:=q.Names(65536);if err!=nil{return nil,err}
+        if initial{
+            initial=false
+            initialItems:=make([]asa1AItem,0,len(names))
+            for _,name:=range names{
+                ready,err:=q.Read(name)
+                if errors.Is(err,os.ErrNotExist){continue} // receiver completed retirement during enumeration
+                if err!=nil{return nil,err}
+                initialItems=append(initialItems,asa1AItem{name,ready})
+            }
+            markers,err:=loadASA1RestartMarkers(ctx,c.DSN,initialItems);if err!=nil{return nil,err}
+            for _,m:=range markers{
+                if err=onRecovered(ctx,m.acceptance);err!=nil{return nil,err}
+                recovered[m.name]=true
+            }
+            names,err=q.Names(65536);if err!=nil{return nil,err}
+        }
+        listed:=make(map[string]bool,len(names))
+        out:=make([]string,0,len(names))
+        for _,name:=range names{listed[name]=true;if !recovered[name]{out=append(out,name)}}
+        for name:=range recovered{if !listed[name]{delete(recovered,name)}}
+        return out,nil
+    }
     return asa1ScheduleA(ctx,activeLimit,parkLimit,poll,evidence,scan,q.Read,
         func(ctx context.Context,item asa1AItem)(asa1AScheduledWork,error){
             return startASA1BatchA(ctx,c,q,item.name,item.ready)

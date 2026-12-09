@@ -193,7 +193,7 @@ func runASA1ContinuousAccepted(ctx context.Context,a asa1AConfig,b asa1BConfig,p
     events:=make(chan string)
     done:=make(chan struct{})
     go func(){defer close(done);wake.run(child,events)}()
-    err:=runASA1ContinuousAB(child,a,b,q,activeLimit,parkLimit,poll,events,func(c context.Context,v asa1BVerified)error{
+    err:=runASA1ContinuousAB(child,a,b,q,activeLimit,parkLimit,poll,events,onAccepted,func(c context.Context,v asa1BVerified)error{
         marker,err:=publishASA1Acceptance(c,publisherDSN,v);if err!=nil{return err}
         if err=wake.notify(marker.Ready.Receipt.Original.SourceID);err!=nil{return err}
         return onAccepted(c,marker)
