@@ -24,10 +24,32 @@ type AccountedWindowsPublisherStore struct{
  host,service string
  capacity capturecapacity.Authority
  pin func(func(string)error)error
+ createStage func(string)(*os.File,error)
 }
 func NewAccountedWindowsPublisherStore(host,service string,a capturecapacity.Authority,pin func(func(string)error)error)(*AccountedWindowsPublisherStore,error){
  if !telemetryIdentity(host)||!validTelemetryService(service)||!a.Valid()||pin==nil{return nil,capturecapacity.ErrAuthority}
- return &AccountedWindowsPublisherStore{host,service,a,pin},nil
+ return &AccountedWindowsPublisherStore{host:host,service:service,capacity:a,pin:pin,createStage:func(path string)(*os.File,error){return os.OpenFile(path,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)}},nil
+}
+// NewNativeAccountedWindowsPublisherStore selects the installed
+// stage-file ACL creation capability before any state mutation.
+func NewNativeAccountedWindowsPublisherStore(host,service string,a capturecapacity.Authority,pin func(func(string)error)error,create func(string)(*os.File,error))(*AccountedWindowsPublisherStore,error){
+ if create==nil{return nil,capturecapacity.ErrAuthority}
+ s,err:=NewAccountedWindowsPublisherStore(host,service,a,pin)
+ if err!=nil{return nil,err}
+ s.createStage=create
+ return s,nil
+}
+
+// VerifyCommittedWindowsPublisherSlot checks the committed checkpoint
+// independently of its uncommitted temporary replacement.
+func VerifyCommittedWindowsPublisherSlot(dir,host,service string)error{
+ if !filepath.IsAbs(dir)||!telemetryIdentity(host)||!validTelemetryService(service){return capturecapacity.ErrAuthority}
+ path:=filepath.Join(dir,"telemetry-"+strings.ToLower(service)+".state")
+ raw,err:=readPublisherSlotNative(path)
+ if errors.Is(err,os.ErrNotExist){return nil}
+ if err!=nil{return err}
+ _,err=decodePublisherSlot(raw,host,service)
+ return err
 }
 func(s *AccountedWindowsPublisherStore)paths(dir string)(string,string,error){
  if !filepath.IsAbs(dir){return "","",capturecapacity.ErrAuthority}
@@ -83,7 +105,7 @@ func(s *AccountedWindowsPublisherStore)Persist(value WindowsPublisherState)error
   }else if !errors.Is(err,os.ErrNotExist){return err}
   finish,err:=s.capacity.Begin(WindowsPublisherSlotBytes)
   if err!=nil{return err}
-  f,err:=os.OpenFile(stage,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
+  f,err:=s.createStage(stage)
   if err!=nil{return s.capacity.Fail(err)}
   n,err:=f.Write(raw)
   if err:=errors.Join(err,f.Sync(),f.Close());err!=nil{return s.capacity.Fail(err)}

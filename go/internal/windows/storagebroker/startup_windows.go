@@ -278,6 +278,11 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
    if err:=verifyAuthorityProcess();err!=nil{return err}
    if err:=verifyInstalledStorageSCMRoles(roles);err!=nil{return err}
    if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
+   if c.SharedSpillover{
+    if err:=recoverTelemetryCheckpointStages(ctx,a,c,roots);err!=nil{return err}
+    mark("telemetry-checkpoint-recovery")
+    if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
+   }
    if c.independentCapacity(){
     if err:=requireSingleRecoveryFault(a,c,roots,"");err!=nil{return err}
    }

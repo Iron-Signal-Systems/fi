@@ -20,6 +20,18 @@ func WithPinnedSenderTelemetryState(p BoundedPlacement,s IndependentWriterSIDs,w
  if fn==nil{return ErrAccountingAccess}
  admitted,err:=AdmitBoundedSenderState(p,s,w.VolumeGUID)
  if err!=nil||admitted!=w{return errors.Join(err,ErrReclamationProof)}
+ return withPinnedSenderTelemetryDirectory(s,w,func(path string,_ IndependentObjectWitness)error{return fn(path)})
+}
+
+// Recovery is invoked by the storage authority only after checking SCM
+// identity and writer quiescence. Recheck the admitted native root.
+func WithPinnedSenderTelemetryRecoveryState(s IndependentWriterSIDs,w BoundedRootWitness,fn func(string,IndependentObjectWitness)error)error{
+ if fn==nil||w.Spec.Role!=BoundedWorkingRoot{return ErrAccountingAccess}
+ root,err:=AdmitBoundedAccountingRoot(w.Spec,s,w.VolumeGUID)
+ if err!=nil||!sameBoundedIdentity(root.Identity,w.Identity){return errors.Join(err,ErrReclamationProof)}
+ return withPinnedSenderTelemetryDirectory(s,w,fn)
+}
+func withPinnedSenderTelemetryDirectory(s IndependentWriterSIDs,w BoundedRootWitness,fn func(string,IndependentObjectWitness)error)error{
  l,err:=NewFourProducerWindowsLayout(w.Spec.Path)
  if s.GovernedObservation!=""{l,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return err}
@@ -40,5 +52,5 @@ func WithPinnedSenderTelemetryState(p BoundedPlacement,s IndependentWriterSIDs,w
   got,err:=InspectIndependentParent(l,s,"",v.role)
   if err!=nil||got!=v.want{return errors.Join(err,ErrReclamationProof)}
  }
- return fn(l.SenderState())
+ return fn(l.SenderState(),state)
 }
