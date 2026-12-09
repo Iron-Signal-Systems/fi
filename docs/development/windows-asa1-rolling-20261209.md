@@ -1,0 +1,34 @@
+# Windows ASA-1 rolling transport integration (development)
+
+Baseline: windows-usn-storage-simplification at b021e87f319aea440ba90573ba8700ac525fce63.
+Wire contract: exact deployed C220 ASA-1 commit 4597f763bc28506c2bc183c628780bfd6f1e34b6.
+
+The existing bounded independent sender pool retains signed FIGT generation
+objects after producer retirement. These objects must not be deleted, rebuilt
+from live observations, or sent as FIGT to the native-only SoR test.
+The Windows storage simplification branch and installed C220 binaries are
+unchanged by this integration branch.
+
+First change: import the exact portable rolling inventory, batch frame,
+session and sender protocol code and tests from the reviewed backend commit.
+No runtime activation, configuration change, source retirement or pool
+mutation is authorized by this change.
+
+Next implementation boundary:
+- Existing sealed pool custody: validate exact signed descriptor, canonical
+  artifact identity and pool ownership, recover exact batch pairs under
+  bounded capacity, sign a new rolling inventory with the installed batch
+  identity. Persist that exact inventory before network I/O. Never regenerate
+  signatures or envelope identity on retries after an ambiguous ACK.
+- Match every exact recorded/already_recorded reply using the rolling session.
+  A durable complete envelope acknowledgement must precede existing sealed
+  pool retirement. An interrupted session must leave the original sealed
+  object and signed rolling inventory intact.
+- New producer data: design direct original-batch custody without unnecessary
+  FIGT compression/recompression; preserve independent producer rollover,
+  volume allocation, release catalog and outage capacity boundaries.
+- Verify native source family eligibility and fresh database baseline
+  dependencies before admitting the actual 22B backlog.
+- Run Windows compilation, protocol tests, interrupted transfer, restart,
+  already-recorded retry, exact ownership retirement and capacity tests.
+  Require physical 22B test before enabling delivery to C220.

@@ -1,0 +1,30 @@
+name: FI Windows ASA-1 protocol compatibility
+on:
+  push:
+    paths:
+      - 'go/internal/transportgeneration/**'
+      - 'go/internal/transportsender/**'
+      - 'go/cmd/fi-sender/**'
+      - '.github/workflows/fi-windows-asa1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  protocol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Exact rolling wire and signed inventory tests
+        working-directory: go
+        run: go test -count=1 ./internal/transportgeneration
+      - name: Windows sender and protocol test cross-build
+        working-directory: go
+        run: |
+          set -eu
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/fi-sender.exe ./cmd/fi-sender
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/transportgeneration.test.exe ./internal/transportgeneration
