@@ -70,6 +70,18 @@ func(l *AccountedLane) NewTaskWriter(collector CollectorIdentity)(*Writer,error)
 }
 // HasSpillover reports the admitted route contract, not current capacity.
 func(l *AccountedLane) HasSpillover()bool{return l!=nil&&l.spillover!=nil}
+
+// VerifyRouteBinding is a read-only construction/activation check.
+// Both directory policies must match the already admitted native routes.
+func(l *AccountedLane) VerifyRouteBinding(primary,alternate string)error{
+ if l==nil||!filepath.IsAbs(primary)||accountedLaneKey(primary)!=accountedLaneKey(l.policy.Directory){return ErrBatchCapacityAuthority}
+ if alternate==""{
+  if l.spillover!=nil{return ErrBatchCapacityAuthority}
+  return nil
+ }
+ if l.spillover==nil||l.capacityDenied==nil||!filepath.IsAbs(alternate)||accountedLaneKey(alternate)!=accountedLaneKey(l.spillover.policy.Directory)||accountedLaneKey(primary)==accountedLaneKey(alternate){return ErrBatchCapacityAuthority}
+ return nil
+}
 func(l *AccountedLane) ReplayLimits()ReplayLimits{
  return ReplayLimits{l.policy.MaxBatchRecords,l.policy.MaxRecordBytes,l.policy.TargetBatchBytes}
 }

@@ -68,3 +68,12 @@ func applySharedPoolDrainWorkspace(c StartupConfig,roots []ficustody.BoundedRoot
  if count!=1{return ficustody.ErrAccountingAccess}
  return nil
 }
+
+
+// ValidateSharedPoolDrainWorkspace allows fresh installation to reject
+// an impossible approved pool before any service is started.
+func ValidateSharedPoolDrainWorkspace(c StartupConfig)error{
+ if !c.SharedSpillover{return nil}
+ _,_,err:=sharedPoolDrainWorkspace(c)
+ return err
+}

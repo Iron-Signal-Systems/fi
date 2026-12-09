@@ -26,6 +26,8 @@ func verifyBoundedBeforeActivation(c config.Config)error{
  if err!=nil{return err}
  startup,err:=storagebroker.StartupConfigFromSources(c,native.Sources)
  if err!=nil{return err}
+ if startup.SharedSpillover!=native.SharedSpillover{return ficustody.ErrAccountingAccess}
+ if err:=storagebroker.ValidateSharedPoolDrainWorkspace(startup);err!=nil{return err}
  s:=startup.Writers
  if err:=storagebroker.VerifyStorageSCMContractsForPlacement(native.Placement);err!=nil{return err}
  routes,err:=usn.BoundedFreshSeedRoutes(native,native.Sources,c.GovernedRoots)

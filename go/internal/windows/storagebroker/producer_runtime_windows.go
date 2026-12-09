@@ -9,6 +9,7 @@ import (
  "context"
  "errors"
  "fmt"
+ "path/filepath"
  "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
@@ -23,13 +24,14 @@ type ProducerRuntimeLane struct{
  Writers ficustody.IndependentWriterSIDs
  Capacity *RootCapacity
  Continuity *RootCapacity
- CustodyRoutes *ProducerCustodyRoutes // staged exact native dual-destination capability
+ CustodyRoutes *ProducerCustodyRoutes // exact native dual-destination capability
  Spool *spool.AccountedLane
 }
 type ProducerRuntime struct{
  session *CapacitySession
  lanes map[string]ProducerRuntimeLane
  ordered []string
+ sharedSpillover bool
 }
 
 // OpenProducerRuntime completes native role admission and authenticated
@@ -49,7 +51,7 @@ func OpenProducerRuntime(ctx context.Context,c StartupConfig,id ficustody.Produc
  session,err:=OpenCapacitySession(ctx)
  if err!=nil{return nil,fmt.Errorf("connect authenticated storage accounting session: %w",err)}
  fail:=func(err error)(*ProducerRuntime,error){return nil,errors.Join(err,session.Close())}
- out:=&ProducerRuntime{session:session,lanes:map[string]ProducerRuntimeLane{}}
+ out:=&ProducerRuntime{session:session,lanes:map[string]ProducerRuntimeLane{},sharedSpillover:c.SharedSpillover}
  for _,w:=range witnesses{
   cap,err:=session.bindAdmittedLane(c,w)
   if err!=nil{return fail(fmt.Errorf("bind storage accounting root %s: %w",w.Root.Spec.Path,err))}
@@ -117,16 +119,30 @@ func(p *ProducerRuntime) Drives()[]string{
 // has admitted all other producer-specific state and capture contracts.
 // It does not start goroutines or run any recovery.
 func(p *ProducerRuntime) BindSpoolRouting()error{
- if p==nil{return ficustody.ErrAccountingAccess}
+ lanes,err:=p.spoolActivationLanes()
+ if err!=nil{return err}
+ return spool.ConfigureAccountedLanes(lanes)
+}
+
+func(p *ProducerRuntime) spoolActivationLanes()([]*spool.AccountedLane,error){
+ if p==nil||p.session==nil||p.session.client==nil||len(p.ordered)==0||len(p.ordered)!=len(p.lanes){return nil,ficustody.ErrAccountingAccess}
  var lanes []*spool.AccountedLane
+ seen:=map[string]bool{}
  for _,drive:=range p.ordered{
-  lane:=p.lanes[drive]
-  // No legacy spool activation under a dual-destination ledger until
-  // the persistent writer/handoff transaction is connected.
-  if lane.CustodyRoutes!=nil{return ficustody.ErrAccountingAccess}
+  lane,err:=p.Lane(drive)
+  if err!=nil||seen[drive]||lane.Witness.Lane.Drive!=drive||lane.Spool==nil||lane.Capacity==nil||lane.Capacity.client!=p.session.client||lane.Continuity==nil||lane.Continuity.client!=p.session.client{return nil,ficustody.ErrAccountingAccess}
+  seen[drive]=true
+  r:=lane.CustodyRoutes
+  if p.sharedSpillover!=(r!=nil){return nil,ficustody.ErrAccountingAccess}
+  alternate:=""
+  if r!=nil{
+   if r.working==nil||r.spillover==nil||r.working.client!=p.session.client||r.spillover.client!=p.session.client||r.working.root!=lane.Capacity.root||r.spillover.root==r.working.root||r.spillover.root==""||!strings.EqualFold(r.workingPath,lane.Witness.Lane.Producer.Root){return nil,ficustody.ErrAccountingAccess}
+   alternate=filepath.Join(r.spilloverPath,"spool")
+  }
+  if err:=lane.Spool.VerifyRouteBinding(lane.Witness.Lane.Producer.Spool,alternate);err!=nil{return nil,err}
   lanes=append(lanes,lane.Spool)
  }
- return spool.ConfigureAccountedLanes(lanes)
+ return lanes,nil
 }
 func(p *ProducerRuntime) Close()error{
  if p==nil||p.session==nil{return ficustody.ErrAccountingAccess}

@@ -7,6 +7,7 @@ package storagebroker
 
 import (
  "testing"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
 func TestSelectBoundedProducerRuntimeLanes(t *testing.T){
@@ -31,4 +32,26 @@ func TestSelectBoundedProducerRuntimeLanes(t *testing.T){
  if _,err:=runtime.Lane("c");err==nil{t.Fatal("noncanonical lane selected")}
  drives:=runtime.Drives();drives[0]="G"
  if runtime.Drives()[0]!="C"{t.Fatal("runtime routing mutable")}
+}
+
+
+func TestSpoolActivationRejectsMissingAndMismatchedRouteInventory(t *testing.T){
+ p:=&ProducerRuntime{session:&CapacitySession{client:&capacityFixture{}},ordered:[]string{"G"},lanes:map[string]ProducerRuntimeLane{"G":{}}}
+ if _,err:=p.spoolActivationLanes();err==nil{t.Fatal("missing native lane activated")}
+ p.ordered=append(p.ordered,"G")
+ if _,err:=p.spoolActivationLanes();err==nil{t.Fatal("duplicate drive activated")}
+ p.ordered=[]string{"G"}
+ l:=p.lanes["G"]
+ l.Witness.Lane.Drive="G"
+ l.Spool=&spool.AccountedLane{}
+ l.Capacity=&RootCapacity{client:p.session.client,root:"primary"}
+ l.Continuity=l.Capacity
+ p.lanes["G"]=l
+ p.sharedSpillover=true
+ if _,err:=p.spoolActivationLanes();err==nil{t.Fatal("missing alternate route activated")}
+ l.CustodyRoutes=&ProducerCustodyRoutes{working:l.Capacity,spillover:l.Capacity}
+ p.lanes["G"]=l
+ if _,err:=p.spoolActivationLanes();err==nil{t.Fatal("aliased capacities activated")}
+ p.sharedSpillover=false
+ if _,err:=p.spoolActivationLanes();err==nil{t.Fatal("unexpected alternate route activated")}
 }
