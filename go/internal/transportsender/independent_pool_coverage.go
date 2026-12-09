@@ -192,9 +192,10 @@ func VerifyPoolCheckpointCoverageRoutes(ctx context.Context,routes []Independent
  entries,err:=os.ReadDir(route.ClaimRoot)
  if err!=nil{return zero,err}
  for _,e:=range entries{
-  if !strings.HasPrefix(e.Name(),rollingRetiredPrefix){continue}
+  prefix:=rollingRetiredPrefix
+  if strings.HasPrefix(e.Name(),nativeClosedPrefix){prefix=nativeClosedPrefix}else if !strings.HasPrefix(e.Name(),prefix){continue}
   if err:=ctx.Err();err!=nil{return zero,err}
-  id:=strings.TrimPrefix(e.Name(),rollingRetiredPrefix)
+  id:=strings.TrimPrefix(e.Name(),prefix)
   if !independentClaimSafeID(id)||!e.IsDir()||e.Type()&os.ModeSymlink!=0{return zero,errors.New("FI native checkpoint receipt namespace invalid")}
   if seenGenerations[id]{return zero,errors.New("FI checkpoint generation exists in multiple admitted routes")}
   seenGenerations[id]=true
@@ -217,7 +218,12 @@ func VerifyPoolCheckpointCoverageRoutes(ctx context.Context,routes []Independent
   // The durable native ACK, rather than surviving local payload, is
   // sufficient once the retirement transaction has closed the claim.
   // Never infer receiver authority from a signed inventory alone.
-  _,proof,err:=readRollingRetirementAuthority(dir,route.Spool,sourceID,id,512<<20,1<<20,75<<30)
+  var proof RollingRetirementProof
+  if prefix==nativeClosedPrefix{
+   proof,err=verifyClosedNativeCoverage(ctx,dir,route,pool,sourceID,id)
+  }else{
+   _,proof,err=readRollingRetirementAuthority(dir,route.Spool,sourceID,id,512<<20,1<<20,75<<30)
+  }
   if err!=nil{return zero,err}
   digest,err:=independentClaimDigest(c)
   if err!=nil||digest!=proof.ClaimSHA256{return zero,errors.Join(err,errors.New("FI native checkpoint claim changed during validation"))}
@@ -237,4 +243,29 @@ func VerifyPoolCheckpointCoverageRoutes(ctx context.Context,routes []Independent
   if err!=nil{return zero,err}
  }
  return result,nil
+}
+
+// Verify the immutable offline handoff or exact durable receiver ACK.
+// The witness remains identical across delivery and pool reclamation.
+func verifyClosedNativeCoverage(ctx context.Context,dir string,lane IndependentPoolLane,pool,sourceID,id string)(RollingRetirementProof,error){
+ var zero RollingRetirementProof
+ const maxWire=1<<30
+ c,inv,err:=loadNativeHandoffClaim(dir,lane,sourceID,id,512<<20,1<<20,75<<30)
+ if err!=nil{return zero,err}
+ idx,err:=readNativeHandoff(dir,c,inv,maxWire)
+ if err!=nil{return zero,err}
+ err=verifyCoverageDuringDelivery(ctx,func()(bool,error){
+  _,err:=readRollingReceipt(dir,inv.ClaimSHA256,inv.Signed)
+  if errors.Is(err,os.ErrNotExist){return false,nil}
+  return err==nil,err
+ },func()error{
+  actual,err:=verifyNativeFramePool(ctx,filepath.Join(pool,nativeFramePoolPrefix+id),c,inv,maxWire)
+  if err!=nil{return err}
+  if !sameNativeFrameIndex(actual,idx){return errors.New("FI offline checkpoint frame index differs")}
+  return nil
+ })
+ if err!=nil{return zero,err}
+ after,err:=readNativeHandoff(dir,c,inv,maxWire)
+ if err!=nil||!sameNativeFrameIndex(after,idx){return zero,errors.Join(err,errors.New("FI offline checkpoint handoff changed"))}
+ return RollingRetirementProof{GenerationID:id,ClaimSHA256:idx.ClaimSHA256,InventorySHA256:idx.InventorySHA256,Retired:true},nil
 }

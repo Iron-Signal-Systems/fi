@@ -120,6 +120,20 @@ func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
   }
  }
  if again,err:=handoff();err!=nil||again!=work{t.Fatal("handoff retry",err)}
+ b:=w.FinalizedBatches()[0]
+ member,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.Manifest.DataSHA256,b.Manifest.RecordCount)
+ if err!=nil{t.Fatal(err)}
+ coverage:=func()(PoolCheckpointCoverage,error){return VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,[]spool.ReleasedBatch{member})}
+ before,err:=coverage()
+ if err!=nil||!before.Complete||len(before.ProofSHA256)!=64{t.Fatal("offline coverage",before,err)}
+ frame:=filepath.Join(pool,nativeFramePoolPrefix+c.GenerationID,nativeFrameName(0))
+ raw,err:=os.ReadFile(frame)
+ if err!=nil{t.Fatal(err)}
+ changed:=append([]byte(nil),raw...);changed[len(changed)/2]^=1
+ if err:=os.WriteFile(frame,changed,0600);err!=nil{t.Fatal(err)}
+ if _,err:=coverage();err==nil{t.Fatal("corrupt offline custody accepted")}
+ if err:=os.WriteFile(frame,raw,0600);err!=nil{t.Fatal(err)}
+
  session,err:=transportgeneration.NewRollingSenderSession(signed)
  if err!=nil{t.Fatal(err)}
  reply,err:=session.Reply(0,transportgeneration.RollingReplyAlreadyRecorded,strings.Repeat("a",64))
@@ -128,4 +142,9 @@ func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
  if err:=transportgeneration.WriteRollingBatchReply(&replies,reply);err!=nil{t.Fatal(err)}
  if err:=DeliverClosedRollingNativePool(ctx,lane,pool,sourceID,work,rollingFixtureStream{&replies,&wire},1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal(err)}
  if err:=DeliverClosedRollingNativePool(ctx,lane,pool,sourceID,work,nil,1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal("closed ACK recovery",err)}
+ // Simulate pool reclamation in the fixture only.
+ if err:=os.Remove(frame);err!=nil{t.Fatal(err)}
+ after,err:=coverage()
+ if err!=nil||!after.Complete||after.ProofSHA256!=before.ProofSHA256{t.Fatal("ACK coverage changed",after,err)}
+
 }
