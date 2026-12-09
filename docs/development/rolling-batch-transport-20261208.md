@@ -185,3 +185,7 @@ The persistent FreeBSD listener now explicitly enables a receiver-owned retireme
 
 ## ASA-1 matched deployment package
 Pinned clean-checkout native FreeBSD build utility stages matching receiver/SoR executables, exact guarded 0019/0020 apply/rollback SQL, launcher and configuration example, and SHA-256 manifest. New package gates check candidate asset parity, native tests and both actual FreeBSD cross-builds. No live mutation, installation or automated cutover. The physical mount layout, actual native backlog and live normalized schema still require operator verification; see docs/deployment/C220-ASA1-CONTROLLED-TEST.md.
+
+
+## ASA-1 matching rc integration
+The receiver supervisor now forwards the configured acceptance root and bounded reclamation controls and supports an explicit separate pinned rolling binary without overwriting the legacy executable. A dedicated disabled-by-default SoR rc service starts the native launcher without automatic restart, refuses existing legacy PID files and shares the SQL singleton. The stage includes both service assets and receiver/SoR configuration examples in the digest manifest. No runtime config or physical service changed.

@@ -32,12 +32,15 @@ for action in apply rollback; do
     chmod 0444 "$stage/asa1-$action.sql"
 done
 install -m 0555 "$root/tools/deployment/freebsd/runtime.d/fi-c1-sor-asa1-run.sh" "$stage/fi-c1-sor-asa1-run"
+install -m 0555 "$root/tools/deployment/freebsd/runtime.d/fi-c1-sor-asa1.rc.d" "$stage/fi-c1-sor-asa1.rc.d"
+install -m 0555 "$root/tools/deployment/freebsd/runtime.d/fi-receiver-supervisor.sh" "$stage/fi-receiver-supervisor"
+install -m 0444 "$root/tools/deployment/freebsd/runtime.d/fi-receiver-asa1.conf.example" "$stage/fi-receiver-asa1.conf.example"
 install -m 0444 "$root/tools/deployment/freebsd/runtime.d/fi-c1-sor-asa1.conf.example" "$stage/fi-c1-sor-asa1.conf.example"
 install -m 0444 "$root/docs/deployment/C220-ASA1-CONTROLLED-TEST.md" "$stage/C220-ASA1-CONTROLLED-TEST.md"
 [ "$(git -C "$root" rev-parse HEAD)" = "$pin" ] && [ -z "$(git -C "$root" status --porcelain)" ] || fail "checkout changed"
 {
     printf 'FI_ASA1_COMMIT=%s\nFI_ASA1_TOOLCHAIN=%s\n' "$pin" "$version"
-    for component in fi-receiver fi-c1-sor-local asa1-apply.sql asa1-rollback.sql fi-c1-sor-asa1-run fi-c1-sor-asa1.conf.example C220-ASA1-CONTROLLED-TEST.md; do
+    for component in fi-receiver fi-c1-sor-local asa1-apply.sql asa1-rollback.sql fi-c1-sor-asa1-run fi-c1-sor-asa1.rc.d fi-receiver-supervisor fi-receiver-asa1.conf.example fi-c1-sor-asa1.conf.example C220-ASA1-CONTROLLED-TEST.md; do
         printf 'SHA256 %s %s\n' "$component" "$(sha256 -q "$stage/$component")"
     done
     printf 'BUILD_ONLY=true\nSERVICES_STARTED=false\nDATABASE_UNCHANGED=true\n'

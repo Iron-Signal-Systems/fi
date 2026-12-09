@@ -1,3 +1,4 @@
+fi_c1_sor_asa1_enable="NO"
 # Controlled test only. Install only after review. No credentials here.
 fi_asa1_enable="NO"
 fi_asa1_binary="" # immutable pinned runtime executable

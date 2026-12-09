@@ -58,6 +58,12 @@ fail()
 [ -n "${fi_receiver_generation_max_manifest_bytes:-}" ] ||
     fail "fi_receiver_generation_max_manifest_bytes is required"
 
+# Only the explicit rolling candidate may select a separately staged binary.
+if [ "${fi_receiver_rolling_enable:-NO}" = YES ] && [ -n "${fi_receiver_rolling_binary:-}" ]; then
+    BINARY=$fi_receiver_rolling_binary
+    case "$BINARY" in /*) ;; *) fail "rolling binary must be absolute";; esac
+    [ -f "$BINARY" ] && [ ! -L "$BINARY" ] || fail "unsafe rolling binary"
+fi
 [ -x "$BINARY" ] ||
     fail "receiver binary is absent or not executable: $BINARY"
 
@@ -100,6 +106,11 @@ case "${fi_receiver_rolling_enable:-NO}" in
             -rolling-session-timeout "${fi_receiver_rolling_session_timeout:-1h}" \
             -rolling-growth-interval "${fi_receiver_rolling_growth_interval:-250ms}" \
             -rolling-idle-retirement "${fi_receiver_rolling_idle_retirement:-30s}"
+        if [ -n "${fi_receiver_rolling_acceptance_root:-}" ]; then
+            set -- "$@" -rolling-acceptance-root "$fi_receiver_rolling_acceptance_root" \
+                -rolling-reclaim-interval "${fi_receiver_rolling_reclaim_interval:-1s}" \
+                -rolling-reclaim-batch-limit "${fi_receiver_rolling_reclaim_batch_limit:-128}"
+        fi
         ;;
     *) fail "fi_receiver_rolling_enable must be YES or NO" ;;
 esac

@@ -54,8 +54,7 @@ acceptance root, matching artifact limits and bounded workers. Configure
 the separate SoR launcher from fi-c1-sor-asa1.conf.example; retain existing
 local writer/publisher DSNs, installed trust and service identity. No secrets
 in the package. Legacy service must remain stopped while native SoR runs.
-Use the existing receiver service configuration only after reviewing its
-ability to pass the candidate flags; do not silently reuse legacy mounts.
+Install the reviewed receiver supervisor and configure the explicit candidate binary and acceptance root using the packaged fi-receiver-asa1.conf.example. Preserve legacy settings and old binaries. The packaged fi-c1-sor-asa1.rc.d is a separate non-restarting service; both its rc enable and launcher enable must be explicitly set to YES only after preflight. The existing legacy SoR services must remain stopped. Do not silently reuse legacy mounts.
 
 Run the candidate launcher as fi-sor with --preflight. This must pass after
 the schema and mount preparation and receiver READY initialization, before

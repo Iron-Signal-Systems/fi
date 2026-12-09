@@ -1,0 +1,22 @@
+# Append reviewed settings to existing /etc/rc.conf.d/fi_receiver.
+# Preserve all existing legacy trust and transport settings.
+fi_receiver_rolling_enable="NO"
+fi_receiver_rolling_binary="" # matching immutable candidate path
+fi_receiver_rolling_custody_root=""
+fi_receiver_rolling_recorded_root=""
+fi_receiver_rolling_acceptance_root=""
+fi_receiver_rolling_workers_min="1"
+fi_receiver_rolling_workers_max="4"
+fi_receiver_rolling_inflight_bytes="1g"
+fi_receiver_rolling_max_batch_data_bytes="512m"
+fi_receiver_rolling_max_manifest_bytes="1m"
+fi_receiver_rolling_max_envelope_bytes="75g"
+fi_receiver_rolling_max_wire_bytes="1g"
+fi_receiver_rolling_min_free_bytes="10g"
+fi_receiver_rolling_cpu_target_percent="85"
+fi_receiver_rolling_decoder_concurrency="4"
+fi_receiver_rolling_session_timeout="1h"
+fi_receiver_rolling_growth_interval="250ms"
+fi_receiver_rolling_idle_retirement="30s"
+fi_receiver_rolling_reclaim_interval="1s"
+fi_receiver_rolling_reclaim_batch_limit="128"

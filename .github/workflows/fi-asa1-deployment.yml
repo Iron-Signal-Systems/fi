@@ -5,6 +5,8 @@ on:
       - 'tools/deployment/freebsd/build-fi-asa1.sh'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_asa1_schema.sh'
       - 'tools/deployment/freebsd/runtime.d/fi-c1-sor-asa1*'
+      - 'tools/deployment/freebsd/runtime.d/fi-receiver-supervisor.sh'
+      - 'tools/deployment/freebsd/runtime.d/fi-receiver-asa1.conf.example'
       - 'go/internal/recordingest/asa1*'
       - 'go/cmd/fi-c1-sor-local/**'
       - 'go/internal/generationrecorder/rolling*'
@@ -32,6 +34,11 @@ jobs:
           sh -n "$base/build-fi-asa1.sh"
           sh -n "$base/runtime.d/fi-c1-sor-asa1-run.sh"
           sh -n "$base/runtime.d/fi-c1-sor-asa1.conf.example"
+          sh -n "$base/runtime.d/fi-c1-sor-asa1.rc.d"
+          sh -n "$base/runtime.d/fi-receiver-supervisor.sh"
+          sh -n "$base/runtime.d/fi-receiver-asa1.conf.example"
+          grep -q -- "-rolling-acceptance-root" "$base/runtime.d/fi-receiver-supervisor.sh"
+          grep -q -- "-rolling-reclaim-batch-limit" "$base/runtime.d/fi-receiver-supervisor.sh"
           sh -n "$base/operations/fi_c1_c220_asa1_schema.sh"
           for mode in apply rollback; do
             sh "$base/operations/fi_c1_c220_asa1_schema.sh" "--print-$mode-sql" > "/tmp/asa1-$mode.sql"
