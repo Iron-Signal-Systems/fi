@@ -162,11 +162,18 @@ func decodeOperationalEvent(raw,service string,after uint64,now time.Time)(Opera
 // is performed. A channel reset/overwrite must be handled by the caller
 // with a separate coverage check; an empty result is not continuity proof.
 func ReadOperationalEvents(service string,after uint64,limit int)([]OperationalEvent,error){
- if !Supported(service)||limit<1||limit>256{return nil,errors.New("invalid FI operational event query")}
+ events,_,err:=ReadOperationalEventsThrough(service,after,^uint64(0),limit)
+ return events,err
+}
+
+// ReadOperationalEventsThrough fixes the high water before query admission.
+// Exhaustion is a query fact, not proof the channel did not rotate or reset.
+func ReadOperationalEventsThrough(service string,after,through uint64,limit int)([]OperationalEvent,bool,error){
+ if !Supported(service)||limit<1||limit>256||after>through{return nil,false,errors.New("invalid FI operational event query")}
  channel,_:=syscall.UTF16PtrFromString("Application")
- expression,_:=syscall.UTF16PtrFromString(fmt.Sprintf("*[System[Provider[@Name='%s'] and EventID=7104 and EventRecordID > %d]]",service,after))
+ expression,_:=syscall.UTF16PtrFromString(fmt.Sprintf("*[System[Provider[@Name='%s'] and EventID=7104 and EventRecordID > %d and EventRecordID <= %d]]",service,after,through))
  h,_,e:=query.Call(0,uintptr(unsafe.Pointer(channel)),uintptr(unsafe.Pointer(expression)),0x101)
- if h==0{return nil,fmt.Errorf("FI operational EvtQuery: %v",e)}
+ if h==0{return nil,false,fmt.Errorf("FI operational EvtQuery: %v",e)}
  defer closeEvent.Call(h)
  now:=time.Now().UTC()
  out:=make([]OperationalEvent,0,limit)
@@ -175,17 +182,18 @@ func ReadOperationalEvents(service string,after uint64,limit int)([]OperationalE
   var count uint32
   ok,_,e:=next.Call(h,1,uintptr(unsafe.Pointer(&event)),0,0,uintptr(unsafe.Pointer(&count)))
   if ok==0{
-   if errors.Is(e,syscall.Errno(259)){break}
-   return nil,fmt.Errorf("FI operational EvtNext: %v",e)
+   if errors.Is(e,syscall.Errno(259)){return out,true,nil}
+   return nil,false,fmt.Errorf("FI operational EvtNext: %v",e)
   }
-  if count!=1||event==0{return nil,errors.New("invalid FI operational event handle")}
+  if count!=1||event==0{return nil,false,errors.New("invalid FI operational event handle")}
   raw,err:=readXML(event)
   closeEvent.Call(event)
-  if err!=nil{return nil,err}
+  if err!=nil{return nil,false,err}
   item,err:=decodeOperationalEvent(raw,service,after,now)
-  if err!=nil{return nil,err}
+  if err!=nil{return nil,false,err}
+  if item.RecordID>through{return nil,false,errors.New("FI operational event exceeded query high water")}
   out=append(out,item)
   after=item.RecordID
  }
- return out,nil
+ return out,after==through,nil
 }

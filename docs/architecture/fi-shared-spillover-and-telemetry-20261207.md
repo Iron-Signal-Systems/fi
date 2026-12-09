@@ -1,6 +1,6 @@
 # Shared spillover and Windows telemetry — development contract
 
-Status: first implementation slice; not activated or deployment-ready. Supersedes the earlier hard producer limit as a normal operating boundary. Existing source evidence and continuity protections remain mandatory.
+Status: shared spillover runtime startup connected in development; native acceptance and telemetry delivery still outstanding. Supersedes the earlier hard producer limit as a normal operating boundary. Existing source evidence and continuity protections remain mandatory.
 
 ## Shared custody
 
@@ -23,3 +23,8 @@ Use the same FI lifecycle as evidence: bounded local custody, common count/byte/
 - Next: authority inventory/accounting/ACL changes with one aggregate pool budget, durable route intent and restart recovery, then native producer routing and compressed USN archive consumers.
 - Next: local telemetry sampler and durable publisher, existing signed generation transport and receiver routing, local readback and exact ACK reclamation.
 - Tests: concurrent five-producer spillover; working-to-pool and pool-to-working admission; both-full retry; cross-volume reserve; crash before and after reservation, publication and ACK; no duplicate/lost source identity; receiver offline with delayed observation; telemetry stale/gap/validity reporting and local readback; 20-million-file native 22B workload with receiver offline and restored. Require native acceptance and all CI before deployment.
+
+
+### Windows telemetry publication boundary
+
+The Windows publisher candidate uses the common deterministic replay batch membership contract. The proposed `OperationalTelemetry` record kind is deliberately not activated in the evidence sender or receiver. An explicit receiver routing/acceptance contract for the separate telemetry database, native channel epoch/retention witness, installed accounted publisher state, signed generation delivery and exact ACK retirement are still required. Fixed query high-water and query exhaustion do not establish channel continuity. The candidate records initial coverage, retained-range loss and epoch changes explicitly, preserving integer counters and original event times. Its source checkpoint must only advance after durable exact publication, never merely after reading the Application channel.
