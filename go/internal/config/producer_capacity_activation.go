@@ -18,6 +18,9 @@ func ValidateIndependentCapacityForPlacement(c Config,p ficustody.BoundedPlaceme
  plan,err:=c.BoundedStorage.ProducerCapacityPlan(p)
  if err!=nil{return err}
  if err:=ResolvePublicationSettings(&c);err!=nil{return err}
+ if c.BoundedStorage.SharedSpillover{
+  if _,_,err:=SharedPoolDrainWorkspace(p,c.Sender.GenerationMaxEncodedBytes);err!=nil{return err}
+ }
  if c.Spool.MaxRecordBytes<=0||c.Spool.TargetBatchBytes<=0{return errors.New("FI producer capacity requires positive spool bounds")}
  maxRecord:=uint64(c.Spool.MaxRecordBytes)
  streaming:=uint64(c.ProducerResources.Publication.StreamingTargetBatchBytes)
@@ -78,4 +81,22 @@ func validateDirectPoolBatchEnvelope(data,maximum uint64)error{
   return fmt.Errorf("FI sender generation ceiling %d cannot admit an indivisible maximum spool batch (%d data bytes plus manifest and framing)",maximum,data)
  }
  return nil
+}
+
+
+// SharedPoolDrainWorkspace is the single read-only feasibility calculation
+// used before native custody creation and again at authority startup.
+// Reserve one maximum encoded generation plus signed metadata, and two
+// bounded receipt transactions per alternate lane, within the existing
+// configured pool limit. The remaining ordinary allowance must be nonzero.
+func SharedPoolDrainWorkspace(p ficustody.BoundedPlacement,maximum uint64)(receipts,compression uint64,err error){
+ const receiptCeiling=uint64(8<<20)
+ const signedMetadataCeiling=uint64(1<<20)
+ lanes:=uint64(len(p.Lanes))
+ if lanes==0||lanes>^uint64(0)/(2*receiptCeiling)||maximum==0||maximum>^uint64(0)-signedMetadataCeiling{return 0,0,ficustody.ErrAccountingAccess}
+ receipts=lanes*2*receiptCeiling
+ compression=maximum+signedMetadataCeiling
+ limit:=p.SenderPool.MaxBytes
+ if receipts>=limit||compression>=limit-receipts{return 0,0,fmt.Errorf("FI configured sender pool cannot contain drain workspace within its existing hard limit: %w",ficustody.ErrAccountingAccess)}
+ return receipts,compression,nil
 }

@@ -41,3 +41,30 @@ func TestDirectPoolBatchEnvelopeIncludesManifestAndFraming(t *testing.T){
  if err:=validateDirectPoolBatchEnvelope(^uint64(0),^uint64(0));err==nil{t.Fatal("overflowing pair admitted")}
  if err:=validateDirectPoolBatchEnvelope(1,128);err==nil{t.Fatal("invalid generation ceiling admitted")}
 }
+
+
+func TestSharedPoolDrainWorkspaceRejectedBeforeNativeCreation(t *testing.T){
+ v:=ficustody.ProducerCapacityPolicy{RolloverBytes:500<<20,WorkingMultiplier:3}
+ c:=Config{
+  Spool:SpoolSettings{TargetBatchBytes:128<<20,MaxRecordBytes:64<<20,MaxBatchRecords:250000},
+  Sender:SenderSettings{GenerationMaxEncodedBytes:1<<30},
+  BoundedStorage:BoundedStorageSettings{WorkingMultiplier:3,SharedSpillover:true,ProducerCapacity:ficustody.ProducerCapacityPolicies{Collector:v,Governed:v,USN:v,Security:v,GovernedObservation:v}},
+ }
+ p,err:=ficustody.PlanFiveProducerBoundedPlacement(`C:\FI-Work`,[]ficustody.BoundedRootSpec{
+  {Role:ficustody.BoundedWorkingRoot,Drive:"C",Path:`C:\FI-Work`,MaxBytes:1500<<20,MinFreeBytes:8<<30},
+  {Role:ficustody.BoundedWorkingRoot,Drive:"G",Path:`G:\FI-Work`,MaxBytes:1500<<20,MinFreeBytes:8<<30},
+ },ficustody.BoundedRootSpec{Role:ficustody.BoundedSenderPool,Drive:"G",Path:`G:\FI-Pool`,MaxBytes:50<<30,MinFreeBytes:8<<30},[]string{"C","G"},[]string{"G"})
+ if err!=nil{t.Fatal(err)}
+ c.ProducerResources.Publication.StreamingTargetBatchBytes=32<<20
+ if err:=ValidateIndependentCapacityForPlacement(c,p);err!=nil{t.Fatal(err)}
+ receipts,compression,err:=SharedPoolDrainWorkspace(p,c.Sender.GenerationMaxEncodedBytes)
+ if err!=nil||receipts!=uint64(len(p.Lanes))*(16<<20)||compression!=(1<<30)+(1<<20){t.Fatal("unexpected drain workspace",receipts,compression,err)}
+ // A generation can still fit as a standalone object, but consumes
+ // the workspace needed to drain a full spillover pool.
+ p.SenderPool.MaxBytes=receipts+compression
+ if _,_,err:=SharedPoolDrainWorkspace(p,c.Sender.GenerationMaxEncodedBytes);err==nil{t.Fatal("zero ordinary capacity admitted")}
+ if err:=ValidateIndependentCapacityForPlacement(c,p);err==nil{t.Fatal("native preflight admitted impossible shared pool")}
+ p.SenderPool.MaxBytes++
+ if _,_,err:=SharedPoolDrainWorkspace(p,c.Sender.GenerationMaxEncodedBytes);err!=nil{t.Fatal("positive ordinary capacity rejected",err)}
+ if _,_,err:=SharedPoolDrainWorkspace(p,^uint64(0));err==nil{t.Fatal("overflowing encoded generation admitted")}
+}

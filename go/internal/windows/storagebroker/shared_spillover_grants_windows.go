@@ -18,7 +18,9 @@ import (
 // sender shares each partition's accounting capability for its private
 // receipt allocations and authenticated reclamation. Native leaf ACLs
 // continue to deny private producer writes and protected archive access.
-// No protected processing allocation is granted to the sender.
+// The sender alone receives the ordinary delivery root's protected
+// compression grant. Its alternate receipt reservations automatically
+// select transaction admission through the authenticated session grant.
 func sharedSpilloverGrants(c StartupConfig,roots []ficustody.BoundedRootWitness,principals map[string]string,poolInventory []ficustody.AccountedRoot)([]ficustody.AccountingGrant,error){
  grants,err:=independentPlacementGrants(c,roots,principals)
  if err!=nil{return nil,err}

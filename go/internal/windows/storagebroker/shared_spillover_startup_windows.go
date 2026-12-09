@@ -7,8 +7,8 @@ package storagebroker
 
 import (
  "strings"
- "fmt"
 
+ "github.com/Iron-Signal-Systems/fi/go/internal/config"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
 )
 
@@ -38,15 +38,7 @@ func sharedSpilloverStartupGrants(c StartupConfig,roots []ficustody.BoundedRootW
 // each alternate lane may have one rollover and one delivery in flight.
 // The receipt ceiling matches the existing sender transaction format.
 func sharedPoolDrainWorkspace(c StartupConfig)(receipts,compression uint64,err error){
- const receiptCeiling=uint64(8<<20)
- const signedMetadataCeiling=uint64(1<<20)
- lanes:=uint64(len(c.Placement.Lanes))
- if lanes==0||lanes>^uint64(0)/(2*receiptCeiling)||c.MaxGenerationBytes==0||c.MaxGenerationBytes>^uint64(0)-signedMetadataCeiling{return 0,0,ficustody.ErrAccountingAccess}
- receipts=lanes*2*receiptCeiling
- compression=c.MaxGenerationBytes+signedMetadataCeiling
- limit:=c.Placement.SenderPool.MaxBytes
- if receipts>=limit||compression>=limit-receipts{return 0,0,fmt.Errorf("FI configured sender pool cannot contain drain workspace within its existing hard limit: %w",ficustody.ErrAccountingAccess)}
- return receipts,compression,nil
+ return config.SharedPoolDrainWorkspace(c.Placement,c.MaxGenerationBytes)
 }
 
 func applySharedPoolDrainWorkspace(c StartupConfig,roots []ficustody.BoundedRootWitness,inventory []ficustody.AccountedRoot)error{

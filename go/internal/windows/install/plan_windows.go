@@ -564,7 +564,7 @@ func planConfiguration(
         p:=proposal.ProducerResources.Publication
         plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI approved operational tuning",Detail:fmt.Sprintf("collection=%s supporting=%s security=%s usn_refresh=%s receiver_timeout=%s sender=%+v spool=%+v publication=%+v",t.CollectionEvery,t.SupportingRefreshEvery,t.WindowsSecurityEvery,t.USNEvery,t.ReceiverTimeout,t.Sender,t.Spool,p)})
         b:=proposal.BoundedStorage
-        plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI bounded storage",Detail:fmt.Sprintf("working multiplier=%d pool=%s mode=%s hard_max_bytes=%d outage_window=%s delivery_workers=%d",b.WorkingMultiplier,b.PoolPath,b.PoolMode,b.PoolMaxSize,b.PoolOutageWindow,b.DeliveryWorkers)})
+        plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI bounded storage",Detail:fmt.Sprintf("working multiplier=%d pool=%s mode=%s hard_max_bytes=%d outage_window=%s delivery_workers=%d shared_spillover=%t",b.WorkingMultiplier,b.PoolPath,b.PoolMode,b.PoolMaxSize,b.PoolOutageWindow,b.DeliveryWorkers,b.SharedSpillover)})
         for _,v:=range b.Volumes{
             plan.Actions=append(plan.Actions,PlanAction{Action:planActionNoChange,Authority:"CONFIG",Target:"FI bounded volume "+v.Drive,Detail:fmt.Sprintf("root=%s rollover_bytes=%d minimum_free_bytes=%d",v.Root,v.RolloverSize,v.MinFree)})
         }

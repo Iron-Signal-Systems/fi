@@ -47,7 +47,7 @@ Review these configuration groups:
 | Independent custody | Explicit five producers; one configured working root per admitted source volume, anchor included; disjoint governed and sender-pool namespaces. |
 | Producer allocation | Explicit collector, governed, governed_observation, USN and security rollover sizes and multiplier 3; each producer budget is shared across its volume lanes. |
 | Physical volume | Each storage.volume.<DRIVE>.root, rollover_size and min_free; the volume metadata allocation remains separate. |
-| Sender pool | One distinct path; approved size or time mode, hard max_size, outage_window only for time mode; delivery_workers=1 for initial acceptance unless separately approved. |
+| Sender pool | Explicit `sender.pool.shared_spillover = true` for the five-producer shared-pool candidate; one distinct path, approved size or time mode, unchanged hard max_size, outage_window only for time mode; delivery_workers=1 for initial acceptance unless separately approved. |
 | Publication | sender.generation_interval=5m; spool.max_batch_records=250000, spool.target_batch_bytes=128M, spool.batch_max_age=5m are initial candidate settings, not measured throughput guarantees. Explicitly review spool.streaming_target_batch_bytes, source group ceilings, max_record_bytes and sender generation envelope feasibility. |
 | Workers | Two per producer for the initial comparative test, with approved CPU policy; preserve explicit resource settings. |
 | Identities | Six independent writer accounts plus the dedicated LocalSystem authority; installer discovers and binds SIDs. Never insert synthetic fixture SIDs into the proposal. |
@@ -63,7 +63,7 @@ building the approved proposal. Do not use fixture SIDs.
 
 Security currently derives protected conversion headroom from one rollover
 inside its existing allocation. Do not configure a separate headroom key.
-The installer capacity feasibility gate is mandatory; do not bypass it.
+The installer capacity feasibility gate is mandatory; do not bypass it. The native fresh-placement preflight and authority activation share the same protected drain-workspace calculation (one maximum encoded generation plus 1 MiB and 16 MiB per installed alternate lane). It must fit inside the existing hard pool limit; do not increase the limit to make the check pass without operator approval.
 
 ## 3. Read-only acceptance on 22B
 
@@ -113,3 +113,8 @@ The 20-million-file concurrent-change workload and complete outage/ACK
 acceptance remain release gates. No production release follows merely from
 successful initial installation. Any failed gate blocks further promotion;
 capture the exact failure rather than weakening permissions or checks.
+
+
+## Controlled storage acceptance versus remote telemetry
+
+The dedicated remote telemetry publisher/sealer/delivery route remains inactive until receiver compatibility, complete retention and scheduling admission are implemented. Do not enable its transmission to the evidence endpoint. Local service diagnostics and authority accounting samples are available without the receiver. For the first controlled native storage test, retain and inspect those local samples; remote telemetry acceptance remains an explicit separate release gate. CI success and a signed package are not proof of installed continuity. Select the exact candidate only after its required CI completes. Preserve the current 22B dataset and existing custody until the independently approved replacement boundary is established.
