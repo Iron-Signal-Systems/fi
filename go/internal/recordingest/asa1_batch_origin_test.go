@@ -44,7 +44,7 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     exec("CREATE ROLE fi_owner; CREATE ROLE fi_ingest; CREATE ROLE fi_c1_writer; CREATE ROLE fi_c1_publisher")
     exec(sorPostgreSQLDatabaseMigration0001Asset)
     // Use actual USN schema rather than mock tables for dependency proof.
-    for _,asset:=range sorPostgreSQLDatabaseMigrationAssets()[1:8]{exec(asset.SQL)}
+    for _,asset:=range sorPostgreSQLDatabaseMigrationAssets()[1:10]{exec(asset.SQL)}
     exec(asa1BatchOriginCandidate)
     // Rollback without native evidence is reversible.
     exec(asa1BatchOriginRollback)
@@ -150,7 +150,7 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     }
     hID,cID:=parent(1,"USNVolumeHeader"),parent(2,"USNVolumeChange")
     _,err=conn.Exec(ctx,`INSERT INTO fi.usn_volume_header(source_record_id,source_id,captured_at,collection_method,capture_scope_id,ntfs_volume_id,journal_id,start_usn,next_usn,source_batch_sha256,source_record_count)
-       VALUES($1,'test.invalid',now(),'WindowsNTFSUSNJournalV0','volume-test',$2,1,100,200,decode(repeat('c',64),'hex'),1)`,hID,volumeID)
+       VALUES($1,'test.invalid','2026-12-08T12:00:00.123456Z','WindowsNTFSUSNJournalV0','volume-test',$2,1,100,200,decode(repeat('c',64),'hex'),1)`,hID,volumeID)
     if err!=nil{t.Fatal(err)}
     _,err=conn.Exec(ctx,`INSERT INTO fi.usn_volume_change(source_record_id,source_id,capture_scope_id,journal_id,start_usn,next_usn,source_batch_sha256,source_record_count,change_ordinal,file_identity_method,file_reference_number,file_sequence_number,parent_identity_method,parent_reference_number,parent_sequence_number,usn,event_timestamp,major_version,minor_version,reason_raw,source_info_raw,security_id,file_attributes_raw,file_name_utf16le)
        VALUES($1,'test.invalid','volume-test',1,100,200,decode(repeat('c',64),'hex'),1,0,'file-method',42,2,'file-method',1,1,104,'2026-12-08T12:00:00.123456Z',2,0,0,0,0,0,decode('6100','hex'))`,cID)
@@ -198,7 +198,33 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_change SET "+mutation.restore+" WHERE source_id='test.invalid'");err!=nil{t.Fatal(err)}
     }
     if err=verifyRaw();err!=nil{t.Fatal(err)}
-        demand:=c1V1Demand{interval:c1V1Interval{"volume-test","1","100","200",strings.Repeat("c",64)},volume:records.VolumeIdentity{MethodVersion:"volume-method",VolumeGUID:"volume-guid",VolumeSerial:"123"},identity:records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"42",SequenceNumber:"2"},triggers:[]string{"104"},counts:map[string]int64{"104":1}}
+    headerProof:=newASA1USNMetadataAccumulator(input.Ready.ReceiptSHA256,"test.invalid")
+    var headerSource SourceRecord
+    headerSource.Record=spool.Record{RecordKind:"USNVolumeHeader",ScopeID:"volume-test"}
+    headerSource.privateC1ValidatedUSNHeader=&usnVolumeHeaderPayload{Version:"fi-usn-volume-source/1",ObservedAt:"2026-12-08T12:00:00.123456789Z",CollectionMethod:"WindowsNTFSUSNJournalV0",CaptureScopeID:"volume-test",JournalID:"1",VolumeIdentity:records.VolumeIdentity{MethodVersion:"volume-method",VolumeGUID:"volume-guid",VolumeSerial:"123"},StartUSN:"100",NextUSN:"200",SourceBatchSHA256:strings.Repeat("c",64),SourceRecordCount:1}
+    if err=headerProof.add(rollingPreparedRecord{ordinal:1,source:headerSource});err!=nil{t.Fatal(err)}
+    headerEvidence:=headerProof.finish().Headers
+    proveHeader:=func()error{
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e}
+        defer tx.Rollback(context.Background())
+        return verifyASA1USNMetadataRows(ctx,tx,first.SQLBatchID,input.Ready.ReceiptSHA256,"test.invalid","header","USNVolumeHeader",asa1USNHeaderReadbackSQL,12,headerEvidence)
+    }
+    if err=proveHeader();err!=nil{t.Fatal(err)}
+    for _,mutation:=range []struct{change,restore string}{
+        {"source_record_count=2","source_record_count=1"},
+        {"source_contract_version='fi-usn-volume-source/2'","source_contract_version='fi-usn-volume-source/1'"},
+        {"journal_id=2","journal_id=1"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_header SET "+mutation.change+" WHERE source_record_id=$1",hID);err!=nil{t.Fatal(err)}
+        if err=proveHeader();err==nil{t.Fatalf("header corruption passed: %s",mutation.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_header SET "+mutation.restore+" WHERE source_record_id=$1",hID);err!=nil{t.Fatal(err)}
+    }
+    if _,err=conn.Exec(ctx,"UPDATE fi.ntfs_volume SET volume_serial=124 WHERE ntfs_volume_id=$1",volumeID);err!=nil{t.Fatal(err)}
+    if err=proveHeader();err==nil{t.Fatal("wrong physical volume identity passed")}
+    if _,err=conn.Exec(ctx,"UPDATE fi.ntfs_volume SET volume_serial=123 WHERE ntfs_volume_id=$1",volumeID);err!=nil{t.Fatal(err)}
+    if err=proveHeader();err!=nil{t.Fatal(err)}
+    demand:=c1V1Demand{interval:c1V1Interval{"volume-test","1","100","200",strings.Repeat("c",64)},volume:records.VolumeIdentity{MethodVersion:"volume-method",VolumeGUID:"volume-guid",VolumeSerial:"123"},identity:records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"42",SequenceNumber:"2"},triggers:[]string{"104"},counts:map[string]int64{"104":1}}
     check:=func(batch int64,d c1V1Demand)error{
         t.Helper()
         tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
@@ -261,6 +287,47 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     marker(true)
     project(true,childID)
     project(false,first.SQLBatchID)
+    // Persist a single disposable selective observation using the real
+    // native write statement and independently compare header linkage,
+    // root/file identity and ordered trigger values.
+    selectiveAt:=time.Date(2026,12,8,12,0,3,123456000,time.UTC)
+    digest,_:=hex.DecodeString(strings.Repeat("c",64))
+    var headers,triggerRows int64
+    err=conn.QueryRow(ctx,asa1SelectiveSingleSQL,observationID,"test.invalid","volume-test","governed-test",volumeID,objectID,objectID,"1","100","200",digest,selectiveAt,"Unavailable","fixture","",false,false,1,[]string{"104"},childID).Scan(&headers,&triggerRows)
+    if err!=nil||headers!=1||triggerRows!=1{t.Fatalf("selective fixture: %v",err)}
+    var selectiveSource SourceRecord
+    selectiveSource.Record=spool.Record{RecordKind:"USNSelectiveObservation",ScopeID:"governed-test"}
+    object:=records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"42",SequenceNumber:"2"}
+    selectiveSource.privateC1ValidatedUSNSelective=&c1PreparedSelective{value:usnSelectiveObservationPayload{
+        CaptureScopeID:"volume-test",GovernedScopeID:"governed-test",JournalID:"1",
+        VolumeIdentity:records.VolumeIdentity{MethodVersion:"volume-method",VolumeGUID:"volume-guid",VolumeSerial:"123"},
+        RootIdentity:object,FileIdentity:object,SourceBatchSHA256:strings.Repeat("c",64),
+        StartUSN:"100",NextUSN:"200",TriggerUSNs:[]string{"104"},ObservedAt:selectiveAt.Format(time.RFC3339Nano),Status:"Unavailable",ReasonCode:"fixture",
+    }}
+    selectiveProof:=newASA1USNMetadataAccumulator(input.Ready.ReceiptSHA256,"test.invalid")
+    if err=selectiveProof.add(rollingPreparedRecord{ordinal:1,source:selectiveSource});err!=nil{t.Fatal(err)}
+    selectiveEvidence:=selectiveProof.finish()
+    proveSelective:=func()error{
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e}
+        defer tx.Rollback(context.Background())
+        return verifyASA1USNMetadataSnapshot(ctx,tx,childID,input.Ready.ReceiptSHA256,"test.invalid",selectiveEvidence)
+    }
+    if err=proveSelective();err!=nil{t.Fatal(err)}
+    for _,mutation:=range []struct{table,change,restore string}{
+        {"usn_selective_observation","reason_code='changed'","reason_code='fixture'"},
+        {"usn_selective_observation","next_usn=201","next_usn=200"},
+        {"usn_selective_observation_trigger","usn=105","usn=104"},
+        {"usn_selective_observation_trigger","trigger_ordinal=2","trigger_ordinal=1"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+mutation.table+" SET "+mutation.change+" WHERE source_record_id=$1",observationID);err!=nil{t.Fatal(err)}
+        if err=proveSelective();err==nil{t.Fatalf("selective corruption passed: %s",mutation.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+mutation.table+" SET "+mutation.restore+" WHERE source_record_id=$1",observationID);err!=nil{t.Fatal(err)}
+    }
+    if _,err=conn.Exec(ctx,"UPDATE fi.ntfs_object SET file_reference_number=43 WHERE ntfs_object_id=$1",objectID);err!=nil{t.Fatal(err)}
+    if err=proveSelective();err==nil{t.Fatal("wrong root/file identity passed")}
+    if _,err=conn.Exec(ctx,"UPDATE fi.ntfs_object SET file_reference_number=42 WHERE ntfs_object_id=$1",objectID);err!=nil{t.Fatal(err)}
+    if err=proveSelective();err!=nil{t.Fatal(err)}
     if err=check(childID,demand);err!=nil{t.Fatalf("exact accepted origin: %v",err)}
     demand.counts=map[string]int64{"104":2}
     if err=check(childID,demand);err==nil||errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("missing occurrence in complete interval not rejected: %v",err)}
