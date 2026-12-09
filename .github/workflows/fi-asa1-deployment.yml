@@ -1,0 +1,57 @@
+name: FI ASA-1 matched deployment package gates
+on:
+  push:
+    paths:
+      - 'tools/deployment/freebsd/build-fi-asa1.sh'
+      - 'tools/deployment/freebsd/operations/fi_c1_c220_asa1_schema.sh'
+      - 'tools/deployment/freebsd/runtime.d/fi-c1-sor-asa1*'
+      - 'go/internal/recordingest/asa1*'
+      - 'go/cmd/fi-c1-sor-local/**'
+      - 'go/internal/generationrecorder/rolling*'
+      - 'go/internal/transportreceiver/rolling*'
+      - 'database/candidates/0019_asa1*'
+      - 'database/candidates/0020_asa1*'
+      - '.github/workflows/fi-asa1-deployment.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Shell syntax and SQL asset parity
+        run: |
+          set -eu
+          base=tools/deployment/freebsd
+          sh -n "$base/build-fi-asa1.sh"
+          sh -n "$base/runtime.d/fi-c1-sor-asa1-run.sh"
+          sh -n "$base/runtime.d/fi-c1-sor-asa1.conf.example"
+          sh -n "$base/operations/fi_c1_c220_asa1_schema.sh"
+          for mode in apply rollback; do
+            sh "$base/operations/fi_c1_c220_asa1_schema.sh" "--print-$mode-sql" > "/tmp/asa1-$mode.sql"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          for mode, names in [('apply', ['0019_asa1_batch_origin','0020_asa1_accepted_origin']),('rollback',['0020_asa1_accepted_origin_rollback','0019_asa1_batch_origin_rollback'])]:
+              sql=Path('/tmp/asa1-'+mode+'.sql').read_text()
+              a,b=[Path('database/candidates/'+n+'.sql').read_text() for n in names]
+              assert a+b in sql
+              assert sql.startswith('BEGIN;') and sql.rstrip().endswith('COMMIT;')
+          PY
+      - name: Native rolling tests and matched FreeBSD cross-build
+        working-directory: go
+        run: |
+          set -eu
+          go test -tags fi_c1_sor_dev -count=1 -run '^TestASA1' ./internal/recordingest
+          go test -count=1 -run '^TestRolling' ./internal/generationrecorder ./internal/transportgeneration
+          mkdir -p /tmp/asa1-package
+          for component in fi-receiver fi-c1-sor-local; do
+            GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags fi_c1_sor_dev -o "/tmp/asa1-package/$component" "./cmd/$component"
+            test -s "/tmp/asa1-package/$component"
+          done

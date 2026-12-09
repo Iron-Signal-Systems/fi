@@ -1,0 +1,22 @@
+# Controlled test only. Install only after review. No credentials here.
+fi_asa1_enable="NO"
+fi_asa1_binary="" # immutable pinned runtime executable
+fi_asa1_sources="" # exact registered source roster
+fi_asa1_custody_root="" # read-only nullfs mount
+fi_asa1_recorded_root="" # read-only nullfs mount
+fi_asa1_acceptance_root="" # trusted writable shared handoff
+fi_asa1_sql_workers_max="32"
+fi_asa1_a_workers="4"
+fi_asa1_park_limit="8"
+fi_asa1_b_min="1"
+fi_asa1_b_max="4"
+fi_asa1_b_queue="8"
+fi_asa1_cpu_target="85"
+fi_asa1_sql_holding_bytes="1g"
+fi_asa1_sql_holding_jobs="64"
+fi_asa1_identity_cache_budget="256m"
+fi_asa1_poll="1s"
+fi_asa1_max_canonical_bytes="80530636800"
+fi_asa1_max_encoded_bytes="1073741824"
+fi_asa1_max_data_bytes="536870912"
+fi_asa1_max_manifest_bytes="1048576"
