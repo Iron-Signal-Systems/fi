@@ -39,13 +39,17 @@ func rollingProofDigest(s transportgeneration.SignedBatchInventory) (string,erro
 }
 
 func validateRollingDelivery(r rollingDelivery, inventory rollingClosedInventory) error {
-    digest,err:=rollingProofDigest(inventory.Signed)
+    return validateRollingReceipt(r,inventory.ClaimSHA256,inventory.Signed)
+}
+
+func validateRollingReceipt(r rollingDelivery,claimSHA string,signed transportgeneration.SignedBatchInventory)error{
+    digest,err:=rollingProofDigest(signed)
     if err!=nil{return err}
-    if r.Version!=rollingDeliveryVersion||r.ClaimSHA256!=inventory.ClaimSHA256||
-        r.InventorySHA256!=digest||len(r.ReceiptSHA256)!=len(inventory.Signed.Inventory.Batches){
+    if r.Version!=rollingDeliveryVersion||r.ClaimSHA256!=claimSHA||
+        r.InventorySHA256!=digest||len(r.ReceiptSHA256)!=len(signed.Inventory.Batches){
         return errors.New("FI rolling delivery does not bind complete exact inventory")
     }
-    session,err:=transportgeneration.NewRollingSenderSession(inventory.Signed)
+    session,err:=transportgeneration.NewRollingSenderSession(signed)
     if err!=nil{return err}
     for i,d:=range r.ReceiptSHA256{
         if _,err:=session.Reply(uint32(i),transportgeneration.RollingReplyRecorded,d);err!=nil{return err}
@@ -54,6 +58,10 @@ func validateRollingDelivery(r rollingDelivery, inventory rollingClosedInventory
 }
 
 func readRollingDelivery(dir string, inventory rollingClosedInventory)(rollingDelivery,error){
+    return readRollingReceipt(dir,inventory.ClaimSHA256,inventory.Signed)
+}
+
+func readRollingReceipt(dir,claimSHA string,signed transportgeneration.SignedBatchInventory)(rollingDelivery,error){
     var r rollingDelivery
     f,err:=openIndependentSnapshotFile(filepath.Join(dir,rollingDeliveryName))
     if err!=nil{return r,err}
@@ -64,7 +72,7 @@ func readRollingDelivery(dir string, inventory rollingClosedInventory)(rollingDe
     canonical,err:=json.Marshal(r)
     if err!=nil{return r,err}
     if !bytes.Equal(raw,canonical){return r,errors.New("FI rolling delivery receipt not canonical")}
-    return r,validateRollingDelivery(r,inventory)
+    return r,validateRollingReceipt(r,claimSHA,signed)
 }
 
 // DeliverRollingClosedPoolSession runs the native rolling protocol against
@@ -84,13 +92,17 @@ func DeliverRollingClosedPoolSession(ctx context.Context,pool,sourceID string,w 
     inventory,err:=readRollingClosedInventory(dir)
     if err!=nil{return err}
     if err:=validateRollingClosedInventory(c,h,inventory,maxData,maxManifest,maxEnvelope);err!=nil{return err}
-    if _,err:=readRollingDelivery(dir,inventory);err==nil{return nil}else if !errors.Is(err,os.ErrNotExist){return err}
+    return deliverRollingInventorySession(ctx,dir,h.ClaimSHA256,inventory.Signed,stream,open,maxWire,a)
+}
+
+func deliverRollingInventorySession(ctx context.Context,dir,claimSHA string,signed transportgeneration.SignedBatchInventory,stream io.ReadWriter,open transportgeneration.RollingOpenBatch,maxWire uint64,a *IndependentWorkingAccounting)error{
+    if _,err:=readRollingReceipt(dir,claimSHA,signed);err==nil{return nil}else if !errors.Is(err,os.ErrNotExist){return err}
     if stream==nil||open==nil{return errors.New("FI rolling delivery requires authenticated transport and immutable batch opener")}
-    session,err:=transportgeneration.NewRollingSenderSession(inventory.Signed)
+    session,err:=transportgeneration.NewRollingSenderSession(signed)
     if err!=nil{return err}
-    digest,err:=rollingProofDigest(inventory.Signed)
+    digest,err:=rollingProofDigest(signed)
     if err!=nil{return err}
-    r:=rollingDelivery{Version:rollingDeliveryVersion,ClaimSHA256:h.ClaimSHA256,InventorySHA256:digest,ReceiptSHA256:make([]string,0,session.Count())}
+    r:=rollingDelivery{Version:rollingDeliveryVersion,ClaimSHA256:claimSHA,InventorySHA256:digest,ReceiptSHA256:make([]string,0,session.Count())}
     // Capacity-accounted publication occurs only after all exact matches.
     // A failed reservation preserves custody; retry uses the same inventory.
     if err:=transportgeneration.SendRollingSession(stream,stream,session,maxWire,open,func(reply transportgeneration.RollingBatchReply)error{
@@ -100,11 +112,11 @@ func DeliverRollingClosedPoolSession(ctx context.Context,pool,sourceID string,w 
         return nil
     });err!=nil{return err}
     if err:=ctx.Err();err!=nil{return err}
-    if err:=validateRollingDelivery(r,inventory);err!=nil{return err}
+    if err:=validateRollingReceipt(r,claimSHA,signed);err!=nil{return err}
     raw,err:=json.Marshal(r)
     if err!=nil{return err}
     if err:=persistBoundedAccountedSenderReceipt(dir,rollingDeliveryName,".rolling-acknowledgement-open-",raw,rollingDeliveryMax,a);err!=nil{return err}
-    prior,err:=readRollingDelivery(dir,inventory)
+    prior,err:=readRollingReceipt(dir,claimSHA,signed)
     if err!=nil{return err}
     exact,err:=json.Marshal(prior)
     if err!=nil||!bytes.Equal(raw,exact){return errors.Join(err,errors.New("FI rolling delivery durable readback differs"))}

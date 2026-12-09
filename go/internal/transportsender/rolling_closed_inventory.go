@@ -32,9 +32,18 @@ func validateRollingClosedInventory(c IndependentClaim,h independentPoolHandoff,
     digest,err:=independentClaimDigest(c)
     if err!=nil{return err}
     if r.Version!=rollingClosedInventoryVersion||r.ClaimSHA256!=digest||r.ClaimSHA256!=h.ClaimSHA256||r.Transfer!=h.Transfer{return errors.New("FI rolling inventory does not bind exact closed claim transfer")}
+    if err:=validateRollingClaimMembership(c,r.Signed,maxData,maxManifest,maxEnvelope);err!=nil{return err}
+    var total uint64
+    for _,b:=range r.Signed.Inventory.Batches{total+=b.DataBytes+b.ManifestBytes}
+    if total!=r.Transfer.Descriptor.SourceBytes{return errors.New("FI rolling inventory total differs from admitted source bytes")}
+    return nil
+}
+
+func validateRollingClaimMembership(c IndependentClaim,signed transportgeneration.SignedBatchInventory,maxData,maxManifest,maxEnvelope uint64)error{
+    if err:=c.validate();err!=nil{return err}
     if maxData==0||maxManifest==0||maxManifest>1<<20||maxEnvelope==0{return errors.New("FI rolling inventory bounds required")}
-    if err:=transportgeneration.VerifyBatchInventorySignature(r.Signed);err!=nil{return err}
-    v:=r.Signed.Inventory
+    if err:=transportgeneration.VerifyBatchInventorySignature(signed);err!=nil{return err}
+    v:=signed.Inventory
     if v.SourceID!=c.SourceID||v.EnvelopeID!=c.GenerationID||len(v.Batches)!=len(c.Members){return errors.New("FI rolling inventory identity differs from claim")}
     var total uint64
     for i,b:=range v.Batches{
@@ -45,7 +54,6 @@ func validateRollingClosedInventory(c IndependentClaim,h independentPoolHandoff,
         if b.ManifestBytes>maxEnvelope-total{return errors.New("FI rolling inventory exceeds envelope bound")}
         total+=b.ManifestBytes
     }
-    if total!=r.Transfer.Descriptor.SourceBytes{return errors.New("FI rolling inventory total differs from admitted source bytes")}
     return nil
 }
 

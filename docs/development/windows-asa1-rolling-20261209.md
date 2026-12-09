@@ -44,3 +44,6 @@ Added an isolated native session delivery helper accepting an authenticated dead
 
 ## Native acknowledgement custody authority
 The scheduler, closed-claim validation, raw checkpoint coverage and existing broker reclamation proof now recognize a complete validated native receipt bound to the signed inventory and exact admitted transfer. A native inventory without ACK is not retirement authority. A native receipt never fabricates a FIGT ACK; mixed receipt domains and tampering fail closed. Runtime delivery activation and exact batch opener are still outstanding.
+
+## Native active original path
+Prepare and persist the signed rolling inventory directly from the immutable released claim. Read exact bounded manifest bytes once; the claim supplies the original data digest and the native wire frame validates data hash and EOF. The active session uses the original-artifact opener and shares exact complete ACK publication, without a FIGT envelope, raw copy or decoded temporary artifact. Native active receipts reject legacy sealing and interrupted/mixed custody. Source originals remain untouched after delivery; native storage-authority retirement, offline pool staging, scheduler activation and package gates remain outstanding. No physical activation.

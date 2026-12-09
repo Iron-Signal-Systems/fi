@@ -25,6 +25,7 @@ func SealIndependentClaimDirect(ctx context.Context,source,claimRoot,pool string
  dir:=independentClaimDir(claimRoot)
  c,err:=loadIndependentClaimIntent(dir)
  if err!=nil{return zero,err}
+ if err:=rejectNativeActiveInventory(dir);err!=nil{return zero,err}
  if !c.DirectPool||c.SourceID!=cfg.SourceID{return zero,errors.New("FI direct pool mode or source mismatch")}
  if err:=verifyIndependentClaimSource(c,source);err!=nil{return zero,err}
  for _,name:=range []string{"snapshot","sealed","retired-source",poolHandoffName,poolSourceRetiredName}{

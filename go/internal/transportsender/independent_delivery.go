@@ -81,6 +81,7 @@ func SealIndependentClaim(ctx context.Context,source,root string,config Generati
  if ctx==nil||config.MaxCanonicalBytes==0||config.MaxEncodedBytes==0{
   return TransportGeneration{},errors.New("independent claim sealing requires configured limits")
  }
+ if err:=rejectNativeActiveInventory(independentClaimDir(root));err!=nil{return TransportGeneration{},err}
  c,snapshot,err:=RecoverIndependentClaimSnapshot(ctx,source,root,config.SourceID)
  if err!=nil{return TransportGeneration{},err}
  published,err:=transportgeneration.CreateSealedGeneration(ctx,transportgeneration.CreateConfig{

@@ -1,0 +1,75 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+package transportsender
+
+import (
+ "bytes"
+ "context"
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "strings"
+ "testing"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
+)
+
+func TestRollingActiveClaimDirectSession(t *testing.T){
+ ctx:=context.Background()
+ root:=t.TempDir()
+ source:=filepath.Join(root,"producer","spool")
+ claims:=filepath.Join(root,"sender","claims")
+ if err:=os.MkdirAll(claims,0700);err!=nil{t.Fatal(err)}
+ w,err:=spool.NewWriter(source,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+ if err!=nil{t.Fatal(err)}
+ if err:=w.Append("Fixture","scope",map[string]int{"i":1});err!=nil{t.Fatal(err)}
+ if err:=w.Close();err!=nil{t.Fatal(err)}
+ releaseClaimFixtures(t,source,w.FinalizedBatches())
+ const sourceID="iss-fs-01.iss.local"
+ c,found,err:=NextIndependentClaim(ctx,source,claims,sourceID,1<<20)
+ if err!=nil||!found{t.Fatalf("claim: %t %v",found,err)}
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ cfg:=GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:1<<20,MaxEncodedBytes:1<<20}
+ var reserved,settled uint64
+ a:=&IndependentWorkingAccounting{Reserve:func(n uint64)(func(uint64)error,error){reserved+=n;return func(used uint64)error{settled+=used;return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ denied:=&IndependentWorkingAccounting{Reserve:func(uint64)(func(uint64)error,error){return nil,ErrIndependentPoolCapacity},Poison:a.Poison}
+ prepare:=func(config GenerationSealConfig,accounting *IndependentWorkingAccounting)(transportgeneration.SignedBatchInventory,error){return PrepareRollingActiveClaimInventory(ctx,source,claims,config,1<<20,1<<20,1<<20,accounting)}
+ if _,err:=prepare(cfg,denied);err==nil{t.Fatal("inventory capacity denial ignored")}
+ signed,err:=prepare(cfg,a)
+ if err!=nil{t.Fatal(err)}
+ before:=reserved
+ retry,err:=prepare(GenerationSealConfig{SourceID:sourceID},a)
+ if err!=nil{t.Fatal(err)}
+ x,_:=json.Marshal(signed);y,_:=json.Marshal(retry)
+ if !bytes.Equal(x,y)||reserved!=before{t.Fatal("retry changed inventory")}
+ if _,err:=SealIndependentClaim(ctx,source,claims,cfg);err==nil{t.Fatal("native claim entered FIGT sealer")}
+ session,err:=transportgeneration.NewRollingSenderSession(signed)
+ if err!=nil{t.Fatal(err)}
+ decision,err:=session.Reply(0,transportgeneration.RollingReplySend,"")
+ if err!=nil{t.Fatal(err)}
+ ack,err:=session.Reply(0,transportgeneration.RollingReplyRecorded,strings.Repeat("a",64))
+ if err!=nil{t.Fatal(err)}
+ var replies,wire bytes.Buffer
+ if err:=transportgeneration.WriteRollingBatchReply(&replies,decision);err!=nil{t.Fatal(err)}
+ if err:=transportgeneration.WriteRollingBatchReply(&replies,ack);err!=nil{t.Fatal(err)}
+ raw:=replies.Bytes()
+ deliver:=func(stream rollingFixtureStream)error{return DeliverRollingActiveClaimSession(ctx,source,claims,sourceID,stream,1<<20,1<<20,1<<20,1<<20,a)}
+ if err:=deliver(rollingFixtureStream{bytes.NewReader(raw[:len(raw)-1]),&wire});err==nil{t.Fatal("partial reply accepted")}
+ if _,err:=os.Stat(filepath.Join(independentClaimDir(claims),rollingDeliveryName));!os.IsNotExist(err){t.Fatal("partial ACK persisted")}
+ wire.Reset()
+ if err:=deliver(rollingFixtureStream{bytes.NewReader(raw),&wire});err!=nil{t.Fatal(err)}
+ actual,err:=transportgeneration.ReadRollingInventory(&wire)
+ if err!=nil{t.Fatal(err)}
+ z,_:=json.Marshal(actual)
+ if !bytes.Equal(x,z)||!bytes.HasPrefix(wire.Bytes(),[]byte("FIBAT001")){t.Fatal("wrong native wire identity")}
+ if err:=DeliverRollingActiveClaimSession(ctx,source,claims,sourceID,nil,1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal("durable ACK recovery",err)}
+ if reserved!=settled{t.Fatal("unsettled receipt bytes")}
+ for _,m:=range c.Members{
+  for _,name:=range []string{"batch-"+m.BatchID+".manifest.json","batch-"+m.BatchID+".jsonl"}{
+   if _,err:=os.Stat(filepath.Join(source,name));err!=nil{t.Fatal("original removed",err)}
+  }
+ }
+ entries,err:=os.ReadDir(independentClaimDir(claims))
+ if err!=nil||len(entries)!=3{t.Fatalf("unexpected active artifacts: %v %v",entries,err)}
+}
