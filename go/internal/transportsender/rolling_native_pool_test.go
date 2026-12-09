@@ -3,6 +3,7 @@
 package transportsender
 
 import (
+ "bytes"
  "context"
  "os"
  "path/filepath"
@@ -10,6 +11,7 @@ import (
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
 )
 
 func TestStageRollingNativePool(t *testing.T){
@@ -47,9 +49,35 @@ func TestStageRollingNativePool(t *testing.T){
  frame:=filepath.Join(final,nativeFrameName(0))
  raw,err:=os.ReadFile(frame)
  if err!=nil||!strings.HasPrefix(string(raw),"FIBAT001"){t.Fatal("not a native wire frame",err)}
+ original:=append([]byte(nil),raw...)
  raw[len(raw)/2]^=1
  if err:=os.WriteFile(frame,raw,0600);err!=nil{t.Fatal(err)}
  if err:=stage(p);err==nil{t.Fatal("corrupt staged frame accepted")}
+ inv,err:=readRollingActiveInventory(independentClaimDir(claims))
+ if err!=nil{t.Fatal(err)}
+ session,err:=transportgeneration.NewRollingSenderSession(inv.Signed)
+ if err!=nil{t.Fatal(err)}
+ decision,err:=session.Reply(0,transportgeneration.RollingReplySend,"")
+ if err!=nil{t.Fatal(err)}
+ ack,err:=session.Reply(0,transportgeneration.RollingReplyRecorded,strings.Repeat("a",64))
+ if err!=nil{t.Fatal(err)}
+ var replies,wire bytes.Buffer
+ if err:=transportgeneration.WriteRollingBatchReply(&replies,decision);err!=nil{t.Fatal(err)}
+ if err:=transportgeneration.WriteRollingBatchReply(&replies,ack);err!=nil{t.Fatal(err)}
+ replyBytes:=append([]byte(nil),replies.Bytes()...)
+ deliver:=func(stream rollingFixtureStream)error{return DeliverStagedRollingNativePool(ctx,lane,pool,sourceID,stream,1<<20,1<<20,1<<20,1<<20,a)}
+ if err:=deliver(rollingFixtureStream{bytes.NewReader(replyBytes),&wire});err==nil{t.Fatal("changed wire frame authorized ACK")}
+ if _,err:=os.Stat(filepath.Join(independentClaimDir(claims),rollingDeliveryName));!os.IsNotExist(err){t.Fatal("corrupt transfer persisted ACK")}
+ if err:=os.WriteFile(frame,original,0600);err!=nil{t.Fatal(err)}
+ wire.Reset()
+ if err:=deliver(rollingFixtureStream{bytes.NewReader(replyBytes[:len(replyBytes)-1]),&wire});err==nil{t.Fatal("truncated ACK accepted")}
+ if _,err:=os.Stat(filepath.Join(independentClaimDir(claims),rollingDeliveryName));!os.IsNotExist(err){t.Fatal("truncated ACK persisted")}
+ wire.Reset()
+ if err:=deliver(rollingFixtureStream{bytes.NewReader(replyBytes),&wire});err!=nil{t.Fatal(err)}
+ if _,err:=transportgeneration.ReadRollingInventory(&wire);err!=nil{t.Fatal(err)}
+ if !bytes.Equal(wire.Bytes(),original){t.Fatal("wire delivery changed retained encoded bytes")}
+ if err:=DeliverStagedRollingNativePool(ctx,lane,pool,sourceID,nil,1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal("durable ACK recovery",err)}
+
  for _,m:=range c.Members{
   if _,err:=os.Stat(filepath.Join(source,"batch-"+m.BatchID+".jsonl"));err!=nil{t.Fatal("original lost",err)}
  }

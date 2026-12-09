@@ -96,8 +96,17 @@ func DeliverRollingClosedPoolSession(ctx context.Context,pool,sourceID string,w 
 }
 
 func deliverRollingInventorySession(ctx context.Context,dir,claimSHA string,signed transportgeneration.SignedBatchInventory,stream io.ReadWriter,open transportgeneration.RollingOpenBatch,maxWire uint64,a *IndependentWorkingAccounting)error{
+    return persistCompleteRollingSession(ctx,dir,claimSHA,signed,a,func(session *transportgeneration.RollingBatchSession,onACK func(transportgeneration.RollingBatchReply)error)error{
+        if stream==nil||open==nil{return errors.New("FI rolling delivery requires authenticated transport and immutable batch opener")}
+        return transportgeneration.SendRollingSession(stream,stream,session,maxWire,open,onACK)
+    })
+}
+
+// Both original and retained-frame delivery use one exact durable ACK
+// publication transaction. The session callback is private; no external
+// caller can substitute an unverified ACK list for the protocol exchange.
+func persistCompleteRollingSession(ctx context.Context,dir,claimSHA string,signed transportgeneration.SignedBatchInventory,a *IndependentWorkingAccounting,run func(*transportgeneration.RollingBatchSession,func(transportgeneration.RollingBatchReply)error)error)error{
     if _,err:=readRollingReceipt(dir,claimSHA,signed);err==nil{return nil}else if !errors.Is(err,os.ErrNotExist){return err}
-    if stream==nil||open==nil{return errors.New("FI rolling delivery requires authenticated transport and immutable batch opener")}
     session,err:=transportgeneration.NewRollingSenderSession(signed)
     if err!=nil{return err}
     digest,err:=rollingProofDigest(signed)
@@ -105,7 +114,7 @@ func deliverRollingInventorySession(ctx context.Context,dir,claimSHA string,sign
     r:=rollingDelivery{Version:rollingDeliveryVersion,ClaimSHA256:claimSHA,InventorySHA256:digest,ReceiptSHA256:make([]string,0,session.Count())}
     // Capacity-accounted publication occurs only after all exact matches.
     // A failed reservation preserves custody; retry uses the same inventory.
-    if err:=transportgeneration.SendRollingSession(stream,stream,session,maxWire,open,func(reply transportgeneration.RollingBatchReply)error{
+    if err:=run(session,func(reply transportgeneration.RollingBatchReply)error{
         if err:=ctx.Err();err!=nil{return err}
         if int(reply.Ordinal)!=len(r.ReceiptSHA256){return errors.New("FI rolling delivery ACK order differs")}
         r.ReceiptSHA256=append(r.ReceiptSHA256,reply.ReceiptSHA256)
