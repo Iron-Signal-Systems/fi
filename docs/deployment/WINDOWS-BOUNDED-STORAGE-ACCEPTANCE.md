@@ -25,6 +25,7 @@ release gates; do not infer acceptance from a signed build alone.
 - Use the existing Prepare-FI-USN-22B-Test.ps1 wrapper with
   SourceBranch=windows-usn-storage-simplification, BuildOnly, ExpectedCommit
   and ApprovedReleasePolicySHA256. It uses a clean detached worktree.
+- The signing build reruns native installer, custody, broker, USN preflight, spool, transport sender and telemetry checkpoint tests at the exact pinned source. Windows Collector CI explicitly executes `internal/telemetrybackend` as well as the runtime packages. A green workflow that did not execute the native checkpoint package is not evidence that those tests passed.
 - Verify the signed output manifest, hashes and installer trust. The existing
   fi-collector.exe implements FICollector, FIUSNEngine, FISecurityEngine and
   FIStorageAuthority through distinct service arguments. No additional

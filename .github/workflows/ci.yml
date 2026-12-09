@@ -232,7 +232,7 @@ jobs:
           ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/serverbaseline ./internal/volumecoverage ./internal/ficustody ./internal/transportcrl ./internal/transportpackage
           ./internal/transporttrust ./internal/transportsender
           ./internal/transportwire ./internal/releaselab ./internal/releasecms
-          ./internal/securitycapture ./internal/capturecapacity ./internal/spool
+          ./internal/securitycapture ./internal/capturecapacity ./internal/spool ./internal/telemetrybackend
       - name: Exercise disposable native SCM targeted recovery
         env:
           FI_TEST_NATIVE_SCM: '1'
