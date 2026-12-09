@@ -1,0 +1,56 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package transportsender
+
+import(
+ "context"
+ "errors"
+ "os"
+ "path/filepath"
+ "strings"
+ "testing"
+ "time"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/telemetrybackend"
+)
+func TestTelemetryDirectSealRetainsExactSourceAndReusesGeneration(t *testing.T){
+ for _,foreign:=range []bool{false,true}{
+  ctx:=context.Background()
+  root:=filepath.Join(t.TempDir(),"telemetry")
+  r:=TelemetrySealRoute{filepath.Join(root,"spool"),filepath.Join(root,"generation-raw"),filepath.Join(root,"sealed")}
+  for _,p:=range []string{r.ClaimRoot,r.Sealed}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+  const source="iss-fs-01.iss.local"
+  w,err:=spool.NewWriter(r.Spool,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+  if err!=nil{t.Fatal(err)}
+  kind:=telemetrybackend.WindowsTelemetryRecordKind
+  if foreign{kind="Fixture"}
+  if err:=w.Append(kind,"telemetry-fixture",telemetrybackend.Entry{Version:1,Host:source,RunID:"run",Sequence:1,Stream:"samples",ObservedAt:time.Now().UTC(),Data:map[string]interface{}{"valid":true}});err!=nil{t.Fatal(err)}
+  if err:=w.Close();err!=nil{t.Fatal(err)}
+  batches:=w.FinalizedBatches()
+  releaseClaimFixtures(t,r.Spool,batches)
+  key,cert:=testTransportGenerationSigningIdentity(t,source)
+  deny:=true
+  calls:=0
+  a:=&IndependentWorkingAccounting{DirectPool:true,Reserve:func(n uint64)(func(uint64)error,error){
+   calls++
+   if deny&&n>1<<20{return nil,ErrIndependentPoolCapacity}
+   return func(actual uint64)error{if actual>n{t.Fatal("reservation exceeded")};return nil},nil
+  },Poison:func()error{t.Error("unexpected poison");return nil}}
+  cfg:=GenerationSealConfig{SourceID:source,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:8<<20,MaxEncodedBytes:8<<20}
+  _,ok,err:=StageTelemetryGeneration(ctx,r,cfg,a)
+  if ok||err==nil{t.Fatal("unexpected first seal",foreign)}
+  if !foreign&&!errors.Is(err,ErrIndependentPoolCapacity){t.Fatal("capacity denial not returned",err)}
+  for _,b:=range batches{if _,err:=spool.VerifyManifest(b.ManifestPath);err!=nil{t.Fatal("source lost",err)}}
+  deny=false
+  g,ok,err:=StageTelemetryGeneration(ctx,r,cfg,a)
+  if foreign{if ok||err==nil{t.Fatal("foreign record signed")};continue}
+  if err!=nil||!ok{t.Fatal("retry failed",err)}
+  n:=calls
+  again,ok,err:=StageTelemetryGeneration(ctx,r,cfg,a)
+  if err!=nil||!ok||again.GenerationID!=g.GenerationID||calls!=n{t.Fatal("signed retry allocated or changed identity",err)}
+  if _,err:=os.Stat(filepath.Join(independentClaimDir(r.ClaimRoot),"snapshot"));!os.IsNotExist(err){t.Fatal("unnecessary snapshot")}
+  for _,b:=range batches{if _,err:=spool.VerifyManifest(b.ManifestPath);err!=nil{t.Fatal("source removed before handoff",err)}}
+ }
+}

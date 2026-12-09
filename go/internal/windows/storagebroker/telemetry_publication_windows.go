@@ -12,6 +12,7 @@ import(
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/spool"
  "github.com/Iron-Signal-Systems/fi/go/internal/telemetrybackend"
+ "github.com/Iron-Signal-Systems/fi/go/internal/transportsender"
 )
 
 // TelemetryPublication is intentionally not an IndependentPoolLane.
@@ -20,6 +21,8 @@ import(
 type TelemetryPublication struct{
  paths ficustody.TelemetryPublicationPaths
  lane *spool.AccountedLane
+ sealAccounting *transportsender.IndependentWorkingAccounting
+ sourceID string
 }
 func(s *SenderRuntime) OpenTelemetryPublication(c StartupConfig,limits spool.ReplayLimits)(*TelemetryPublication,error){
  if s==nil||!c.SharedSpillover||!s.sharedSpillover||s.session==nil||s.StateCapacity==nil||s.StateCapacity.client!=s.session.client||s.StateCapacity.root!=strings.ToLower(s.State.Identity.FinalPath){return nil,ficustody.ErrAccountingAccess}
@@ -28,7 +31,7 @@ func(s *SenderRuntime) OpenTelemetryPublication(c StartupConfig,limits spool.Rep
  cap:=s.StateCapacity
  lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:cap.Reserve,Poison:cap.Poison})
  if err!=nil{return nil,err}
- return &TelemetryPublication{paths:paths,lane:lane},nil
+ return &TelemetryPublication{paths:paths,lane:lane,sourceID:c.SourceID,sealAccounting:&transportsender.IndependentWorkingAccounting{DirectPool:true,Reserve:cap.Reserve,Poison:cap.Poison}},nil
 }
 func(p *TelemetryPublication) Publish(ctx context.Context,g spool.ReplayGroup)([]spool.ReleasedBatch,error){
  if p==nil||p.lane==nil||len(g.Records)==0{return nil,ficustody.ErrAccountingAccess}
@@ -42,3 +45,10 @@ func(p *TelemetryPublication) Release(m []spool.ReleasedBatch)error{
  return p.lane.PublishRelease(m)
 }
 var _ telemetrybackend.WindowsPublisherPublication=(*TelemetryPublication)(nil)
+
+
+// PrepareSignedGeneration does not send, retire or reclaim any payload.
+func(p *TelemetryPublication) PrepareSignedGeneration(ctx context.Context,cfg transportsender.GenerationSealConfig)(transportsender.TransportGeneration,bool,error){
+ if p==nil||p.sealAccounting==nil||cfg.SourceID!=p.sourceID{return transportsender.TransportGeneration{},false,ficustody.ErrAccountingAccess}
+ return transportsender.StageTelemetryGeneration(ctx,transportsender.TelemetrySealRoute{Spool:p.paths.Spool,ClaimRoot:p.paths.ClaimRoot,Sealed:p.paths.Sealed},cfg,p.sealAccounting)
+}

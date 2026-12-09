@@ -79,23 +79,30 @@ func stageDirectAccountedPoolGeneration(ctx context.Context,c IndependentPoolSch
  a:=c.Accounting
  if err:=a.validate();err!=nil{return err}
  if !claim.DirectPool||c.SealDirect==nil{return errors.New("FI direct pool sealer not authorized")}
- before,err:=poolGenerationOccupancy(c.Pool,claim.GenerationID)
- if err!=nil{return errors.Join(err,a.Poison())}
- if before!=0{return errors.Join(errors.New("FI direct pool has interrupted provisional bytes requiring reconciliation"),a.Poison())}
- ceiling,err:=directPoolClaimCeiling(lane.Spool,claim,c.MaxGenerationBytes)
+ return stageDirectAccountedGeneration(ctx,c.Pool,lane.Spool,claim,c.MaxGenerationBytes,a.Reserve,a.Poison,func(ctx context.Context,limit uint64)(TransportGeneration,error){return c.SealDirect(ctx,lane,limit)})
+}
+
+// Shared by separately admitted direct sealing routes. This helper grants
+// neither delivery nor reclamation rights and requires no fake credit hook.
+func stageDirectAccountedGeneration(ctx context.Context,pool,source string,claim IndependentClaim,maximum uint64,reserve func(uint64)(func(uint64)error,error),poison func()error,seal func(context.Context,uint64)(TransportGeneration,error))error{
+ if ctx==nil||reserve==nil||poison==nil||seal==nil||!claim.DirectPool||maximum==0{return errors.New("FI direct generation capacity authority incomplete")}
+ before,err:=poolGenerationOccupancy(pool,claim.GenerationID)
+ if err!=nil{return errors.Join(err,poison())}
+ if before!=0{return errors.Join(errors.New("FI direct pool has interrupted provisional bytes requiring reconciliation"),poison())}
+ ceiling,err:=directPoolClaimCeiling(source,claim,maximum)
  if err!=nil{return err}
  const metadata=uint64(1<<20)
  if ceiling>^uint64(0)-metadata{return errors.New("FI direct pool reservation overflow")}
  peak:=ceiling+metadata
- finish,err:=a.Reserve(peak)
+ finish,err:=reserve(peak)
  if err!=nil{return err}
- if finish==nil{return errors.Join(errors.New("FI direct pool reservation missing settlement"),a.Poison())}
- g,opErr:=c.SealDirect(ctx,lane,ceiling)
- after,err:=poolGenerationOccupancy(c.Pool,claim.GenerationID)
- if err!=nil||after>peak{return errors.Join(opErr,err,fmt.Errorf("FI direct pool footprint %d exceeds or cannot prove %d reserved bytes",after,peak),a.Poison())}
- if err:=finish(after);err!=nil{return errors.Join(opErr,err,a.Poison())}
+ if finish==nil{return errors.Join(errors.New("FI direct pool reservation missing settlement"),poison())}
+ g,opErr:=seal(ctx,ceiling)
+ after,err:=poolGenerationOccupancy(pool,claim.GenerationID)
+ if err!=nil||after>peak{return errors.Join(opErr,err,fmt.Errorf("FI direct pool footprint %d exceeds or cannot prove %d reserved bytes",after,peak),poison())}
+ if err:=finish(after);err!=nil{return errors.Join(opErr,err,poison())}
  if opErr!=nil{return opErr}
  size,err:=poolGenerationSize(g)
- if err!=nil||g.GenerationID!=claim.GenerationID||size!=after||after==0{return errors.Join(err,errors.New("FI direct pool result differs from charged generation"),a.Poison())}
+ if err!=nil||g.GenerationID!=claim.GenerationID||size!=after||after==0{return errors.Join(err,errors.New("FI direct pool result differs from charged generation"),poison())}
  return nil
 }

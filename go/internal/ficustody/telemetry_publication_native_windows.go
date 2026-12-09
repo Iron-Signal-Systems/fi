@@ -19,7 +19,7 @@ const TelemetryPublicationDirectoryName="telemetry"
 // namespace is inside the existing host-wide sender metadata allocation.
 // No new volume, storage quota or producer accounting grant is created.
 type TelemetryPublicationPaths struct{
- Root,Spool,Release,Work,State,Lock,ClaimRoot string
+ Root,Spool,Release,Work,State,Lock,ClaimRoot,Sealed string
 }
 func PlanTelemetryPublication(p BoundedPlacement)(BoundedRootSpec,TelemetryPublicationPaths,error){
  var zero BoundedRootSpec
@@ -27,7 +27,7 @@ func PlanTelemetryPublication(p BoundedPlacement)(BoundedRootSpec,TelemetryPubli
  for _,w:=range p.Working{
   if w.Path!=p.Anchor{continue}
   root:=filepath.Join(p.SenderState,TelemetryPublicationDirectoryName)
-  return w,TelemetryPublicationPaths{Root:root,Spool:filepath.Join(root,"spool"),Release:filepath.Join(root,"release"),Work:filepath.Join(root,".fi-spool-collector-work"),State:filepath.Join(root,"state"),Lock:filepath.Join(root,"state","spool-publish-boundary.lock"),ClaimRoot:filepath.Join(root,"generation-raw")},nil
+  return w,TelemetryPublicationPaths{Root:root,Spool:filepath.Join(root,"spool"),Release:filepath.Join(root,"release"),Work:filepath.Join(root,".fi-spool-collector-work"),State:filepath.Join(root,"state"),Lock:filepath.Join(root,"state","spool-publish-boundary.lock"),ClaimRoot:filepath.Join(root,"generation-raw"),Sealed:filepath.Join(root,"sealed")},nil
  }
  return zero,TelemetryPublicationPaths{},ErrAccountingAccess
 }
@@ -57,7 +57,7 @@ func TelemetryPublicationInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)
  root,paths,err:=PlanTelemetryPublication(p)
  if err!=nil{return nil,err}
  var out []BoundedInstallObject
- for _,path:=range []string{paths.Root,paths.State,paths.Work,paths.Spool,paths.Release,paths.ClaimRoot,paths.Lock}{
+ for _,path:=range []string{paths.Root,paths.State,paths.Work,paths.Spool,paths.Release,paths.ClaimRoot,paths.Sealed,paths.Lock}{
   directory:=path!=paths.Lock
   acl,err:=telemetryPublicationACL(s,directory)
   if err!=nil{return nil,err}

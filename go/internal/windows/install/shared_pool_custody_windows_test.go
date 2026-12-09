@@ -58,9 +58,9 @@ func TestSharedPoolFreshNativeTransactionAndRollback(t *testing.T){
  var anchorWitness ficustody.BoundedRootWitness
  for _,w:=range roots{if w.Spec==anchor{anchorWitness=w}}
  got,objects,err:=ficustody.InspectTelemetryPublication(p,ids.Writers(),anchorWitness)
- if err!=nil||got!=paths||len(objects)!=7{t.Fatal("telemetry install readback",err)}
+ if err!=nil||got!=paths||len(objects)!=8{t.Fatal("telemetry install readback",err)}
  if _,err:=ficustody.AdmitTelemetryPublication(p,ids.Writers(),anchorWitness);err==nil{t.Fatal("installer token admitted as telemetry sender")}
- for _,path:=range []string{paths.Spool,paths.Release,paths.Work,paths.ClaimRoot}{
+ for _,path:=range []string{paths.Spool,paths.Release,paths.Work,paths.ClaimRoot,paths.Sealed}{
   entries,err:=os.ReadDir(path)
   if err!=nil||len(entries)!=0{t.Fatal("telemetry activated during installation",path,err)}
  }
