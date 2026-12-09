@@ -584,8 +584,8 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     errorPayload:=serverBaselineCollectionErrorPayload{Version:serverBaselineErrorVersion,RunID:basePayload.RunID,SourceVolumeScopeID:baseScope,Root:basePayload.Root,ObservedAt:observedSupport,
         Error:ntfsCollectionErrorPayload{PathDisplay:"C:/fixture",PathUTF16LEBase64URL:backlogFileUTF16Path("C:/fixture"),Error:"denied"}}
     receiptScope,receiptPayload:=serverBaselineWindowsPublication(t)
-    errorRaw,e:=json.Marshal(errorPayload);if e!=nil{t.Fatal(e)}
-    receiptRaw,e:=json.Marshal(receiptPayload);if e!=nil{t.Fatal(e)}
+    errorRaw,err:=json.Marshal(errorPayload);if err!=nil{t.Fatal(err)}
+    receiptRaw,err:=json.Marshal(receiptPayload);if err!=nil{t.Fatal(err)}
     baselineSources:=[]SourceRecord{baselineSource,
         {Record:spool.Record{RecordKind:"ServerBaselineCollectionError",ScopeID:baseScope,Payload:errorRaw}},
         {Record:spool.Record{RecordKind:"ServerBaselineReceipt",ScopeID:receiptScope,Payload:receiptRaw}}}
