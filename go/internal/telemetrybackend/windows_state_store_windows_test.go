@@ -60,7 +60,8 @@ func TestAccountedWindowsPublisherSlotLifecycle(t *testing.T){
  path,stage,err:=s.paths(dir);if err!=nil{t.Fatal(err)}
  info,err:=os.Stat(path);if err!=nil||info.Size()!=WindowsPublisherSlotBytes{t.Fatal("wrong fixed state size",err)}
  if err:=os.WriteFile(stage,[]byte("interrupted"),0600);err!=nil{t.Fatal(err)}
- if _,err:=s.Load();!errors.Is(err,capturecapacity.ErrAuthority)||poisons!=1{t.Fatal("interrupted stage silently ignored",err)}
+ if _,err:=s.Load();!errors.Is(err,ErrPublisherStagePending)||poisons!=0{t.Fatal("interrupted stage silently ignored or read-only lookup poisoned storage",err)}
+ if err:=s.Persist(fixture.state);!errors.Is(err,ErrPublisherStagePending)||poisons!=0{t.Fatal("existing stage not fenced",err)}
  if _,err:=os.Stat(stage);err!=nil{t.Fatal("unverified stage removed",err)}
 }
 func TestNativePublisherSlotRejectsHardLink(t *testing.T){

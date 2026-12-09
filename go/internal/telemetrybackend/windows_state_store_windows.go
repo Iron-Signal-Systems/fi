@@ -17,6 +17,10 @@ import(
  "golang.org/x/sys/windows"
 )
 
+// A previously present stage blocks only this telemetry publisher.
+// Actual uncertain mutations still poison the authenticated root.
+var ErrPublisherStagePending=errors.New("FI telemetry: uncommitted stage requires authority recovery")
+
 // The caller supplies a native pin for the installed sender state and
 // its authenticated accounting capability. No arbitrary path argument
 // is accepted by Load or Persist. A single sender worker owns each slot.
@@ -78,7 +82,7 @@ func(s *AccountedWindowsPublisherStore)Load()(WindowsPublisherState,error){
   path,stage,err:=s.paths(dir);if err!=nil{return err}
   // An interrupted replacement must be reconciled by the authority.
   // Never discard a potentially measured temporary file or reset state.
-  if _,err:=os.Lstat(stage);!errors.Is(err,os.ErrNotExist){return s.capacity.Fail(errors.Join(err,capturecapacity.ErrAuthority))}
+  if _,err:=os.Lstat(stage);!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrPublisherStagePending)}
   raw,err:=readPublisherSlotNative(path)
   if errors.Is(err,os.ErrNotExist){
    out=WindowsPublisherState{Version:WindowsPublisherStateVersion,Host:s.host,Service:s.service}
@@ -96,7 +100,7 @@ func(s *AccountedWindowsPublisherStore)Persist(value WindowsPublisherState)error
  raw,err:=encodePublisherSlot(value);if err!=nil{return err}
  return s.pin(func(dir string)error{
   path,stage,err:=s.paths(dir);if err!=nil{return err}
-  if _,err:=os.Lstat(stage);!errors.Is(err,os.ErrNotExist){return s.capacity.Fail(errors.Join(err,capturecapacity.ErrAuthority))}
+  if _,err:=os.Lstat(stage);!errors.Is(err,os.ErrNotExist){return errors.Join(err,ErrPublisherStagePending)}
   old,err:=readPublisherSlotNative(path)
   exists:=err==nil
   if exists{

@@ -7,12 +7,14 @@ package storagebroker
 
 import(
  "context"
+ "fmt"
  "os"
  "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/capturecapacity"
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
  "github.com/Iron-Signal-Systems/fi/go/internal/telemetrybackend"
+ "github.com/Iron-Signal-Systems/fi/go/internal/windows/servicediag"
 )
 
 // OpenTelemetryPublisherStore binds only the already admitted sender
@@ -38,7 +40,14 @@ func recoverTelemetryCheckpointStages(ctx context.Context,a *ficustody.StorageAc
  return ficustody.WithPinnedSenderTelemetryRecoveryState(c.Writers,w,func(dir string,anchor ficustody.IndependentObjectWitness)error{
   for _,service:=range append(writerRolesForPlacement(c.Placement),AuthorityServiceName){
    if err:=ctx.Err();err!=nil{return err}
-   if err:=telemetrybackend.VerifyCommittedWindowsPublisherSlot(dir,c.SourceID,service);err!=nil{return err}
+   if err:=telemetrybackend.VerifyCommittedWindowsPublisherSlot(dir,c.SourceID,service);err!=nil{
+    // A corrupt advisory checkpoint is not source evidence corruption.
+    // Retain both files and their measured charge; do not discard a
+    // stage when the preceding committed state cannot be established.
+    // No mutation has occurred, so evidence startup need not fail.
+    _=servicediag.ReportRuntimeFailure(AuthorityServiceName,fmt.Sprintf("FI telemetry recovery blocked service=%s: %v",service,err))
+    continue
+   }
    name:="telemetry-"+strings.ToLower(service)+".state.stage"
    n,err:=ficustody.DiscardSenderTelemetryStage(ctx,c.Writers,dir,anchor,name,telemetrybackend.WindowsPublisherSlotBytes)
    if err!=nil{return err}
