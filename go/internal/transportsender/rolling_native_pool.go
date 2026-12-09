@@ -59,8 +59,12 @@ func(w *nativeFrameLimitWriter)Write(p []byte)(int,error){
 }
 
 func readNativeFramePoolIndex(dir string,c IndependentClaim,inv rollingActiveInventory,maxWire uint64)(nativeFramePoolIndex,error){
+ return readNativeFrameIndexFile(filepath.Join(dir,nativeFramePoolReceipt),c,inv,maxWire)
+}
+
+func readNativeFrameIndexFile(path string,c IndependentClaim,inv rollingActiveInventory,maxWire uint64)(nativeFramePoolIndex,error){
  var out nativeFramePoolIndex
- f,err:=openIndependentSnapshotFile(filepath.Join(dir,nativeFramePoolReceipt))
+ f,err:=openIndependentSnapshotFile(path)
  if err!=nil{return out,err}
  raw,e:=io.ReadAll(io.LimitReader(f,rollingClosedInventoryMax+1))
  if err:=errors.Join(e,f.Close());err!=nil{return out,err}

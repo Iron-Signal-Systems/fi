@@ -75,10 +75,10 @@ func DeliverStagedRollingNativePool(ctx context.Context,lane IndependentPoolLane
  inv,err:=readRollingActiveInventory(dir)
  if err!=nil{return err}
  if err:=validateRollingActiveInventory(c,inv,maxData,maxManifest,maxEnvelope);err!=nil{return err}
- return deliverRetainedNativePool(ctx,dir,pool,c,inv,stream,maxWire,a)
+ return deliverRetainedNativePool(ctx,dir,pool,c,inv,stream,maxWire,a,nil)
 }
 
-func deliverRetainedNativePool(ctx context.Context,dir,pool string,c IndependentClaim,inv rollingActiveInventory,stream io.ReadWriter,maxWire uint64,a *IndependentWorkingAccounting)error{
+func deliverRetainedNativePool(ctx context.Context,dir,pool string,c IndependentClaim,inv rollingActiveInventory,stream io.ReadWriter,maxWire uint64,a *IndependentWorkingAccounting,admitted *nativeFramePoolIndex)error{
  return persistCompleteRollingSession(ctx,dir,inv.ClaimSHA256,inv.Signed,a,func(session *transportgeneration.RollingBatchSession,onACK func(transportgeneration.RollingBatchReply)error)error{
   if stream==nil{return errors.New("FI retained native delivery requires authenticated stream")}
   frameDir:=filepath.Join(pool,nativeFramePoolPrefix+c.GenerationID)
@@ -87,6 +87,7 @@ func deliverRetainedNativePool(ctx context.Context,dir,pool string,c Independent
   if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return errors.New("FI retained native pool not a real directory")}
   idx,err:=readNativeFramePoolIndex(frameDir,c,inv,maxWire)
   if err!=nil{return err}
+  if admitted!=nil&&!sameNativeFrameIndex(idx,*admitted){return errors.New("FI retained frame index differs from durable handoff")}
   entries,err:=os.ReadDir(frameDir)
   if err!=nil{return err}
   if len(entries)!=len(idx.Frames)+1{return errors.New("FI retained native frame count differs")}

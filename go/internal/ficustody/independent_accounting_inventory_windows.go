@@ -143,6 +143,11 @@ func isDirectSenderReceipt(frozen,path string)bool{
   return len(claim)>len(".claim-intent-")&&name=="intent.json"
  }
  closed:=strings.HasPrefix(claim,"pool-closed-")&&validReclamationObjectID(strings.TrimPrefix(claim,"pool-closed-"))
+ nativeClosed:=strings.HasPrefix(claim,"rolling-closed-")&&validReclamationObjectID(strings.TrimPrefix(claim,"rolling-closed-"))&&!strings.HasSuffix(claim,".")
+ if nativeClosed{
+  switch name{case "intent.json","rolling-active-inventory.json","rolling-pool-handoff.json","rolling-acknowledgement.json":return true}
+  return strings.HasPrefix(name,".rolling-acknowledgement-open-")&&len(name)>len(".rolling-acknowledgement-open-")
+ }
  nativeRetired:=strings.HasPrefix(claim,"rolling-retired-")&&validReclamationObjectID(strings.TrimPrefix(claim,"rolling-retired-"))&&!strings.HasSuffix(claim,".")
  if nativeRetired{
   switch name{case "intent.json","rolling-active-inventory.json","rolling-acknowledgement.json":return true}
@@ -150,8 +155,8 @@ func isDirectSenderReceipt(frozen,path string)bool{
  }
  if claim!="active-claim"&&!closed{return false}
  if claim=="active-claim"{
-  switch name{case "rolling-active-inventory.json","rolling-acknowledgement.json":return true}
-  for _,prefix:=range []string{".rolling-active-inventory-open-",".rolling-acknowledgement-open-"}{
+  switch name{case "rolling-active-inventory.json","rolling-acknowledgement.json","rolling-pool-handoff.json":return true}
+  for _,prefix:=range []string{".rolling-active-inventory-open-",".rolling-acknowledgement-open-",".rolling-pool-handoff-open-"}{
    if strings.HasPrefix(name,prefix)&&len(name)>len(prefix){return true}
   }
  }

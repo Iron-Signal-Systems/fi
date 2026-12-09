@@ -82,3 +82,50 @@ func TestStageRollingNativePool(t *testing.T){
   if _,err:=os.Stat(filepath.Join(source,"batch-"+m.BatchID+".jsonl"));err!=nil{t.Fatal("original lost",err)}
  }
 }
+
+func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
+ ctx:=context.Background()
+ root:=t.TempDir()
+ source:=filepath.Join(root,"producer","spool")
+ claims:=filepath.Join(root,"claims")
+ pool:=filepath.Join(root,"pool")
+ for _,p:=range []string{claims,pool}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ w,err:=spool.NewWriter(source,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+ if err!=nil{t.Fatal(err)}
+ if err:=w.Append("Fixture","scope",map[string]int{"i":1});err!=nil{t.Fatal(err)}
+ if err:=w.Close();err!=nil{t.Fatal(err)}
+ releaseClaimFixtures(t,source,w.FinalizedBatches())
+ const sourceID="iss-fs-01.iss.local"
+ c,found,err:=NextIndependentClaim(ctx,source,claims,sourceID,1<<20)
+ if err!=nil||!found{t.Fatal("claim",err)}
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ a:=&IndependentWorkingAccounting{Reserve:func(n uint64)(func(uint64)error,error){return func(uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ signed,err:=PrepareRollingActiveClaimInventory(ctx,source,claims,GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert},1<<20,1<<20,1<<20,a)
+ if err!=nil{t.Fatal(err)}
+ lane:=IndependentPoolLane{ID:"fixture",Spool:source,ClaimRoot:claims}
+ handoff:=func()(IndependentPoolWork,error){return CloseRollingNativePoolClaim(ctx,lane,pool,sourceID,c.GenerationID,1<<20,1<<20,1<<20,1<<20,a)}
+ if _,err:=handoff();err==nil{t.Fatal("missing pool authorized offline retirement")}
+ p:=&IndependentPoolAccounting{Reserve:a.Reserve,Poison:a.Poison,CreditReclamation:func(uint64)error{t.Fatal("unexpected credit");return nil}}
+ if err:=StageRollingNativePool(ctx,lane,pool,sourceID,1<<20,1<<20,1<<20,1<<20,p);err!=nil{t.Fatal(err)}
+ work,err:=handoff()
+ if err!=nil{t.Fatal(err)}
+ if work.GenerationID!=c.GenerationID{t.Fatal("claim identity changed")}
+ if _,err:=os.Stat(independentClaimDir(claims));!os.IsNotExist(err){t.Fatal("active lane not released",err)}
+ closed:=filepath.Join(claims,nativeClosedPrefix+c.GenerationID)
+ if _,err:=os.Stat(filepath.Join(closed,rollingDeliveryName));!os.IsNotExist(err){t.Fatal("offline handoff fabricated ACK",err)}
+ for _,m:=range c.Members{
+  for _,name:=range []string{"batch-"+m.BatchID+".manifest.json","batch-"+m.BatchID+".jsonl"}{
+   if _,err:=os.Stat(filepath.Join(source,name));!os.IsNotExist(err){t.Fatal("source still visible",err)}
+   if _,err:=os.Stat(filepath.Join(closed,rollingRetiredSource,name));err!=nil{t.Fatal("retired original lost",err)}
+  }
+ }
+ if again,err:=handoff();err!=nil||again!=work{t.Fatal("handoff retry",err)}
+ session,err:=transportgeneration.NewRollingSenderSession(signed)
+ if err!=nil{t.Fatal(err)}
+ reply,err:=session.Reply(0,transportgeneration.RollingReplyAlreadyRecorded,strings.Repeat("a",64))
+ if err!=nil{t.Fatal(err)}
+ var replies,wire bytes.Buffer
+ if err:=transportgeneration.WriteRollingBatchReply(&replies,reply);err!=nil{t.Fatal(err)}
+ if err:=DeliverClosedRollingNativePool(ctx,lane,pool,sourceID,work,rollingFixtureStream{&replies,&wire},1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal(err)}
+ if err:=DeliverClosedRollingNativePool(ctx,lane,pool,sourceID,work,nil,1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal("closed ACK recovery",err)}
+}
