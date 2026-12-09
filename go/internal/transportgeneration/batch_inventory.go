@@ -106,6 +106,20 @@ func SignBatchInventory(v BatchInventory,certificate *x509.Certificate,signer cr
     return SignedBatchInventory{Inventory:v,Signature:append([]byte(nil),sig...),CertificateDER:append([]byte(nil),parsed.Raw...)},nil
 }
 
+// VerifyBatchInventorySignature checks the durable sender's own exact
+// signature and certificate role without granting receiver trust authority.
+// Receiver authorization still requires VerifyBatchInventory and its PKI.
+func VerifyBatchInventorySignature(s SignedBatchInventory)error{
+    input,err:=s.Inventory.SignatureInput()
+    if err!=nil{return err}
+    if len(s.CertificateDER)==0||len(s.CertificateDER)>maxGenerationCertificateDERBytes||len(s.Signature)==0||len(s.Signature)>maxGenerationSignatureBytes{return errors.New("batch inventory signature metadata outside bounds")}
+    cert,err:=x509.ParseCertificate(s.CertificateDER)
+    if err!=nil{return err}
+    if err:=validateGenerationCertificateRole(Descriptor{SourceID:s.Inventory.SourceID},cert);err!=nil{return err}
+    digest:=sha256.Sum256(input)
+    return rsa.VerifyPSS(cert.PublicKey.(*rsa.PublicKey),crypto.SHA256,digest[:],s.Signature,&rsa.PSSOptions{SaltLength:rsa.PSSSaltLengthEqualsHash,Hash:crypto.SHA256})
+}
+
 // VerifiedBatchInventory is a receiver-side, in-memory authorization result.
 // Its private entries are immutable to callers. It is not a custody receipt.
 type VerifiedBatchInventory struct {

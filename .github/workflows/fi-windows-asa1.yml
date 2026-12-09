@@ -24,7 +24,7 @@ jobs:
         working-directory: go
         run: |
           go test -count=1 ./internal/transportgeneration ./internal/transportencoding
-          go test -count=1 -run '^TestRollingInventoryFromClaim' ./internal/transportsender
+          go test -count=1 -run '^TestRolling(InventoryFromClaim|ClosedPoolInventory)' ./internal/transportsender
       - name: Windows sender and protocol test cross-build
         working-directory: go
         run: |

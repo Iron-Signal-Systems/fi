@@ -35,3 +35,6 @@ Next implementation boundary:
 
 ## Exact inventory preparation
 Imported the bounded zstd concurrency helper required by the wire protocol. Added a read-only, single-decoded-pass inventory builder preserving exact claim membership and order, manifest length/hash, data length/hash and signed canonical stream bounds. This helper deliberately does not sign, publish or send an inventory, or retire existing pool custody. Tests exercise multiple members, bounds and changed membership. The caller must validate the admitted pool transfer before invoking it.
+
+## Durable closed-pool inventory
+The closed claim receipt is the authority for admission. Persist a separately bounded, capacity-accounted canonical receipt containing exact claim digest, admitted FIGT transfer and one signed rolling inventory. Recovery verifies the signature, membership, order, envelope and transfer binding without signing again. An incomplete provisional receipt with no final receipt fails closed; the existing compressed payload is never mutated. The old FIGT ACK cannot authorize this route. No transport or reclamation is enabled by this step.

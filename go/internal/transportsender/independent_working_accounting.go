@@ -109,9 +109,14 @@ func sealAccountedWorkingClaim(ctx context.Context,c IndependentPoolSchedule,lan
 // The caller has already checked for a durable, exact existing receipt.
 // This helper owns only the new temporary and final file. It never
 // scans peer claims and never credits previously accounted bytes.
-func persistAccountedSenderReceipt(dir,name,prefix string,raw []byte,a *IndependentWorkingAccounting)(retErr error){
+func persistAccountedSenderReceipt(dir,name,prefix string,raw []byte,a *IndependentWorkingAccounting)error{
+ return persistBoundedAccountedSenderReceipt(dir,name,prefix,raw,1<<20,a)
+}
+
+// Only explicitly reviewed receipt formats may request a larger bound.
+func persistBoundedAccountedSenderReceipt(dir,name,prefix string,raw []byte,max int,a *IndependentWorkingAccounting)(retErr error){
  if err:=a.validate();err!=nil{return err}
- if len(raw)==0||len(raw)>1<<20{return errors.New("FI sender receipt exceeds bound")}
+ if max<=0||max>4<<20||len(raw)==0||len(raw)>max{return errors.New("FI sender receipt exceeds bound")}
  path:=filepath.Join(dir,name)
  if _,err:=os.Lstat(path);!errors.Is(err,os.ErrNotExist){return errors.Join(err,errors.New("FI receipt appeared before reservation"))}
  peak:=uint64(len(raw))
