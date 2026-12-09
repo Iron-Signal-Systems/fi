@@ -157,7 +157,7 @@ func readRetiredFIOwnership(path string)(config.Config,error){
    if value!=config.IndependentStorageLayout{return config.Config{},errors.New("unknown retired FI custody layout")}
    result.Storage.Layout=value
    continue
-  case "storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid","storage.security_writer_sid":
+  case "storage.server_writer_sid","storage.governed_writer_sid","storage.usn_writer_sid","storage.sender_writer_sid","storage.security_writer_sid","storage.governed_observation_writer_sid":
    if !strings.HasPrefix(value,"S-1-5-21-"){return config.Config{},errors.New("invalid retired FI writer authority")}
    continue
   }
@@ -170,7 +170,7 @@ func readRetiredFIOwnership(path string)(config.Config,error){
    parts:=strings.Split(key,".")
    if len(parts)!=4{return config.Config{},fmt.Errorf("invalid retired FI producer key %q",key)}
    switch parts[2]{
-   case "collector","governed","usn","security":
+   case "collector","governed","usn","security","governed_observation":
    default:return config.Config{},fmt.Errorf("unknown retired FI producer %q",key)
    }
    switch parts[3]{

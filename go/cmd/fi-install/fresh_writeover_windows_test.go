@@ -353,6 +353,7 @@ storage.stage_dir = G:\FI-Pool
 storage.state_dir = C:\ProgramData\FI\custody\collector\state
 storage.usn_capture_dir = C:\ProgramData\FI\custody\usn\capture
 storage.security_writer_sid = S-1-5-21-100-200-300-400
+storage.governed_observation_writer_sid = S-1-5-21-100-200-300-401
 storage.working.rollover_multiplier = 3
 storage.volume.C.root = C:\ProgramData\FI\custody
 storage.volume.C.rollover_size = 500000
@@ -372,7 +373,7 @@ sender.pool.path = G:\FI-Pool
  // Regression for replacing the actual independent-capacity 22B layout.
  // Every current numeric setting must be ignored by ownership discovery,
  // not passed to filepath.IsAbs or imported as a runtime policy.
- for _,producer:=range []string{"collector","governed","usn","security"}{
+ for _,producer:=range []string{"collector","governed","usn","security","governed_observation"}{
   for _,field:=range []string{"rollover_size","rollover_multiplier","transaction_headroom","processing_headroom"}{
    value:="524288000"
    if field=="rollover_multiplier"{value="3"}
@@ -395,6 +396,9 @@ sender.pool.path = G:\FI-Pool
  for _,extra:=range []string{
   "storage.producer.collector.rollover_size = 1",
   "storage.producer.collector.root = G:\\Unrelated",
+  "storage.producer.governed_observation.root = G:\\Unrelated",
+  "storage.producer.governed_observation.rollover_size = 1",
+  "storage.governed_observation_writer_sid = S-1-5-21-100-200-300-402",
   "storage.producer.unknown.rollover_size = 1",
   "storage.producer.usn.rollover_size.extra = 1",
   "storage.producer.security = 1",
@@ -416,4 +420,18 @@ func TestFreshArchiveBoundaryRejectsSameNameReplacement(t *testing.T){
  if err:=os.Rename(archived[0].To,archived[0].To+"-original");err!=nil{t.Fatal(err)}
  if err:=os.Mkdir(archived[0].To,0700);err!=nil{t.Fatal(err)}
  if err:=verifyFreshFIArchiveBoundary([]string{root},archived);err==nil{t.Fatal("same-name substitute accepted as retained FI evidence")}
+}
+
+func TestRetiredFiveProducerObservationSIDMustBeAnAuthorityNotAPath(t *testing.T){
+ raw:=`version_id: 1.1
+ governed_root: G:\FI-Test
+ storage.spool_dir = C:\ProgramData\FI\custody\collector\spool
+ storage.stage_dir = C:\ProgramData\FI\custody\sender\stage
+ storage.state_dir = C:\ProgramData\FI\custody\collector\state
+ storage.usn_capture_dir = C:\ProgramData\FI\custody\usn\capture
+ storage.governed_observation_writer_sid = G:\Unrelated
+ `
+ path:=filepath.Join(t.TempDir(),"fi.conf")
+ if err:=os.WriteFile(path,[]byte(raw),0600);err!=nil{t.Fatal(err)}
+ if _,err:=readRetiredFIOwnership(path);err==nil{t.Fatal("observation writer path accepted as authority")}
 }
