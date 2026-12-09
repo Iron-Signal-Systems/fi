@@ -44,6 +44,9 @@ func TestRollingActiveClaimDirectSession(t *testing.T){
  x,_:=json.Marshal(signed);y,_:=json.Marshal(retry)
  if !bytes.Equal(x,y)||reserved!=before{t.Fatal("retry changed inventory")}
  if _,err:=SealIndependentClaim(ctx,source,claims,cfg);err==nil{t.Fatal("native claim entered FIGT sealer")}
+ lane:=IndependentPoolLane{ID:"fixture",Spool:source,ClaimRoot:claims}
+ retire:=func()(RollingRetirementProof,error){return StageAcknowledgedRollingRetirement(ctx,lane,sourceID,c.GenerationID,1<<20,1<<20,1<<20)}
+ if _,err:=retire();err==nil{t.Fatal("inventory alone authorized retirement")}
  session,err:=transportgeneration.NewRollingSenderSession(signed)
  if err!=nil{t.Fatal(err)}
  decision,err:=session.Reply(0,transportgeneration.RollingReplySend,"")
@@ -72,4 +75,26 @@ func TestRollingActiveClaimDirectSession(t *testing.T){
  }
  entries,err:=os.ReadDir(independentClaimDir(claims))
  if err!=nil||len(entries)!=3{t.Fatalf("unexpected active artifacts: %v %v",entries,err)}
+ // Model interruption after moving the first manifest, before moving data.
+ active:=independentClaimDir(claims)
+ retired:=filepath.Join(active,rollingRetiredSource)
+ if err:=os.Mkdir(retired,0700);err!=nil{t.Fatal(err)}
+ name:="batch-"+c.Members[0].BatchID+".manifest.json"
+ if err:=publishGenerationDirectory(filepath.Join(source,name),filepath.Join(retired,name));err!=nil{t.Fatal(err)}
+ proof,err:=retire()
+ if err!=nil||!proof.Retired||proof.GenerationID!=c.GenerationID{t.Fatalf("retirement recovery: %+v %v",proof,err)}
+ completed:=filepath.Join(claims,rollingRetiredPrefix+c.GenerationID)
+ for _,m:=range c.Members{
+  for _,name:=range []string{"batch-"+m.BatchID+".manifest.json","batch-"+m.BatchID+".jsonl"}{
+   if _,err:=os.Stat(filepath.Join(source,name));!os.IsNotExist(err){t.Fatal("original still visible",err)}
+   if _,err:=os.Stat(filepath.Join(completed,rollingRetiredSource,name));err!=nil{t.Fatal("retired original lost",err)}
+  }
+ }
+ again,err:=retire()
+ if err!=nil||again!=proof{t.Fatalf("completed retry: %+v %v",again,err)}
+ // An altered retained original cannot establish completed custody.
+ dataName:="batch-"+c.Members[0].BatchID+".jsonl"
+ if err:=os.WriteFile(filepath.Join(completed,rollingRetiredSource,dataName),[]byte("changed"),0600);err!=nil{t.Fatal(err)}
+ if _,err:=retire();err==nil{t.Fatal("changed retired artifact accepted")}
+
 }
