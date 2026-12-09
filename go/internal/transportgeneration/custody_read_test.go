@@ -2,6 +2,11 @@
 // Use of this source code is governed by the File Intelligence (FI)
 // Source Review License, Version 1.0, found in the repository root LICENSE file.
 
+// These tests exercise the receiver's POSIX durable custody contract:
+// exact 0400 modes, protected directory permissions and directory fsync.
+// Windows is the sender platform, not a supported custody receiver.
+//go:build !windows
+
 package transportgeneration
 
 import (
