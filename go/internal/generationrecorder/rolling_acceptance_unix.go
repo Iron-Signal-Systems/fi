@@ -87,6 +87,7 @@ func publishRollingAcceptance(root string,a RollingAcceptanceHandoff)error{
     if err=os.Remove(f.Name());err!=nil{return err}
     return syncReceiverVerifiedDirectory(root)
 }
+func ValidateRollingAcceptanceRoot(root string)error{return checkRollingAcceptanceRoot(root,true)}
 func PublishRollingAcceptance(root string,a RollingAcceptanceHandoff)error{
     if err:=checkRollingAcceptanceRoot(root,true);err!=nil{return err}
     return publishRollingAcceptance(root,a)
@@ -126,7 +127,7 @@ func(c *RollingBatchCoordinator)ReclaimAccepted(ctx context.Context,root string,
         if err=ctx.Err();err!=nil{return n,err}
         a,err:=readRollingAcceptance(root,entry.Name());if err!=nil{return n,err}
         r:=a.Ready.Receipt.Original
-        err=c.WithBatchOwnership(ctx,r.SourceID,r.Entry.BatchID,func()error{
+        acquired,err:=c.tryBatchOwnership(ctx,r.SourceID,r.Entry.BatchID,func()error{
             actual,err:=readRollingAcceptance(root,a.name());if err!=nil{return err}
             if actual!=a{return errors.New("rolling acceptance: handoff changed")}
             recorded,raw,err:=c.queue.ledger.read(r.SourceID,r.Entry.BatchID);if err!=nil{return err}
@@ -146,7 +147,7 @@ func(c *RollingBatchCoordinator)ReclaimAccepted(ctx context.Context,root string,
             return syncReceiverVerifiedDirectory(root)
         })
         if err!=nil{return n,err}
-        n++
+        if acquired{n++}
     }
     return n,nil
 }

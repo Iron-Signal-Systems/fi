@@ -128,11 +128,16 @@ func TestRollingCoordinatorSessionRetryAndWrongOrder(t *testing.T){
     wrong:=marker;wrong.Ready.ReceiptSHA256=digest([]byte("wrong"))
     if err=PublishRollingAcceptance(handoffRoot,wrong);err==nil{t.Fatal("wrong receipt published")}
     if err=PublishRollingAcceptance(handoffRoot,marker);err!=nil{t.Fatal(err)}
+    if err=c.WithBatchOwnership(context.Background(),sourceID,ids[1],func()error{
+        if n,e:=c.ReclaimAccepted(context.Background(),handoffRoot,16);e!=nil||n!=0{t.Fatalf("busy stripe reclaim: %d %v",n,e)}
+        return nil
+    });err!=nil{t.Fatal(err)}
     if n,err:=c.ReclaimAccepted(context.Background(),handoffRoot,16);err!=nil||n!=1{t.Fatalf("reclaim: %d %v",n,err)}
     if names,err:=q.Names(2);err!=nil||len(names)!=0{t.Fatal("accepted READY retained")}
     if n,err:=c.ReclaimAccepted(context.Background(),handoffRoot,16);err!=nil||n!=0{t.Fatalf("empty reclaim: %d %v",n,err)}
     if prior,ok,err:=ledger.LookupExact(sourceID,entries[1]);err!=nil||!ok||prior!=ready.Receipt{t.Fatal("recorded ledger lost")}
     cfg.Accepted=c.LookupRetiredAcceptance
+    cfg.RecoverRecordedOnly=true // Integrated mode must not resurrect a retired batch.
     client,session,done=connect("retired-exact-retry",entries[1:],cfg)
     decision(client,session,0,transportgeneration.RollingReplyAlreadyRecorded)
     if err=<-done;err!=nil{t.Fatal(err)}

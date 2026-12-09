@@ -21,10 +21,13 @@ import (
 )
 
 // RollingListenerConfig is an explicit development opt-in. Nil disables
-// FIBI0001. No automatic migration, fallback, legacy custody changes or
-// reclamation. Only one process may own the dedicated roots.
+// FIBI0001. No automatic migration or legacy custody changes. A separate
+// trusted acceptance root explicitly enables receiver-owned retirement.
 type RollingListenerConfig struct{
     CustodyRoot,RecordedRoot string
+    AcceptanceRoot string
+    ReclaimInterval time.Duration
+    ReclaimBatchLimit int
     MaxEnvelopeBytes,MaxWireBytes,MaxBatchDataBytes,MaxManifestBytes uint64
     DecoderConcurrency int
     CPUTargetPercent int
@@ -54,11 +57,16 @@ func validateRollingListener(config Config)error{
     if err:=validateRollingRoot(r.CustodyRoot);err!=nil{return fmt.Errorf("rolling custody: %w",err)}
     if err:=validateRollingRoot(r.RecordedRoot);err!=nil{return fmt.Errorf("rolling recorded: %w",err)}
     if rollingRootOverlap(r.CustodyRoot,r.RecordedRoot){return errors.New("FI rolling roots must be distinct and non-nested")}
+    if r.AcceptanceRoot!=""{
+        if err:=generationrecorder.ValidateRollingAcceptanceRoot(r.AcceptanceRoot);err!=nil{return fmt.Errorf("rolling acceptance: %w",err)}
+        if rollingRootOverlap(r.CustodyRoot,r.AcceptanceRoot)||rollingRootOverlap(r.RecordedRoot,r.AcceptanceRoot){return errors.New("FI rolling acceptance root overlaps custody or ledger")}
+        if r.ReclaimInterval<=0||r.ReclaimBatchLimit<1||r.ReclaimBatchLimit>65536{return errors.New("FI rolling retirement limits invalid")}
+    }
     for _,legacy:=range []string{config.CustodyRoot,config.GenerationCustodyRoot,config.GenerationRecordedRoot,config.GenerationReadyRoot,config.GenerationVerifiedCacheRoot}{
         if legacy==""{continue}
         actual,err:=filepath.EvalSymlinks(legacy)
         if err!=nil{return fmt.Errorf("resolve legacy root for rolling isolation: %w",err)}
-        if rollingRootOverlap(r.CustodyRoot,actual)||rollingRootOverlap(r.RecordedRoot,actual){return errors.New("FI rolling root overlaps legacy custody")}
+        if rollingRootOverlap(r.CustodyRoot,actual)||rollingRootOverlap(r.RecordedRoot,actual)||rollingRootOverlap(r.AcceptanceRoot,actual){return errors.New("FI rolling root overlaps legacy custody")}
     }
     if r.MaxEnvelopeBytes==0||r.MaxEnvelopeBytes>uint64(1<<63-1)||r.MaxWireBytes<4||r.MaxWireBytes>uint64(1<<63-1)||r.MaxBatchDataBytes==0||r.MaxManifestBytes==0||r.MaxManifestBytes>64<<20||
        r.MaxManifestBytes>r.MaxEnvelopeBytes||r.MaxBatchDataBytes>r.MaxEnvelopeBytes-r.MaxManifestBytes||
@@ -91,7 +99,7 @@ func prepareRollingListener(config *Config)error{
     if err!=nil{return err}
     config.rollingCoordinator,err=generationrecorder.NewRollingBatchCoordinatorWithLimits(queue,r.CustodyRoot,r.Intake)
     if err!=nil{return err}
-    fmt.Printf("FI RECEIVER ROLLING ENABLED workers_min=%d workers_max=%d inflight_bytes=%d decoder_concurrency=%d cpu_target_percent=%d session_timeout=%s legacy_separate=true reclamation=false\n",r.Intake.MinWorkers,r.Intake.MaxWorkers,r.Intake.MaxInFlightBytes,r.DecoderConcurrency,r.CPUTargetPercent,r.SessionTimeout)
+    fmt.Printf("FI RECEIVER ROLLING ENABLED workers_min=%d workers_max=%d inflight_bytes=%d decoder_concurrency=%d cpu_target_percent=%d session_timeout=%s legacy_separate=true reclamation=%t reclaim_interval=%s reclaim_batch_limit=%d\n",r.Intake.MinWorkers,r.Intake.MaxWorkers,r.Intake.MaxInFlightBytes,r.DecoderConcurrency,r.CPUTargetPercent,r.SessionTimeout,r.AcceptanceRoot!="",r.ReclaimInterval,r.ReclaimBatchLimit)
     return nil
 }
 func receiveRollingAuthenticated(ctx context.Context,reader io.Reader,writer io.Writer,config Config,currentTime time.Time)(Result,error){
@@ -99,12 +107,15 @@ func receiveRollingAuthenticated(ctx context.Context,reader io.Reader,writer io.
     r:=config.Rolling
     result:=Result{Rolling:true,SourceID:config.Source.SourceID}
     started:=time.Now()
+    var accepted generationrecorder.RollingAcceptedLookup
+    if r.AcceptanceRoot!=""{accepted=config.rollingCoordinator.LookupRetiredAcceptance}
     err:=config.rollingCoordinator.ServeAuthenticatedRollingSession(ctx,reader,writer,generationrecorder.RollingSessionConfig{
         Receive:transportgeneration.ReceiveConfig{Root:config.Root,BatchIssuer:config.BatchIssuer,BatchCRL:config.BatchCRL,Source:config.Source,CurrentTime:currentTime,MaxCanonicalBytes:r.MaxEnvelopeBytes,MaxEncodedBytes:r.MaxWireBytes},
         Semantic:generationrecorder.Config{MaxManifestBytes:r.MaxManifestBytes},
         MaxDataBytes:r.MaxBatchDataBytes,MaxWireData:r.MaxWireBytes,DecoderConcurrency:r.DecoderConcurrency,
-        // No B authority or reclamation for this receiver-only candidate.
-        RecoverRecordedOnly:true,ReserveStorage:config.rollingDisk.reserve,
+        // Accepted retry authority is checked first. Only an exact retained
+        // original can recover an unaccepted recorded-only crash state.
+        Accepted:accepted,RecoverRecordedOnly:true,ReserveStorage:config.rollingDisk.reserve,
         OnAcknowledged:func(receipt generationrecorder.RollingRecordedReceipt,retry bool){
             if retry{result.RollingRetryBatches++}else{
                 result.RollingNewBatches++
@@ -125,4 +136,17 @@ func receiveRollingAuthenticated(ctx context.Context,reader io.Reader,writer io.
         fmt.Printf("FI RECEIVER ROLLING DISK min_free_bytes=%d available_bytes=%d reserved_bytes=%d holds=%d unavailable=%d\n",r.MinFreeBytes,s.available,s.reserved,s.holds,s.unavailable)
     }
     return result,err
+}
+
+func runRollingReclamation(ctx context.Context,config Config){
+    r:=config.Rolling
+    ticker:=time.NewTicker(r.ReclaimInterval)
+    defer ticker.Stop()
+    for{
+        if ctx.Err()!=nil{return}
+        n,err:=config.rollingCoordinator.ReclaimAccepted(ctx,r.AcceptanceRoot,r.ReclaimBatchLimit)
+        if n>0{fmt.Printf("FI RECEIVER ROLLING RECLAIM batches=%d\n",n)}
+        if err!=nil&&ctx.Err()==nil{fmt.Fprintf(os.Stderr,"FI RECEIVER ROLLING RECLAIM RETRY: %v\n",err)}
+        select{case <-ctx.Done():return;case <-ticker.C:}
+    }
 }

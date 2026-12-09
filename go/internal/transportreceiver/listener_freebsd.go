@@ -153,6 +153,12 @@ func Listen(
 		limit = DefaultMaxConcurrentConnections
 	}
 
+    if config.Rolling!=nil&&config.Rolling.AcceptanceRoot!=""{
+        cleanupCtx,cancelCleanup:=context.WithCancel(ctx)
+        done:=make(chan struct{})
+        go func(){defer close(done);runRollingReclamation(cleanupCtx,config)}()
+        defer func(){cancelCleanup();<-done}()
+    }
     if config.GenerationEnabled && config.GenerationVerifiedCacheRoot!="" {
         config.generationLifecycle=&generationLifecycle{}
         cleanupCtx,cancelCleanup:=context.WithCancel(ctx)
@@ -210,6 +216,7 @@ func ListenOnce(
 	if err := validateConfig(config); err != nil {
 		return Result{}, err
 	}
+    if config.Rolling!=nil&&config.Rolling.AcceptanceRoot!=""{return Result{},errors.New("FI rolling acceptance retirement requires persistent listener")}
     if err:=prepareRollingListener(&config);err!=nil{return Result{},err}
 
 	listener, err := net.Listen(

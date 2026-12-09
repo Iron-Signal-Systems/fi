@@ -74,8 +74,8 @@ type RollingSessionConfig struct{
     MaxWireData uint64
     DecoderConcurrency int
     Accepted RollingAcceptedLookup
-    // Receiver-only isolated test mode: no B or reclamation exists. Under
-    // batch ownership, exact retained original can restore a missing READY.
+    // Under batch ownership, exact retained original can restore a missing
+    // READY only after any installed accepted lookup returns false.
     RecoverRecordedOnly bool
     ReserveStorage func(uint64)(func(),error)
     // Notification after a successful individual wire reply. Connection-
@@ -93,7 +93,6 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
     if c==nil||ctx==nil||r==nil||w==nil||cfg.MaxDataBytes==0||cfg.MaxWireData<4||cfg.MaxWireData>cfg.Receive.MaxEncodedBytes||cfg.DecoderConcurrency<1||cfg.DecoderConcurrency>4{
         return errors.New("rolling coordinator: invalid session configuration")
     }
-    if cfg.RecoverRecordedOnly&&cfg.Accepted!=nil{return errors.New("rolling coordinator: receiver-only recovery cannot coexist with B authority")}
     if err:=validateConfig(cfg.Semantic);err!=nil{return err}
     reader:=bufio.NewReaderSize(r,4096)
     signed,err:=transportgeneration.ReadRollingInventory(reader)
@@ -130,11 +129,22 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
                     return nil
                 }
                 if !errors.Is(err,os.ErrNotExist){return err}
-                // Recorded-only is ambiguous: crash before READY, or B
-                // already retired it. Never blindly recreate custody/READY.
-                // Only the exact independent B acceptance can authorize
-                // already_recorded here. Recovery of unaccepted recorded-
-                // only originals remains a separate startup reconciler.
+                // Durable accepted retry authority precedes recovery.
+                // Retirement always syncs that authority before removing
+                // READY. Never restore a retired batch or bypass a lookup error.
+                raw,err:=marshalRollingRecorded(prior)
+                if err!=nil{return err}
+                sum:=sha256.Sum256(raw)
+                digest:=hex.EncodeToString(sum[:])
+                if cfg.Accepted!=nil{
+                    accepted,err:=cfg.Accepted(ctx,prior,digest)
+                    if err!=nil{return err}
+                    if accepted{
+                        if err=reply(transportgeneration.RollingReplyAlreadyRecorded,digest);err!=nil{return err}
+                        if cfg.OnAcknowledged!=nil{cfg.OnAcknowledged(prior,true)}
+                        return nil
+                    }
+                }
                 if cfg.RecoverRecordedOnly{
                     if err:=transportgeneration.VerifyRetainedRollingOriginal(c.custodyRoot,verified,prior.Original);err!=nil{return err}
                     if err:=syncReceiverVerifiedDirectory(c.queue.ledger.root);err!=nil{return err}
@@ -144,17 +154,7 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
                     if cfg.OnAcknowledged!=nil{cfg.OnAcknowledged(prior,true)}
                     return nil
                 }
-                if cfg.Accepted==nil{return errors.New("rolling coordinator: recorded-only state needs reconciliation")}
-                raw,err:=marshalRollingRecorded(prior)
-                if err!=nil{return err}
-                sum:=sha256.Sum256(raw)
-                digest:=hex.EncodeToString(sum[:])
-                accepted,err:=cfg.Accepted(ctx,prior,digest)
-                if err!=nil{return err}
-                if !accepted{return errors.New("rolling coordinator: recorded-only state needs reconciliation")}
-                if err=reply(transportgeneration.RollingReplyAlreadyRecorded,digest);err!=nil{return err}
-                if cfg.OnAcknowledged!=nil{cfg.OnAcknowledged(prior,true)}
-                return nil
+                return errors.New("rolling coordinator: recorded-only state needs reconciliation")
             }
             // A READY entry without its ledger is a consistency failure,
             // not a fresh batch. Check before receiving or writing data.
@@ -190,4 +190,17 @@ func(c *RollingBatchCoordinator)ServeAuthenticatedRollingSession(ctx context.Con
         if err!=nil{return fmt.Errorf("rolling session ordinal %d: %w",ordinal,err)}
     }
     return nil
+}
+
+// Reclamation must not block independent batches behind a slow sender
+// holding another stripe. Busy stripes are retried on the next pass.
+func(c *RollingBatchCoordinator)tryBatchOwnership(ctx context.Context,source,batch string,fn func()error)(bool,error){
+    if c==nil||ctx==nil||source==""||batch==""||fn==nil{return false,errors.New("rolling coordinator: invalid ownership request")}
+    key:=sha256.Sum256([]byte(rollingRecordedName(source,batch)))
+    slot:=c.stripes[int(key[0])]
+    if err:=ctx.Err();err!=nil{return false,err}
+    select{case slot<-struct{}{}:default:return false,nil}
+    defer func(){<-slot}()
+    if err:=ctx.Err();err!=nil{return false,err}
+    return true,fn()
 }

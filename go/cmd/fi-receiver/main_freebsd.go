@@ -245,6 +245,9 @@ func runTransportCommand() {
     rollingEnable:=flags.Bool("rolling-enable",false,"explicit isolated ASA-1 receiver development transport")
     rollingCustody:=flags.String("rolling-custody-root","","dedicated uncompressed original custody root")
     rollingRecorded:=flags.String("rolling-recorded-root","","dedicated semantic ledger and READY root")
+    rollingAcceptance:=flags.String("rolling-acceptance-root","","trusted SoR acceptance handoff root; enables rolling reclamation")
+    rollingReclaimInterval:=flags.Duration("rolling-reclaim-interval",time.Second,"rolling retirement poll interval")
+    rollingReclaimLimit:=flags.Int("rolling-reclaim-batch-limit",128,"maximum handoffs per rolling retirement pass")
     rollingMin:=flags.Int("rolling-workers-min",1,"minimum concurrent rolling batch workers")
     rollingMax:=flags.Int("rolling-workers-max",4,"maximum concurrent rolling batch workers")
     rollingBytes:=flags.String("rolling-inflight-bytes","1g","independent active original logical-byte limit")
@@ -421,6 +424,7 @@ func runTransportCommand() {
         }
         receiverConfig.Rolling=&transportreceiver.RollingListenerConfig{
             CustodyRoot:*rollingCustody,RecordedRoot:*rollingRecorded,
+            AcceptanceRoot:*rollingAcceptance,ReclaimInterval:*rollingReclaimInterval,ReclaimBatchLimit:*rollingReclaimLimit,
             MaxEnvelopeBytes:parseSize("rolling-max-envelope-bytes",*rollingEnvelope),MaxWireBytes:parseSize("rolling-max-wire-bytes",*rollingWire),MaxBatchDataBytes:parseSize("rolling-max-batch-data-bytes",*rollingData),MaxManifestBytes:parseSize("rolling-max-manifest-bytes",*rollingManifest),
             DecoderConcurrency:*rollingDecoder,CPUTargetPercent:*rollingCPU,MinFreeBytes:parseSize("rolling-min-free-bytes",*rollingFree),SessionTimeout:*rollingTimeout,
             Intake:generationrecorder.RollingIntakeLimits{MinWorkers:*rollingMin,MaxWorkers:*rollingMax,MaxInFlightBytes:parseSize("rolling-inflight-bytes",*rollingBytes),GrowthInterval:*rollingGrowth,IdleRetirement:*rollingIdle},

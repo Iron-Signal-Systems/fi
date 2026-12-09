@@ -38,4 +38,14 @@ func TestRollingListenerExplicitIsolatedConfiguration(t *testing.T){
     config.Rolling.Intake=generationrecorder.DefaultRollingIntakeLimits()
     config.Rolling.Intake.MaxWorkers=9
     if err:=validateRollingListener(config);err==nil{t.Fatal("worker ceiling exceeds connection limit")}
+    config.Rolling.Intake=generationrecorder.DefaultRollingIntakeLimits()
+    handoff:=t.TempDir()
+    if err:=os.Chmod(handoff,0700);err!=nil{t.Fatal(err)}
+    config.Rolling.AcceptanceRoot=handoff
+    if err:=validateRollingListener(config);err==nil{t.Fatal("invalid retirement limits accepted")}
+    config.Rolling.ReclaimInterval=time.Second
+    config.Rolling.ReclaimBatchLimit=128
+    if err:=validateRollingListener(config);err!=nil{t.Fatal(err)}
+    config.Rolling.AcceptanceRoot=recorded
+    if err:=validateRollingListener(config);err==nil{t.Fatal("overlapping acceptance root accepted")}
 }
