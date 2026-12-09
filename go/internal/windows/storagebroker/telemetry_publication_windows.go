@@ -1,0 +1,44 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+//go:build windows
+
+package storagebroker
+
+import(
+ "context"
+ "strings"
+
+ "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
+ "github.com/Iron-Signal-Systems/fi/go/internal/spool"
+ "github.com/Iron-Signal-Systems/fi/go/internal/telemetrybackend"
+)
+
+// TelemetryPublication is intentionally not an IndependentPoolLane.
+// A separate approved receiver routing contract must be established
+// before the scheduler is permitted to seal and deliver its membership.
+type TelemetryPublication struct{
+ paths ficustody.TelemetryPublicationPaths
+ lane *spool.AccountedLane
+}
+func(s *SenderRuntime) OpenTelemetryPublication(c StartupConfig,limits spool.ReplayLimits)(*TelemetryPublication,error){
+ if s==nil||!c.SharedSpillover||!s.sharedSpillover||s.session==nil||s.StateCapacity==nil||s.StateCapacity.client!=s.session.client||s.StateCapacity.root!=strings.ToLower(s.State.Identity.FinalPath){return nil,ficustody.ErrAccountingAccess}
+ paths,err:=ficustody.AdmitTelemetryPublication(c.Placement,c.Writers,s.State)
+ if err!=nil{return nil,err}
+ cap:=s.StateCapacity
+ lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:cap.Reserve,Poison:cap.Poison})
+ if err!=nil{return nil,err}
+ return &TelemetryPublication{paths:paths,lane:lane},nil
+}
+func(p *TelemetryPublication) Publish(ctx context.Context,g spool.ReplayGroup)([]spool.ReleasedBatch,error){
+ if p==nil||p.lane==nil||len(g.Records)==0{return nil,ficustody.ErrAccountingAccess}
+ for _,r:=range g.Records{
+  if r.Kind!=telemetrybackend.WindowsTelemetryRecordKind||!strings.HasPrefix(r.ScopeID,"telemetry-"){return nil,ficustody.ErrAccountingAccess}
+ }
+ return p.lane.PublishReplay(ctx,g)
+}
+func(p *TelemetryPublication) Release(m []spool.ReleasedBatch)error{
+ if p==nil||p.lane==nil||len(m)==0{return ficustody.ErrAccountingAccess}
+ return p.lane.PublishRelease(m)
+}
+var _ telemetrybackend.WindowsPublisherPublication=(*TelemetryPublication)(nil)

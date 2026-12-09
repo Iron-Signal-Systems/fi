@@ -36,7 +36,14 @@ func SharedPoolInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)([]Bounded
   if seen[key]{return nil,ErrAccountingAccess}
   seen[key]=true
  }
- return append(base,extra...),nil
+ telemetry,err:=TelemetryPublicationInstallPlan(p,s)
+ if err!=nil{return nil,err}
+ for _,item:=range telemetry{
+  key:=strings.ToLower(item.Object.Path)
+  if seen[key]{return nil,ErrAccountingAccess}
+  seen[key]=true
+ }
+ return append(append(base,extra...),telemetry...),nil
 }
 
 // VerifySharedPoolInstalledPlacement returns witnesses in the identical
@@ -89,5 +96,24 @@ func VerifySharedPoolInstalledPlacement(p BoundedPlacement,s IndependentWriterSI
  current,_,_,err:=openBoundedRoot(p.SenderPool.Path)
  if err!=nil{return nil,err}
  if !sameBoundedIdentity(pool,current){return nil,ErrReclamationProof}
+ // The sender telemetry namespace belongs to the anchor working root,
+ // not the pool partition inventory. Preserve the exact install order.
+ anchor,_,err:=PlanTelemetryPublication(p)
+ if err!=nil{return nil,err}
+ var anchorWitness BoundedRootWitness
+ for _,w:=range p.Working{
+  if w!=anchor{continue}
+  anchorWitness,err=AdmitBoundedAccountingRoot(w,s,sourceGUIDs[w.Drive])
+  if err!=nil{return nil,err}
+ }
+ if anchorWitness.Identity.FileIndex==0{return nil,ErrAccountingAccess}
+ _,telemetry,err:=InspectTelemetryPublication(p,s,anchorWitness)
+ if err!=nil{return nil,err}
+ for _,w:=range telemetry{
+  for _,prior:=range out{
+   if prior.VolumeSerial==w.VolumeSerial&&prior.FileIndex==w.FileIndex&&strings.HasPrefix(strings.ToLower(prior.FinalPath),strings.ToLower(anchorWitness.VolumeGUID)){return nil,ErrReclamationProof}
+  }
+  out=append(out,w)
+ }
  return out,nil
 }

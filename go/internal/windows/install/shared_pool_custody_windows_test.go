@@ -53,6 +53,17 @@ func TestSharedPoolFreshNativeTransactionAndRollback(t *testing.T){
  if poolCount!=len(inv){t.Fatal("partition inventory duplicated or omitted",poolCount)}
  if _,err:=ficustody.MeasureIndependentProducerInventory(context.Background(),p,roots,policies,1024);err==nil{t.Fatal("legacy accounting adopted shared pool")}
  if _,err:=ficustody.VerifySharedPoolInstalledPlacement(p,ids.Writers(),guids);err!=nil{t.Fatal(err)}
+ anchor,paths,err:=ficustody.PlanTelemetryPublication(p)
+ if err!=nil{t.Fatal(err)}
+ var anchorWitness ficustody.BoundedRootWitness
+ for _,w:=range roots{if w.Spec==anchor{anchorWitness=w}}
+ got,objects,err:=ficustody.InspectTelemetryPublication(p,ids.Writers(),anchorWitness)
+ if err!=nil||got!=paths||len(objects)!=7{t.Fatal("telemetry install readback",err)}
+ if _,err:=ficustody.AdmitTelemetryPublication(p,ids.Writers(),anchorWitness);err==nil{t.Fatal("installer token admitted as telemetry sender")}
+ for _,path:=range []string{paths.Spool,paths.Release,paths.Work,paths.ClaimRoot}{
+  entries,err:=os.ReadDir(path)
+  if err!=nil||len(entries)!=0{t.Fatal("telemetry activated during installation",path,err)}
+ }
  // Exercise native readback of every installed partition without
  // pretending that the elevated fixture is a runtime gMSA.
  for _,lane:=range p.Lanes{
