@@ -32,3 +32,6 @@ Next implementation boundary:
 - Run Windows compilation, protocol tests, interrupted transfer, restart,
   already-recorded retry, exact ownership retirement and capacity tests.
   Require physical 22B test before enabling delivery to C220.
+
+## Exact inventory preparation
+Imported the bounded zstd concurrency helper required by the wire protocol. Added a read-only, single-decoded-pass inventory builder preserving exact claim membership and order, manifest length/hash, data length/hash and signed canonical stream bounds. This helper deliberately does not sign, publish or send an inventory, or retire existing pool custody. Tests exercise multiple members, bounds and changed membership. The caller must validate the admitted pool transfer before invoking it.

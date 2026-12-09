@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'go/internal/transportgeneration/**'
+      - 'go/internal/transportencoding/**'
       - 'go/internal/transportsender/**'
       - 'go/cmd/fi-sender/**'
       - '.github/workflows/fi-windows-asa1.yml'
@@ -21,7 +22,9 @@ jobs:
           cache-dependency-path: go/go.sum
       - name: Exact rolling wire and signed inventory tests
         working-directory: go
-        run: go test -count=1 ./internal/transportgeneration
+        run: |
+          go test -count=1 ./internal/transportgeneration ./internal/transportencoding
+          go test -count=1 -run '^TestRollingInventoryFromClaim' ./internal/transportsender
       - name: Windows sender and protocol test cross-build
         working-directory: go
         run: |
