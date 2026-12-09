@@ -286,6 +286,36 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1",m.id);err!=nil{t.Fatal(err)}
     }
     if err=proveAdditional();err!=nil{t.Fatal(err)}
+    conservation:=func(batch int64)(asa1USNIntervalSummary,error){
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return asa1USNIntervalSummary{},e}
+        defer tx.Rollback(context.Background())
+        return verifyASA1USNConservationSnapshot(ctx,tx,batch,"test.invalid")
+    }
+    s,err:=conservation(first.SQLBatchID)
+    if err!=nil||s.Intervals!=1||s.Attested!=1{t.Fatalf("complete attested interval: %+v %v",s,err)}
+    // Other registered but unaccepted batches cannot complete a proof.
+    for _,move:=range []struct{id int64;want asa1USNIntervalSummary}{
+        {exclusionID,asa1USNIntervalSummary{Intervals:1,ReceiptMissing:1}},
+        {cID,asa1USNIntervalSummary{Intervals:1,RetainedIncomplete:1}},
+        {hID,asa1USNIntervalSummary{Intervals:1,HeaderMissing:1}},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi.source_record SET source_batch_id=$1 WHERE source_record_id=$2",childID,move.id);err!=nil{t.Fatal(err)}
+        s,err=conservation(first.SQLBatchID)
+        if err!=nil||s!=move.want{t.Fatalf("incomplete interval classification: %+v wanted %+v %v",s,move.want,err)}
+        if _,err=conn.Exec(ctx,"UPDATE fi.source_record SET source_batch_id=$1 WHERE source_record_id=$2",first.SQLBatchID,move.id);err!=nil{t.Fatal(err)}
+    }
+    // A complete-looking count with the wrong declared count or digest
+    // must fail rather than be called a separate complete interval.
+    for _,m:=range []struct{change,restore string}{
+        {"source_record_count=2","source_record_count=1"},
+        {"source_batch_sha256=decode(repeat('a',64),'hex')","source_batch_sha256=decode(repeat('c',64),'hex')"},
+        {"usn=200","usn=104"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_change SET "+m.change+" WHERE source_record_id=$1",cID);err!=nil{t.Fatal(err)}
+        if _,err=conservation(first.SQLBatchID);err==nil{t.Fatalf("contradictory interval passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_change SET "+m.restore+" WHERE source_record_id=$1",cID);err!=nil{t.Fatal(err)}
+    }
     var observationID int64
     err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
       VALUES($1,1,'fi-spool-record/0.1','USNSelectiveObservation','governed-test',now(),10,decode(repeat('f',64),'hex'),'test') RETURNING source_record_id`,childID).Scan(&observationID)
@@ -376,6 +406,20 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if err=proveSelective();err==nil{t.Fatal("wrong root/file identity passed")}
     if _,err=conn.Exec(ctx,"UPDATE fi.ntfs_object SET file_reference_number=42 WHERE ntfs_object_id=$1",objectID);err!=nil{t.Fatal(err)}
     if err=proveSelective();err!=nil{t.Fatal(err)}
+    s,err=conservation(childID)
+    if err!=nil||s.Attested!=1{t.Fatalf("accepted external conservation: %+v %v",s,err)}
+    // Count, digest and header linkage may still match while the original
+    // event's File-ID or USN does not support the claimed trigger.
+    if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_change SET usn=105 WHERE source_record_id=$1",cID);err!=nil{t.Fatal(err)}
+    if _,err=conservation(childID);err==nil{t.Fatal("wrong original trigger occurrence passed")}
+    if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_change SET usn=104 WHERE source_record_id=$1",cID);err!=nil{t.Fatal(err)}
+    if _,err=conn.Exec(ctx,"INSERT INTO fi.usn_selective_observation_trigger(source_record_id,trigger_ordinal,usn) VALUES($1,2,104)",observationID);err!=nil{t.Fatal(err)}
+    if _,err=conservation(childID);err==nil{t.Fatal("duplicate demand with only one occurrence passed")}
+    if _,err=conn.Exec(ctx,"DELETE FROM fi.usn_selective_observation_trigger WHERE source_record_id=$1 AND trigger_ordinal=2",observationID);err!=nil{t.Fatal(err)}
+    if _,err=conn.Exec(ctx,"DELETE FROM fi.asa1_batch_acceptance WHERE source_batch_id=$1",first.SQLBatchID);err!=nil{t.Fatal(err)}
+    if _,err=conservation(childID);err==nil{t.Fatal("unaccepted external trigger passed")}
+    marker(true)
+    if _,err=conservation(childID);err!=nil{t.Fatal(err)}
     if err=check(childID,demand);err!=nil{t.Fatalf("exact accepted origin: %v",err)}
     demand.counts=map[string]int64{"104":2}
     if err=check(childID,demand);err==nil||errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("missing occurrence in complete interval not rejected: %v",err)}

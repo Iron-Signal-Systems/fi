@@ -192,6 +192,7 @@ func verifyASA1SourceOnLocalSQL(ctx context.Context,dsn string,batchID int64,e a
     if err=verifyASA1RawUSNSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Ready.Receipt.Original.SourceID,e.RawUSN);err!=nil{return err}
     if err=verifyASA1USNMetadataSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Ready.Receipt.Original.SourceID,e.USNMetadata);err!=nil{return err}
     if err=verifyASA1USNAdditionalSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Ready.Receipt.Original.SourceID,e.USNAdditional);err!=nil{return err}
+    if _,err=verifyASA1USNConservationSnapshot(ctx,tx,batchID,e.Ready.Receipt.Original.SourceID);err!=nil{return err}
     return tx.Commit(ctx)
 }
 func(e asa1SourceEvidence)digest()string{return hex.EncodeToString(e.Commitment[:])}
