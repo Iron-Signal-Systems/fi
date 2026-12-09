@@ -1,0 +1,112 @@
+// Copyright (c) 2026 John Joseph Wood. All rights reserved.
+// Use of this source code is governed by the FI Source Review License.
+
+package transportsender
+
+import (
+    "bytes"
+    "context"
+    "crypto/sha256"
+    "encoding/hex"
+    "encoding/json"
+    "errors"
+    "io"
+    "os"
+    "path/filepath"
+
+    "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
+)
+
+const rollingDeliveryName = "rolling-acknowledgement.json"
+const rollingDeliveryVersion = "fi-rolling-delivery/1"
+const rollingDeliveryMax = 1 << 20
+
+// Each digest occupies its exact inventory ordinal. Store no redundant entry
+// metadata. Only a complete matched authenticated session may create this
+// receipt; the independent FIGT receipt is never a substitute.
+type rollingDelivery struct {
+    Version string
+    ClaimSHA256 string
+    InventorySHA256 string
+    ReceiptSHA256 []string
+}
+
+func rollingProofDigest(s transportgeneration.SignedBatchInventory) (string,error) {
+    raw,err:=json.Marshal(s)
+    if err!=nil{return "",err}
+    sum:=sha256.Sum256(raw)
+    return hex.EncodeToString(sum[:]),nil
+}
+
+func validateRollingDelivery(r rollingDelivery, inventory rollingClosedInventory) error {
+    digest,err:=rollingProofDigest(inventory.Signed)
+    if err!=nil{return err}
+    if r.Version!=rollingDeliveryVersion||r.ClaimSHA256!=inventory.ClaimSHA256||
+        r.InventorySHA256!=digest||len(r.ReceiptSHA256)!=len(inventory.Signed.Inventory.Batches){
+        return errors.New("FI rolling delivery does not bind complete exact inventory")
+    }
+    session,err:=transportgeneration.NewRollingSenderSession(inventory.Signed)
+    if err!=nil{return err}
+    for i,d:=range r.ReceiptSHA256{
+        if _,err:=session.Reply(uint32(i),transportgeneration.RollingReplyRecorded,d);err!=nil{return err}
+    }
+    return nil
+}
+
+func readRollingDelivery(dir string, inventory rollingClosedInventory)(rollingDelivery,error){
+    var r rollingDelivery
+    f,err:=openIndependentSnapshotFile(filepath.Join(dir,rollingDeliveryName))
+    if err!=nil{return r,err}
+    raw,e:=io.ReadAll(io.LimitReader(f,rollingDeliveryMax+1))
+    if err:=errors.Join(e,f.Close());err!=nil{return r,err}
+    if len(raw)==0||len(raw)>rollingDeliveryMax{return r,errors.New("FI rolling delivery receipt outside bound")}
+    if err:=json.Unmarshal(raw,&r);err!=nil{return r,err}
+    canonical,err:=json.Marshal(r)
+    if err!=nil{return r,err}
+    if !bytes.Equal(raw,canonical){return r,errors.New("FI rolling delivery receipt not canonical")}
+    return r,validateRollingDelivery(r,inventory)
+}
+
+// DeliverRollingClosedPoolSession runs the native rolling protocol against
+// a caller-authenticated, deadline-bounded stream. The caller must own the
+// lane and supply an exact immutable batch opener. This stage deliberately
+// does not integrate runtime activation or retirement. A failed session
+// leaves the original compressed object and signed inventory intact.
+// A complete existing receipt can be recovered without network I/O.
+func DeliverRollingClosedPoolSession(ctx context.Context,pool,sourceID string,w IndependentPoolWork,stream io.ReadWriter,open transportgeneration.RollingOpenBatch,maxData,maxManifest,maxEnvelope,maxWire uint64,a *IndependentWorkingAccounting)error{
+    if ctx==nil{return errors.New("FI rolling delivery context required")}
+    if err:=ctx.Err();err!=nil{return err}
+    if err:=a.validate();err!=nil{return err}
+    if err:=verifyIndependentPoolRoots(w.ClaimRoot,pool);err!=nil{return err}
+    dir,c,h,err:=verifyClosedPoolWork(w,sourceID)
+    if err!=nil{return err}
+    if _,err:=readIndependentDelivery(dir,c);err==nil{return errors.New("FI rolling delivery cannot replace FIGT ACK")}else if !errors.Is(err,os.ErrNotExist){return err}
+    inventory,err:=readRollingClosedInventory(dir)
+    if err!=nil{return err}
+    if err:=validateRollingClosedInventory(c,h,inventory,maxData,maxManifest,maxEnvelope);err!=nil{return err}
+    if _,err:=readRollingDelivery(dir,inventory);err==nil{return nil}else if !errors.Is(err,os.ErrNotExist){return err}
+    if stream==nil||open==nil{return errors.New("FI rolling delivery requires authenticated transport and immutable batch opener")}
+    session,err:=transportgeneration.NewRollingSenderSession(inventory.Signed)
+    if err!=nil{return err}
+    digest,err:=rollingProofDigest(inventory.Signed)
+    if err!=nil{return err}
+    r:=rollingDelivery{Version:rollingDeliveryVersion,ClaimSHA256:h.ClaimSHA256,InventorySHA256:digest,ReceiptSHA256:make([]string,0,session.Count())}
+    // Capacity-accounted publication occurs only after all exact matches.
+    // A failed reservation preserves custody; retry uses the same inventory.
+    if err:=transportgeneration.SendRollingSession(stream,stream,session,maxWire,open,func(reply transportgeneration.RollingBatchReply)error{
+        if err:=ctx.Err();err!=nil{return err}
+        if int(reply.Ordinal)!=len(r.ReceiptSHA256){return errors.New("FI rolling delivery ACK order differs")}
+        r.ReceiptSHA256=append(r.ReceiptSHA256,reply.ReceiptSHA256)
+        return nil
+    });err!=nil{return err}
+    if err:=ctx.Err();err!=nil{return err}
+    if err:=validateRollingDelivery(r,inventory);err!=nil{return err}
+    raw,err:=json.Marshal(r)
+    if err!=nil{return err}
+    if err:=persistBoundedAccountedSenderReceipt(dir,rollingDeliveryName,".rolling-acknowledgement-open-",raw,rollingDeliveryMax,a);err!=nil{return err}
+    prior,err:=readRollingDelivery(dir,inventory)
+    if err!=nil{return err}
+    exact,err:=json.Marshal(prior)
+    if err!=nil||!bytes.Equal(raw,exact){return errors.Join(err,errors.New("FI rolling delivery durable readback differs"))}
+    return nil
+}

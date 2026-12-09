@@ -7,6 +7,8 @@ import(
     "bytes"
     "context"
     "encoding/json"
+    "io"
+    "github.com/Iron-Signal-Systems/fi/go/internal/transportgeneration"
     "os"
     "path/filepath"
     "strings"
@@ -54,6 +56,25 @@ func TestRollingClosedPoolInventoryDurableRetry(t *testing.T){
     x,_:=json.Marshal(first);y,_:=json.Marshal(retry)
     if !bytes.Equal(x,y)||reserved!=before{t.Fatal("retry changed proof or reserved new space")}
     if err:=ReclaimClosedPoolGeneration(ctx,pool,sourceID,work);err==nil{t.Fatal("inventory authorized retirement")}
+    session,err:=transportgeneration.NewRollingSenderSession(first)
+    if err!=nil{t.Fatal(err)}
+    reply,err:=session.Reply(0,transportgeneration.RollingReplyAlreadyRecorded,strings.Repeat("a",64))
+    if err!=nil{t.Fatal(err)}
+    var replies, sent bytes.Buffer
+    if err:=transportgeneration.WriteRollingBatchReply(&replies,reply);err!=nil{t.Fatal(err)}
+    wire:=replies.Bytes()
+    opener:=func(transportgeneration.BatchInventoryEntry)(io.ReadCloser,io.ReadCloser,error){
+        t.Fatal("already recorded must not reopen original");return nil,nil,nil
+    }
+    deliver:=func(stream io.ReadWriter,accounting *IndependentWorkingAccounting)error{
+        return DeliverRollingClosedPoolSession(ctx,pool,sourceID,work,stream,opener,1<<20,1<<20,1<<20,1<<20,accounting)
+    }
+    if err:=deliver(rollingFixtureStream{bytes.NewReader(wire[:len(wire)-1]),&sent},a);err==nil{t.Fatal("truncated ACK accepted")}
+    if _,err:=os.Stat(filepath.Join(dir,rollingDeliveryName));!os.IsNotExist(err){t.Fatal("partial ACK persisted")}
+    if err:=deliver(rollingFixtureStream{bytes.NewReader(wire),&sent},denied);err==nil{t.Fatal("ACK capacity denial ignored")}
+    if err:=deliver(rollingFixtureStream{bytes.NewReader(wire),&sent},a);err!=nil{t.Fatal(err)}
+    if err:=deliver(nil,a);err!=nil{t.Fatal("durable ACK recovery:",err)}
+    if err:=ReclaimClosedPoolGeneration(ctx,pool,sourceID,work);err==nil{t.Fatal("native ACK authorized legacy retirement")}
     receipt,err:=readRollingClosedInventory(dir)
     if err!=nil{t.Fatal(err)}
     receipt.Signed.Signature[0]^=1
@@ -63,3 +84,6 @@ func TestRollingClosedPoolInventoryDurableRetry(t *testing.T){
     if _,err:=PrepareRollingClosedPoolInventory(ctx,pool,sourceID,work,cfg,1<<20,1<<20,1<<20,a);err==nil{t.Fatal("corrupt signature silently replaced")}
     if _,err:=os.Stat(filepath.Join(pool,"generation-"+c.GenerationID));err!=nil{t.Fatal("sealed custody lost")}
 }
+
+// Separate read and write sides model the authenticated protocol stream.
+type rollingFixtureStream struct { io.Reader; io.Writer }
