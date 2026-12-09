@@ -83,7 +83,7 @@ try {
     Invoke-Checked 'go' @('test', '-count=1', './cmd/fi-install', './internal/windows/install', './internal/releaselab')
     # Re-run the critical native storage/custody tests on the actual
     # signing host, against the same pinned source as the package.
-    Invoke-Checked 'go' @('test', '-count=1', './internal/ficustody', './internal/windows/storagebroker', './internal/windows/usn', './internal/spool', './internal/transportsender', './internal/telemetrybackend')
+    Invoke-Checked 'go' @('test', '-count=1', './internal/ficustody', './internal/windows/storagebroker', './internal/windows/usn', './internal/spool', './internal/transportsender', './internal/transportgeneration', './internal/generationsealer', './internal/filewitness', './internal/telemetrybackend')
 
     $unsigned = Join-Path $OutputRoot 'unsigned'
     $pkg = Join-Path $OutputRoot 'signed-package'

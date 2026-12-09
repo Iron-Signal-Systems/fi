@@ -5,6 +5,7 @@
 package transportsender
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
 	"errors"
 	"fmt"
 	"os"
@@ -146,7 +147,7 @@ func verifyPartitionInventory(root,staging,source,id string,allowPromoted bool)e
 	if err!=nil{return err}
 	original:=make(map[string]os.FileInfo,len(entries))
 	for _,entry:=range entries{
-		info,err:=os.Lstat(filepath.Join(source,entry.Name()))
+		info,err:=filewitness.Lstat(filepath.Join(source,entry.Name()))
 		if err!=nil{return err}
 		if !info.Mode().IsRegular(){return errors.New("FI partition source contains nonregular artifact")}
 		original[entry.Name()]=info
@@ -170,7 +171,7 @@ func verifyPartitionInventory(root,staging,source,id string,allowPromoted bool)e
 			base:=file.Name()
 			sourceInfo,ok:=original[base]
 			if !ok||seen[base]{return fmt.Errorf("FI partition has missing authority or duplicate artifact %q",base)}
-			info,err:=os.Lstat(filepath.Join(dir,base))
+			info,err:=filewitness.Lstat(filepath.Join(dir,base))
 			if err!=nil{return err}
 			if !info.Mode().IsRegular()||info.Size()!=sourceInfo.Size()||!os.SameFile(info,sourceInfo){
 				return fmt.Errorf("FI partition artifact is not the original immutable file: %q",base)

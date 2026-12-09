@@ -4,6 +4,7 @@
 package transportsender
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
  "context"
  "crypto/sha256"
  "encoding/hex"
@@ -27,7 +28,7 @@ type IndependentSnapshotProof struct{
 }
 
 func openIndependentSnapshotFile(path string)(*os.File,error){
- before,err:=os.Lstat(path)
+ before,err:=filewitness.Lstat(path)
  if err!=nil{return nil,err}
  if !before.Mode().IsRegular(){return nil,fmt.Errorf("nonregular snapshot input %q",path)}
  f,err:=os.Open(path)

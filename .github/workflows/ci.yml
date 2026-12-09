@@ -15,6 +15,9 @@ on:
       - 'go/cmd/fi-spool-workdir-check/**'
       - 'go/internal/windows/**'
       - 'go/internal/transportsender/**'
+      - 'go/internal/transportgeneration/**'
+      - 'go/internal/generationsealer/**'
+      - 'go/internal/filewitness/**'
       - 'go/internal/transportrecovery/**'
       - 'go/internal/config/**'
       - 'go/internal/records/**'
@@ -54,6 +57,9 @@ on:
       - 'go/cmd/fi-spool-workdir-check/**'
       - 'go/internal/windows/**'
       - 'go/internal/transportsender/**'
+      - 'go/internal/transportgeneration/**'
+      - 'go/internal/generationsealer/**'
+      - 'go/internal/filewitness/**'
       - 'go/internal/transportrecovery/**'
       - 'go/internal/config/**'
       - 'go/internal/records/**'
@@ -232,7 +238,7 @@ jobs:
           go test -count=1
           ./cmd/fi ./cmd/fi-volume-inventory ./cmd/fi-sender ./cmd/fi-install ./cmd/fi-crl-refresh
           ./internal/windows/... ./internal/usncapture ./internal/rooteval ./internal/serverbaseline ./internal/volumecoverage ./internal/ficustody ./internal/transportcrl ./internal/transportpackage
-          ./internal/transporttrust ./internal/transportsender
+          ./internal/transporttrust ./internal/transportsender ./internal/transportgeneration ./internal/generationsealer ./internal/filewitness
           ./internal/transportwire ./internal/releaselab ./internal/releasecms
           ./internal/securitycapture ./internal/capturecapacity ./internal/spool ./internal/telemetrybackend
       - name: Exercise disposable native SCM targeted recovery

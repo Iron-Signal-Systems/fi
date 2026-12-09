@@ -5,6 +5,7 @@
 package transportsender
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -180,7 +181,7 @@ func hashRetirementFile(
 		return "", 0, errors.New("FI retirement file changed during verification")
 	}
 
-	afterPath, err := os.Lstat(path)
+	afterPath, err := filewitness.Lstat(path)
 	if err != nil {
 		return "", 0, err
 	}
@@ -195,7 +196,7 @@ func hashRetirementFile(
 }
 
 func inspectRetirementFile(path string, name string) (retirementFileState, error) {
-	info, err := os.Lstat(path)
+	info, err := filewitness.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return retirementFileState{}, nil

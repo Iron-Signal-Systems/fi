@@ -5,6 +5,7 @@
 package transportgeneration
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -144,7 +145,7 @@ func WritePublishedGeneration(
 		current.Signed.Descriptor
 
 	initial, err :=
-		os.Lstat(
+		filewitness.Lstat(
 			current.PayloadPath,
 		)
 	if err != nil {
@@ -314,7 +315,7 @@ func WritePublishedGeneration(
 	}
 
 	after, err :=
-		os.Lstat(
+		filewitness.Lstat(
 			current.PayloadPath,
 		)
 	if err != nil {

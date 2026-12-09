@@ -4,6 +4,7 @@
 package transportsender
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
  "context"
  "crypto/sha256"
  "encoding/hex"
@@ -168,9 +169,9 @@ func beginIndependentClaimFrom(ctx context.Context,source,root,releaseSource,sou
   // configuration can contain a different casing or a native short name.
   // Compare directory objects, not lexical spelling. Reject a reparse
   // final component; full native ancestry admission remains mandatory.
-  sourceInfo,err:=os.Lstat(source)
+  sourceInfo,err:=filewitness.Lstat(source)
   if err!=nil{return IndependentClaim{},err}
-  parentInfo,err:=os.Lstat(filepath.Dir(path))
+  parentInfo,err:=filewitness.Lstat(filepath.Dir(path))
   if err!=nil{return IndependentClaim{},err}
   if !parentInfo.IsDir()||parentInfo.Mode()&os.ModeSymlink!=0||
    !os.SameFile(sourceInfo,parentInfo){return IndependentClaim{},errors.New("FI claim manifest outside exact producer spool")}

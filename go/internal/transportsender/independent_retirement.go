@@ -4,6 +4,7 @@
 package transportsender
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
  "context"
  "errors"
  "fmt"
@@ -37,7 +38,7 @@ func prepareIndependentRetirementArtifact(original,retired,digest string,bytes u
 }
 func publishIndependentRetirementArtifact(a independentRetirementArtifact)error{
  if a.originalInfo==nil{return nil}
- current,err:=os.Lstat(a.original)
+ current,err:=filewitness.Lstat(a.original)
  if err!=nil{return err}
  if !current.Mode().IsRegular()||!os.SameFile(a.originalInfo,current)||
   current.Size()!=a.originalInfo.Size()||!current.ModTime().Equal(a.originalInfo.ModTime()){

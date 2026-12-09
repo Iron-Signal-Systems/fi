@@ -5,6 +5,7 @@
 package transportsender
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -64,7 +65,7 @@ func inspectGenerationRetirementTombstone(
 		)
 	}
 
-	info, err := os.Lstat(path)
+	info, err := filewitness.Lstat(path)
 	if err != nil {
 		return generationRetirementInspection{}, err
 	}
@@ -167,7 +168,7 @@ func inspectGenerationRetirementTombstone(
 }
 
 func readGenerationRetirementMetadata(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
+	info, err := filewitness.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +221,7 @@ func readGenerationRetirementMetadata(path string) ([]byte, error) {
 		)
 	}
 
-	after, err := os.Lstat(path)
+	after, err := filewitness.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +264,7 @@ func recoverGenerationReclamation(
 		}
 
 		path := filepath.Join(stageRoot, name)
-		info, err := os.Lstat(path)
+		info, err := filewitness.Lstat(path)
 		if err != nil {
 			return resumed, err
 		}
@@ -448,7 +449,7 @@ func verifyGenerationRetirementTransfer(
 		)
 	}
 
-	initial, err := os.Lstat(payloadPath)
+	initial, err := filewitness.Lstat(payloadPath)
 	if err != nil {
 		return transportgeneration.TransferResult{}, err
 	}
@@ -518,7 +519,7 @@ func verifyGenerationRetirementTransfer(
 		return transportgeneration.TransferResult{}, closeErr
 	}
 
-	after, err := os.Lstat(payloadPath)
+	after, err := filewitness.Lstat(payloadPath)
 	if err != nil {
 		return transportgeneration.TransferResult{}, err
 	}

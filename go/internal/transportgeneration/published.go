@@ -5,6 +5,7 @@
 package transportgeneration
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -582,7 +583,7 @@ func VerifyPublishedGenerationPayload(
 	}
 
 	initial, err :=
-		os.Lstat(
+		filewitness.Lstat(
 			current.PayloadPath,
 		)
 	if err != nil {
@@ -650,7 +651,7 @@ func VerifyPublishedGenerationPayload(
 	}
 
 	after, err :=
-		os.Lstat(
+		filewitness.Lstat(
 			current.PayloadPath,
 		)
 	if err != nil {
@@ -773,7 +774,7 @@ func readStableBoundedGenerationFile(
 	error,
 ) {
 	initial, err :=
-		os.Lstat(
+		filewitness.Lstat(
 			path,
 		)
 	if err != nil {
@@ -853,7 +854,7 @@ func readStableBoundedGenerationFile(
 	}
 
 	after, err :=
-		os.Lstat(
+		filewitness.Lstat(
 			path,
 		)
 	if err != nil {

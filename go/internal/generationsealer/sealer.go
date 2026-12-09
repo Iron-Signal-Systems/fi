@@ -5,6 +5,7 @@
 package generationsealer
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -239,7 +240,7 @@ func Seal(ctx context.Context, config Config) (Result, error) {
   if config.Artifacts!=nil{
    expected=config.Artifacts[name]
    var err error
-   initial,err=os.Lstat(path)
+   initial,err=filewitness.Lstat(path)
    if err!=nil||!initial.Mode().IsRegular()||initial.Size()<=0||expected.Bytes!=0&&uint64(initial.Size())!=expected.Bytes{
     _=encoder.Close();return Result{},errors.Join(err,fmt.Errorf("FI explicit artifact %q differs from admitted structure",name))
    }
@@ -323,7 +324,7 @@ func Seal(ctx context.Context, config Config) (Result, error) {
 		}
 
   if initial!=nil{
-   after,err:=os.Lstat(path)
+   after,err:=filewitness.Lstat(path)
    if err!=nil||!os.SameFile(initial,after)||initial.Size()!=after.Size()||!initial.ModTime().Equal(after.ModTime())||fileBytes!=uint64(initial.Size())||hex.EncodeToString(artifactHash.Sum(nil))!=expected.SHA256{
     _=encoder.Close();return Result{},errors.Join(err,fmt.Errorf("FI explicit artifact %q changed or differs from released digest",name))
    }

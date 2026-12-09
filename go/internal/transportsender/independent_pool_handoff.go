@@ -3,6 +3,7 @@
 package transportsender
 
 import (
+ "github.com/Iron-Signal-Systems/fi/go/internal/filewitness"
  "context"
  "encoding/json"
  "errors"
@@ -98,7 +99,7 @@ func reclaimPoolOriginal(path string,a poolOriginalArtifact)error{
  before,err:=verifyPoolOriginal(path,a)
  if errors.Is(err,os.ErrNotExist){return nil}
  if err!=nil{return err}
- after,err:=os.Lstat(path)
+ after,err:=filewitness.Lstat(path)
  if err!=nil{return err}
  if !after.Mode().IsRegular()||!os.SameFile(before,after)||before.Size()!=after.Size()||!before.ModTime().Equal(after.ModTime()){
   return errors.New("FI pool original changed before reclamation")
