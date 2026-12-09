@@ -10,6 +10,7 @@ import(
     "context"
     "crypto/sha256"
     "encoding/hex"
+    "encoding/base64"
     "encoding/json"
     "errors"
     "os"
@@ -49,12 +50,12 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // Rollback without native evidence is reversible.
     exec(asa1BatchOriginRollback)
     exec(asa1BatchOriginCandidate)
-    e:=transportgeneration.BatchInventoryEntry{BatchID:"fixture",DataBytes:110,DataSHA256:strings.Repeat("1",64),ManifestBytes:200,ManifestSHA256:strings.Repeat("2",64)}
+    e:=transportgeneration.BatchInventoryEntry{BatchID:"fixture",DataBytes:140,DataSHA256:strings.Repeat("1",64),ManifestBytes:200,ManifestSHA256:strings.Repeat("2",64)}
     signed:=transportgeneration.SignedBatchInventory{Inventory:transportgeneration.BatchInventory{Version:transportgeneration.BatchInventoryVersion,SourceID:"test.invalid",EnvelopeID:"test",Batches:[]transportgeneration.BatchInventoryEntry{e}}}
     raw,_:=json.Marshal(signed);ph:=sha256.Sum256(raw)
-    r:=generationrecorder.RollingRecordedReceipt{Version:generationrecorder.RollingRecordedVersion,Original:transportgeneration.RollingOriginalReceipt{Version:"fi-rolling-original/1",SourceID:"test.invalid",Entry:e,ProofSHA256:hex.EncodeToString(ph[:])},Records:11,DataBytes:110}
+    r:=generationrecorder.RollingRecordedReceipt{Version:generationrecorder.RollingRecordedVersion,Original:transportgeneration.RollingOriginalReceipt{Version:"fi-rolling-original/1",SourceID:"test.invalid",Entry:e,ProofSHA256:hex.EncodeToString(ph[:])},Records:14,DataBytes:140}
     receipt:=func(r generationrecorder.RollingRecordedReceipt)generationrecorder.RollingReadyEntry{raw,_:=json.Marshal(r);h:=sha256.Sum256(append(raw,'\n'));return generationrecorder.RollingReadyEntry{Receipt:r,ReceiptSHA256:hex.EncodeToString(h[:])}}
-    m:=spool.Manifest{Version:spool.ManifestVersion,BatchID:e.BatchID,TargetBatchSize:11,RecordCount:11,DataBytes:110,DataSHA256:e.DataSHA256,DataFile:"batch-fixture.jsonl",Collector:spool.CollectorIdentity{ExecutablePath:"fixture.exe",ExecutableSHA256:strings.Repeat("3",64)},CreatedAt:"2026-12-08T12:00:00.123456Z",CompletedAt:"2026-12-08T12:00:01.123456Z"}
+    m:=spool.Manifest{Version:spool.ManifestVersion,BatchID:e.BatchID,TargetBatchSize:14,RecordCount:14,DataBytes:140,DataSHA256:e.DataSHA256,DataFile:"batch-fixture.jsonl",Collector:spool.CollectorIdentity{ExecutablePath:"fixture.exe",ExecutableSHA256:strings.Repeat("3",64)},CreatedAt:"2026-12-08T12:00:00.123456Z",CompletedAt:"2026-12-08T12:00:01.123456Z"}
     input:=generationrecorder.RollingPreparedInput{Ready:receipt(r),Manifest:m,SignedInventory:signed}
     run:=func(in generationrecorder.RollingPreparedInput,commit bool)(asa1BatchRegistration,error){
         t.Helper()
@@ -82,7 +83,7 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // read-only PostgreSQL snapshot and a same-count field mutation.
     accumulator,err:=newASA1SourceAccumulator(input)
     if err!=nil{t.Fatal(err)}
-    for ordinal:=int64(1);ordinal<=11;ordinal++{
+    for ordinal:=int64(1);ordinal<=14;ordinal++{
         raw:=[]byte("012345678\n")
         var source SourceRecord
         source.Record=spool.Record{Version:SpoolRecordVersion,RecordKind:"CollectorIdentity",ScopeID:"proof-scope"}
@@ -529,12 +530,37 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         TokenTypeRaw:"1",TokenTypeName:"Primary",ElevationTypeRaw:"2",ElevationTypeName:"Full",Elevated:true,
         Groups:[]records.TokenGroupObservation{{Index:"0",Principal:records.TokenPrincipalObservation{SID:"S-1-5-32-544"},AttributesRaw:"4",Enabled:true},{Index:"1",Principal:records.TokenPrincipalObservation{SID:"S-1-5-32-545"},AttributesRaw:"1",Mandatory:true}},
         Privileges:[]records.TokenPrivilegeObservation{{Index:"0",LUIDLow:"4294967295",LUIDHigh:"-1",Name:"FixturePrivilege",AttributesRaw:"2",Enabled:true}}}}
+    // Exact binary SID/GUID bindings and nonempty relationship vectors.
+    rawText:=func(h string)string{
+        t.Helper()
+        raw,e:=hex.DecodeString(h);if e!=nil{t.Fatal(e)}
+        return base64.RawURLEncoding.EncodeToString(raw)
+    }
+    sid18,sid19:=rawText("010100000000000512000000"),rawText("010100000000000513000000")
+    disabled:=false
+    observedSupport:="2026-12-08T12:00:03.123456000Z"
+    directory:=records.DirectoryPrincipalSnapshot{ObservedAt:observedSupport,CollectionMethod:records.DirectoryPrincipalCollectionMethod,
+        DomainDNSName:"example.test",ServerDNSName:"dc.example.test",NamingContext:"DC=example,DC=test",
+        RequestedSIDs:[]string{"S-1-5-18","S-1-5-20"},NotFoundSIDs:[]string{"S-1-5-20"},
+        Principals:[]records.DirectoryPrincipalObservation{
+            {SID:"S-1-5-18",SIDRawBase64URL:sid18,ObjectGUID:"00000000-0000-0000-0000-000000000001",ObjectGUIDRawBase64URL:rawText("00000000000000000000000000000001"),DistinguishedName:"CN=User,DC=example,DC=test",SAMAccountName:"user",ObjectClasses:[]string{"top","user"},UserAccountControlRaw:"512",AccountDisabled:&disabled,PrimaryGroupIDRaw:"513"},
+            {SID:"S-1-5-19",SIDRawBase64URL:sid19,ObjectGUID:"00000000-0000-0000-0000-000000000002",ObjectGUIDRawBase64URL:rawText("00000000000000000000000000000002"),DistinguishedName:"CN=Group,DC=example,DC=test",ObjectClasses:[]string{"top","group"}},
+        },Memberships:[]records.DirectoryMembershipObservation{{MemberSID:"S-1-5-18",GroupSID:"S-1-5-19",Source:records.DirectoryMembershipSourceGroupMember}}}
+    local:=records.LocalPrincipalSnapshot{ObservedAt:observedSupport,CollectionMethod:records.LocalPrincipalCollectionMethod,ComputerName:"TEST",
+        Users:[]records.LocalUserObservation{{SID:"S-1-5-18",SIDRawBase64URL:sid18,NameDisplay:"User",NameUTF16LEBase64URL:backlogFileUTF16Path("User"),FlagsRaw:"512"}},
+        Groups:[]records.LocalGroupObservation{{SID:"S-1-5-19",SIDRawBase64URL:sid19,NameDisplay:"Group",NameUTF16LEBase64URL:backlogFileUTF16Path("Group"),MembershipState:records.LocalMembershipComplete}},
+        Memberships:[]records.LocalGroupMembershipObservation{{GroupSID:"S-1-5-19",MemberSID:"S-1-5-18",MemberSIDRawBase64URL:sid18,SIDNameUseRaw:"1",SIDNameUseName:"User"}}}
+    share:=records.SMBShareSnapshot{ObservedAt:observedSupport,CollectionMethod:records.SMBShareCollectionWindowsNetShareEnum502,
+        Shares:[]records.SMBShareObservation{{NameDisplay:"Fixture",NameUTF16LEBase64URL:backlogFileUTF16Path("Fixture"),TypeRaw:"0",TypeName:records.SMBShareTypeDiskTree,LocalPathDisplay:"C:/fixture",LocalPathUTF16LEBase64URL:backlogFileUTF16Path("C:/fixture"),PermissionsRaw:"0",MaxUsesRaw:"4294967295",CurrentUses:"1",Security:fv.NTFS.Security}}}
     cases:=[]struct{kind string;value any}{
         {"CollectorIdentity",cvSupport},
         {"NTFSCollectionError",ntfsCollectionErrorPayload{PathDisplay:"C:/fixture",PathUTF16LEBase64URL:backlogFileUTF16Path("C:/fixture"),Error:"access denied"}},
         {"SupportingSourceCollectionError",supportingSourceCollectionErrorPayload{Source:"Directory",Error:"offline"}},
+        {"DirectoryPrincipalSnapshot",directory},
+        {"LocalPrincipalSnapshot",local},
+        {"SMBShareSnapshot",share},
     }
-    var supportIDs [3]int64
+    supportIDs:=make([]int64,len(cases))
     txSupport,err:=conn.Begin(ctx)
     if err!=nil{t.Fatal(err)}
     for i,c:=range cases{
@@ -565,6 +591,15 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         {"collector_token_privilege","luid_high=0","luid_high=-1","",0},
         {"ntfs_collection_error","error_text='wrong'","error_text='access denied'","",1},
         {"supporting_source_collection_error","source='wrong'","source='Directory'","",2},
+        {"directory_principal","sam_account_name='wrong'","sam_account_name='user'"," AND principal_ordinal=1",3},
+        {"directory_principal_class","object_class='wrong'","object_class='user'"," AND principal_ordinal=1 AND class_ordinal=2",3},
+        {"directory_principal_snapshot","server_dns_name='wrong'","server_dns_name='dc.example.test'","",3},
+        {"local_user","flags_raw=513","flags_raw=512","",4},
+        {"local_group","comment_display='wrong'","comment_display=NULL","",4},
+        {"local_group_membership","sid_name_use_raw=2","sid_name_use_raw=1","",4},
+        {"smb_share","current_uses=2","current_uses=1","",5},
+        {"smb_share_ace","access_mask=3","access_mask=1"," AND ace_ordinal=0",5},
+        {"smb_share_ace","ace_ordinal=2","ace_ordinal=1"," AND sid='S-1-5-19'",5},
     }{
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1"+m.where,supportIDs[m.id]);err!=nil{t.Fatal(err)}
         if err=proveSupport();err==nil{t.Fatalf("support corruption passed: %s",m.change)}

@@ -86,6 +86,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		return projectCollectorIdentity(ctx, tx, sourceRecordID, value)
 
 	case "DirectoryPrincipalSnapshot":
+        if v,ok:=record.privateASA1Support.(*records.DirectoryPrincipalSnapshot);ok&&v!=nil{return projectDirectoryPrincipalSnapshot(ctx,tx,sourceRecordID,*v)}
 		var value records.DirectoryPrincipalSnapshot
 		if err := decodeStrictPayload(record.Record.Payload, &value); err != nil {
 			return projectionDecodeError(record.Record.RecordKind, err)
@@ -110,6 +111,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		return projectNTFSObservation(ctx, tx, sourceID, sourceRecordID, value.NTFS, &value.ContentHashes)
 
 	case "LocalPrincipalSnapshot":
+        if v,ok:=record.privateASA1Support.(*records.LocalPrincipalSnapshot);ok&&v!=nil{return projectLocalPrincipalSnapshot(ctx,tx,sourceRecordID,*v)}
 		var value records.LocalPrincipalSnapshot
 		if err := decodeStrictPayload(record.Record.Payload, &value); err != nil {
 			return projectionDecodeError(record.Record.RecordKind, err)
@@ -131,6 +133,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		return projectNTFSCollectionError(ctx, tx, sourceRecordID, value)
 
 	case "SMBShareSnapshot":
+        if v,ok:=record.privateASA1Support.(*records.SMBShareSnapshot);ok&&v!=nil{return projectSMBShareSnapshot(ctx,tx,sourceRecordID,*v)}
 		var value records.SMBShareSnapshot
 		if err := decodeStrictPayload(record.Record.Payload, &value); err != nil {
 			return projectionDecodeError(record.Record.RecordKind, err)

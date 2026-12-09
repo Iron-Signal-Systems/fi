@@ -23,6 +23,21 @@ import(
 // projectors keep their ordinary strict decode and validation fallback.
 func prepareASA1Support(s *SourceRecord)error{
     switch s.Record.RecordKind{
+    case "DirectoryPrincipalSnapshot":
+        var v records.DirectoryPrincipalSnapshot
+        if err:=decodeStrictPayload(s.Record.Payload,&v);err!=nil{return err}
+        if err:=records.ValidateDirectoryPrincipalSnapshot(v);err!=nil{return err}
+        s.privateASA1Support=&v
+    case "LocalPrincipalSnapshot":
+        var v records.LocalPrincipalSnapshot
+        if err:=decodeStrictPayload(s.Record.Payload,&v);err!=nil{return err}
+        if err:=records.ValidateLocalPrincipalSnapshot(v);err!=nil{return err}
+        s.privateASA1Support=&v
+    case "SMBShareSnapshot":
+        var v records.SMBShareSnapshot
+        if err:=decodeStrictPayload(s.Record.Payload,&v);err!=nil{return err}
+        if err:=records.ValidateSMBShareSnapshot(v);err!=nil{return err}
+        s.privateASA1Support=&v
     case "CollectorIdentity":
         var v records.ProcessIdentityObservation
         if err:=decodeStrictPayload(s.Record.Payload,&v);err!=nil{return err}
@@ -47,6 +62,19 @@ const(
     asa1SupportTokenPrivilege
     asa1SupportNTFSError
     asa1SupportSourceError
+    asa1SupportDirectory
+    asa1SupportDirectoryRequested
+    asa1SupportDirectoryPrincipal
+    asa1SupportDirectoryClass
+    asa1SupportDirectoryMembership
+    asa1SupportDirectoryNotFound
+    asa1SupportLocal
+    asa1SupportLocalUser
+    asa1SupportLocalGroup
+    asa1SupportLocalMembership
+    asa1SupportSMB
+    asa1SupportSMBShare
+    asa1SupportSMBACE
     asa1SupportKinds
 )
 type asa1SupportEvidence [asa1SupportKinds]asa1RawUSNEvidence
@@ -54,7 +82,7 @@ type asa1SupportAccumulator struct{
     h [asa1SupportKinds]hash.Hash
     counts [asa1SupportKinds]int64
 }
-var asa1SupportDomains=[asa1SupportKinds]string{"collector-identity","collector-token-group","collector-token-privilege","ntfs-collection-error","supporting-source-collection-error"}
+var asa1SupportDomains=[asa1SupportKinds]string{"collector-identity","collector-token-group","collector-token-privilege","ntfs-collection-error","supporting-source-collection-error","directory_principal_snapshot","directory_requested_sid","directory_principal","directory_principal_class","directory_membership","directory_not_found_sid","local_principal_snapshot","local_user","local_group","local_group_membership","smb_share_snapshot","smb_share","smb_share_ace"}
 func newASA1SupportAccumulator(receipt string)*asa1SupportAccumulator{
     a:=&asa1SupportAccumulator{}
     for i,d:=range asa1SupportDomains{a.h[i]=sha256.New();asa1MetadataDomain(a.h[i],d,receipt)}
@@ -73,6 +101,8 @@ func asa1SupportUint(s string,bits int,optional bool)(*string,error){
 func(a *asa1SupportAccumulator)add(r rollingPreparedRecord)error{
     p,o:=asa1FilePresent,asa1FileOptional
     switch r.source.Record.RecordKind{
+    case "DirectoryPrincipalSnapshot","LocalPrincipalSnapshot","SMBShareSnapshot":
+        return a.addPrincipalShare(r)
     case "CollectorIdentity":
         v,ok:=r.source.privateASA1Support.(*records.ProcessIdentityObservation)
         if !ok||v==nil{return errors.New("ASA-1 B collector: missing validated original")}
@@ -139,6 +169,58 @@ var asa1SupportReadbacks=[asa1SupportKinds]struct{kind,sql string;fields int;vec
     {"SupportingSourceCollectionError",`SELECT sr.record_ordinal::bigint,sr.record_kind,0::bigint,e.source,e.error_text
     FROM fi.source_record sr JOIN fi.supporting_source_collection_error e USING(source_record_id)
     WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal`,2,false},
+    {"DirectoryPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,0::bigint,
+    ((extract(epoch FROM x.observed_at)*1000000)::bigint)::text,x.collection_method,x.domain_dns_name,x.server_dns_name,x.naming_context
+    FROM fi.source_record sr JOIN fi.directory_principal_snapshot x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal`,5,false},
+    {"DirectoryPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,x.sid_ordinal::bigint,
+    x.sid
+    FROM fi.source_record sr JOIN fi.directory_requested_sid x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.sid_ordinal`,1,true},
+    {"DirectoryPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,x.principal_ordinal::bigint,
+    x.sid,translate(encode(x.sid_raw,'base64'),'+/='||chr(10)||chr(13),'-_'),x.object_guid::text,translate(encode(x.object_guid_raw,'base64'),'+/='||chr(10)||chr(13),'-_'),x.distinguished_name,x.sam_account_name,x.user_principal_name,x.user_account_control_raw::text,x.account_disabled::text,x.primary_group_id_raw::text
+    FROM fi.source_record sr JOIN fi.directory_principal x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.principal_ordinal`,10,true},
+    {"DirectoryPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,row_number() OVER(PARTITION BY sr.record_ordinal ORDER BY x.principal_ordinal,x.class_ordinal),
+    x.principal_ordinal::text,x.class_ordinal::text,x.object_class
+    FROM fi.source_record sr JOIN fi.directory_principal_class x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.principal_ordinal,x.class_ordinal`,3,true},
+    {"DirectoryPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,x.membership_ordinal::bigint,
+    x.member_sid,x.group_sid,x.source
+    FROM fi.source_record sr JOIN fi.directory_membership x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.membership_ordinal`,3,true},
+    {"DirectoryPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,x.sid_ordinal::bigint,
+    x.sid
+    FROM fi.source_record sr JOIN fi.directory_not_found_sid x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.sid_ordinal`,1,true},
+    {"LocalPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,0::bigint,
+    ((extract(epoch FROM x.observed_at)*1000000)::bigint)::text,x.collection_method,x.computer_name
+    FROM fi.source_record sr JOIN fi.local_principal_snapshot x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal`,3,false},
+    {"LocalPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,x.user_ordinal::bigint,
+    x.sid,translate(encode(x.sid_raw,'base64'),'+/='||chr(10)||chr(13),'-_'),x.name_display,translate(encode(x.name_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.full_name_display,translate(encode(x.full_name_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.comment_display,translate(encode(x.comment_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.flags_raw::text,x.account_disabled::text,x.account_locked::text
+    FROM fi.source_record sr JOIN fi.local_user x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.user_ordinal`,11,true},
+    {"LocalPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,x.group_ordinal::bigint,
+    x.sid,translate(encode(x.sid_raw,'base64'),'+/='||chr(10)||chr(13),'-_'),x.account_domain,x.name_display,translate(encode(x.name_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.comment_display,translate(encode(x.comment_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.membership_state,x.membership_reason_code,x.membership_detail
+    FROM fi.source_record sr JOIN fi.local_group x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.group_ordinal`,10,true},
+    {"LocalPrincipalSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,x.membership_ordinal::bigint,
+    x.group_sid,x.member_sid,translate(encode(x.member_sid_raw,'base64'),'+/='||chr(10)||chr(13),'-_'),x.member_domain_name_display,translate(encode(x.member_domain_name_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.sid_name_use_raw::text,x.sid_name_use_name
+    FROM fi.source_record sr JOIN fi.local_group_membership x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.membership_ordinal`,7,true},
+    {"SMBShareSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,0::bigint,
+    ((extract(epoch FROM x.observed_at)*1000000)::bigint)::text,x.collection_method
+    FROM fi.source_record sr JOIN fi.smb_share_snapshot x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal`,2,false},
+    {"SMBShareSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,x.share_ordinal::bigint,
+    x.name_display,translate(encode(x.name_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.type_raw::text,x.type_name,x.special::text,x.temporary::text,x.remark_display,translate(encode(x.remark_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.local_path_display,translate(encode(x.local_path_utf16le,'base64'),'+/='||chr(10)||chr(13),'-_'),x.permissions_raw::text,x.max_uses_raw::text,x.current_uses::text,x.security_state,x.security_data_format,translate(encode(x.security_raw_descriptor,'base64'),'+/='||chr(10)||chr(13),'-_'),x.security_revision::text,x.security_control::text,x.security_owner_sid,x.security_primary_group_sid,x.dacl_state,x.dacl_revision::text,x.dacl_size::text,x.security_reason_code
+    FROM fi.source_record sr JOIN fi.smb_share x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.share_ordinal`,24,true},
+    {"SMBShareSnapshot",`SELECT sr.record_ordinal::bigint,sr.record_kind,row_number() OVER(PARTITION BY sr.record_ordinal ORDER BY x.share_ordinal,x.ace_ordinal),
+    x.share_ordinal::text,x.ace_ordinal::text,x.ace_type::text,x.type_name,x.flags::text,x.ace_size::text,translate(encode(x.raw_ace,'base64'),'+/='||chr(10)||chr(13),'-_'),x.access_mask::text,x.object_flags::text,x.object_type_guid::text,x.inherited_object_type_guid::text,x.sid
+    FROM fi.source_record sr JOIN fi.smb_share_ace x USING(source_record_id)
+    WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.share_ordinal,x.ace_ordinal`,12,true},
 }
 func verifyASA1SupportSnapshot(ctx context.Context,tx pgx.Tx,batchID int64,receipt string,e asa1SupportEvidence)error{
     if ctx==nil||tx==nil||batchID<1{return errors.New("ASA-1 B support: invalid input")}
