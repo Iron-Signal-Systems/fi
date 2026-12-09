@@ -9,6 +9,7 @@ import(
     "context"
     "crypto/sha256"
     "encoding/json"
+    "encoding/hex"
     "errors"
     "fmt"
     "sync"
@@ -199,4 +200,11 @@ func runASA1ContinuousAccepted(ctx context.Context,a asa1AConfig,b asa1BConfig,p
     })
     cancel();<-done
     return err
+}
+
+// Durable handoff to the receiver-owned retirement loop. No SoR-side
+// mutation of original custody or receiver READY is authorized.
+func publishASA1RetirementHandoff(root string,a asa1Acceptance)error{
+    return generationrecorder.PublishRollingAcceptance(root,generationrecorder.RollingAcceptanceHandoff{
+        Ready:a.Ready,SQLBatchID:a.SQLBatchID,ProofSHA256:hex.EncodeToString(a.Proof[:])})
 }
