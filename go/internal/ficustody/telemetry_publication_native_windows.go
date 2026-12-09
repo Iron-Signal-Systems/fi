@@ -32,7 +32,7 @@ func PlanTelemetryPublication(p BoundedPlacement)(BoundedRootSpec,TelemetryPubli
  return zero,TelemetryPublicationPaths{},ErrAccountingAccess
 }
 
-func telemetryPublicationACL(s IndependentWriterSIDs,directory bool)(CustodyACLWitness,error){
+func telemetryPublicationACL(s IndependentWriterSIDs,directory bool,leaf string)(CustodyACLWitness,error){
  if err:=s.validate();err!=nil{return CustodyACLWitness{},err}
  if s.GovernedObservation==""||s.Security==""{return CustodyACLWitness{},ErrAccountingAccess}
  w:=CustodyACLWitness{OwnerSID:localAdminSID,Protected:true}
@@ -47,6 +47,15 @@ func telemetryPublicationACL(s IndependentWriterSIDs,directory bool)(CustodyACLW
   add(s.Sender,producerModifyMask,producerInheritFlags|windows.INHERIT_ONLY_ACE)
  }else{add(s.Sender,producerLockMask,0)}
  add(rotatingOwnerRightsSID,producerOwnerRightsMask,flags)
+ // Original spool files retain their ACL on retirement by rename.
+ // Grant DELETE only on descendants of the three payload namespaces.
+ // No authority deletion permission on the installed leaves themselves.
+ switch leaf{
+ case "spool":
+  add(StorageAuthorityServiceSID,uint32(windows.DELETE),windows.OBJECT_INHERIT_ACE|windows.INHERIT_ONLY_ACE)
+ case "generation-raw","sealed":
+  add(StorageAuthorityServiceSID,uint32(windows.DELETE),producerInheritFlags|windows.INHERIT_ONLY_ACE)
+ }
  return w,nil
 }
 
@@ -59,7 +68,7 @@ func TelemetryPublicationInstallPlan(p BoundedPlacement,s IndependentWriterSIDs)
  var out []BoundedInstallObject
  for _,path:=range []string{paths.Root,paths.State,paths.Work,paths.Spool,paths.Release,paths.ClaimRoot,paths.Sealed,paths.Lock}{
   directory:=path!=paths.Lock
-  acl,err:=telemetryPublicationACL(s,directory)
+  acl,err:=telemetryPublicationACL(s,directory,filepath.Base(path))
   if err!=nil{return nil,err}
   out=append(out,BoundedInstallObject{Root:root,Object:IndependentInstallObject{Path:path,Directory:directory,SDDL:spilloverSDDL(acl)}})
  }
@@ -80,7 +89,7 @@ func InspectTelemetryPublication(p BoundedPlacement,s IndependentWriterSIDs,w Bo
   o:=item.Object
   got,acl,err:=inspectIndependentPath(root.Path,o.Path,o.Directory)
   if err!=nil{return zero,nil,err}
-  want,err:=telemetryPublicationACL(s,o.Directory)
+  want,err:=telemetryPublicationACL(s,o.Directory,filepath.Base(o.Path))
   if err!=nil{return zero,nil,err}
   if err:=exactRetirementACL(acl,want);err!=nil{return zero,nil,err}
   rel,err:=filepath.Rel(root.Path,o.Path)

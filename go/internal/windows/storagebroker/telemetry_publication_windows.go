@@ -7,6 +7,7 @@ package storagebroker
 
 import(
  "context"
+ "errors"
  "strings"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
@@ -23,6 +24,7 @@ type TelemetryPublication struct{
  lane *spool.AccountedLane
  sealAccounting *transportsender.IndependentWorkingAccounting
  sourceID string
+ metadataRoot string
 }
 func(s *SenderRuntime) OpenTelemetryPublication(c StartupConfig,limits spool.ReplayLimits)(*TelemetryPublication,error){
  if s==nil||!c.SharedSpillover||!s.sharedSpillover||s.session==nil||s.StateCapacity==nil||s.StateCapacity.client!=s.session.client||s.StateCapacity.root!=strings.ToLower(s.State.Identity.FinalPath){return nil,ficustody.ErrAccountingAccess}
@@ -31,7 +33,7 @@ func(s *SenderRuntime) OpenTelemetryPublication(c StartupConfig,limits spool.Rep
  cap:=s.StateCapacity
  lane,err:=spool.NewAccountedLane(spool.Policy{Directory:paths.Spool,ReleaseDirectory:paths.Release,MaxBatchRecords:limits.MaxBatchRecords,MaxRecordBytes:limits.MaxRecordBytes,TargetBatchBytes:limits.TargetBatchBytes},spool.BatchCapacityAuthority{Reserve:cap.Reserve,Poison:cap.Poison})
  if err!=nil{return nil,err}
- return &TelemetryPublication{paths:paths,lane:lane,sourceID:c.SourceID,sealAccounting:&transportsender.IndependentWorkingAccounting{DirectPool:true,Reserve:cap.Reserve,Poison:cap.Poison}},nil
+ return &TelemetryPublication{paths:paths,lane:lane,sourceID:c.SourceID,metadataRoot:cap.root,sealAccounting:&transportsender.IndependentWorkingAccounting{DirectPool:true,Reserve:cap.Reserve,Poison:cap.Poison}},nil
 }
 func(p *TelemetryPublication) Publish(ctx context.Context,g spool.ReplayGroup)([]spool.ReleasedBatch,error){
  if p==nil||p.lane==nil||len(g.Records)==0{return nil,ficustody.ErrAccountingAccess}
@@ -63,4 +65,17 @@ func(p *TelemetryPublication) DeliverSignedGeneration(ctx context.Context,open t
 func(p *TelemetryPublication) RetireAcknowledged(ctx context.Context)(string,error){
  if p==nil||p.sealAccounting==nil{return "",ficustody.ErrAccountingAccess}
  return transportsender.RetireAcknowledgedTelemetry(ctx,transportsender.TelemetrySealRoute{Spool:p.paths.Spool,ClaimRoot:p.paths.ClaimRoot,Sealed:p.paths.Sealed},p.sourceID)
+}
+
+
+// ReclaimAcknowledged delegates deletion and credit to the existing
+// authenticated working reclamation wire operation. No byte count or
+// filesystem path comes from the sender.
+func(p *TelemetryPublication) ReclaimAcknowledged(ctx context.Context,id string)error{
+ if p==nil||ctx==nil||p.metadataRoot==""{return ficustody.ErrAccountingAccess}
+ if err:=ctx.Err();err!=nil{return err}
+ client,err:=Connect(context.WithoutCancel(ctx),AuthorityServiceName)
+ if err!=nil{return err}
+ err=client.ReclaimWorking(p.metadataRoot,telemetryReclaimLane,id)
+ return errors.Join(err,client.Close())
 }

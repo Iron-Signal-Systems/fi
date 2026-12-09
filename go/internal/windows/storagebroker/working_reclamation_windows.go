@@ -129,8 +129,18 @@ func newWorkingReclamationHandler(ctx context.Context,a *ficustody.StorageAccoun
    scopes[alternate.route.ID]=alternate
   }
  }
+ var telemetryRoot ficustody.BoundedRootWitness
+ if c.SharedSpillover{
+  for _,w:=range roots{if w.Spec.Role==ficustody.BoundedWorkingRoot&&w.Spec.Path==c.Placement.Anchor{telemetryRoot=w;break}}
+  if telemetryRoot.Identity.FileIndex==0{return nil,ficustody.ErrAccountingAccess}
+  if _,_,err:=ficustody.InspectTelemetryPublication(c.Placement,c.Writers,telemetryRoot);err!=nil{return nil,err}
+ }
  return func(principal,root,lane,id string)error{
   if principal!=senderSID{return ficustody.ErrAccountingAccess}
+  if lane==telemetryReclaimLane{
+   if !c.SharedSpillover||root!=strings.ToLower(telemetryRoot.Identity.FinalPath){return ficustody.ErrAccountingAccess}
+   return reclaimTelemetryPayload(ctx,a,c,telemetryRoot,id)
+  }
   scope,ok:=scopes[lane]
   if !ok||root!=scope.workingRootID(){return ficustody.ErrAccountingAccess}
   _,err:=reclaimTransferredWorking(ctx,a,scope,id)

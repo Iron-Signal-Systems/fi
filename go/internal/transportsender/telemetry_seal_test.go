@@ -79,6 +79,11 @@ func TestTelemetryDirectSealRetainsExactSourceAndReusesGeneration(t *testing.T){
    if _,err:=os.Stat(b.DataPath);!os.IsNotExist(err){t.Fatal("retired source still visible")}
    if _,err:=os.Stat(filepath.Join(done,"retired-source",filepath.Base(b.DataPath)));err!=nil{t.Fatal("source deleted without authority",err)}
   }
+  if err:=ReclaimTelemetryPayload(ctx,r,source,g.GenerationID);err!=nil{t.Fatal(err)}
+  proof,err=InspectTelemetryRetirement(ctx,r,source,g.GenerationID)
+  if err!=nil||proof.RetiredSource||proof.Sealed||proof.Transfer!=transfer{t.Fatal("reclaimed proof differs",err)}
+  if err:=ReclaimTelemetryPayload(ctx,r,source,g.GenerationID);err!=nil{t.Fatal("reclaim replay failed",err)}
+  for _,name:=range []string{"intent.json","acknowledgement.json"}{if _,err:=os.Stat(filepath.Join(done,name));err!=nil{t.Fatal("receipt lost",err)}}
  }
 }
 

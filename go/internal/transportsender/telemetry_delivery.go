@@ -127,3 +127,19 @@ func InspectTelemetryRetirement(ctx context.Context,r TelemetrySealRoute,sourceI
  }
  return out,nil
 }
+
+
+// ReclaimTelemetryPayload is the authority-only deletion primitive.
+// The native caller must pin and measure the exact completed claim,
+// verify its ACK and credit only a successfully verified disappearance.
+func ReclaimTelemetryPayload(ctx context.Context,r TelemetrySealRoute,sourceID,id string)error{
+ proof,err:=InspectTelemetryRetirement(ctx,r,sourceID,id)
+ if err!=nil{return err}
+ dir:=filepath.Join(r.ClaimRoot,"completed-"+id)
+ c,err:=loadIndependentClaimIntent(dir)
+ if err!=nil{return err}
+ if err:=ctx.Err();err!=nil{return err}
+ if err:=reclaimPoolOriginalDirectory(filepath.Join(dir,"retired-source"),poolClaimArtifacts(c));err!=nil{return err}
+ if err:=ctx.Err();err!=nil{return err}
+ return reclaimPoolOriginalDirectory(filepath.Join(r.Sealed,"generation-"+id),poolTransferArtifacts(proof.Transfer))
+}
