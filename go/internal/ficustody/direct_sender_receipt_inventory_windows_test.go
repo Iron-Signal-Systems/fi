@@ -11,6 +11,18 @@ func TestDirectSenderReceiptInventoryPartition(t *testing.T){
  root:=`C:\FI-Work\collector\generation-raw`
  for _,tc:=range []struct{path string;want bool}{
   {`active-claim\intent.json`,true},
+  {`active-claim\rolling-active-inventory.json`,true},
+  {`active-claim\.rolling-active-inventory-open-123`,true},
+  {`active-claim\rolling-acknowledgement.json`,true},
+  {`active-claim\.rolling-acknowledgement-open-123`,true},
+  {`rolling-retired-gen1\intent.json`,true},
+  {`rolling-retired-gen1\rolling-active-inventory.json`,true},
+  {`rolling-retired-gen1\rolling-acknowledgement.json`,true},
+  {`rolling-retired-gen1\retired-source\batch-1.jsonl`,false},
+  {`rolling-retired-gen1\retired-source\intent.json`,false},
+  {`rolling-retired-gen1\pool-handoff.json`,false},
+  {`pool-closed-gen1\rolling-inventory.json`,true},
+  {`pool-closed-gen1\rolling-acknowledgement.json`,true},
   {`active-claim\pool-handoff.json`,true},
   {`active-claim\pool-source-retired.json`,true},
   {`active-claim\.pool-receipt-open-123`,true},

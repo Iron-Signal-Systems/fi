@@ -96,5 +96,12 @@ func TestRollingActiveClaimDirectSession(t *testing.T){
  dataName:="batch-"+c.Members[0].BatchID+".jsonl"
  if err:=os.WriteFile(filepath.Join(completed,rollingRetiredSource,dataName),[]byte("changed"),0600);err!=nil{t.Fatal(err)}
  if _,err:=retire();err==nil{t.Fatal("changed retired artifact accepted")}
+ reclaim:=func()error{return ReclaimAcknowledgedRollingOriginals(ctx,lane,sourceID,c.GenerationID,1<<20,1<<20,1<<20)}
+ if err:=reclaim();err==nil{t.Fatal("changed retired artifact authorized deletion")}
+ manifestName:="batch-"+c.Members[0].BatchID+".manifest.json"
+ if _,err:=os.Stat(filepath.Join(completed,rollingRetiredSource,manifestName));err!=nil{t.Fatal("valid manifest deleted despite corrupt data",err)}
+ // Use a separate intact fixture for the successful and interrupted
+ // deletion paths, rather than accepting replacement of corrupt bytes.
+
 
 }

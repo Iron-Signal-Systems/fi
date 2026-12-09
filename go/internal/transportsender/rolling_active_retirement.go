@@ -135,3 +135,49 @@ func StageAcknowledgedRollingRetirement(ctx context.Context,lane IndependentPool
  proof.Retired=true
  return proof,nil
 }
+
+
+// InspectAcknowledgedRollingReclamation validates the durable native
+// retired namespace and every remaining original. A missing retired
+// artifact is permitted only after the final retirement directory rename.
+// No bytes are supplied by the caller and no receipt is removed.
+func InspectAcknowledgedRollingReclamation(ctx context.Context,lane IndependentPoolLane,sourceID,id string,maxData,maxManifest,maxEnvelope uint64)(RollingRetirementProof,error){
+ var zero RollingRetirementProof
+ if ctx==nil||lane.ID==""||sourceID==""||!independentClaimSafeID(id){return zero,errors.New("FI native reclamation identity required")}
+ if err:=ctx.Err();err!=nil{return zero,err}
+ if err:=verifyIndependentClaimRoots(lane.Spool,lane.ClaimRoot);err!=nil{return zero,err}
+ completed:=filepath.Join(lane.ClaimRoot,rollingRetiredPrefix+id)
+ info,err:=os.Lstat(completed)
+ if err!=nil{return zero,err}
+ if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return zero,errors.New("FI native retired claim is not real")}
+ active:=independentClaimDir(lane.ClaimRoot)
+ if info,err:=os.Lstat(active);err==nil{
+  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return zero,errors.New("FI native active claim is not real")}
+  c,err:=loadIndependentClaimIntent(active)
+  if err!=nil{return zero,err}
+  if c.GenerationID==id{return zero,errors.New("FI native active and retired claim conflict")}
+ }else if !errors.Is(err,os.ErrNotExist){return zero,err}
+ c,proof,err:=readRollingRetirementAuthority(completed,lane.Spool,sourceID,id,maxData,maxManifest,maxEnvelope)
+ if err!=nil{return zero,err}
+ if err:=inspectRollingRetirementDirectory(completed,c);err!=nil{return zero,err}
+ for _,a:=range poolClaimArtifacts(c){
+  if err:=ctx.Err();err!=nil{return zero,err}
+  if _,err:=os.Lstat(filepath.Join(lane.Spool,a.name));!errors.Is(err,os.ErrNotExist){return zero,errors.New("FI native retired original still visible")}
+  if _,err:=verifyPoolOriginal(filepath.Join(completed,rollingRetiredSource,a.name),a);err!=nil&&!errors.Is(err,os.ErrNotExist){return zero,err}
+ }
+ proof.Retired=true
+ return proof,nil
+}
+
+// ReclaimAcknowledgedRollingOriginals is callable only by the installed
+// storage authority under its measured reclaim transaction. Exact receipt
+// metadata survives. No producer-visible files or raw checkpoints are
+// removed; a partially deleted retired directory can be reconciled.
+func ReclaimAcknowledgedRollingOriginals(ctx context.Context,lane IndependentPoolLane,sourceID,id string,maxData,maxManifest,maxEnvelope uint64)error{
+ if _,err:=InspectAcknowledgedRollingReclamation(ctx,lane,sourceID,id,maxData,maxManifest,maxEnvelope);err!=nil{return err}
+ dir:=filepath.Join(lane.ClaimRoot,rollingRetiredPrefix+id)
+ c,err:=loadIndependentClaimIntent(dir)
+ if err!=nil{return err}
+ if err:=ctx.Err();err!=nil{return err}
+ return reclaimPoolOriginalDirectory(filepath.Join(dir,rollingRetiredSource),poolClaimArtifacts(c))
+}

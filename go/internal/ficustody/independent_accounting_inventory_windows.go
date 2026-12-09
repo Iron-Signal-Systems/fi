@@ -143,7 +143,24 @@ func isDirectSenderReceipt(frozen,path string)bool{
   return len(claim)>len(".claim-intent-")&&name=="intent.json"
  }
  closed:=strings.HasPrefix(claim,"pool-closed-")&&validReclamationObjectID(strings.TrimPrefix(claim,"pool-closed-"))
+ nativeRetired:=strings.HasPrefix(claim,"rolling-retired-")&&validReclamationObjectID(strings.TrimPrefix(claim,"rolling-retired-"))&&!strings.HasSuffix(claim,".")
+ if nativeRetired{
+  switch name{case "intent.json","rolling-active-inventory.json","rolling-acknowledgement.json":return true}
+  return false
+ }
  if claim!="active-claim"&&!closed{return false}
+ if claim=="active-claim"{
+  switch name{case "rolling-active-inventory.json","rolling-acknowledgement.json":return true}
+  for _,prefix:=range []string{".rolling-active-inventory-open-",".rolling-acknowledgement-open-"}{
+   if strings.HasPrefix(name,prefix)&&len(name)>len(prefix){return true}
+  }
+ }
+ if closed{
+  switch name{case "rolling-inventory.json","rolling-acknowledgement.json":return true}
+  for _,prefix:=range []string{".rolling-inventory-open-",".rolling-acknowledgement-open-"}{
+   if strings.HasPrefix(name,prefix)&&len(name)>len(prefix){return true}
+  }
+ }
  switch name{
  case "intent.json","pool-handoff.json","pool-source-retired.json":return true
  case "acknowledgement.json":return closed
