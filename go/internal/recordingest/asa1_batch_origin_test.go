@@ -373,7 +373,7 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     ca:=newASA1CoverageAccumulator(input.Ready.ReceiptSHA256)
     if err=ca.add(rollingPreparedRecord{ordinal:6,source:coverageSource});err!=nil{t.Fatal(err)}
     gapID:=parent(7,"WindowsSecurityContinuityGap")
-    gapValue:=records.WindowsSecurityContinuityGapObservation{ObservedAt:coverageAt.Format(time.RFC3339Nano),CollectionMethod:records.WindowsSecurityCollectionMethod,Channel:"Security",ScopeID:"volume-test",ReasonCode:"SecurityLogRecordsOverwritten",
+    gapValue:=records.WindowsSecurityContinuityGapObservation{ObservedAt:coverageAt.Format("2006-01-02T15:04:05.000000000Z"),CollectionMethod:records.WindowsSecurityCollectionMethod,Channel:"Security",ScopeID:"volume-test",ReasonCode:"SecurityLogRecordsOverwritten",
         CheckpointEventRecordID:"9223372036854775808",CurrentOldestEventRecordID:"9223372036854775810",CurrentNewestEventRecordID:"9223372036854775820",
         CoverageState:records.WindowsSecurityContinuityGapCoverageIncomplete,ReconciliationAction:records.WindowsSecurityContinuityGapReconcileCurrentStateBaseline}
     if err=records.ValidateWindowsSecurityContinuityGapObservation(gapValue);err!=nil{t.Fatal(err)}
