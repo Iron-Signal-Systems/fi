@@ -6,7 +6,9 @@
 package storagebroker
 
 import (
+ "context"
  "errors"
+ "reflect"
  "testing"
 
  "github.com/Iron-Signal-Systems/fi/go/internal/ficustody"
@@ -68,4 +70,23 @@ func TestFiveProducerAuthorityRequiresObservationStopped(t *testing.T){
   if name==observationWriterRole{return windows.SERVICE_STATUS_PROCESS{CurrentState:windows.SERVICE_RUNNING,ProcessId:22},nil}
   return windows.SERVICE_STATUS_PROCESS{CurrentState:windows.SERVICE_STOPPED},nil
  },roles);err==nil{t.Fatal("running observation writer ignored")}
+}
+
+
+func TestAuthorityStartupRecoveryNeverAdmitsAfterFailure(t *testing.T){
+ failure:=errors.New("recovery failed")
+ for fail:=-1;fail<4;fail++{
+  var got []int
+  stage:=func(i int)func()error{return func()error{got=append(got,i);if i==fail{return failure};return nil}}
+  err:=runAuthorityStartupRecovery(context.Background(),stage(0),stage(1),stage(2),stage(3))
+  if fail<0{
+   if err!=nil||!reflect.DeepEqual(got,[]int{0,1,2,3}){t.Fatal("startup recovery order",got,err)}
+  }else if !errors.Is(err,failure)||len(got)!=fail+1||got[len(got)-1]!=fail{
+   t.Fatal("continued after failed recovery",fail,got,err)
+  }
+ }
+ ctx,cancel:=context.WithCancel(context.Background())
+ called:=false
+ later:=func()error{called=true;return nil}
+ if err:=runAuthorityStartupRecovery(ctx,func()error{cancel();return nil},later,later,later);!errors.Is(err,context.Canceled)||called{t.Fatal("cancelled startup admitted",err)}
 }

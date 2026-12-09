@@ -18,8 +18,7 @@ import (
 // into ordinary delivery and exact per-source-lane spillover domains.
 // Every file is measured once, and all domains share the same pool limit.
 // The caller must quiesce all writers for the entire measurement. This
-// is deliberately not selected by the existing startup path until the
-// full native install/grants/recovery contract is integrated.
+// is selected only for the explicitly approved shared-pool topology.
 func MeasureSharedPoolInventory(ctx context.Context,p BoundedPlacement,w BoundedRootWitness,s IndependentWriterSIDs,maxNodes uint64)([]AccountedRoot,error){
  if ctx==nil||maxNodes<2||w.Spec!=p.SenderPool{return nil,ErrAccountingAccess}
  partitions,err:=PlanSpilloverPartitions(p)

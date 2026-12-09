@@ -134,7 +134,15 @@ func(t *usnRetirementTransaction)recoverRawArchiveGuarded(ctx context.Context,di
  c,lane,seed,err:=t.archiveLane(dir)
  if err!=nil{return err}
  floor,_,err:=readRawArchiveFloorState(dir,t.source,true)
- if err!=nil||floor==nil{return err}
+ if err!=nil{return err}
+ if floor==nil{
+  // An observation retirement floor without its predecessor source
+  // archive floor is not a pristine source. Do not enable writers.
+  retired,_,err:=readObservationArchiveRetirementState(dir,seed)
+  if err!=nil{return err}
+  if retired!=nil{return ficustody.ErrReclamationProof}
+  return nil
+ }
  target,err:=strconv.ParseUint(floor.After().NextUSN,10,64)
  if err!=nil{return err}
  // The compact observation boundary supersedes the retired archive

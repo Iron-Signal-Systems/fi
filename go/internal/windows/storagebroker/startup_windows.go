@@ -123,7 +123,7 @@ type StartupConfig struct{
  ProducerCapacity ficustody.ProducerCapacityPolicies
  SourceID string
  Placement ficustody.BoundedPlacement
- // Internal shared-pool candidate selector; not yet enabled from configuration.
+ // Explicit approved shared-pool topology, admitted before readiness.
  SharedSpillover bool
  MaxGenerationBytes uint64
  Writers ficustody.IndependentWriterSIDs
@@ -233,10 +233,9 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if err:=verifyInstalledStorageSCMRoles(roles);err!=nil{return err}
  if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
  mark("accounting-session-admission")
- // The candidate ledger is fully constructed, but until spillover
- // handoff and targeted recovery are connected no listener can admit
- // real writers. Never fall through to legacy cleanup or readiness.
- if c.SharedSpillover{return errors.New("FI shared spillover handoff and recovery activation not yet admitted")}
+ // Both handler factories select their exact native alternate scopes
+ // from the installed topology. They must succeed before any recovery
+ // or listener publication; no fallback to a primary-only handler.
  // Root inventory verified the bounded pool ACL, and the current SCM
  // token contains the exact authority SID. The installed source identity
  // and sender SID are the only inputs to the native policy factory.
@@ -244,25 +243,48 @@ func Start(ctx context.Context,c StartupConfig,ready func())error{
  if err!=nil{return err}
  workingReclaim,err:=newWorkingReclamationHandler(ctx,a,c,roots,c.SourceID,principals["FISender"])
  if err!=nil{return err}
- // Recover committed partial cleanup before allowing any writer to
- // reopen. Each physical source has one independently scheduled worker.
+ if reclaim==nil||workingReclaim==nil{return ficustody.ErrAccountingAccess}
+ // Construct the entire cleanup inventory before invoking any recovery.
+ // Each physical source has one independently scheduled worker.
  var cleanup []*usnRetirementTransaction
  for _,w:=range c.Placement.Working{
   t,err:=newUSNRetirementTransaction(a,c,roots,w.Drive)
   if err!=nil{return err}
-  if err:=t.recoverCommitted(ctx);err!=nil{return err}
   cleanup=append(cleanup,t)
  }
- mark("usn-retirement-recovery")
  securityCleanup,err:=newSecurityWorkingCleanup(a,c,roots)
  if err!=nil{return err}
- if err:=securityCleanup.step(ctx,true);err!=nil{return err}
- mark("security-cleanup-recovery")
  baselineCleanup,err:=newBaselineWorkingCleanup(a,c,roots)
  if err!=nil{return err}
- for _,b:=range baselineCleanup{if err:=b.step(ctx,true);err!=nil{return err}}
- if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
- mark("baseline-cleanup-recovery")
+ // Recovery of committed floors precedes the listener, including the
+ // protected raw archive and its independent observation boundary.
+ if err:=runAuthorityStartupRecovery(ctx,
+  func()error{
+   for _,t:=range cleanup{if err:=t.recoverCommitted(ctx);err!=nil{return err}}
+   mark("usn-retirement-recovery")
+   return nil
+  },
+  func()error{
+   if err:=securityCleanup.step(ctx,true);err!=nil{return err}
+   mark("security-cleanup-recovery")
+   return nil
+  },
+  func()error{
+   for _,b:=range baselineCleanup{if err:=b.step(ctx,true);err!=nil{return err}}
+   mark("baseline-cleanup-recovery")
+   return nil
+  },
+  func()error{
+   if err:=verifyAuthorityProcess();err!=nil{return err}
+   if err:=verifyInstalledStorageSCMRoles(roles);err!=nil{return err}
+   if err:=requireStoppedWriterRoles(serviceStatus,roles);err!=nil{return err}
+   if c.independentCapacity(){
+    if err:=requireSingleRecoveryFault(a,c,roots,"");err!=nil{return err}
+   }
+   mark("recovery-admission")
+   return nil
+  },
+ );err!=nil{return err}
  child,cancel:=context.WithCancel(ctx)
  var joined sync.WaitGroup
  defer func(){cancel();joined.Wait()}()
@@ -320,4 +342,21 @@ func applySecurityProcessingHeadroom(inventory []ficustody.AccountedRoot,roots [
  }
  if count!=1{return ficustody.ErrAccountingAccess}
  return nil
+}
+
+
+// All stages must complete before Start constructs its listener. A
+// cancelled or failed recovery cannot fall through to readiness.
+func runAuthorityStartupRecovery(ctx context.Context,usn,security,baseline,admit func()error)error{
+ if ctx==nil||usn==nil||security==nil||baseline==nil||admit==nil{return ficustody.ErrAccountingAccess}
+ for _,stage:=range []struct{name string;run func()error}{
+  {"USN committed recovery",usn},
+  {"Security committed recovery",security},
+  {"baseline committed recovery",baseline},
+  {"final authority admission",admit},
+ }{
+  if err:=ctx.Err();err!=nil{return err}
+  if err:=stage.run();err!=nil{return fmt.Errorf("FI storage startup %s: %w",stage.name,err)}
+ }
+ return ctx.Err()
 }
