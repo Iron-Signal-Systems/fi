@@ -34,12 +34,14 @@ type asa1SourceEvidence struct{
     RawUSN asa1RawUSNEvidence
     USNMetadata asa1USNMetadataEvidence
     USNAdditional asa1USNAdditionalEvidence
+    Security asa1SecurityEvidence
 }
 type asa1SourceAccumulator struct{
     h hash.Hash
     raw *asa1RawUSNAccumulator
     metadata *asa1USNMetadataAccumulator
     additional *asa1USNAdditionalAccumulator
+    security *asa1SecurityAccumulator
     result asa1SourceEvidence
 }
 func newASA1SourceAccumulator(in generationrecorder.RollingPreparedInput)(*asa1SourceAccumulator,error){
@@ -54,6 +56,7 @@ func newASA1SourceAccumulator(in generationrecorder.RollingPreparedInput)(*asa1S
     a.raw=newASA1RawUSNAccumulator(in.Ready.ReceiptSHA256,in.Ready.Receipt.Original.SourceID)
     a.metadata=newASA1USNMetadataAccumulator(in.Ready.ReceiptSHA256,in.Ready.Receipt.Original.SourceID)
     a.additional=newASA1USNAdditionalAccumulator(in.Ready.ReceiptSHA256,in.Ready.Receipt.Original.SourceID)
+    a.security=newASA1SecurityAccumulator(in.Ready.ReceiptSHA256)
     return a,nil
 }
 func asa1HashInt(h hash.Hash,n int64){
@@ -92,6 +95,7 @@ func(a *asa1SourceAccumulator)add(r rollingPreparedRecord)error{
     if err:=a.raw.add(r);err!=nil{return err}
     if err:=a.metadata.add(r);err!=nil{return err}
     if err:=a.additional.add(r);err!=nil{return err}
+    if err:=a.security.add(r);err!=nil{return err}
     asa1HashSourceRow(a.h,r.ordinal,s.Record.Version,s.Record.RecordKind,s.Record.ScopeID,s.WrittenAtUTC,n,s.RecordDigest[:])
     a.result.Records++
     a.result.Bytes+=n
@@ -105,6 +109,7 @@ func(a *asa1SourceAccumulator)finish()(asa1SourceEvidence,error){
     a.result.RawUSN=a.raw.finish()
     a.result.USNMetadata=a.metadata.finish()
     a.result.USNAdditional=a.additional.finish()
+    a.result.Security=a.security.finish()
     a.h=nil
     return a.result,nil
 }
@@ -193,6 +198,7 @@ func verifyASA1SourceOnLocalSQL(ctx context.Context,dsn string,batchID int64,e a
     if err=verifyASA1USNMetadataSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Ready.Receipt.Original.SourceID,e.USNMetadata);err!=nil{return err}
     if err=verifyASA1USNAdditionalSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Ready.Receipt.Original.SourceID,e.USNAdditional);err!=nil{return err}
     if _,err=verifyASA1USNConservationSnapshot(ctx,tx,batchID,e.Ready.Receipt.Original.SourceID);err!=nil{return err}
+    if err=verifyASA1SecuritySnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Security);err!=nil{return err}
     return tx.Commit(ctx)
 }
 func(e asa1SourceEvidence)digest()string{return hex.EncodeToString(e.Commitment[:])}

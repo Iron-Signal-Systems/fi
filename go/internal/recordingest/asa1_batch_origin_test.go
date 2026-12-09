@@ -316,6 +316,51 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if _,err=conservation(first.SQLBatchID);err==nil{t.Fatalf("contradictory interval passed: %s",m.change)}
         if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_change SET "+m.restore+" WHERE source_record_id=$1",cID);err!=nil{t.Fatal(err)}
     }
+    // Exercise the actual Security COPY writer with a typed fixture.
+    // This is structural relational fault injection, not a signed event fixture.
+    securityID:=parent(5,"WindowsSecurityEvent")
+    securityAt:=time.Date(2026,12,8,12,0,6,123456000,time.UTC)
+    v:=records.WindowsSecurityEventObservation{ObservedAt:securityAt.Format(time.RFC3339Nano),
+        TimeCreated:securityAt.Add(-time.Second).Format(time.RFC3339Nano),CollectionMethod:"fixture",
+        Channel:"Security",Provider:"Microsoft-Windows-Security-Auditing",EventID:"4663",
+        EventRecordID:"18446744073709551615",Computer:"fixture",AuditResult:"Success",ScopeBasis:"PathMatched",
+        SubjectUserName:"user",ObjectName:"file",RawXML:"<Event/>",
+        MatchedScopes:[]records.WindowsSecurityMatchedScope{{ScopeID:"scope-1",GovernedRoot:"root-1"},{ScopeID:"scope-2",GovernedRoot:"root-2"}},
+        Fields:[]records.WindowsSecurityEventField{{Name:"Name",Value:"first"},{Name:"Name",Value:""}},
+    }
+    var securitySource SourceRecord
+    securitySource.Record=spool.Record{RecordKind:"WindowsSecurityEvent",ScopeID:"volume-test"}
+    p:=securityBulkRecord{value:v,observedAt:securityAt,timeCreated:securityAt.Add(-time.Second),eventID:4663,
+        eventRecordID:usnVolumeNumeric(^uint64(0)),sourceRecordID:securityID,sourceBatchID:first.SQLBatchID,ordinal:5,prepared:securitySource}
+    security:=newASA1SecurityAccumulator(input.Ready.ReceiptSHA256)
+    if err=security.add(rollingPreparedRecord{ordinal:5,source:securitySource,selectedSinglePass:true,security:&p});err!=nil{t.Fatal(err)}
+    securityEvidence:=security.finish()
+    txSecurity,err:=conn.Begin(ctx)
+    if err!=nil{t.Fatal(err)}
+    err=copySecurityBulkWithParents(context.WithValue(ctx,privateP6SourceAlreadyInsertedKey{},true),txSecurity,first.SQLBatchID,[]securityBulkRecord{p},&ingestStageProfile{},[]int64{securityID})
+    if err!=nil{_ =txSecurity.Rollback(context.Background());t.Fatal(err)}
+    if err=txSecurity.Commit(ctx);err!=nil{t.Fatal(err)}
+    proveSecurity:=func()error{
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e}
+        defer tx.Rollback(context.Background())
+        return verifyASA1SecuritySnapshot(ctx,tx,first.SQLBatchID,input.Ready.ReceiptSHA256,securityEvidence)
+    }
+    if err=proveSecurity();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{table,change,restore,where string}{
+        {"windows_security_event","subject_user_name='wrong'","subject_user_name='user'",""},
+        {"windows_security_event","event_record_id=1","event_record_id=18446744073709551615",""},
+        {"windows_security_event","version=''","version=NULL",""},
+        {"windows_security_event","raw_xml_sha256=decode(repeat('a',64),'hex')","raw_xml_sha256=decode('"+func()string{h:=sha256.Sum256([]byte(v.RawXML));return hex.EncodeToString(h[:])}()+"','hex')",""},
+        {"windows_security_event_scope","governed_root='wrong'","governed_root='root-1'"," AND scope_ordinal=1"},
+        {"windows_security_event_field","value='wrong'","value=''"," AND field_ordinal=2"},
+        {"windows_security_event_field","field_ordinal=3","field_ordinal=2"," AND name='Name' AND value=''"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1"+m.where,securityID);err!=nil{t.Fatal(err)}
+        if err=proveSecurity();err==nil{t.Fatalf("Security corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1"+m.where,securityID);err!=nil{t.Fatal(err)}
+    }
+    if err=proveSecurity();err!=nil{t.Fatal(err)}
     var observationID int64
     err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
       VALUES($1,1,'fi-spool-record/0.1','USNSelectiveObservation','governed-test',now(),10,decode(repeat('f',64),'hex'),'test') RETURNING source_record_id`,childID).Scan(&observationID)

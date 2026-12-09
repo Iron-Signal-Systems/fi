@@ -42,7 +42,17 @@ func rollingPreparedFromLine(line privateParallelLine,ordinal int64)(rollingPrep
     }
     family,err:=privateP6KindFamily(line.headerKind)
     if err!=nil{return rollingPreparedRecord{},err}
-    return rollingPreparedRecord{ordinal:ordinal,family:family,source:line.source,selectedSinglePass:line.selected,security:privateP6SecurityProof(&line)},nil
+    // If the legacy header-first path did not select the single-pass
+    // Security decoder, prepare the typed event once here, before A or B.
+    // The P6 writer consumes this same immutable payload.
+    proof:=privateP6SecurityProof(&line)
+    selected:=line.selected
+    if line.headerKind=="WindowsSecurityEvent"&&proof==nil{
+        p,err:=prepareSecurityBulkRecord(ordinal,line.source,line.source.RecordDigest[:])
+        if err!=nil{return rollingPreparedRecord{},err}
+        proof=&p;selected=true
+    }
+    return rollingPreparedRecord{ordinal:ordinal,family:family,source:line.source,selectedSinglePass:selected,security:proof},nil
 }
 
 // Use the original five-family row contract only after a durable exact
