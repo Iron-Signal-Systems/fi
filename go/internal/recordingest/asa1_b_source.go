@@ -207,6 +207,11 @@ func verifyASA1SourceOnLocalSQL(ctx context.Context,dsn string,batchID int64,e a
     if err!=nil{return err}
     defer conn.Close(context.Background())
     if _,err=conn.Exec(ctx,"SET default_transaction_read_only=on");err!=nil{return err}
+    return verifyASA1SourceOnBConnection(ctx,conn,batchID,e)
+}
+// Worker-local B connection, never shared with A or the publisher.
+func verifyASA1SourceOnBConnection(ctx context.Context,conn *pgx.Conn,batchID int64,e asa1SourceEvidence)error{
+    if conn==nil||conn.IsClosed(){return errors.New("ASA-1 B: missing read-only connection")}
     tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
     if err!=nil{return err}
     defer tx.Rollback(context.Background())

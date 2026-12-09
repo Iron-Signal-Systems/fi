@@ -164,9 +164,8 @@ func(w *asa1AWork)resume()error{
     if parents!=w.result.Records||typed!=w.result.Records||families!=w.result.Families{
         return errors.New("ASA-1: A committed totals differ from exact prepared input")
     }
-    // Separate source-row SQL proof now runs at the A-to-B boundary.
-    // This is not the full B verdict and cannot publish acceptance.
-    if err:=verifyASA1SourceOnLocalSQL(w.ctx,w.cfg.DSN,w.result.SQLBatchID,w.result.SourceEvidence);err!=nil{return err}
+    // A seals the original-derived commitments and joins all durable SQL
+    // acknowledgments. Only the independent B owner reads them back.
     w.complete=true
     w.demands=nil
     return nil

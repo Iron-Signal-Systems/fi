@@ -62,13 +62,19 @@ type asa1BVerified struct{
     trust transportgeneration.RollingInventoryAuthorization
 }
 func verifyASA1IndependentB(ctx context.Context,dsn string,c asa1BTrustConfig,a asa1ACompletion)(asa1BVerified,error){
+    if dsn==""{return asa1BVerified{},errors.New("ASA-1 B: SQL DSN required")}
+    return verifyASA1BWithReadback(ctx,c,a,func(ctx context.Context,id int64,e asa1SourceEvidence)error{
+        return verifyASA1SourceOnLocalSQL(ctx,dsn,id,e)
+    })
+}
+func verifyASA1BWithReadback(ctx context.Context,c asa1BTrustConfig,a asa1ACompletion,readback func(context.Context,int64,asa1SourceEvidence)error)(asa1BVerified,error){
     var zero asa1BVerified
-    if ctx==nil||dsn==""||a.SQLBatchID<1||a.Records!=a.SourceEvidence.Records||a.Bytes!=a.SourceEvidence.Bytes||a.Ready!=a.SourceEvidence.Ready{
+    if ctx==nil||readback==nil||a.SQLBatchID<1||a.Records!=a.SourceEvidence.Records||a.Bytes!=a.SourceEvidence.Bytes||a.Ready!=a.SourceEvidence.Ready{
         return zero,errors.New("ASA-1 B: incomplete A completion")
     }
     if err:=ctx.Err();err!=nil{return zero,err}
     t,err:=verifyASA1OriginalTrust(c,a.SourceEvidence,loadInstalledGenerationTrust,time.Now().UTC())
     if err!=nil{return zero,err}
-    if err=verifyASA1SourceOnLocalSQL(ctx,dsn,a.SQLBatchID,a.SourceEvidence);err!=nil{return zero,err}
+    if err=readback(ctx,a.SQLBatchID,a.SourceEvidence);err!=nil{return zero,err}
     return asa1BVerified{completion:a,trust:t},nil
 }
