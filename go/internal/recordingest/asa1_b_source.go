@@ -31,9 +31,11 @@ type asa1SourceEvidence struct{
     Manifest spool.Manifest
     Records,Bytes int64
     Commitment [32]byte
+    RawUSN asa1RawUSNEvidence
 }
 type asa1SourceAccumulator struct{
     h hash.Hash
+    raw *asa1RawUSNAccumulator
     result asa1SourceEvidence
 }
 func newASA1SourceAccumulator(in generationrecorder.RollingPreparedInput)(*asa1SourceAccumulator,error){
@@ -45,6 +47,7 @@ func newASA1SourceAccumulator(in generationrecorder.RollingPreparedInput)(*asa1S
     }
     a:=&asa1SourceAccumulator{h:sha256.New(),result:asa1SourceEvidence{Ready:in.Ready,Manifest:in.Manifest}}
     asa1SourceDomain(a.h,in.Ready.ReceiptSHA256)
+    a.raw=newASA1RawUSNAccumulator(in.Ready.ReceiptSHA256,in.Ready.Receipt.Original.SourceID)
     return a,nil
 }
 func asa1HashInt(h hash.Hash,n int64){
@@ -80,6 +83,7 @@ func(a *asa1SourceAccumulator)add(r rollingPreparedRecord)error{
         s.Record.RecordKind==""||s.Record.ScopeID==""||s.WrittenAtUTC.IsZero(){
         return errors.New("ASA-1 B source: invalid original record identity")
     }
+    if err:=a.raw.add(r);err!=nil{return err}
     asa1HashSourceRow(a.h,r.ordinal,s.Record.Version,s.Record.RecordKind,s.Record.ScopeID,s.WrittenAtUTC,n,s.RecordDigest[:])
     a.result.Records++
     a.result.Bytes+=n
@@ -90,6 +94,7 @@ func(a *asa1SourceAccumulator)finish()(asa1SourceEvidence,error){
         return asa1SourceEvidence{},errors.New("ASA-1 B source: incomplete original commitment")
     }
     copy(a.result.Commitment[:],a.h.Sum(nil))
+    a.result.RawUSN=a.raw.finish()
     a.h=nil
     return a.result,nil
 }
@@ -174,6 +179,7 @@ func verifyASA1SourceOnLocalSQL(ctx context.Context,dsn string,batchID int64,e a
     if err!=nil{return err}
     defer tx.Rollback(context.Background())
     if err=verifyASA1SourceSnapshot(ctx,tx,batchID,e);err!=nil{return err}
+    if err=verifyASA1RawUSNSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Ready.Receipt.Original.SourceID,e.RawUSN);err!=nil{return err}
     return tx.Commit(ctx)
 }
 func(e asa1SourceEvidence)digest()string{return hex.EncodeToString(e.Commitment[:])}

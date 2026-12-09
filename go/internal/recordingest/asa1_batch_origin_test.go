@@ -14,6 +14,7 @@ import(
     "errors"
     "os"
     "strings"
+    "strconv"
     "testing"
     "time"
 
@@ -152,9 +153,52 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
        VALUES($1,'test.invalid',now(),'WindowsNTFSUSNJournalV0','volume-test',$2,1,100,200,decode(repeat('c',64),'hex'),1)`,hID,volumeID)
     if err!=nil{t.Fatal(err)}
     _,err=conn.Exec(ctx,`INSERT INTO fi.usn_volume_change(source_record_id,source_id,capture_scope_id,journal_id,start_usn,next_usn,source_batch_sha256,source_record_count,change_ordinal,file_identity_method,file_reference_number,file_sequence_number,parent_identity_method,parent_reference_number,parent_sequence_number,usn,event_timestamp,major_version,minor_version,reason_raw,source_info_raw,security_id,file_attributes_raw,file_name_utf16le)
-       VALUES($1,'test.invalid','volume-test',1,100,200,decode(repeat('c',64),'hex'),1,0,'file-method',42,2,'file-method',1,1,104,now(),2,0,0,0,0,0,decode('6100','hex'))`,cID)
+       VALUES($1,'test.invalid','volume-test',1,100,200,decode(repeat('c',64),'hex'),1,0,'file-method',42,2,'file-method',1,1,104,'2026-12-08T12:00:00.123456Z',2,0,0,0,0,0,decode('6100','hex'))`,cID)
     if err!=nil{t.Fatal(err)}
-    demand:=c1V1Demand{interval:c1V1Interval{"volume-test","1","100","200",strings.Repeat("c",64)},volume:records.VolumeIdentity{MethodVersion:"volume-method",VolumeGUID:"volume-guid",VolumeSerial:"123"},identity:records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"42",SequenceNumber:"2"},triggers:[]string{"104"},counts:map[string]int64{"104":1}}
+    // B independently derives typed values from original payload; the
+    // candidate's numeric COPY fields are deliberately left empty.
+    rawProof:=newASA1RawUSNAccumulator(input.Ready.ReceiptSHA256,"test.invalid")
+    var rawSource SourceRecord
+    rawSource.Record=spool.Record{RecordKind:"USNVolumeChange",ScopeID:"volume-test"}
+    rawSource.privateC1ValidatedUSNChange=&usnVolumeChangeCopyCandidate{payload:usnVolumeChangePayload{
+        CaptureScopeID:"volume-test",JournalID:"1",StartUSN:"100",NextUSN:"200",
+        SourceBatchSHA256:strings.Repeat("c",64),SourceRecordCount:1,RecordOrdinal:0,
+        Change:records.USNChangeObservation{MajorVersion:"2",MinorVersion:"0",
+            FileIdentity:records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"42",SequenceNumber:"2"},
+            ParentIdentity:records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"1",SequenceNumber:"1"},
+            USN:"104",Timestamp:"2026-12-08T12:00:00.123456789Z",ReasonRaw:"0",SourceInfoRaw:"0",
+            SecurityID:"0",FileAttributesRaw:"0",FileNameUTF16LEBase64URL:"YQA"},
+    }}
+    if err=rawProof.add(rollingPreparedRecord{ordinal:2,source:rawSource});err!=nil{t.Fatal(err)}
+    rawEvidence:=rawProof.finish()
+    verifyRaw:=func()error{
+        t.Helper()
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e}
+        defer tx.Rollback(context.Background())
+        return verifyASA1RawUSNSnapshot(ctx,tx,first.SQLBatchID,input.Ready.ReceiptSHA256,"test.invalid",rawEvidence)
+    }
+    if err=verifyRaw();err!=nil{t.Fatalf("exact raw typed proof: %v",err)}
+    for _,mutation:=range []struct{change,restore string}{
+        {"file_reference_number=43","file_reference_number=42"},
+        {"parent_reference_number=2","parent_reference_number=1"},
+        {"file_sequence_number=3","file_sequence_number=2"},
+        {"reason_raw=256","reason_raw=0"},
+        {"source_info_raw=1","source_info_raw=0"},
+        {"security_id=1","security_id=0"},
+        {"file_attributes_raw=1","file_attributes_raw=0"},
+        {"file_name_utf16le=decode('6200','hex')","file_name_utf16le=decode('6100','hex')"},
+        {"event_timestamp=event_timestamp+interval '1 microsecond'","event_timestamp=event_timestamp-interval '1 microsecond'"},
+        {"journal_id=2","journal_id=1"},
+        {"source_record_id="+strconv.FormatInt(hID,10),"source_record_id="+strconv.FormatInt(cID,10)},
+    }{
+        // Disposable CI fault injection only. Each probe preserves count.
+        if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_change SET "+mutation.change+" WHERE source_record_id=$1",cID);err!=nil{t.Fatal(err)}
+        if err=verifyRaw();err==nil{t.Fatalf("typed mutation passed: %s",mutation.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi.usn_volume_change SET "+mutation.restore+" WHERE source_id='test.invalid'");err!=nil{t.Fatal(err)}
+    }
+    if err=verifyRaw();err!=nil{t.Fatal(err)}
+        demand:=c1V1Demand{interval:c1V1Interval{"volume-test","1","100","200",strings.Repeat("c",64)},volume:records.VolumeIdentity{MethodVersion:"volume-method",VolumeGUID:"volume-guid",VolumeSerial:"123"},identity:records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"42",SequenceNumber:"2"},triggers:[]string{"104"},counts:map[string]int64{"104":1}}
     check:=func(batch int64,d c1V1Demand)error{
         t.Helper()
         tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
