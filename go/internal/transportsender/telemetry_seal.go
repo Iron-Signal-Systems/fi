@@ -88,6 +88,14 @@ func StageTelemetryGeneration(ctx context.Context,r TelemetrySealRoute,cfg Gener
  claim,found,err:=nextIndependentClaimAccounted(ctx,r.Spool,r.ClaimRoot,cfg.SourceID,maximum,nil,a)
  if err!=nil||!found{return zero,false,err}
  if !claim.DirectPool{return zero,false,errors.New("FI telemetry: non-direct claim")}
+ // A committed ACK can be followed by interrupted original retirement.
+ // Do not re-read missing original files or ever re-sign an ACKed claim.
+ dir:=independentClaimDir(r.ClaimRoot)
+ if prior,err:=readIndependentDelivery(dir,claim);err==nil{
+  g,transfer,err:=readTelemetrySealed(ctx,r,claim)
+  if err!=nil||transfer!=prior.Transfer{return zero,false,errors.Join(err,errors.New("FI telemetry: acknowledged generation differs"))}
+  return g,true,nil
+ }else if !errors.Is(err,os.ErrNotExist){return zero,false,err}
  if err:=verifyTelemetryClaimRecords(ctx,r.Spool,claim);err!=nil{return zero,false,err}
  final:=filepath.Join(r.Sealed,"generation-"+claim.GenerationID)
  readback:=func()(TransportGeneration,bool,error){

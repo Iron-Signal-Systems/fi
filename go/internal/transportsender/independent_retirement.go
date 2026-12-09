@@ -57,6 +57,13 @@ func publishIndependentRetirementArtifact(a independentRetirementArtifact)error{
 // spool/lock ACLs and same-volume identity before enabling this operation.
 func CompleteIndependentClaim(ctx context.Context,source,root,sourceID string)(string,error){
  if ctx==nil{return "",errors.New("FI retirement requires context")}
+ c,err:=loadIndependentClaimIntent(independentClaimDir(root))
+ if err!=nil{return "",err}
+ return completeIndependentClaimWithSealed(ctx,source,root,sourceID,filepath.Join(independentClaimDir(root),"sealed","generation-"+c.GenerationID))
+}
+
+func completeIndependentClaimWithSealed(ctx context.Context,source,root,sourceID,sealedPath string)(string,error){
+ if ctx==nil{return "",errors.New("FI retirement requires context")}
  if err:=ctx.Err();err!=nil{return "",err}
  if err:=verifyIndependentClaimRoots(source,root);err!=nil{return "",err}
  dir:=independentClaimDir(root)
@@ -66,7 +73,8 @@ func CompleteIndependentClaim(ctx context.Context,source,root,sourceID string)(s
  if err:=verifyIndependentClaimSource(c,source);err!=nil{return "",err}
  d,err:=readIndependentDelivery(dir,c)
  if err!=nil{return "",fmt.Errorf("no exact durable independent acknowledgement: %w",err)}
- sealed,err:=transportgeneration.LoadSealedGeneration(filepath.Join(dir,"sealed","generation-"+c.GenerationID))
+ if filepath.Base(sealedPath)!="generation-"+c.GenerationID{return "",errors.New("FI retirement sealed generation identity differs")}
+ sealed,err:=transportgeneration.LoadSealedGeneration(sealedPath)
  if err!=nil{return "",err}
  transfer,err:=transportgeneration.WritePublishedGeneration(io.Discard,sealed)
  if err!=nil{return "",err}

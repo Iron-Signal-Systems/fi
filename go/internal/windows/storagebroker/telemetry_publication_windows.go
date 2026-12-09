@@ -52,3 +52,15 @@ func(p *TelemetryPublication) PrepareSignedGeneration(ctx context.Context,cfg tr
  if p==nil||p.sealAccounting==nil||cfg.SourceID!=p.sourceID{return transportsender.TransportGeneration{},false,ficustody.ErrAccountingAccess}
  return transportsender.StageTelemetryGeneration(ctx,transportsender.TelemetrySealRoute{Spool:p.paths.Spool,ClaimRoot:p.paths.ClaimRoot,Sealed:p.paths.Sealed},cfg,p.sealAccounting)
 }
+
+
+// DeliverSignedGeneration requires the caller's separately approved
+// telemetry-peer opener. It cannot select the standard evidence endpoint.
+func(p *TelemetryPublication) DeliverSignedGeneration(ctx context.Context,open transportsender.OpenTelemetryPeer)(transportsender.GenerationTransportTransactionResult,error){
+ if p==nil||p.sealAccounting==nil{return transportsender.GenerationTransportTransactionResult{},ficustody.ErrAccountingAccess}
+ return transportsender.DeliverTelemetryGeneration(ctx,transportsender.TelemetrySealRoute{Spool:p.paths.Spool,ClaimRoot:p.paths.ClaimRoot,Sealed:p.paths.Sealed},p.sourceID,p.sealAccounting,open)
+}
+func(p *TelemetryPublication) RetireAcknowledged(ctx context.Context)(string,error){
+ if p==nil||p.sealAccounting==nil{return "",ficustody.ErrAccountingAccess}
+ return transportsender.RetireAcknowledgedTelemetry(ctx,transportsender.TelemetrySealRoute{Spool:p.paths.Spool,ClaimRoot:p.paths.ClaimRoot,Sealed:p.paths.Sealed},p.sourceID)
+}
