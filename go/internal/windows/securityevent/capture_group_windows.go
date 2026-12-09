@@ -266,6 +266,14 @@ func(p *CaptureProcessor) publishFrozenGroup(ctx context.Context,v capturedGroup
   if fresh{if err:=p.writeProcessing(p.groupStagePath(),v,capturedStageLimit);err!=nil{return nil,err}}
   return p.publishReplay(ctx,g)
  }
+ if p.lane.HasSpillover(){
+  // The original frozen preparation remains on the working volume.
+  // Admit the whole payload on exactly one route before writing it.
+  return p.lane.PublishRoutedReplayTransaction(ctx,g,func()error{
+   if !fresh{return nil}
+   return p.writeProcessing(p.groupStagePath(),v,capturedStageLimit)
+  })
+ }
  peak,err:=p.lane.ReplayOutstandingPeak(g)
  if err!=nil{return nil,p.capacity.Fail(err)}
  if fresh{

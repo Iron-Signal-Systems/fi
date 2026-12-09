@@ -22,6 +22,7 @@ type AccountedLane struct{
  capacity BatchCapacityAuthority
  releaseCapacity *BatchCapacityAuthority
  releaseMu sync.Mutex
+ replayMu sync.Mutex
  streamingTargetBatchBytes int64
  spillover *AccountedLane
  capacityDenied func(error)bool
@@ -67,6 +68,8 @@ func(l *AccountedLane) NewTaskWriter(collector CollectorIdentity)(*Writer,error)
  p:=l.policy
  return l.newRoutedWriter(p,collector)
 }
+// HasSpillover reports the admitted route contract, not current capacity.
+func(l *AccountedLane) HasSpillover()bool{return l!=nil&&l.spillover!=nil}
 func(l *AccountedLane) ReplayLimits()ReplayLimits{
  return ReplayLimits{l.policy.MaxBatchRecords,l.policy.MaxRecordBytes,l.policy.TargetBatchBytes}
 }
@@ -74,6 +77,7 @@ func(l *AccountedLane) PublishReplay(ctx context.Context,g ReplayGroup)([]Releas
  if l==nil||ctx==nil{return nil,ErrBatchCapacityAuthority}
  if !laneAdmitted(l){return nil,ErrBatchCapacityAuthority}
  if g.Limits!=l.ReplayLimits(){return nil,errors.New("FI replay limits differ from admitted lane")}
+ if l.spillover!=nil{return l.PublishRoutedReplayTransaction(ctx,g,func()error{return nil})}
  return publishReplayGroupAccounted(ctx,l.policy.Directory,g,&l.capacity)
 }
 
