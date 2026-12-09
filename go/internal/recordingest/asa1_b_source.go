@@ -37,6 +37,7 @@ type asa1SourceEvidence struct{
     Security asa1SecurityEvidence
     Coverage asa1CoverageEvidence
     File asa1RawUSNEvidence
+    FileChildren asa1FileChildEvidence
 }
 type asa1SourceAccumulator struct{
     h hash.Hash
@@ -120,6 +121,7 @@ func(a *asa1SourceAccumulator)finish()(asa1SourceEvidence,error){
     a.result.Security=a.security.finish()
     a.result.Coverage=a.coverage.finish()
     a.result.File=a.file.finish()
+    a.result.FileChildren=a.file.children.finish()
     a.h=nil
     return a.result,nil
 }
@@ -211,6 +213,7 @@ func verifyASA1SourceOnLocalSQL(ctx context.Context,dsn string,batchID int64,e a
     if err=verifyASA1SecuritySnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Security);err!=nil{return err}
     if err=verifyASA1CoverageSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Coverage);err!=nil{return err}
     if err=verifyASA1FileSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Ready.Receipt.Original.SourceID,e.File);err!=nil{return err}
+    if err=verifyASA1FileChildrenSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.FileChildren);err!=nil{return err}
     return tx.Commit(ctx)
 }
 func(e asa1SourceEvidence)digest()string{return hex.EncodeToString(e.Commitment[:])}

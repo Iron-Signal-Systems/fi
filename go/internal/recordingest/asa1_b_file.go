@@ -23,9 +23,10 @@ type asa1FileAccumulator struct{
     h hash.Hash
     source string
     count int64
+    children *asa1FileChildAccumulator
 }
 func newASA1FileAccumulator(receipt,source string)*asa1FileAccumulator{
-    a:=&asa1FileAccumulator{h:sha256.New(),source:source}
+    a:=&asa1FileAccumulator{h:sha256.New(),source:source,children:newASA1FileChildAccumulator(receipt)}
     asa1MetadataDomain(a.h,"file-parent-metadata",receipt)
     return a
 }
@@ -82,7 +83,7 @@ func(a *asa1FileAccumulator)add(r rollingPreparedRecord)error{
         num(m.LogicalSize),num(m.AllocatedSize),ts(m.CreationTime),ts(m.LastWriteTime),ts(m.ChangeTime),ts(m.LastAccessTime),num(m.RawAttributes),num(m.LinkCount)}
     asa1FileHash(a.h,r.ordinal,kind,fields)
     a.count++
-    return nil
+    return a.children.add(r.ordinal,kind,p)
 }
 func(a *asa1FileAccumulator)finish()asa1RawUSNEvidence{
     e:=asa1RawUSNEvidence{Rows:a.count};copy(e.Commitment[:],a.h.Sum(nil));return e

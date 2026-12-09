@@ -423,18 +423,23 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if _,err=conn.Exec(ctx,"UPDATE fi.source_record SET scope_id=$1 WHERE source_record_id=$2",backlogFileScope,fileID);err!=nil{t.Fatal(err)}
     fv,err:=backlogFileObservation(10,"2026-12-08T12:00:03.123456000Z")
     if err!=nil{t.Fatal(err)}
+    fv.NTFS.ObservationStatus=records.ObservationChangedDuringCollection
+    fv.NTFS.Warnings=[]records.ObservationWarning{{Code:"MetadataChangedDuringCollection",Detail:"fixture"}}
     fp,err:=validateSourceFileObservation(fv.NTFS)
     if err!=nil{t.Fatal(err)}
     fileSource:=SourceRecord{Record:spool.Record{RecordKind:"FileObservation",ScopeID:backlogFileScope},privateC1ValidatedFile:fp,RecordBytes:100}
     fa:=newASA1FileAccumulator(input.Ready.ReceiptSHA256,"test.invalid")
     if err=fa.add(rollingPreparedRecord{ordinal:8,source:fileSource});err!=nil{t.Fatal(err)}
     fe:=fa.finish()
+    fce:=fa.children.finish()
     txFile,err:=conn.Begin(ctx)
     if err!=nil{t.Fatal(err)}
     br,err:=fileBulkRecordFromValidatedSource("test.invalid",fileID,8,fp,fv.NTFS.ContentHashes,100)
     if err!=nil{_ =txFile.Rollback(context.Background());t.Fatal(err)}
     pp,mm,err:=prepareFileObservationBulk(ctx,txFile,br)
-    if err==nil{err=copyFileBulkRelationalRows(ctx,txFile,[]fileObservationBulkPrepared{{record:br,parent:pp,metadata:mm}},nil)}
+    preparedFile:=[]fileObservationBulkPrepared{{record:br,parent:pp,metadata:mm}}
+    if err==nil{err=copyFileBulkRelationalRows(ctx,txFile,preparedFile,nil)}
+    if err==nil{err=copyFileObservationBulkChildren(ctx,txFile,preparedFile,nil)}
     if err!=nil{_ =txFile.Rollback(context.Background());t.Fatal(err)}
     if err=txFile.Commit(ctx);err!=nil{t.Fatal(err)}
     proveFile:=func()error{
@@ -457,6 +462,29 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if err=proveFile();err==nil{t.Fatal("wrong resolved File identity passed")}
     if _,err=conn.Exec(ctx,"UPDATE fi.ntfs_object SET file_reference_number=1010 WHERE ntfs_object_id=(SELECT ntfs_object_id FROM fi.file_observation WHERE source_record_id=$1)",fileID);err!=nil{t.Fatal(err)}
     if err=proveFile();err!=nil{t.Fatal(err)}
+    proveFileChildren:=func()error{
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e};defer tx.Rollback(context.Background())
+        return verifyASA1FileChildrenSnapshot(ctx,tx,first.SQLBatchID,input.Ready.ReceiptSHA256,fce)
+    }
+    if err=proveFileChildren();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{table,change,restore string}{
+        {"content_hash_observation","sha256=decode(repeat('a',64),'hex')","sha256=decode('"+fv.ContentHashes.SHA256+"','hex')"},
+        {"content_prefix_observation","prefix_bytes=set_byte(prefix_bytes,0,65)","prefix_bytes=set_byte(prefix_bytes,0,48)"},
+        {"stream_observation","logical_size=17","logical_size=16"},
+        {"stream_observation","stream_ordinal=2","stream_ordinal=1"},
+        {"observation_warning","detail='wrong'","detail='fixture'"},
+        {"observation_warning","detail=NULL","detail='fixture'"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1",fileID);err!=nil{t.Fatal(err)}
+        if err=proveFileChildren();err==nil{t.Fatalf("File child corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1",fileID);err!=nil{t.Fatal(err)}
+    }
+    if err=proveFileChildren();err!=nil{t.Fatal(err)}
+    if _,err=conn.Exec(ctx,"DELETE FROM fi.observation_warning WHERE source_record_id=$1",fileID);err!=nil{t.Fatal(err)}
+    if err=proveFileChildren();err==nil{t.Fatal("missing warning passed")}
+    if _,err=conn.Exec(ctx,"INSERT INTO fi.observation_warning(source_record_id,warning_ordinal,code,detail) VALUES($1,1,'MetadataChangedDuringCollection','fixture')",fileID);err!=nil{t.Fatal(err)}
+    if err=proveFileChildren();err!=nil{t.Fatal(err)}
     var observationID int64
     err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
       VALUES($1,1,'fi-spool-record/0.1','USNSelectiveObservation','governed-test',now(),10,decode(repeat('f',64),'hex'),'test') RETURNING source_record_id`,childID).Scan(&observationID)
