@@ -171,7 +171,11 @@ func ReadOperationalEvents(service string,after uint64,limit int)([]OperationalE
 func ReadOperationalEventsThrough(service string,after,through uint64,limit int)([]OperationalEvent,bool,error){
  if !Supported(service)||limit<1||limit>256||after>through{return nil,false,errors.New("invalid FI operational event query")}
  channel,_:=syscall.UTF16PtrFromString("Application")
- expression,_:=syscall.UTF16PtrFromString(fmt.Sprintf("*[System[Provider[@Name='%s'] and EventID=7104 and EventRecordID > %d and EventRecordID <= %d]]",service,after,through))
+ expressionText:=fmt.Sprintf("*[System[Provider[@Name='%s'] and EventID=7104 and EventRecordID > %d and EventRecordID <= %d]]",service,after,through)
+ // Preserve the original unbounded readback query. XPath's numeric
+ // range need not represent the unsigned sentinel exactly.
+ if through==^uint64(0){expressionText=fmt.Sprintf("*[System[Provider[@Name='%s'] and EventID=7104 and EventRecordID > %d]]",service,after)}
+ expression,_:=syscall.UTF16PtrFromString(expressionText)
  h,_,e:=query.Call(0,uintptr(unsafe.Pointer(channel)),uintptr(unsafe.Pointer(expression)),0x101)
  if h==0{return nil,false,fmt.Errorf("FI operational EvtQuery: %v",e)}
  defer closeEvent.Call(h)
