@@ -14,6 +14,7 @@ import (
     "io"
 
     "github.com/Iron-Signal-Systems/fi/go/internal/generationrecorder"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
 )
 
 // ASA-1 preparation consumes original signed bytes through the existing
@@ -51,6 +52,15 @@ func rollingPreparedFromLine(line privateParallelLine,ordinal int64)(rollingPrep
         p,err:=prepareSecurityBulkRecord(ordinal,line.source,line.source.RecordDigest[:])
         if err!=nil{return rollingPreparedRecord{},err}
         proof=&p;selected=true
+    }
+    // Native coverage fallback shares its validated typed value with A.
+    if line.headerKind=="WindowsSecurityCoverage" && line.source.PrivateFamilyP3Coverage==nil {
+        var v records.WindowsSecurityCoverageObservation
+        if err:=decodeStrictPayload(line.source.Record.Payload,&v);err!=nil{return rollingPreparedRecord{},err}
+        if err:=records.ValidateWindowsSecurityCoverageObservation(v);err!=nil{return rollingPreparedRecord{},err}
+        at,err:=parseRFC3339(v.ObservedAt,"windows_security_coverage.observed_at")
+        if err!=nil{return rollingPreparedRecord{},err}
+        line.source.PrivateFamilyP3Coverage=&privateFamilyP3CoverageValue{value:v,observedAt:at}
     }
     return rollingPreparedRecord{ordinal:ordinal,family:family,source:line.source,selectedSinglePass:selected,security:proof},nil
 }

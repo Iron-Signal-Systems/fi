@@ -361,6 +361,42 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1"+m.where,securityID);err!=nil{t.Fatal(err)}
     }
     if err=proveSecurity();err!=nil{t.Fatal(err)}
+    // B coverage is derived from the typed original, not COPY row values.
+    coverageID:=parent(6,"WindowsSecurityCoverage")
+    coverageAt:=time.Date(2026,12,8,12,0,3,123456000,time.UTC)
+    policy:=records.WindowsSecurityAuditPolicyObservation{SubcategoryGUID:"{11111111-1111-1111-1111-111111111111}",AuditingInformation:"Success",SuccessEnabled:true}
+    cv:=records.WindowsSecurityCoverageObservation{ObservedAt:coverageAt.Format(time.RFC3339Nano),CollectionMethod:records.WindowsSecurityCollectionMethod,SecurityLogReadable:true,Status:records.WindowsSecurityCoverageReady,
+        FileSystemPolicy:policy,HandleManipulationPolicy:policy,DetailedFileSharePolicy:policy,AuditPolicyChangePolicy:policy,
+        Roots:[]records.WindowsSecurityRootAuditCoverage{{ScopeID:"root-a",GovernedRoot:"root-1",SACLState:"Present",RecommendedChangeAuditPresent:true},{ScopeID:"root-b",GovernedRoot:"root-2",SACLState:"Error",ReasonCode:"NotKnown"}}}
+    cv.AuditPolicyChangePolicy.ReasonCode="fixture"
+    coverageSource:=SourceRecord{Record:spool.Record{RecordKind:"WindowsSecurityCoverage",ScopeID:"volume-test"},RecordBytes:100,PrivateFamilyP3Coverage:&privateFamilyP3CoverageValue{value:cv,observedAt:coverageAt}}
+    ca:=newASA1CoverageAccumulator(input.Ready.ReceiptSHA256)
+    if err=ca.add(rollingPreparedRecord{ordinal:6,source:coverageSource});err!=nil{t.Fatal(err)}
+    ce:=ca.finish()
+    ctxCoverage,err:=conn.Begin(ctx)
+    if err!=nil{t.Fatal(err)}
+    cb:=newSecurityCoverageBulkState(&ingestStageProfile{})
+    if err=cb.add(ctx,ctxCoverage,coverageID,coverageSource);err==nil{err=cb.flush(ctx,ctxCoverage)}
+    if err!=nil{_ =ctxCoverage.Rollback(context.Background());t.Fatal(err)}
+    if err=ctxCoverage.Commit(ctx);err!=nil{t.Fatal(err)}
+    proveCoverage:=func()error{
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e};defer tx.Rollback(context.Background())
+        return verifyASA1CoverageSnapshot(ctx,tx,first.SQLBatchID,input.Ready.ReceiptSHA256,ce)
+    }
+    if err=proveCoverage();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{table,change,restore,where string}{
+        {"windows_security_coverage","security_log_readable=false","security_log_readable=true",""},
+        {"windows_security_audit_policy","success_enabled=false","success_enabled=true"," AND policy_kind='FileSystem'"},
+        {"windows_security_audit_policy","reason_code='changed'","reason_code='fixture'"," AND policy_kind='AuditPolicyChange'"},
+        {"windows_security_root_coverage","governed_root='wrong'","governed_root='root-1'"," AND root_ordinal=1"},
+        {"windows_security_root_coverage","root_ordinal=3","root_ordinal=2"," AND scope_id='root-b'"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1"+m.where,coverageID);err!=nil{t.Fatal(err)}
+        if err=proveCoverage();err==nil{t.Fatalf("Coverage corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1"+m.where,coverageID);err!=nil{t.Fatal(err)}
+    }
+    if err=proveCoverage();err!=nil{t.Fatal(err)}
     var observationID int64
     err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
       VALUES($1,1,'fi-spool-record/0.1','USNSelectiveObservation','governed-test',now(),10,decode(repeat('f',64),'hex'),'test') RETURNING source_record_id`,childID).Scan(&observationID)
