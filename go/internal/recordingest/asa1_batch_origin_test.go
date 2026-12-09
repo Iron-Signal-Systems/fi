@@ -50,12 +50,12 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // Rollback without native evidence is reversible.
     exec(asa1BatchOriginRollback)
     exec(asa1BatchOriginCandidate)
-    e:=transportgeneration.BatchInventoryEntry{BatchID:"fixture",DataBytes:170,DataSHA256:strings.Repeat("1",64),ManifestBytes:200,ManifestSHA256:strings.Repeat("2",64)}
+    e:=transportgeneration.BatchInventoryEntry{BatchID:"fixture",DataBytes:180,DataSHA256:strings.Repeat("1",64),ManifestBytes:200,ManifestSHA256:strings.Repeat("2",64)}
     signed:=transportgeneration.SignedBatchInventory{Inventory:transportgeneration.BatchInventory{Version:transportgeneration.BatchInventoryVersion,SourceID:"test.invalid",EnvelopeID:"test",Batches:[]transportgeneration.BatchInventoryEntry{e}}}
     raw,_:=json.Marshal(signed);ph:=sha256.Sum256(raw)
-    r:=generationrecorder.RollingRecordedReceipt{Version:generationrecorder.RollingRecordedVersion,Original:transportgeneration.RollingOriginalReceipt{Version:"fi-rolling-original/1",SourceID:"test.invalid",Entry:e,ProofSHA256:hex.EncodeToString(ph[:])},Records:17,DataBytes:170}
+    r:=generationrecorder.RollingRecordedReceipt{Version:generationrecorder.RollingRecordedVersion,Original:transportgeneration.RollingOriginalReceipt{Version:"fi-rolling-original/1",SourceID:"test.invalid",Entry:e,ProofSHA256:hex.EncodeToString(ph[:])},Records:18,DataBytes:180}
     receipt:=func(r generationrecorder.RollingRecordedReceipt)generationrecorder.RollingReadyEntry{raw,_:=json.Marshal(r);h:=sha256.Sum256(append(raw,'\n'));return generationrecorder.RollingReadyEntry{Receipt:r,ReceiptSHA256:hex.EncodeToString(h[:])}}
-    m:=spool.Manifest{Version:spool.ManifestVersion,BatchID:e.BatchID,TargetBatchSize:17,RecordCount:17,DataBytes:170,DataSHA256:e.DataSHA256,DataFile:"batch-fixture.jsonl",Collector:spool.CollectorIdentity{ExecutablePath:"fixture.exe",ExecutableSHA256:strings.Repeat("3",64)},CreatedAt:"2026-12-08T12:00:00.123456Z",CompletedAt:"2026-12-08T12:00:01.123456Z"}
+    m:=spool.Manifest{Version:spool.ManifestVersion,BatchID:e.BatchID,TargetBatchSize:18,RecordCount:18,DataBytes:180,DataSHA256:e.DataSHA256,DataFile:"batch-fixture.jsonl",Collector:spool.CollectorIdentity{ExecutablePath:"fixture.exe",ExecutableSHA256:strings.Repeat("3",64)},CreatedAt:"2026-12-08T12:00:00.123456Z",CompletedAt:"2026-12-08T12:00:01.123456Z"}
     input:=generationrecorder.RollingPreparedInput{Ready:receipt(r),Manifest:m,SignedInventory:signed}
     run:=func(in generationrecorder.RollingPreparedInput,commit bool)(asa1BatchRegistration,error){
         t.Helper()
@@ -83,7 +83,7 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // read-only PostgreSQL snapshot and a same-count field mutation.
     accumulator,err:=newASA1SourceAccumulator(input)
     if err!=nil{t.Fatal(err)}
-    for ordinal:=int64(1);ordinal<=17;ordinal++{
+    for ordinal:=int64(1);ordinal<=18;ordinal++{
         raw:=[]byte("012345678\n")
         var source SourceRecord
         source.Record=spool.Record{Version:SpoolRecordVersion,RecordKind:"CollectorIdentity",ScopeID:"proof-scope"}
@@ -607,6 +607,21 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
             if err=copyState.flush(copyCtx,txSupport);err!=nil{t.Fatal(err)}
         }else if err=ProjectSourceRecord(ctx,txSupport,"test.invalid",baselineIDs[i],src);err!=nil{t.Fatal(err)}
     }
+    gapUSN:=records.USNContinuityGapObservation{ObservedAt:observedSupport,CollectionMethod:records.WindowsUSNCollectionMethod,
+        ScopeID:baseScope,GovernedRoot:"C:/fixture",ReasonCode:"JournalChanged",CheckpointJournalID:"18446744073709551615",CheckpointNextUSN:"100",
+        CurrentJournalID:"18446744073709551614",CurrentFirstUSN:"200",CurrentLowestValidUSN:"190",CurrentNextUSN:"300",
+        CoverageState:records.USNContinuityGapCoverageIncomplete,ReconciliationAction:records.USNContinuityGapReconcileBaselineAndCatchUp}
+    gapRawUSN,err:=json.Marshal(gapUSN);if err!=nil{t.Fatal(err)}
+    gapSrcUSN:=SourceRecord{Record:spool.Record{RecordKind:"USNContinuityGap",ScopeID:baseScope,Payload:gapRawUSN}}
+    if err=prepareASA1Support(&gapSrcUSN);err!=nil{t.Fatal(err)}
+    wrongGap:=gapSrcUSN;wrongGap.Record.ScopeID="wrong-scope"
+    if err=prepareASA1Support(&wrongGap);err==nil{t.Fatal("USN gap rebound to wrong envelope")}
+    var gapUSNID int64
+    err=txSupport.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
+         VALUES($1,18,'fi-spool-record/0.1','USNContinuityGap',$2,now(),10,decode(repeat('b',64),'hex'),'test') RETURNING source_record_id`,first.SQLBatchID,baseScope).Scan(&gapUSNID)
+    if err!=nil{t.Fatal(err)}
+    if err=support.add(rollingPreparedRecord{ordinal:18,source:gapSrcUSN});err!=nil{t.Fatal(err)}
+    if err=ProjectSourceRecord(ctx,txSupport,"test.invalid",gapUSNID,gapSrcUSN);err!=nil{t.Fatal(err)}
     if err=txSupport.Commit(ctx);err!=nil{t.Fatal(err)}
     supportEvidence:=support.finish()
     proveSupport:=func()error{
@@ -647,6 +662,17 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1",baselineIDs[m.id]);err!=nil{t.Fatal(err)}
         if err=proveSupport();err==nil{t.Fatalf("baseline corruption passed: %s",m.change)}
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1",baselineIDs[m.id]);err!=nil{t.Fatal(err)}
+    }
+    if err=proveSupport();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{change,restore string}{
+        {"current_next_usn=301","current_next_usn=300"},
+        {"checkpoint_journal_id=18446744073709551613","checkpoint_journal_id=18446744073709551615"},
+        {"reason_code='wrong'","reason_code='JournalChanged'"},
+        {"governed_root='wrong'","governed_root='C:/fixture'"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi.usn_continuity_gap SET "+m.change+" WHERE source_record_id=$1",gapUSNID);err!=nil{t.Fatal(err)}
+        if err=proveSupport();err==nil{t.Fatalf("USN gap corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi.usn_continuity_gap SET "+m.restore+" WHERE source_record_id=$1",gapUSNID);err!=nil{t.Fatal(err)}
     }
     if err=proveSupport();err!=nil{t.Fatal(err)}
     var observationID int64

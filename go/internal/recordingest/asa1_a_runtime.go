@@ -99,11 +99,10 @@ func startASA1BatchA(ctx context.Context,c asa1AConfig,q *generationrecorder.Rol
         return nil
     }
     deliver:=func(r rollingPreparedRecord)error{
+        if err:=asa1NativeKindAdmission(r.source.Record.RecordKind);err!=nil{return err}
         // Form the source commitment before the A writer can observe this row.
         if err:=w.sourceProof.add(r);err!=nil{return err}
         switch r.source.Record.RecordKind{
-        case "USNReadBoundary","USNObjectObservation","USNContinuityGap":
-            return errors.New("ASA-1: legacy stateful USN requires native capture adaptation")
         case "USNSelectiveObservation":
             d,err:=asa1SelectiveDemand(r)
             if err!=nil{return err}

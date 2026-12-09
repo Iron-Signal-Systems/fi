@@ -155,6 +155,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		return projectSupportingSourceCollectionError(ctx, tx, sourceRecordID, value)
 
 	case "USNContinuityGap":
+        if v,ok:=record.privateASA1Support.(*records.USNContinuityGapObservation);ok&&v!=nil{return projectUSNContinuityGap(ctx,tx,sourceRecordID,*v)}
 		var value records.USNContinuityGapObservation
 		if err := decodeStrictPayload(record.Record.Payload, &value); err != nil {
 			return projectionDecodeError(record.Record.RecordKind, err)

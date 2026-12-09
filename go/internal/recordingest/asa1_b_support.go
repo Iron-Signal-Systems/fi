@@ -23,6 +23,12 @@ import(
 // projectors keep their ordinary strict decode and validation fallback.
 func prepareASA1Support(s *SourceRecord)error{
     switch s.Record.RecordKind{
+    case "USNContinuityGap":
+        var v records.USNContinuityGapObservation
+        if err:=decodeStrictPayload(s.Record.Payload,&v);err!=nil{return err}
+        if err:=records.ValidateUSNContinuityGapObservation(v);err!=nil{return err}
+        if v.ScopeID!=s.Record.ScopeID{return errors.New("ASA-1 B USN gap: original scope mismatch")}
+        s.privateASA1Support=&v
     case "ServerBaselineObservation","ServerBaselineCollectionError","ServerBaselineReceipt":
         return prepareASA1BaselineSupport(s)
     case "DirectoryPrincipalSnapshot":
@@ -80,6 +86,7 @@ const(
     asa1SupportBaselineObservation
     asa1SupportBaselineError
     asa1SupportBaselineReceipt
+    asa1SupportUSNGap
     asa1SupportKinds
 )
 type asa1SupportEvidence [asa1SupportKinds]asa1RawUSNEvidence
@@ -88,7 +95,7 @@ type asa1SupportAccumulator struct{
     counts [asa1SupportKinds]int64
     source string
 }
-var asa1SupportDomains=[asa1SupportKinds]string{"collector-identity","collector-token-group","collector-token-privilege","ntfs-collection-error","supporting-source-collection-error","directory_principal_snapshot","directory_requested_sid","directory_principal","directory_principal_class","directory_membership","directory_not_found_sid","local_principal_snapshot","local_user","local_group","local_group_membership","smb_share_snapshot","smb_share","smb_share_ace","server-baseline-observation","server-baseline-error","server-baseline-receipt"}
+var asa1SupportDomains=[asa1SupportKinds]string{"collector-identity","collector-token-group","collector-token-privilege","ntfs-collection-error","supporting-source-collection-error","directory_principal_snapshot","directory_requested_sid","directory_principal","directory_principal_class","directory_membership","directory_not_found_sid","local_principal_snapshot","local_user","local_group","local_group_membership","smb_share_snapshot","smb_share","smb_share_ace","server-baseline-observation","server-baseline-error","server-baseline-receipt","usn-continuity-gap"}
 func newASA1SupportAccumulator(receipt,source string)*asa1SupportAccumulator{
     a:=&asa1SupportAccumulator{source:source}
     for i,d:=range asa1SupportDomains{a.h[i]=sha256.New();asa1MetadataDomain(a.h[i],d,receipt)}
@@ -107,6 +114,12 @@ func asa1SupportUint(s string,bits int,optional bool)(*string,error){
 func(a *asa1SupportAccumulator)add(r rollingPreparedRecord)error{
     p,o:=asa1FilePresent,asa1FileOptional
     switch r.source.Record.RecordKind{
+    case "USNContinuityGap":
+        v,ok:=r.source.privateASA1Support.(*records.USNContinuityGapObservation)
+        if !ok||v==nil||v.ScopeID!=r.source.Record.ScopeID{return errors.New("ASA-1 B USN gap: missing original or wrong scope")}
+        at,err:=asa1BaselineTime(v.ObservedAt);if err!=nil{return err}
+        a.row(asa1SupportUSNGap,r,0,p("true"),at,p(v.CollectionMethod),p(v.ScopeID),p(v.GovernedRoot),p(v.ReasonCode),
+            p(v.CheckpointJournalID),p(v.CheckpointNextUSN),p(v.CurrentJournalID),p(v.CurrentFirstUSN),p(v.CurrentLowestValidUSN),p(v.CurrentNextUSN),p(v.CoverageState),p(v.ReconciliationAction))
     case "DirectoryPrincipalSnapshot","LocalPrincipalSnapshot","SMBShareSnapshot":
         return a.addPrincipalShare(r)
     case "ServerBaselineObservation","ServerBaselineCollectionError","ServerBaselineReceipt":
@@ -232,6 +245,12 @@ var asa1SupportReadbacks=[asa1SupportKinds]struct{kind,sql string;fields int;vec
     {"ServerBaselineObservation",asa1BaselineObservationSQL,15,false},
     {"ServerBaselineCollectionError",asa1BaselineErrorSQL,8,false},
     {"ServerBaselineReceipt",asa1BaselineReceiptSQL,21,false},
+    {"USNContinuityGap",`SELECT sr.record_ordinal::bigint,sr.record_kind,0::bigint,
+     (g.scope_id=sr.scope_id)::text,((extract(epoch FROM g.observed_at)*1000000)::bigint)::text,
+     g.collection_method,g.scope_id,g.governed_root,g.reason_code,g.checkpoint_journal_id::text,g.checkpoint_next_usn::text,
+     g.current_journal_id::text,g.current_first_usn::text,g.current_lowest_valid_usn::text,g.current_next_usn::text,g.coverage_state,g.reconciliation_action
+     FROM fi.source_record sr JOIN fi.usn_continuity_gap g USING(source_record_id)
+     WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal`,14,false},
 }
 func verifyASA1SupportSnapshot(ctx context.Context,tx pgx.Tx,batchID int64,receipt string,e asa1SupportEvidence)error{
     if ctx==nil||tx==nil||batchID<1{return errors.New("ASA-1 B support: invalid input")}

@@ -41,6 +41,7 @@ func rollingPreparedFromLine(line privateParallelLine,ordinal int64)(rollingPrep
         line.source.Record.ScopeID==""{
         return rollingPreparedRecord{},errors.New("ASA-1 preparation: signed ordinal or prepared record mismatch")
     }
+    if err:=asa1NativeKindAdmission(line.headerKind);err!=nil{return rollingPreparedRecord{},err}
     family,err:=privateP6KindFamily(line.headerKind)
     if err!=nil{return rollingPreparedRecord{},err}
     // If the legacy header-first path did not select the single-pass
@@ -138,4 +139,23 @@ func prepareRollingTypedStream(ctx context.Context,pool *privateP5Pool,r io.Read
     if err=ctx.Err();err!=nil{return rollingPreparationResult{},err}
     if result.Records!=expectedRecords||result.Bytes!=expectedBytes{return rollingPreparationResult{},errors.New("ASA-1 preparation: incomplete exact manifest totals")}
     return result,nil
+}
+
+// Native rolling admission is deliberately narrower than historical
+// generation replay. Every admitted kind has a dedicated typed B proof.
+// Old stateful read/object pairs must retain their original generation
+// dependency context; never reinterpret them as modern volume captures.
+func asa1NativeKindAdmission(kind string)error{
+    switch kind{
+    case "CollectorIdentity","DirectoryPrincipalSnapshot","LocalPrincipalSnapshot","SMBShareSnapshot",
+        "NTFSCollectionError","SupportingSourceCollectionError","FileObservation",
+        "USNContinuityGap","USNScopedCapture","USNCustodyExclusion","USNVolumeHeader","USNVolumeChange","USNSelectiveObservation",
+        "ServerBaselineObservation","ServerBaselineCollectionError","ServerBaselineReceipt",
+        "WindowsSecurityEvent","WindowsSecurityCoverage","WindowsSecurityContinuityGap":
+        return nil
+    case "USNReadBoundary","USNObjectObservation":
+        return errors.New("ASA-1: legacy stateful USN requires native capture adaptation")
+    default:
+        return fmt.Errorf("ASA-1: no reviewed native typed proof for %q",kind)
+    }
 }

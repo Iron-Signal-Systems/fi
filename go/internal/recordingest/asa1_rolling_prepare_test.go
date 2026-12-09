@@ -42,3 +42,19 @@ func TestASA1RollingPreparedIdentity(t *testing.T){
     broken.prepareErr=errors.New("typed validator rejected")
     if _,err=rollingPreparedFromLine(broken,1);!errors.Is(err,broken.prepareErr){t.Fatal("typed validation error lost")}
 }
+
+func TestASA1NativeKindAdmission(t *testing.T){
+    count:=0
+    for kind:=range supportedRecordKinds{
+        err:=asa1NativeKindAdmission(kind)
+        switch kind{
+        case "USNReadBoundary","USNObjectObservation":
+            if err==nil{t.Fatalf("legacy stateful kind admitted: %s",kind)}
+        default:
+            if err!=nil{t.Fatalf("reviewed native kind rejected: %s: %v",kind,err)}
+            count++
+        }
+    }
+    if count!=19||len(supportedRecordKinds)!=21{t.Fatalf("record-kind review changed: %d/%d",count,len(supportedRecordKinds))}
+    if err:=asa1NativeKindAdmission("UnknownFutureKind");err==nil{t.Fatal("unreviewed record admitted")}
+}
