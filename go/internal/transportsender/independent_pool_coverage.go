@@ -39,10 +39,10 @@ type PoolCheckpointCoverage struct{
 // The ACK path requires no local payload and permits normal pool draining.
 func verifyCoveredPoolClaim(ctx context.Context,pool,dir string,c IndependentClaim,r independentPoolHandoff)error{
  return verifyCoverageDuringDelivery(ctx,func()(bool,error){
-  d,err:=readIndependentDelivery(dir,c)
+  d,err:=readClosedPoolAcknowledgedTransfer(dir,c,r)
   if errors.Is(err,os.ErrNotExist){return false,nil}
   if err!=nil{return false,err}
-  if d.Transfer!=r.Transfer{return false,errors.New("FI custody coverage ACK differs from admitted transfer")}
+  if d!=r.Transfer{return false,errors.New("FI custody coverage ACK differs from admitted transfer")}
   return true,nil
  },func()error{
   p,err:=transportgeneration.LoadSealedGeneration(filepath.Join(pool,"generation-"+c.GenerationID))

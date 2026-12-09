@@ -41,3 +41,6 @@ The closed claim receipt is the authority for admission. Persist a separately bo
 
 ## Complete native session acknowledgement
 Added an isolated native session delivery helper accepting an authenticated deadline-bounded stream and immutable batch opener. It persists a compact capacity-accounted receipt only after every exact ordinal acknowledgement matches the frozen signed inventory. Interrupted sessions and capacity failure leave custody intact; retry can use already-recorded responses, and a complete durable receipt is recovered without network I/O. Legacy FIGT acknowledgements and retirement remain distinct. Runtime batch opener, native retirement authority and activation are still required. The operator permits an explicit development cutover that excludes prior sender custody; no live cleanup is performed by this change.
+
+## Native acknowledgement custody authority
+The scheduler, closed-claim validation, raw checkpoint coverage and existing broker reclamation proof now recognize a complete validated native receipt bound to the signed inventory and exact admitted transfer. A native inventory without ACK is not retirement authority. A native receipt never fabricates a FIGT ACK; mixed receipt domains and tampering fail closed. Runtime delivery activation and exact batch opener are still outstanding.

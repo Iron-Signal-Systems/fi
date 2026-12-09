@@ -110,3 +110,28 @@ func DeliverRollingClosedPoolSession(ctx context.Context,pool,sourceID string,w 
     if err!=nil||!bytes.Equal(raw,exact){return errors.Join(err,errors.New("FI rolling delivery durable readback differs"))}
     return nil
 }
+
+// readClosedPoolAcknowledgedTransfer is shared by custody coverage,
+// scheduling and broker reclamation. Both receipt domains remain distinct;
+// native proof is verified against the exact admitted claim and transfer.
+// An inventory alone never authorizes deletion. No fabricated FIGT ACK.
+func readClosedPoolAcknowledgedTransfer(dir string,c IndependentClaim,h independentPoolHandoff)(transportgeneration.TransferResult,error){
+    var zero transportgeneration.TransferResult
+    legacy,legacyErr:=readIndependentDelivery(dir,c)
+    if legacyErr!=nil&&!errors.Is(legacyErr,os.ErrNotExist){return zero,legacyErr}
+    inventory,inventoryErr:=readRollingClosedInventory(dir)
+    if errors.Is(inventoryErr,os.ErrNotExist){
+        if _,err:=os.Lstat(filepath.Join(dir,rollingDeliveryName));!errors.Is(err,os.ErrNotExist){
+            return zero,errors.Join(err,errors.New("FI native ACK without exact signed inventory"))
+        }
+        if legacyErr!=nil{return zero,legacyErr}
+        if legacy.Transfer!=h.Transfer{return zero,errors.New("FI FIGT ACK differs from admitted transfer")}
+        return legacy.Transfer,nil
+    }
+    if inventoryErr!=nil{return zero,inventoryErr}
+    if legacyErr==nil{return zero,errors.New("FI native inventory conflicts with FIGT ACK")}
+    // Match the deployed ASA-1 candidate's reviewed artifact limits.
+    if err:=validateRollingClosedInventory(c,h,inventory,512<<20,1<<20,75<<30);err!=nil{return zero,err}
+    if _,err:=readRollingDelivery(dir,inventory);err!=nil{return zero,err}
+    return h.Transfer,nil
+}

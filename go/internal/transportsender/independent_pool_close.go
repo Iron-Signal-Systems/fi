@@ -64,8 +64,8 @@ func verifyClosedPoolWork(w IndependentPoolWork,sourceID string)(string,Independ
  }
  if err:=validateGenerationTransferResult(receipt.Transfer);err!=nil{return "",c,receipt,err}
  if ok,err:=poolReceiptState(dir,poolHandoffName,receipt);err!=nil{return "",c,receipt,err}else if !ok{
-  ack,err:=readIndependentDelivery(dir,c)
-  if err!=nil||ack.Transfer!=receipt.Transfer{return "",c,receipt,errors.Join(err,errors.New("FI closed pool receipt missing handoff without exact ACK"))}
+  ack,err:=readClosedPoolAcknowledgedTransfer(dir,c,receipt)
+  if err!=nil||ack!=receipt.Transfer{return "",c,receipt,errors.Join(err,errors.New("FI closed pool receipt missing handoff without exact ACK"))}
  }
  return dir,c,receipt,nil
 }
@@ -200,9 +200,9 @@ func ReclaimClosedPoolGeneration(ctx context.Context,pool,sourceID string,w Inde
  if err:=verifyIndependentPoolRoots(w.ClaimRoot,pool);err!=nil{return err}
  dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
  if err!=nil{return err}
- d,err:=readIndependentDelivery(dir,c)
+ d,err:=readClosedPoolAcknowledgedTransfer(dir,c,receipt)
  if err!=nil{return err}
- if d.Transfer!=receipt.Transfer{return errors.New("FI pool reclamation lacks exact ACK")}
+ if d!=receipt.Transfer{return errors.New("FI pool reclamation lacks exact ACK")}
  active:=filepath.Join(pool,"generation-"+c.GenerationID)
  delivered:=filepath.Join(pool,poolDeliveredPrefix+c.GenerationID)
  if _,err:=os.Lstat(active);err==nil{

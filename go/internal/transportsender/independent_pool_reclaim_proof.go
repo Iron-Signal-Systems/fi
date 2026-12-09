@@ -44,9 +44,9 @@ func InspectAcknowledgedPoolReclamation(ctx context.Context,pool,sourceID string
  physical,err:=spool.PhysicalSpoolDir(lane.Spool)
  if err!=nil{return zero,err}
  if c.ProducerSpool!=physical{return zero,errors.New("FI pool reclamation receipt belongs to another producer spool")}
- ack,err:=readIndependentDelivery(dir,c)
+ ack,err:=readClosedPoolAcknowledgedTransfer(dir,c,receipt)
  if err!=nil{return zero,err}
- if ack.Transfer!=receipt.Transfer{return zero,errors.New("FI pool reclamation ACK does not match transfer")}
+ if ack!=receipt.Transfer{return zero,errors.New("FI pool reclamation ACK does not match transfer")}
  out:=AcknowledgedPoolReclamation{GenerationID:id,Transfer:receipt.Transfer}
  for _,entry:=range []struct{name string;exists *bool}{
   {"generation-"+id,&out.Active},{poolDeliveredPrefix+id,&out.Delivered},

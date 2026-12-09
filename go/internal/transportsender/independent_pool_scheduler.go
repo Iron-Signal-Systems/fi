@@ -315,10 +315,10 @@ func validateRecoveryCompletion(offered []IndependentPoolWork,r RecoverySessionR
 func pendingPoolWorkState(pool,sourceID string,w IndependentPoolWork,compact bool)(bool,bool,error){
  dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
  if err!=nil{return false,false,err}
- ack,err:=readIndependentDelivery(dir,c)
+ ack,err:=readClosedPoolAcknowledgedTransfer(dir,c,receipt)
  if errors.Is(err,os.ErrNotExist){return true,false,nil}
  if err!=nil{return false,false,err}
- if ack.Transfer!=receipt.Transfer{return false,false,errors.New("FI queued ACK differs from admitted transfer")}
+ if ack!=receipt.Transfer{return false,false,errors.New("FI queued ACK differs from admitted transfer")}
  for _,name:=range []string{"generation-"+w.GenerationID,poolDeliveredPrefix+w.GenerationID}{
   if _,err:=os.Lstat(filepath.Join(pool,name));err==nil{return true,true,nil}else if !errors.Is(err,os.ErrNotExist){return false,false,err}
  }
@@ -331,10 +331,10 @@ func pendingPoolWorkState(pool,sourceID string,w IndependentPoolWork,compact boo
 func poolWorkHasAcknowledgement(w IndependentPoolWork,sourceID string)(bool,error){
  dir,c,receipt,err:=verifyClosedPoolWork(w,sourceID)
  if err!=nil{return false,err}
- d,err:=readIndependentDelivery(dir,c)
+ d,err:=readClosedPoolAcknowledgedTransfer(dir,c,receipt)
  if errors.Is(err,os.ErrNotExist){return false,nil}
  if err!=nil{return false,err}
- if d.Transfer!=receipt.Transfer{return false,errors.New("FI pool ACK does not match closed transfer")}
+ if d!=receipt.Transfer{return false,errors.New("FI pool ACK does not match closed transfer")}
  return true,nil
 }
 

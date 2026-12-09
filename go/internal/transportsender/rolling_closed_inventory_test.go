@@ -74,7 +74,9 @@ func TestRollingClosedPoolInventoryDurableRetry(t *testing.T){
     if err:=deliver(rollingFixtureStream{bytes.NewReader(wire),&sent},denied);err==nil{t.Fatal("ACK capacity denial ignored")}
     if err:=deliver(rollingFixtureStream{bytes.NewReader(wire),&sent},a);err!=nil{t.Fatal(err)}
     if err:=deliver(nil,a);err!=nil{t.Fatal("durable ACK recovery:",err)}
-    if err:=ReclaimClosedPoolGeneration(ctx,pool,sourceID,work);err==nil{t.Fatal("native ACK authorized legacy retirement")}
+    if _,err:=readIndependentDelivery(dir,c);!os.IsNotExist(err){t.Fatal("native ACK created legacy receipt")}
+    if ok,err:=poolWorkHasAcknowledgement(work,sourceID);err!=nil||!ok{t.Fatal("native ACK not recognized:",err)}
+    if _,err:=InspectAcknowledgedPoolReclamation(ctx,pool,sourceID,IndependentPoolLane{ID:"fixture",Spool:source,ClaimRoot:claims},work.GenerationID);err!=nil{t.Fatal("native ACK reclaim proof:",err)}
     receipt,err:=readRollingClosedInventory(dir)
     if err!=nil{t.Fatal(err)}
     receipt.Signed.Signature[0]^=1
@@ -82,6 +84,7 @@ func TestRollingClosedPoolInventoryDurableRetry(t *testing.T){
     if err!=nil{t.Fatal(err)}
     if err:=os.WriteFile(filepath.Join(dir,rollingClosedInventoryName),raw,0600);err!=nil{t.Fatal(err)}
     if _,err:=PrepareRollingClosedPoolInventory(ctx,pool,sourceID,work,cfg,1<<20,1<<20,1<<20,a);err==nil{t.Fatal("corrupt signature silently replaced")}
+    if err:=ReclaimClosedPoolGeneration(ctx,pool,sourceID,work);err==nil{t.Fatal("tampered native receipt authorized retirement")}
     if _,err:=os.Stat(filepath.Join(pool,"generation-"+c.GenerationID));err!=nil{t.Fatal("sealed custody lost")}
 }
 
