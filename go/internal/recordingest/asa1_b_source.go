@@ -38,6 +38,7 @@ type asa1SourceEvidence struct{
     Coverage asa1CoverageEvidence
     File asa1RawUSNEvidence
     FileChildren asa1FileChildEvidence
+    Support asa1SupportEvidence
 }
 type asa1SourceAccumulator struct{
     h hash.Hash
@@ -47,6 +48,7 @@ type asa1SourceAccumulator struct{
     security *asa1SecurityAccumulator
     coverage *asa1CoverageAccumulator
     file *asa1FileAccumulator
+    support *asa1SupportAccumulator
     result asa1SourceEvidence
 }
 func newASA1SourceAccumulator(in generationrecorder.RollingPreparedInput)(*asa1SourceAccumulator,error){
@@ -64,6 +66,7 @@ func newASA1SourceAccumulator(in generationrecorder.RollingPreparedInput)(*asa1S
     a.security=newASA1SecurityAccumulator(in.Ready.ReceiptSHA256)
     a.coverage=newASA1CoverageAccumulator(in.Ready.ReceiptSHA256)
     a.file=newASA1FileAccumulator(in.Ready.ReceiptSHA256,in.Ready.Receipt.Original.SourceID)
+    a.support=newASA1SupportAccumulator(in.Ready.ReceiptSHA256)
     return a,nil
 }
 func asa1HashInt(h hash.Hash,n int64){
@@ -105,6 +108,7 @@ func(a *asa1SourceAccumulator)add(r rollingPreparedRecord)error{
     if err:=a.security.add(r);err!=nil{return err}
     if err:=a.coverage.add(r);err!=nil{return err}
     if err:=a.file.add(r);err!=nil{return err}
+    if err:=a.support.add(r);err!=nil{return err}
     asa1HashSourceRow(a.h,r.ordinal,s.Record.Version,s.Record.RecordKind,s.Record.ScopeID,s.WrittenAtUTC,n,s.RecordDigest[:])
     a.result.Records++
     a.result.Bytes+=n
@@ -122,6 +126,7 @@ func(a *asa1SourceAccumulator)finish()(asa1SourceEvidence,error){
     a.result.Coverage=a.coverage.finish()
     a.result.File=a.file.finish()
     a.result.FileChildren=a.file.children.finish()
+    a.result.Support=a.support.finish()
     a.h=nil
     return a.result,nil
 }
@@ -214,6 +219,7 @@ func verifyASA1SourceOnLocalSQL(ctx context.Context,dsn string,batchID int64,e a
     if err=verifyASA1CoverageSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Coverage);err!=nil{return err}
     if err=verifyASA1FileSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Ready.Receipt.Original.SourceID,e.File);err!=nil{return err}
     if err=verifyASA1FileChildrenSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.FileChildren);err!=nil{return err}
+    if err=verifyASA1SupportSnapshot(ctx,tx,batchID,e.Ready.ReceiptSHA256,e.Support);err!=nil{return err}
     return tx.Commit(ctx)
 }
 func(e asa1SourceEvidence)digest()string{return hex.EncodeToString(e.Commitment[:])}

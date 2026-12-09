@@ -64,6 +64,7 @@ type SourceRecord struct {
     PrivateFamilyP3File *fileObservationPayload
     PrivateFamilyP3Coverage *privateFamilyP3CoverageValue
     privateASA1SecurityGap *records.WindowsSecurityContinuityGapObservation
+    privateASA1Support any
 	Record         spool.Record
 	RawRecordBytes []byte
 	RecordBytes    int

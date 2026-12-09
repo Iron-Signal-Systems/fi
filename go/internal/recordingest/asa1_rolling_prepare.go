@@ -68,6 +68,7 @@ func rollingPreparedFromLine(line privateParallelLine,ordinal int64)(rollingPrep
         if err:=records.ValidateWindowsSecurityContinuityGapObservation(v);err!=nil{return rollingPreparedRecord{},err}
         line.source.privateASA1SecurityGap=&v
     }
+    if err:=prepareASA1Support(&line.source);err!=nil{return rollingPreparedRecord{},err}
     return rollingPreparedRecord{ordinal:ordinal,family:family,source:line.source,selectedSinglePass:selected,security:proof},nil
 }
 

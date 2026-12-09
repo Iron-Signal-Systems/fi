@@ -49,12 +49,12 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // Rollback without native evidence is reversible.
     exec(asa1BatchOriginRollback)
     exec(asa1BatchOriginCandidate)
-    e:=transportgeneration.BatchInventoryEntry{BatchID:"fixture",DataBytes:100,DataSHA256:strings.Repeat("1",64),ManifestBytes:200,ManifestSHA256:strings.Repeat("2",64)}
+    e:=transportgeneration.BatchInventoryEntry{BatchID:"fixture",DataBytes:110,DataSHA256:strings.Repeat("1",64),ManifestBytes:200,ManifestSHA256:strings.Repeat("2",64)}
     signed:=transportgeneration.SignedBatchInventory{Inventory:transportgeneration.BatchInventory{Version:transportgeneration.BatchInventoryVersion,SourceID:"test.invalid",EnvelopeID:"test",Batches:[]transportgeneration.BatchInventoryEntry{e}}}
     raw,_:=json.Marshal(signed);ph:=sha256.Sum256(raw)
-    r:=generationrecorder.RollingRecordedReceipt{Version:generationrecorder.RollingRecordedVersion,Original:transportgeneration.RollingOriginalReceipt{Version:"fi-rolling-original/1",SourceID:"test.invalid",Entry:e,ProofSHA256:hex.EncodeToString(ph[:])},Records:10,DataBytes:100}
+    r:=generationrecorder.RollingRecordedReceipt{Version:generationrecorder.RollingRecordedVersion,Original:transportgeneration.RollingOriginalReceipt{Version:"fi-rolling-original/1",SourceID:"test.invalid",Entry:e,ProofSHA256:hex.EncodeToString(ph[:])},Records:11,DataBytes:110}
     receipt:=func(r generationrecorder.RollingRecordedReceipt)generationrecorder.RollingReadyEntry{raw,_:=json.Marshal(r);h:=sha256.Sum256(append(raw,'\n'));return generationrecorder.RollingReadyEntry{Receipt:r,ReceiptSHA256:hex.EncodeToString(h[:])}}
-    m:=spool.Manifest{Version:spool.ManifestVersion,BatchID:e.BatchID,TargetBatchSize:10,RecordCount:10,DataBytes:100,DataSHA256:e.DataSHA256,DataFile:"batch-fixture.jsonl",Collector:spool.CollectorIdentity{ExecutablePath:"fixture.exe",ExecutableSHA256:strings.Repeat("3",64)},CreatedAt:"2026-12-08T12:00:00.123456Z",CompletedAt:"2026-12-08T12:00:01.123456Z"}
+    m:=spool.Manifest{Version:spool.ManifestVersion,BatchID:e.BatchID,TargetBatchSize:11,RecordCount:11,DataBytes:110,DataSHA256:e.DataSHA256,DataFile:"batch-fixture.jsonl",Collector:spool.CollectorIdentity{ExecutablePath:"fixture.exe",ExecutableSHA256:strings.Repeat("3",64)},CreatedAt:"2026-12-08T12:00:00.123456Z",CompletedAt:"2026-12-08T12:00:01.123456Z"}
     input:=generationrecorder.RollingPreparedInput{Ready:receipt(r),Manifest:m,SignedInventory:signed}
     run:=func(in generationrecorder.RollingPreparedInput,commit bool)(asa1BatchRegistration,error){
         t.Helper()
@@ -82,10 +82,11 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // read-only PostgreSQL snapshot and a same-count field mutation.
     accumulator,err:=newASA1SourceAccumulator(input)
     if err!=nil{t.Fatal(err)}
-    for ordinal:=int64(1);ordinal<=10;ordinal++{
+    for ordinal:=int64(1);ordinal<=11;ordinal++{
         raw:=[]byte("012345678\n")
         var source SourceRecord
         source.Record=spool.Record{Version:SpoolRecordVersion,RecordKind:"CollectorIdentity",ScopeID:"proof-scope"}
+        source.privateASA1Support=&records.ProcessIdentityObservation{ObservedAt:"2026-12-08T12:00:00.123456789Z",CollectionMethod:records.ProcessIdentityCollectionMethod,Computer:records.ComputerIdentity{NetBIOSName:"TEST"},Token:records.ProcessTokenObservation{User:records.TokenPrincipalObservation{SID:"S-1-5-18"},TokenTypeRaw:"1",TokenTypeName:"Primary",ElevationTypeRaw:"2",ElevationTypeName:"Full"}}
         source.WrittenAtUTC=time.Date(2026,12,8,12,0,0,123456789,time.UTC)
         source.RecordBytes=len(raw)
         source.RecordDigest=sha256.Sum256(raw)
@@ -520,6 +521,56 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if err=projectReparseObservation(ctx,restoreReparse,fileID,fv.NTFS.Reparse);err!=nil{_ =restoreReparse.Rollback(context.Background());t.Fatal(err)}
     if err=restoreReparse.Commit(ctx);err!=nil{t.Fatal(err)}
     if err=proveFileChildren();err!=nil{t.Fatal(err)}
+    // Use the original decoder and actual projector for all supporting rows.
+    support:=newASA1SupportAccumulator(input.Ready.ReceiptSHA256)
+    cvSupport:=records.ProcessIdentityObservation{ObservedAt:"2026-12-08T12:00:03.123456000Z",CollectionMethod:records.ProcessIdentityCollectionMethod,
+        Computer:records.ComputerIdentity{NetBIOSName:"TEST",DNSHostName:"test"},
+        Token:records.ProcessTokenObservation{User:records.TokenPrincipalObservation{SID:"S-1-5-18",AccountName:"SYSTEM",NameUseRaw:"5",NameUseName:"WellKnownGroup"},
+        TokenTypeRaw:"1",TokenTypeName:"Primary",ElevationTypeRaw:"2",ElevationTypeName:"Full",Elevated:true,
+        Groups:[]records.TokenGroupObservation{{Index:"0",Principal:records.TokenPrincipalObservation{SID:"S-1-5-32-544"},AttributesRaw:"4",Enabled:true},{Index:"1",Principal:records.TokenPrincipalObservation{SID:"S-1-5-32-545"},AttributesRaw:"1",Mandatory:true}},
+        Privileges:[]records.TokenPrivilegeObservation{{Index:"0",LUIDLow:"4294967295",LUIDHigh:"-1",Name:"FixturePrivilege",AttributesRaw:"2",Enabled:true}}}}
+    cases:=[]struct{kind string;value any}{
+        {"CollectorIdentity",cvSupport},
+        {"NTFSCollectionError",ntfsCollectionErrorPayload{PathDisplay:"C:/fixture",PathUTF16LEBase64URL:backlogFileUTF16Path("C:/fixture"),Error:"access denied"}},
+        {"SupportingSourceCollectionError",supportingSourceCollectionErrorPayload{Source:"Directory",Error:"offline"}},
+    }
+    var supportIDs [3]int64
+    txSupport,err:=conn.Begin(ctx)
+    if err!=nil{t.Fatal(err)}
+    for i,c:=range cases{
+        // parent() uses the connection outside the transaction, so
+        // insert source parents through this same disposable transaction.
+        ordinal:=int64(9+i)
+        err=txSupport.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
+            VALUES($1,$2,'fi-spool-record/0.1',$3,'volume-test',now(),10,decode(repeat('b',64),'hex'),'test') RETURNING source_record_id`,first.SQLBatchID,ordinal,c.kind).Scan(&supportIDs[i])
+        if err!=nil{_ =txSupport.Rollback(context.Background());t.Fatal(err)}
+        payload,e:=json.Marshal(c.value);if e!=nil{t.Fatal(e)}
+        src:=SourceRecord{Record:spool.Record{RecordKind:c.kind,ScopeID:"volume-test",Payload:payload}}
+        if err=prepareASA1Support(&src);err!=nil{t.Fatal(err)}
+        if err=support.add(rollingPreparedRecord{ordinal:ordinal,source:src});err!=nil{t.Fatal(err)}
+        if err=ProjectSourceRecord(ctx,txSupport,"test.invalid",supportIDs[i],src);err!=nil{t.Fatal(err)}
+    }
+    if err=txSupport.Commit(ctx);err!=nil{t.Fatal(err)}
+    supportEvidence:=support.finish()
+    proveSupport:=func()error{
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e};defer tx.Rollback(context.Background())
+        return verifyASA1SupportSnapshot(ctx,tx,first.SQLBatchID,input.Ready.ReceiptSHA256,supportEvidence)
+    }
+    if err=proveSupport();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{table,change,restore,where string;id int}{
+        {"collector_identity","computer_dns_domain='wrong'","computer_dns_domain=NULL","",0},
+        {"collector_token_group","attributes_raw=5","attributes_raw=4"," AND group_ordinal=0",0},
+        {"collector_token_group","group_ordinal=2","group_ordinal=1"," AND principal_sid='S-1-5-32-545'",0},
+        {"collector_token_privilege","luid_high=0","luid_high=-1","",0},
+        {"ntfs_collection_error","error_text='wrong'","error_text='access denied'","",1},
+        {"supporting_source_collection_error","source='wrong'","source='Directory'","",2},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1"+m.where,supportIDs[m.id]);err!=nil{t.Fatal(err)}
+        if err=proveSupport();err==nil{t.Fatalf("support corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1"+m.where,supportIDs[m.id]);err!=nil{t.Fatal(err)}
+    }
+    if err=proveSupport();err!=nil{t.Fatal(err)}
     var observationID int64
     err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
       VALUES($1,1,'fi-spool-record/0.1','USNSelectiveObservation','governed-test',now(),10,decode(repeat('f',64),'hex'),'test') RETURNING source_record_id`,childID).Scan(&observationID)

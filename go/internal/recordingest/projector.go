@@ -75,6 +75,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 
 	switch record.Record.RecordKind {
 	case "CollectorIdentity":
+        if v,ok:=record.privateASA1Support.(*records.ProcessIdentityObservation);ok&&v!=nil{return projectCollectorIdentity(ctx,tx,sourceRecordID,*v)}
 		var value records.ProcessIdentityObservation
 		if err := decodeStrictPayload(record.Record.Payload, &value); err != nil {
 			return projectionDecodeError(record.Record.RecordKind, err)
@@ -119,6 +120,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		return projectLocalPrincipalSnapshot(ctx, tx, sourceRecordID, value)
 
 	case "NTFSCollectionError":
+        if v,ok:=record.privateASA1Support.(*ntfsCollectionErrorPayload);ok&&v!=nil{return projectNTFSCollectionError(ctx,tx,sourceRecordID,*v)}
 		var value ntfsCollectionErrorPayload
 		if err := decodeStrictPayload(record.Record.Payload, &value); err != nil {
 			return projectionDecodeError(record.Record.RecordKind, err)
@@ -139,6 +141,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		return projectSMBShareSnapshot(ctx, tx, sourceRecordID, value)
 
 	case "SupportingSourceCollectionError":
+        if v,ok:=record.privateASA1Support.(*supportingSourceCollectionErrorPayload);ok&&v!=nil{return projectSupportingSourceCollectionError(ctx,tx,sourceRecordID,*v)}
 		var value supportingSourceCollectionErrorPayload
 		if err := decodeStrictPayload(record.Record.Payload, &value); err != nil {
 			return projectionDecodeError(record.Record.RecordKind, err)
