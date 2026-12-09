@@ -28,6 +28,8 @@ type serverBaselineObservationPayload struct{
  SourceVolumeScopeID string `json:"source_volume_scope_id"`
  Root string `json:"root"`
  Evidence fileObservationPayload `json:"evidence"`
+ // Rolling native preparation owns the same immutable evidence bytes A writes.
+ preparedNTFSJSON,preparedHashesJSON []byte
 }
 type serverBaselineCollectionErrorPayload struct{
  Version string `json:"version"`
@@ -94,8 +96,11 @@ func writeResolvedServerBaselineObservation(ctx context.Context,tx pgx.Tx,
  evidence:=p.Evidence.NTFS
  at,err:=time.Parse(time.RFC3339Nano,evidence.ObservedAt)
  if err!=nil{return err}
- ntfsJSON,err:=json.Marshal(evidence);if err!=nil{return err}
- hashesJSON,err:=json.Marshal(p.Evidence.ContentHashes);if err!=nil{return err}
+ ntfsJSON,hashesJSON:=p.preparedNTFSJSON,p.preparedHashesJSON
+ if ntfsJSON==nil||hashesJSON==nil{
+  ntfsJSON,err=json.Marshal(evidence);if err!=nil{return err}
+  hashesJSON,err=json.Marshal(p.Evidence.ContentHashes);if err!=nil{return err}
+ }
  // pgx JSONB accepts the encoded byte slices directly. Avoid allocating
  // equally sized strings and then converting them back to wire bytes.
  // Retain the exact established typed JSON representation, including
@@ -120,6 +125,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb)
 func projectServerBaselineCollectionError(ctx context.Context,tx pgx.Tx,
  sourceRecordID int64,scope string,p serverBaselineCollectionErrorPayload)error{
  if err:=validateServerBaselineCollectionError(scope,p);err!=nil{return err}
+ return writeValidatedServerBaselineError(ctx,tx,sourceRecordID,scope,p)
+}
+func writeValidatedServerBaselineError(ctx context.Context,tx pgx.Tx,sourceRecordID int64,scope string,p serverBaselineCollectionErrorPayload)error{
+ if p.SourceVolumeScopeID!=scope{return errors.New("server baseline error scope changed")}
  at,err:=time.Parse(time.RFC3339Nano,p.ObservedAt);if err!=nil{return err}
  path,err:=decodeBase64URL(p.Error.PathUTF16LEBase64URL,true,
   "server_baseline.error.path");if err!=nil{return err}

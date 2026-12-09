@@ -50,12 +50,12 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // Rollback without native evidence is reversible.
     exec(asa1BatchOriginRollback)
     exec(asa1BatchOriginCandidate)
-    e:=transportgeneration.BatchInventoryEntry{BatchID:"fixture",DataBytes:140,DataSHA256:strings.Repeat("1",64),ManifestBytes:200,ManifestSHA256:strings.Repeat("2",64)}
+    e:=transportgeneration.BatchInventoryEntry{BatchID:"fixture",DataBytes:170,DataSHA256:strings.Repeat("1",64),ManifestBytes:200,ManifestSHA256:strings.Repeat("2",64)}
     signed:=transportgeneration.SignedBatchInventory{Inventory:transportgeneration.BatchInventory{Version:transportgeneration.BatchInventoryVersion,SourceID:"test.invalid",EnvelopeID:"test",Batches:[]transportgeneration.BatchInventoryEntry{e}}}
     raw,_:=json.Marshal(signed);ph:=sha256.Sum256(raw)
-    r:=generationrecorder.RollingRecordedReceipt{Version:generationrecorder.RollingRecordedVersion,Original:transportgeneration.RollingOriginalReceipt{Version:"fi-rolling-original/1",SourceID:"test.invalid",Entry:e,ProofSHA256:hex.EncodeToString(ph[:])},Records:14,DataBytes:140}
+    r:=generationrecorder.RollingRecordedReceipt{Version:generationrecorder.RollingRecordedVersion,Original:transportgeneration.RollingOriginalReceipt{Version:"fi-rolling-original/1",SourceID:"test.invalid",Entry:e,ProofSHA256:hex.EncodeToString(ph[:])},Records:17,DataBytes:170}
     receipt:=func(r generationrecorder.RollingRecordedReceipt)generationrecorder.RollingReadyEntry{raw,_:=json.Marshal(r);h:=sha256.Sum256(append(raw,'\n'));return generationrecorder.RollingReadyEntry{Receipt:r,ReceiptSHA256:hex.EncodeToString(h[:])}}
-    m:=spool.Manifest{Version:spool.ManifestVersion,BatchID:e.BatchID,TargetBatchSize:14,RecordCount:14,DataBytes:140,DataSHA256:e.DataSHA256,DataFile:"batch-fixture.jsonl",Collector:spool.CollectorIdentity{ExecutablePath:"fixture.exe",ExecutableSHA256:strings.Repeat("3",64)},CreatedAt:"2026-12-08T12:00:00.123456Z",CompletedAt:"2026-12-08T12:00:01.123456Z"}
+    m:=spool.Manifest{Version:spool.ManifestVersion,BatchID:e.BatchID,TargetBatchSize:17,RecordCount:17,DataBytes:170,DataSHA256:e.DataSHA256,DataFile:"batch-fixture.jsonl",Collector:spool.CollectorIdentity{ExecutablePath:"fixture.exe",ExecutableSHA256:strings.Repeat("3",64)},CreatedAt:"2026-12-08T12:00:00.123456Z",CompletedAt:"2026-12-08T12:00:01.123456Z"}
     input:=generationrecorder.RollingPreparedInput{Ready:receipt(r),Manifest:m,SignedInventory:signed}
     run:=func(in generationrecorder.RollingPreparedInput,commit bool)(asa1BatchRegistration,error){
         t.Helper()
@@ -83,7 +83,7 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     // read-only PostgreSQL snapshot and a same-count field mutation.
     accumulator,err:=newASA1SourceAccumulator(input)
     if err!=nil{t.Fatal(err)}
-    for ordinal:=int64(1);ordinal<=14;ordinal++{
+    for ordinal:=int64(1);ordinal<=17;ordinal++{
         raw:=[]byte("012345678\n")
         var source SourceRecord
         source.Record=spool.Record{Version:SpoolRecordVersion,RecordKind:"CollectorIdentity",ScopeID:"proof-scope"}
@@ -523,7 +523,7 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if err=restoreReparse.Commit(ctx);err!=nil{t.Fatal(err)}
     if err=proveFileChildren();err!=nil{t.Fatal(err)}
     // Use the original decoder and actual projector for all supporting rows.
-    support:=newASA1SupportAccumulator(input.Ready.ReceiptSHA256)
+    support:=newASA1SupportAccumulator(input.Ready.ReceiptSHA256,"test.invalid")
     cvSupport:=records.ProcessIdentityObservation{ObservedAt:"2026-12-08T12:00:03.123456000Z",CollectionMethod:records.ProcessIdentityCollectionMethod,
         Computer:records.ComputerIdentity{NetBIOSName:"TEST",DNSHostName:"test"},
         Token:records.ProcessTokenObservation{User:records.TokenPrincipalObservation{SID:"S-1-5-18",AccountName:"SYSTEM",NameUseRaw:"5",NameUseName:"WellKnownGroup"},
@@ -576,6 +576,37 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if err=support.add(rollingPreparedRecord{ordinal:ordinal,source:src});err!=nil{t.Fatal(err)}
         if err=ProjectSourceRecord(ctx,txSupport,"test.invalid",supportIDs[i],src);err!=nil{t.Fatal(err)}
     }
+    // Native baseline observation and the existing sealed Windows receipt fixture.
+    baselineSource,err:=privateC1PrepareBaselineOnce(c1BaselinePreparationFixture(t))
+    if err!=nil{t.Fatal(err)}
+    basePayload:=baselineSource.privateC1ValidatedBaseline
+    baseScope:=baselineSource.Record.ScopeID
+    errorPayload:=serverBaselineCollectionErrorPayload{Version:serverBaselineErrorVersion,RunID:basePayload.RunID,SourceVolumeScopeID:baseScope,Root:basePayload.Root,ObservedAt:observedSupport,
+        Error:ntfsCollectionErrorPayload{PathDisplay:"C:/fixture",PathUTF16LEBase64URL:backlogFileUTF16Path("C:/fixture"),Error:"denied"}}
+    receiptScope,receiptPayload:=serverBaselineWindowsPublication(t)
+    errorRaw,e:=json.Marshal(errorPayload);if e!=nil{t.Fatal(e)}
+    receiptRaw,e:=json.Marshal(receiptPayload);if e!=nil{t.Fatal(e)}
+    baselineSources:=[]SourceRecord{baselineSource,
+        {Record:spool.Record{RecordKind:"ServerBaselineCollectionError",ScopeID:baseScope,Payload:errorRaw}},
+        {Record:spool.Record{RecordKind:"ServerBaselineReceipt",ScopeID:receiptScope,Payload:receiptRaw}}}
+    var baselineIDs [3]int64
+    for i,src:=range baselineSources{
+        ordinal:=int64(15+i)
+        err=txSupport.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
+            VALUES($1,$2,'fi-spool-record/0.1',$3,$4,now(),10,decode(repeat('b',64),'hex'),'test') RETURNING source_record_id`,first.SQLBatchID,ordinal,src.Record.RecordKind,src.Record.ScopeID).Scan(&baselineIDs[i])
+        if err!=nil{t.Fatal(err)}
+        if err=prepareASA1Support(&src);err!=nil{t.Fatal(err)}
+        if err=support.add(rollingPreparedRecord{ordinal:ordinal,source:src});err!=nil{t.Fatal(err)}
+        if i==0{
+            v:=src.privateC1ValidatedBaseline
+            volume,e:=ensureNTFSVolume(ctx,txSupport,"test.invalid",v.Evidence.NTFS.VolumeIdentity);if e!=nil{t.Fatal(e)}
+            object,e:=ensureNTFSObject(ctx,txSupport,volume,v.Evidence.NTFS.ObjectIdentity);if e!=nil{t.Fatal(e)}
+            copyState:=&serverBaselineObservationCopyState{}
+            copyCtx:=context.WithValue(ctx,serverBaselineObservationCopyKey{},copyState)
+            if err=writeResolvedServerBaselineObservation(copyCtx,txSupport,baselineIDs[i],src.Record.ScopeID,*v,volume,object);err!=nil{t.Fatal(err)}
+            if err=copyState.flush(copyCtx,txSupport);err!=nil{t.Fatal(err)}
+        }else if err=ProjectSourceRecord(ctx,txSupport,"test.invalid",baselineIDs[i],src);err!=nil{t.Fatal(err)}
+    }
     if err=txSupport.Commit(ctx);err!=nil{t.Fatal(err)}
     supportEvidence:=support.finish()
     proveSupport:=func()error{
@@ -604,6 +635,18 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1"+m.where,supportIDs[m.id]);err!=nil{t.Fatal(err)}
         if err=proveSupport();err==nil{t.Fatalf("support corruption passed: %s",m.change)}
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1"+m.where,supportIDs[m.id]);err!=nil{t.Fatal(err)}
+    }
+    if err=proveSupport();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{table,change,restore string;id int}{
+        {"server_baseline_observation","ntfs_evidence=ntfs_evidence||'{\"unexpected\":null}'::jsonb","ntfs_evidence=ntfs_evidence-'unexpected'",0},
+        {"server_baseline_observation","content_hash_evidence=content_hash_evidence||'{\"unexpected\":null}'::jsonb","content_hash_evidence=content_hash_evidence-'unexpected'",0},
+        {"server_baseline_collection_error","error_text='wrong'","error_text='denied'",1},
+        {"server_baseline_receipt","original_receipt=original_receipt||'{\"unexpected\":null}'::jsonb","original_receipt=original_receipt-'unexpected'",2},
+        {"server_baseline_receipt","tasks_processed=51","tasks_processed=50",2},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1",baselineIDs[m.id]);err!=nil{t.Fatal(err)}
+        if err=proveSupport();err==nil{t.Fatalf("baseline corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1",baselineIDs[m.id]);err!=nil{t.Fatal(err)}
     }
     if err=proveSupport();err!=nil{t.Fatal(err)}
     var observationID int64

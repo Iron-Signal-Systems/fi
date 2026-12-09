@@ -66,7 +66,7 @@ func newASA1SourceAccumulator(in generationrecorder.RollingPreparedInput)(*asa1S
     a.security=newASA1SecurityAccumulator(in.Ready.ReceiptSHA256)
     a.coverage=newASA1CoverageAccumulator(in.Ready.ReceiptSHA256)
     a.file=newASA1FileAccumulator(in.Ready.ReceiptSHA256,in.Ready.Receipt.Original.SourceID)
-    a.support=newASA1SupportAccumulator(in.Ready.ReceiptSHA256)
+    a.support=newASA1SupportAccumulator(in.Ready.ReceiptSHA256,in.Ready.Receipt.Original.SourceID)
     return a,nil
 }
 func asa1HashInt(h hash.Hash,n int64){

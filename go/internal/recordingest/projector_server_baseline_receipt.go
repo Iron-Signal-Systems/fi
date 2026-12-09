@@ -120,6 +120,16 @@ func projectServerBaselineReceipt(ctx context.Context,tx pgx.Tx,sourceID string,
  sourceRecordID int64,scope string,p serverBaselinePublicationPayload)error{
  r,digest,catalog,err:=validateServerBaselineReceipt(scope,p)
  if err!=nil{return err}
+ return writeValidatedServerBaselineReceipt(ctx,tx,sourceID,sourceRecordID,scope,p,r,digest,catalog)
+}
+type asa1ValidatedBaselineReceipt struct{
+ publication serverBaselinePublicationPayload
+ sealed serverBaselineSealedReceipt
+ digest,catalog []byte
+}
+func writeValidatedServerBaselineReceipt(ctx context.Context,tx pgx.Tx,sourceID string,
+ sourceRecordID int64,scope string,p serverBaselinePublicationPayload,r serverBaselineSealedReceipt,digest,catalog []byte)error{
+ if r.Attempt.Source.CaptureScopeID!=scope{return errors.New("server baseline receipt scope changed")}
  start,err:=time.Parse(time.RFC3339Nano,r.Attempt.StartedUTC);if err!=nil{return err}
  end,err:=time.Parse(time.RFC3339Nano,r.FinishedUTC);if err!=nil{return err}
  // All file/batch acceptance is checked by independent SoR queries. This

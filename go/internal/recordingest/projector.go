@@ -217,6 +217,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
         return projectServerBaselineObservation(ctx,tx,sourceID,sourceRecordID,record.Record.ScopeID,value)
 
     case "ServerBaselineCollectionError":
+        if v,ok:=record.privateASA1Support.(*serverBaselineCollectionErrorPayload);ok&&v!=nil{return writeValidatedServerBaselineError(ctx,tx,sourceRecordID,record.Record.ScopeID,*v)}
         var value serverBaselineCollectionErrorPayload
         if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{
             return projectionDecodeError(record.Record.RecordKind,err)
@@ -224,6 +225,7 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
         return projectServerBaselineCollectionError(ctx,tx,sourceRecordID,record.Record.ScopeID,value)
 
     case "ServerBaselineReceipt":
+        if v,ok:=record.privateASA1Support.(*asa1ValidatedBaselineReceipt);ok&&v!=nil{return writeValidatedServerBaselineReceipt(ctx,tx,sourceID,sourceRecordID,record.Record.ScopeID,v.publication,v.sealed,v.digest,v.catalog)}
         var value serverBaselinePublicationPayload
         if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{
             return projectionDecodeError(record.Record.RecordKind,err)

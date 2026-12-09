@@ -23,6 +23,8 @@ import(
 // projectors keep their ordinary strict decode and validation fallback.
 func prepareASA1Support(s *SourceRecord)error{
     switch s.Record.RecordKind{
+    case "ServerBaselineObservation","ServerBaselineCollectionError","ServerBaselineReceipt":
+        return prepareASA1BaselineSupport(s)
     case "DirectoryPrincipalSnapshot":
         var v records.DirectoryPrincipalSnapshot
         if err:=decodeStrictPayload(s.Record.Payload,&v);err!=nil{return err}
@@ -75,16 +77,20 @@ const(
     asa1SupportSMB
     asa1SupportSMBShare
     asa1SupportSMBACE
+    asa1SupportBaselineObservation
+    asa1SupportBaselineError
+    asa1SupportBaselineReceipt
     asa1SupportKinds
 )
 type asa1SupportEvidence [asa1SupportKinds]asa1RawUSNEvidence
 type asa1SupportAccumulator struct{
     h [asa1SupportKinds]hash.Hash
     counts [asa1SupportKinds]int64
+    source string
 }
-var asa1SupportDomains=[asa1SupportKinds]string{"collector-identity","collector-token-group","collector-token-privilege","ntfs-collection-error","supporting-source-collection-error","directory_principal_snapshot","directory_requested_sid","directory_principal","directory_principal_class","directory_membership","directory_not_found_sid","local_principal_snapshot","local_user","local_group","local_group_membership","smb_share_snapshot","smb_share","smb_share_ace"}
-func newASA1SupportAccumulator(receipt string)*asa1SupportAccumulator{
-    a:=&asa1SupportAccumulator{}
+var asa1SupportDomains=[asa1SupportKinds]string{"collector-identity","collector-token-group","collector-token-privilege","ntfs-collection-error","supporting-source-collection-error","directory_principal_snapshot","directory_requested_sid","directory_principal","directory_principal_class","directory_membership","directory_not_found_sid","local_principal_snapshot","local_user","local_group","local_group_membership","smb_share_snapshot","smb_share","smb_share_ace","server-baseline-observation","server-baseline-error","server-baseline-receipt"}
+func newASA1SupportAccumulator(receipt,source string)*asa1SupportAccumulator{
+    a:=&asa1SupportAccumulator{source:source}
     for i,d:=range asa1SupportDomains{a.h[i]=sha256.New();asa1MetadataDomain(a.h[i],d,receipt)}
     return a
 }
@@ -103,6 +109,8 @@ func(a *asa1SupportAccumulator)add(r rollingPreparedRecord)error{
     switch r.source.Record.RecordKind{
     case "DirectoryPrincipalSnapshot","LocalPrincipalSnapshot","SMBShareSnapshot":
         return a.addPrincipalShare(r)
+    case "ServerBaselineObservation","ServerBaselineCollectionError","ServerBaselineReceipt":
+        return a.addBaseline(r)
     case "CollectorIdentity":
         v,ok:=r.source.privateASA1Support.(*records.ProcessIdentityObservation)
         if !ok||v==nil{return errors.New("ASA-1 B collector: missing validated original")}
@@ -221,6 +229,9 @@ var asa1SupportReadbacks=[asa1SupportKinds]struct{kind,sql string;fields int;vec
     x.share_ordinal::text,x.ace_ordinal::text,x.ace_type::text,x.type_name,x.flags::text,x.ace_size::text,translate(encode(x.raw_ace,'base64'),'+/='||chr(10)||chr(13),'-_'),x.access_mask::text,x.object_flags::text,x.object_type_guid::text,x.inherited_object_type_guid::text,x.sid
     FROM fi.source_record sr JOIN fi.smb_share_ace x USING(source_record_id)
     WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,x.share_ordinal,x.ace_ordinal`,12,true},
+    {"ServerBaselineObservation",asa1BaselineObservationSQL,15,false},
+    {"ServerBaselineCollectionError",asa1BaselineErrorSQL,8,false},
+    {"ServerBaselineReceipt",asa1BaselineReceiptSQL,21,false},
 }
 func verifyASA1SupportSnapshot(ctx context.Context,tx pgx.Tx,batchID int64,receipt string,e asa1SupportEvidence)error{
     if ctx==nil||tx==nil||batchID<1{return errors.New("ASA-1 B support: invalid input")}
@@ -245,6 +256,7 @@ func verifyASA1SupportRows(ctx context.Context,tx pgx.Tx,batchID int64,receipt,d
             if ordinal!=last{index=0}
             if child!=index+1{return fmt.Errorf("ASA-1 B %s: wrong child order",domain)}
         }else if ordinal==last||child!=0{return fmt.Errorf("ASA-1 B %s: duplicate parent",domain)}
+        if err=asa1NormalizeBaselineReadback(domain,fields);err!=nil{return err}
         asa1HashFileChild(h,ordinal,kind,child,fields)
         last,index=ordinal,child;count++
     }
