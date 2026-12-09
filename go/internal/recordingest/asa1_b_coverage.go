@@ -19,17 +19,18 @@ import (
 )
 
 type asa1CoverageEvidence struct {
-    Coverage, Policies, Roots asa1RawUSNEvidence
+    Coverage, Policies, Roots, Gaps asa1RawUSNEvidence
 }
 type asa1CoverageAccumulator struct {
-    coverage, policy, root hash.Hash
-    coverages, policies, roots int64
+    coverage, policy, root, gap hash.Hash
+    coverages, policies, roots, gaps int64
 }
 func newASA1CoverageAccumulator(receipt string) *asa1CoverageAccumulator {
-    a:=&asa1CoverageAccumulator{coverage:sha256.New(),policy:sha256.New(),root:sha256.New()}
+    a:=&asa1CoverageAccumulator{coverage:sha256.New(),policy:sha256.New(),root:sha256.New(),gap:sha256.New()}
     asa1MetadataDomain(a.coverage,"security-coverage",receipt)
     asa1MetadataDomain(a.policy,"security-coverage-policy",receipt)
     asa1MetadataDomain(a.root,"security-coverage-root",receipt)
+    asa1MetadataDomain(a.gap,"security-continuity-gap",receipt)
     return a
 }
 func asa1CoverageRow(h hash.Hash, ordinal, child int64, required []string, optional *string) {
@@ -42,6 +43,9 @@ func asa1CoverageReason(v string)*string {
     if v=="" {return nil};return &v
 }
 func(a *asa1CoverageAccumulator)add(r rollingPreparedRecord)error {
+    if r.source.Record.RecordKind=="WindowsSecurityContinuityGap" {
+        return a.addGap(r)
+    }
     if r.source.Record.RecordKind!="WindowsSecurityCoverage" {return nil}
     p:=r.source.PrivateFamilyP3Coverage
     if p==nil || p.observedAt.IsZero() || r.ordinal<1 {return errors.New("ASA-1 B Coverage: original typed observation required")}
@@ -69,7 +73,7 @@ func(a *asa1CoverageAccumulator)finish()asa1CoverageEvidence {
     evidence:=func(h hash.Hash,n int64)asa1RawUSNEvidence{
         e:=asa1RawUSNEvidence{Rows:n};copy(e.Commitment[:],h.Sum(nil));return e
     }
-    return asa1CoverageEvidence{evidence(a.coverage,a.coverages),evidence(a.policy,a.policies),evidence(a.root,a.roots)}
+    return asa1CoverageEvidence{evidence(a.coverage,a.coverages),evidence(a.policy,a.policies),evidence(a.root,a.roots),evidence(a.gap,a.gaps)}
 }
 const asa1CoverageReadbackSQL=`
 SELECT sr.record_ordinal::bigint,sr.record_kind,0::bigint,
@@ -95,16 +99,17 @@ func verifyASA1CoverageSnapshot(ctx context.Context,tx pgx.Tx,batchID int64,rece
     if ctx==nil||tx==nil||batchID<1||e.Coverage.Rows<0||e.Policies.Rows<0||e.Policies.Rows/4!=e.Coverage.Rows||e.Policies.Rows%4!=0{
         return errors.New("ASA-1 B Coverage: invalid evidence")
     }
-    for _,p:=range []struct{domain,query string; fields int; parent bool; evidence asa1RawUSNEvidence}{
-        {"security-coverage",asa1CoverageReadbackSQL,4,true,e.Coverage},
-        {"security-coverage-policy",asa1CoveragePolicyReadbackSQL,5,false,e.Policies},
-        {"security-coverage-root",asa1CoverageRootReadbackSQL,5,false,e.Roots},
+    for _,p:=range []struct{domain,query,kind string; fields int; parent bool; evidence asa1RawUSNEvidence}{
+        {"security-coverage",asa1CoverageReadbackSQL,"WindowsSecurityCoverage",4,true,e.Coverage},
+        {"security-coverage-policy",asa1CoveragePolicyReadbackSQL,"WindowsSecurityCoverage",5,false,e.Policies},
+        {"security-coverage-root",asa1CoverageRootReadbackSQL,"WindowsSecurityCoverage",5,false,e.Roots},
+        {"security-continuity-gap",asa1SecurityGapReadbackSQL,"WindowsSecurityContinuityGap",10,true,e.Gaps},
     }{
-        if err:=verifyASA1CoverageRows(ctx,tx,batchID,receipt,p.domain,p.query,p.fields,p.parent,p.evidence);err!=nil{return err}
+        if err:=verifyASA1CoverageRows(ctx,tx,batchID,receipt,p.domain,p.query,p.kind,p.fields,p.parent,p.evidence);err!=nil{return err}
     }
     return nil
 }
-func verifyASA1CoverageRows(ctx context.Context,tx pgx.Tx,batchID int64,receipt,domain,query string,fields int,parent bool,e asa1RawUSNEvidence)error{
+func verifyASA1CoverageRows(ctx context.Context,tx pgx.Tx,batchID int64,receipt,domain,query,expectedKind string,fields int,parent bool,e asa1RawUSNEvidence)error{
     if e.Rows<0||e.Commitment==([32]byte{}) {return errors.New("ASA-1 B Coverage: missing commitment")}
     rows,err:=tx.Query(ctx,query,batchID)
     if err!=nil{return err};defer rows.Close()
@@ -118,7 +123,7 @@ func verifyASA1CoverageRows(ctx context.Context,tx pgx.Tx,batchID int64,receipt,
     args=append(args,&reason)
     for rows.Next(){
         if err=rows.Scan(args...);err!=nil{return err}
-        if ordinal<1||ordinal<last||kind!="WindowsSecurityCoverage"||count>=e.Rows{
+        if ordinal<1||ordinal<last||kind!=expectedKind||count>=e.Rows{
             return fmt.Errorf("ASA-1 B %s: invalid source relationship",domain)
         }
         if parent {
@@ -136,3 +141,25 @@ func verifyASA1CoverageRows(ctx context.Context,tx pgx.Tx,batchID int64,receipt,
     }
     return nil
 }
+
+func(a *asa1CoverageAccumulator)addGap(r rollingPreparedRecord)error{
+    v:=r.source.privateASA1SecurityGap
+    if v==nil||r.ordinal<1{return errors.New("ASA-1 B Security gap: original typed observation required")}
+    at,err:=parseRFC3339(v.ObservedAt,"windows_security_continuity_gap.observed_at")
+    if err!=nil{return err}
+    checkpoint,err:=asa1SecurityDecimal(v.CheckpointEventRecordID);if err!=nil{return err}
+    oldest,err:=asa1SecurityDecimal(v.CurrentOldestEventRecordID);if err!=nil{return err}
+    newest,err:=asa1SecurityDecimal(v.CurrentNewestEventRecordID);if err!=nil{return err}
+    asa1CoverageRow(a.gap,r.ordinal,0,[]string{strconv.FormatInt(at.UnixMicro(),10),v.CollectionMethod,v.Channel,v.ScopeID,v.ReasonCode,checkpoint,oldest,newest,v.CoverageState,v.ReconciliationAction},nil)
+    a.gaps++
+    return nil
+}
+const asa1SecurityGapReadbackSQL=`
+SELECT sr.record_ordinal::bigint,sr.record_kind,0::bigint,
+ ((extract(epoch FROM g.observed_at)*1000000)::bigint)::text,
+ g.collection_method,g.channel,g.scope_id,g.reason_code,
+ g.checkpoint_event_record_id::text,g.current_oldest_event_record_id::text,
+ g.current_newest_event_record_id::text,g.coverage_state,g.reconciliation_action,NULL::text
+FROM fi.source_record sr JOIN fi.windows_security_continuity_gap g USING(source_record_id)
+WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal
+`

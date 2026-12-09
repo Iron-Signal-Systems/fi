@@ -62,6 +62,12 @@ func rollingPreparedFromLine(line privateParallelLine,ordinal int64)(rollingPrep
         if err!=nil{return rollingPreparedRecord{},err}
         line.source.PrivateFamilyP3Coverage=&privateFamilyP3CoverageValue{value:v,observedAt:at}
     }
+    if line.headerKind=="WindowsSecurityContinuityGap" {
+        var v records.WindowsSecurityContinuityGapObservation
+        if err:=decodeStrictPayload(line.source.Record.Payload,&v);err!=nil{return rollingPreparedRecord{},err}
+        if err:=records.ValidateWindowsSecurityContinuityGapObservation(v);err!=nil{return rollingPreparedRecord{},err}
+        line.source.privateASA1SecurityGap=&v
+    }
     return rollingPreparedRecord{ordinal:ordinal,family:family,source:line.source,selectedSinglePass:selected,security:proof},nil
 }
 

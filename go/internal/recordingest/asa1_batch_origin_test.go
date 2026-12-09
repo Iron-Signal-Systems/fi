@@ -372,12 +372,20 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     coverageSource:=SourceRecord{Record:spool.Record{RecordKind:"WindowsSecurityCoverage",ScopeID:"volume-test"},RecordBytes:100,PrivateFamilyP3Coverage:&privateFamilyP3CoverageValue{value:cv,observedAt:coverageAt}}
     ca:=newASA1CoverageAccumulator(input.Ready.ReceiptSHA256)
     if err=ca.add(rollingPreparedRecord{ordinal:6,source:coverageSource});err!=nil{t.Fatal(err)}
+    gapID:=parent(7,"WindowsSecurityContinuityGap")
+    gapValue:=records.WindowsSecurityContinuityGapObservation{ObservedAt:coverageAt.Format(time.RFC3339Nano),CollectionMethod:records.WindowsSecurityCollectionMethod,Channel:"Security",ScopeID:"volume-test",ReasonCode:"SecurityLogRecordsOverwritten",
+        CheckpointEventRecordID:"9223372036854775808",CurrentOldestEventRecordID:"9223372036854775810",CurrentNewestEventRecordID:"9223372036854775820",
+        CoverageState:records.WindowsSecurityContinuityGapCoverageIncomplete,ReconciliationAction:records.WindowsSecurityContinuityGapReconcileCurrentStateBaseline}
+    if err=records.ValidateWindowsSecurityContinuityGapObservation(gapValue);err!=nil{t.Fatal(err)}
+    gapSource:=SourceRecord{Record:spool.Record{RecordKind:"WindowsSecurityContinuityGap",ScopeID:"volume-test"},privateASA1SecurityGap:&gapValue}
+    if err=ca.add(rollingPreparedRecord{ordinal:7,source:gapSource});err!=nil{t.Fatal(err)}
     ce:=ca.finish()
     ctxCoverage,err:=conn.Begin(ctx)
     if err!=nil{t.Fatal(err)}
     cb:=newSecurityCoverageBulkState(&ingestStageProfile{})
     if err=cb.add(ctx,ctxCoverage,coverageID,coverageSource);err==nil{err=cb.flush(ctx,ctxCoverage)}
     if err!=nil{_ =ctxCoverage.Rollback(context.Background());t.Fatal(err)}
+    if err=ProjectSourceRecord(ctx,ctxCoverage,"test.invalid",gapID,gapSource);err!=nil{_ =ctxCoverage.Rollback(context.Background());t.Fatal(err)}
     if err=ctxCoverage.Commit(ctx);err!=nil{t.Fatal(err)}
     proveCoverage:=func()error{
         tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
@@ -395,6 +403,19 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1"+m.where,coverageID);err!=nil{t.Fatal(err)}
         if err=proveCoverage();err==nil{t.Fatalf("Coverage corruption passed: %s",m.change)}
         if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1"+m.where,coverageID);err!=nil{t.Fatal(err)}
+    }
+    if err=proveCoverage();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{change,restore string}{
+        {"checkpoint_event_record_id=9223372036854775809","checkpoint_event_record_id=9223372036854775808"},
+        {"current_oldest_event_record_id=9223372036854775811","current_oldest_event_record_id=9223372036854775810"},
+        {"current_newest_event_record_id=9223372036854775821","current_newest_event_record_id=9223372036854775820"},
+        {"scope_id='wrong'","scope_id='volume-test'"},
+        {"reason_code='SecurityLogResetOrCleared'","reason_code='SecurityLogRecordsOverwritten'"},
+        {"observed_at=observed_at+interval '1 second'","observed_at=observed_at-interval '1 second'"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi.windows_security_continuity_gap SET "+m.change+" WHERE source_record_id=$1",gapID);err!=nil{t.Fatal(err)}
+        if err=proveCoverage();err==nil{t.Fatalf("Security continuity gap corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi.windows_security_continuity_gap SET "+m.restore+" WHERE source_record_id=$1",gapID);err!=nil{t.Fatal(err)}
     }
     if err=proveCoverage();err!=nil{t.Fatal(err)}
     var observationID int64
