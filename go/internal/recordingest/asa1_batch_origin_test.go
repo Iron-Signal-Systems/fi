@@ -418,6 +418,45 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
         if _,err=conn.Exec(ctx,"UPDATE fi.windows_security_continuity_gap SET "+m.restore+" WHERE source_record_id=$1",gapID);err!=nil{t.Fatal(err)}
     }
     if err=proveCoverage();err!=nil{t.Fatal(err)}
+    // Original-derived File proof uses the real identity and parent COPY path.
+    fileID:=parent(8,"FileObservation")
+    if _,err=conn.Exec(ctx,"UPDATE fi.source_record SET scope_id=$1 WHERE source_record_id=$2",backlogFileScope,fileID);err!=nil{t.Fatal(err)}
+    fv,err:=backlogFileObservation(10,"2026-12-08T12:00:03.123456000Z")
+    if err!=nil{t.Fatal(err)}
+    fp,err:=validateSourceFileObservation(fv.NTFS)
+    if err!=nil{t.Fatal(err)}
+    fileSource:=SourceRecord{Record:spool.Record{RecordKind:"FileObservation",ScopeID:backlogFileScope},privateC1ValidatedFile:fp,RecordBytes:100}
+    fa:=newASA1FileAccumulator(input.Ready.ReceiptSHA256,"test.invalid")
+    if err=fa.add(rollingPreparedRecord{ordinal:8,source:fileSource});err!=nil{t.Fatal(err)}
+    fe:=fa.finish()
+    txFile,err:=conn.Begin(ctx)
+    if err!=nil{t.Fatal(err)}
+    br,err:=fileBulkRecordFromValidatedSource("test.invalid",fileID,8,fp,fv.NTFS.ContentHashes,100)
+    if err!=nil{_ =txFile.Rollback(context.Background());t.Fatal(err)}
+    pp,mm,err:=prepareFileObservationBulk(ctx,txFile,br)
+    if err==nil{err=copyFileBulkRelationalRows(ctx,txFile,[]fileObservationBulkPrepared{{record:br,parent:pp,metadata:mm}},nil)}
+    if err!=nil{_ =txFile.Rollback(context.Background());t.Fatal(err)}
+    if err=txFile.Commit(ctx);err!=nil{t.Fatal(err)}
+    proveFile:=func()error{
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e};defer tx.Rollback(context.Background())
+        return verifyASA1FileSnapshot(ctx,tx,first.SQLBatchID,input.Ready.ReceiptSHA256,"test.invalid",fe)
+    }
+    if err=proveFile();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{table,change,restore string}{
+        {"file_metadata_observation","logical_size=17","logical_size=16"},
+        {"file_metadata_observation","raw_attributes=33","raw_attributes=32"},
+        {"file_observation","resolved_path_utf16le=requested_path_utf16le||decode('6100','hex')","resolved_path_utf16le=requested_path_utf16le"},
+        {"file_metadata_observation","last_write_time=last_write_time+interval '1 second'","last_write_time=last_write_time-interval '1 second'"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1",fileID);err!=nil{t.Fatal(err)}
+        if err=proveFile();err==nil{t.Fatalf("File corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1",fileID);err!=nil{t.Fatal(err)}
+    }
+    if _,err=conn.Exec(ctx,"UPDATE fi.ntfs_object SET file_reference_number=1011 WHERE ntfs_object_id=(SELECT ntfs_object_id FROM fi.file_observation WHERE source_record_id=$1)",fileID);err!=nil{t.Fatal(err)}
+    if err=proveFile();err==nil{t.Fatal("wrong resolved File identity passed")}
+    if _,err=conn.Exec(ctx,"UPDATE fi.ntfs_object SET file_reference_number=1010 WHERE ntfs_object_id=(SELECT ntfs_object_id FROM fi.file_observation WHERE source_record_id=$1)",fileID);err!=nil{t.Fatal(err)}
+    if err=proveFile();err!=nil{t.Fatal(err)}
     var observationID int64
     err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
       VALUES($1,1,'fi-spool-record/0.1','USNSelectiveObservation','governed-test',now(),10,decode(repeat('f',64),'hex'),'test') RETURNING source_record_id`,childID).Scan(&observationID)
