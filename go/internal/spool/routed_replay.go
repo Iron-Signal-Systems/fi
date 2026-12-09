@@ -56,20 +56,22 @@ func(l *AccountedLane) PublishRoutedReplayTransaction(ctx context.Context,g Repl
  }
  selected:=l
  if alternate{selected=l.spillover}
- members,admitted,err:=selected.publishRoutedReplayOn(ctx,g,batches,begin)
+ members,admitted,err:=selected.publishRoutedReplayOn(ctx,batches,begin)
  if !admitted&&!primary&&!alternate&&l.spillover!=nil&&err!=nil&&l.capacityDenied(err){
-  members,_,err=l.spillover.publishRoutedReplayOn(ctx,g,batches,begin)
+  members,_,err=l.spillover.publishRoutedReplayOn(ctx,batches,begin)
  }
  return members,err
 }
 
-func(l *AccountedLane) publishRoutedReplayOn(ctx context.Context,g ReplayGroup,batches []replayBatch,begin func()error)(members []ReleasedBatch,admitted bool,retErr error){
- peak,err:=replayOutstandingPeak(l.policy.Directory,g)
+func(l *AccountedLane) publishRoutedReplayOn(ctx context.Context,batches []replayBatch,begin func()error)(members []ReleasedBatch,admitted bool,retErr error){
+ peak,err:=plannedReplayOutstandingPeak(l.policy.Directory,batches)
  if err!=nil{return nil,true,errors.Join(err,l.capacity.Poison())}
  if err:=ctx.Err();err!=nil{return nil,true,err}
  if peak==0{
   if err:=begin();err!=nil{return nil,true,err}
-  return completedRoutedReplay(l.policy.Directory,batches)
+  members,_,err:=completedRoutedReplay(l.policy.Directory,batches)
+  if err!=nil{return nil,true,errors.Join(err,l.capacity.Poison())}
+  return members,true,nil
  }
  finish,err:=l.capacity.Reserve(peak)
  if err!=nil{
@@ -94,15 +96,16 @@ func(l *AccountedLane) publishRoutedReplayOn(ctx context.Context,g ReplayGroup,b
   Reserve:func(n uint64)(func(uint64)error,error){
    if poisoned||outstanding||n==0||n>peak-used{return nil,errors.Join(ErrBatchCapacityAuthority,poison())}
    outstanding=true
+   settled:=false
    return func(growth uint64)error{
-    if !outstanding||poisoned||growth>n||growth>peak-used{return errors.Join(ErrBatchCapacityAuthority,poison())}
-    used+=growth;outstanding=false
+    if settled||!outstanding||poisoned||growth>n||growth>peak-used{return errors.Join(ErrBatchCapacityAuthority,poison())}
+    used+=growth;outstanding=false;settled=true
     return nil
    },nil
   },
  }
  if err:=begin();err!=nil{return nil,true,err}
- members,err=publishReplayGroupAccounted(ctx,l.policy.Directory,g,&local)
+ members,err=publishPlannedReplayGroup(ctx,l.policy.Directory,batches,&local)
  return members,true,err
 }
 

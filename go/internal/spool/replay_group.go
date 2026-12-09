@@ -218,6 +218,14 @@ func publishReplayGroupAccounted(ctx context.Context,dir string,g ReplayGroup,ca
 	if err:=ctx.Err();err!=nil{return nil,err}
 	batches,err:=planReplayGroup(g)
 	if err!=nil{return nil,err}
+	return publishPlannedReplayGroup(ctx,dir,batches,capacity)
+}
+
+// A routed transaction reuses the exact immutable preflight plan rather
+// than repeatedly serializing and hashing all source records.
+func publishPlannedReplayGroup(ctx context.Context,dir string,batches []replayBatch,capacity *BatchCapacityAuthority)([]ReleasedBatch,error){
+	if ctx==nil{return nil,ErrBatchCapacityAuthority}
+	if err:=ctx.Err();err!=nil{return nil,err}
 	physical,err:=PhysicalSpoolDir(dir)
 	if err!=nil{return nil,err}
 	work,err:=CollectorWorkDir(dir)
@@ -377,6 +385,10 @@ func publishReplayBatch(physical,work string,b replayBatch,manifestBytes []byte,
 
 func replayOutstandingPeak(dir string,g ReplayGroup)(uint64,error){
  batches,err:=planReplayGroup(g);if err!=nil{return 0,err}
+ return plannedReplayOutstandingPeak(dir,batches)
+}
+
+func plannedReplayOutstandingPeak(dir string,batches []replayBatch)(uint64,error){
  physical,err:=PhysicalSpoolDir(dir);if err!=nil{return 0,err}
  work,err:=CollectorWorkDir(dir);if err!=nil{return 0,err}
  work=filepath.Join(work,"replay")
