@@ -233,3 +233,20 @@ func CheckpointReleaseIdentity(members []ReleasedBatch)(name,sha string,size uin
  h:=sha256.Sum256(raw)
  return name,hex.EncodeToString(h[:]),uint64(len(raw)),nil
 }
+
+
+// ReadExactCheckpointRelease reads one canonical release object by its
+// content-addressed filename. It never scans or mutates the catalog.
+func ReadExactCheckpointRelease(dir,name string)([]ReleasedBatch,string,uint64,error){
+ if err:=verifyReleaseDirectory(dir);err!=nil{return nil,"",0,err}
+ if filepath.Base(name)!=name||len(name)!=len("release-")+64+len(".json")||!strings.HasPrefix(name,"release-")||!strings.HasSuffix(name,".json"){return nil,"",0,errors.New("FI invalid exact release name")}
+ raw,err:=readReleaseFile(filepath.Join(dir,name))
+ if err!=nil{return nil,"",0,err}
+ var group checkpointRelease
+ d:=json.NewDecoder(strings.NewReader(string(raw)));d.DisallowUnknownFields()
+ if err:=d.Decode(&group);err!=nil{return nil,"",0,err}
+ expected,actualName,err:=releaseEncoding(group.Members)
+ if err!=nil||group.Version!=checkpointReleaseVersion||actualName!=name||string(expected)!=string(raw){return nil,"",0,errors.Join(err,errors.New("FI exact release content differs"))}
+ sum:=sha256.Sum256(raw)
+ return group.Members,hex.EncodeToString(sum[:]),uint64(len(raw)),nil
+}

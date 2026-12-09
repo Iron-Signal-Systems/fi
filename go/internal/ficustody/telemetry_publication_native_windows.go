@@ -51,7 +51,10 @@ func telemetryPublicationACL(s IndependentWriterSIDs,directory bool,leaf string)
  // Grant DELETE only on descendants of the three payload namespaces.
  // No authority deletion permission on the installed leaves themselves.
  switch leaf{
- case "spool":
+ case "spool",".fi-spool-collector-work","release":
+  // A write-through rename preserves the source file's DACL. Replay
+  // artifacts begin in collector work, so that leaf needs the same
+  // inherited file-only DELETE permission as the final spool.
   add(StorageAuthorityServiceSID,uint32(windows.DELETE),windows.OBJECT_INHERIT_ACE|windows.INHERIT_ONLY_ACE)
  case "generation-raw","sealed":
   add(StorageAuthorityServiceSID,uint32(windows.DELETE),producerInheritFlags|windows.INHERIT_ONLY_ACE)

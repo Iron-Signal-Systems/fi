@@ -118,3 +118,17 @@ func AdvanceWindowsPublisher(ctx context.Context,host,service string,store Windo
  s.Pending=nil
  return store.Persist(s)
 }
+
+
+// PendingWindowsPublisherMembership is a read-only retention fence.
+// Every pending intent, including one whose checkpoint has committed,
+// can still publish its release on recovery. A retention pass must
+// exclude those exact members until the pending intent is cleared.
+func PendingWindowsPublisherMembership(s WindowsPublisherState,host,service string)([]spool.ReleasedBatch,error){
+ if err:=validatePublisherState(s,host,service);err!=nil{return nil,err}
+ if s.Pending==nil{return nil,nil}
+ p,err:=preparePublisherIntent(host,service,s.Pending)
+ if err!=nil{return nil,err}
+ if len(p.Entries)==0{return nil,errors.New("FI telemetry: empty pending membership")}
+ return spool.ReplayGroupMembership(p.Group)
+}
