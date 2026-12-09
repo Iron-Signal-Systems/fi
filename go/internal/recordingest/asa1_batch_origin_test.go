@@ -721,7 +721,19 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if err=check(childID,demand);!errors.Is(err,errC1V1DependencyDeferred){t.Fatalf("mismatched receipt authorized: %v",err)}
     // Disposable fixture correction only.
     if _,err=conn.Exec(ctx,"DELETE FROM fi.asa1_batch_acceptance WHERE source_batch_id=$1",first.SQLBatchID);err!=nil{t.Fatal(err)}
-    marker(true)
+    // Structural publication fixture only. No claim that this synthetic
+    // mixed batch has passed the complete cryptographic B runtime.
+    publication:=asa1Acceptance{SQLBatchID:first.SQLBatchID,Ready:input.Ready,Proof:sha256.Sum256([]byte("fixture-independent-proof"))}
+    // Use exact native publisher statement and a distinct post-COMMIT read.
+    txPublish,err:=conn.Begin(ctx);if err!=nil{t.Fatal(err)}
+    if err=insertASA1AcceptanceTx(ctx,txPublish,publication);err!=nil{t.Fatal(err)}
+    if err=txPublish.Commit(ctx);err!=nil{t.Fatal(err)}
+    if err=readASA1Acceptance(ctx,conn,publication);err!=nil{t.Fatal(err)}
+    wrongPublication:=publication;wrongPublication.Proof[0]^=1
+    if err=readASA1Acceptance(ctx,conn,wrongPublication);err==nil{t.Fatal("wrong proof readback passed")}
+    txDuplicate,err:=conn.Begin(ctx);if err!=nil{t.Fatal(err)}
+    if err=insertASA1AcceptanceTx(ctx,txDuplicate,publication);err==nil{t.Fatal("duplicate marker inserted")}
+    _=txDuplicate.Rollback(ctx)
     project(true,childID)
     project(false,first.SQLBatchID)
     // Persist a single disposable selective observation using the real

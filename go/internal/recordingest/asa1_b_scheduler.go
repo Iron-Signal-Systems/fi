@@ -148,7 +148,7 @@ func asa1ScheduleB(ctx context.Context,c asa1BConfig,input <-chan asa1ACompletio
 // onVerified is not acceptance by itself and this wrapper never sends
 // an evidence epoch. Both A and B are joined on error or shutdown.
 func runASA1ContinuousAB(ctx context.Context,a asa1AConfig,b asa1BConfig,q *generationrecorder.RollingReadyQueue,
-    activeLimit,parkLimit int,poll time.Duration,evidence <-chan string,onVerified func(asa1BVerified)error)error{
+    activeLimit,parkLimit int,poll time.Duration,evidence <-chan string,onVerified func(context.Context,asa1BVerified)error)error{
     if ctx==nil||b.DSN==""||b.Trust.CustodyRoot!=a.CustodyRoot||q==nil||evidence==nil||onVerified==nil{
         return errors.New("ASA-1 AB: incomplete or mismatched configuration")
     }
@@ -164,7 +164,7 @@ func runASA1ContinuousAB(ctx context.Context,a asa1AConfig,b asa1BConfig,q *gene
         cancel()
     }()
     growth:=newC1SQLCPUGrowth(b.CPUTarget,c1ReadHostCPUTicks)
-    err:=asa1ScheduleB(child,b,input,growth.allow,func()(asa1BWorker,func()){return newASA1BWorker(b)},onVerified)
+    err:=asa1ScheduleB(child,b,input,growth.allow,func()(asa1BWorker,func()){return newASA1BWorker(b)},func(v asa1BVerified)error{return onVerified(child,v)})
     cancel()
     aErr:=<-aDone
     if err!=nil&&!errors.Is(err,context.Canceled){return err}
