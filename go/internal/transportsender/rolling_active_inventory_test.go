@@ -105,3 +105,58 @@ func TestRollingActiveClaimDirectSession(t *testing.T){
 
 
 }
+
+func TestNativeCheckpointCoverageAfterReclamation(t *testing.T){
+ ctx:=context.Background()
+ root:=t.TempDir()
+ source:=filepath.Join(root,"producer","spool")
+ claims:=filepath.Join(root,"claims")
+ pool:=filepath.Join(root,"pool")
+ for _,p:=range []string{claims,pool}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ w,err:=spool.NewWriter(source,10,spool.CollectorIdentity{ExecutablePath:"fixture",ExecutableSHA256:strings.Repeat("a",64)})
+ if err!=nil{t.Fatal(err)}
+ if err:=w.Append("Fixture","scope",map[string]int{"i":1});err!=nil{t.Fatal(err)}
+ if err:=w.Close();err!=nil{t.Fatal(err)}
+ b:=w.FinalizedBatches()[0]
+ member,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.Manifest.DataSHA256,b.Manifest.RecordCount)
+ if err!=nil{t.Fatal(err)}
+ releaseClaimFixtures(t,source,[]spool.FinalizedBatch{b})
+ const sourceID="iss-fs-01.iss.local"
+ c,found,err:=NextIndependentClaim(ctx,source,claims,sourceID,1<<20)
+ if err!=nil||!found{t.Fatal("claim",err)}
+ key,cert:=testTransportGenerationSigningIdentity(t,sourceID)
+ cfg:=GenerationSealConfig{SourceID:sourceID,BatchSigner:key,BatchSigningCertificate:cert,MaxCanonicalBytes:1<<20,MaxEncodedBytes:1<<20}
+ a:=&IndependentWorkingAccounting{Reserve:func(n uint64)(func(uint64)error,error){return func(used uint64)error{return nil},nil},Poison:func()error{t.Fatal("unexpected poison");return nil}}
+ signed,err:=PrepareRollingActiveClaimInventory(ctx,source,claims,cfg,1<<20,1<<20,1<<20,a)
+ if err!=nil{t.Fatal(err)}
+ coverage:=func()(PoolCheckpointCoverage,error){return VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,[]spool.ReleasedBatch{member})}
+ before,err:=coverage()
+ if err!=nil||before.Complete||len(before.Missing)!=1||before.ProofSHA256!=""{t.Fatalf("inventory only coverage: %+v %v",before,err)}
+ session,err:=transportgeneration.NewRollingSenderSession(signed)
+ if err!=nil{t.Fatal(err)}
+ reply,err:=session.Reply(0,transportgeneration.RollingReplyAlreadyRecorded,strings.Repeat("a",64))
+ if err!=nil{t.Fatal(err)}
+ var replies,wire bytes.Buffer
+ if err:=transportgeneration.WriteRollingBatchReply(&replies,reply);err!=nil{t.Fatal(err)}
+ if err:=DeliverRollingActiveClaimSession(ctx,source,claims,sourceID,rollingFixtureStream{&replies,&wire},1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal(err)}
+ lane:=IndependentPoolLane{ID:"fixture",Spool:source,ClaimRoot:claims}
+ if _,err:=StageAcknowledgedRollingRetirement(ctx,lane,sourceID,c.GenerationID,1<<20,1<<20,1<<20);err!=nil{t.Fatal(err)}
+ got,err:=coverage()
+ if err!=nil||!got.Complete||got.Generations!=1||len(got.ProofSHA256)!=64{t.Fatalf("native coverage: %+v %v",got,err)}
+ // An interrupted deletion leaves exact durable ACK and a surviving
+ // original. Reclaim only the remaining reviewed payload.
+ retired:=filepath.Join(claims,rollingRetiredPrefix+c.GenerationID,rollingRetiredSource)
+ if err:=os.Remove(filepath.Join(retired,"batch-"+c.Members[0].BatchID+".manifest.json"));err!=nil{t.Fatal(err)}
+ reclaim:=func()error{return ReclaimAcknowledgedRollingOriginals(ctx,lane,sourceID,c.GenerationID,1<<20,1<<20,1<<20)}
+ if err:=reclaim();err!=nil{t.Fatal("resume reclaim",err)}
+ if err:=reclaim();err!=nil{t.Fatal("reclaim replay",err)}
+ if _,err:=os.Stat(retired);!os.IsNotExist(err){t.Fatal("retired payload remains",err)}
+ after,err:=coverage()
+ if err!=nil||!after.Complete||after.ProofSHA256!=got.ProofSHA256{t.Fatalf("native proof changed after reclaim: %+v %v",after,err)}
+ bad:=member;bad.RecordCount++
+ if _,err:=VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,[]spool.ReleasedBatch{bad});err==nil{t.Fatal("changed checkpoint accepted")}
+ // Native ACK removal must invalidate coverage even though the signed
+ // inventory and closed namespace survive.
+ if err:=os.Remove(filepath.Join(claims,rollingRetiredPrefix+c.GenerationID,rollingDeliveryName));err!=nil{t.Fatal(err)}
+ if _,err:=coverage();err==nil{t.Fatal("missing native ACK authorized coverage")}
+}
