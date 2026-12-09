@@ -25,9 +25,14 @@ const (
     asa1FileInventoryChild
     asa1FileStreamChild
     asa1FileWarningChild
+    asa1FileReparseChild
+    asa1FileDACLChild
+    asa1FileSACLChild
+    asa1FileAccessACEChild
+    asa1FileAuditACEChild
     asa1FileChildKinds
 )
-var asa1FileChildDomains=[asa1FileChildKinds]string{"file-content-hash","file-content-prefix","file-stream-inventory","file-stream","file-warning"}
+var asa1FileChildDomains=[asa1FileChildKinds]string{"file-content-hash","file-content-prefix","file-stream-inventory","file-stream","file-warning","file-reparse","file-dacl","file-sacl","file-access-ace","file-audit-ace"}
 type asa1FileChildEvidence [asa1FileChildKinds]asa1RawUSNEvidence
 type asa1FileChildAccumulator struct{
     hashes [asa1FileChildKinds]hash.Hash
@@ -88,7 +93,7 @@ func(a *asa1FileChildAccumulator)add(ordinal int64,kind string,p *validatedSourc
     for i,x:=range v.Warnings{
         a.row(asa1FileWarningChild,ordinal,kind,int64(i+1),asa1FilePresent(x.Code),asa1FileOptional(x.Detail))
     }
-    return nil
+    return a.addSecurity(ordinal,kind,p)
 }
 func(a *asa1FileChildAccumulator)finish()asa1FileChildEvidence{
     var out asa1FileChildEvidence
@@ -114,6 +119,11 @@ var asa1FileChildReadbacks=[asa1FileChildKinds]struct{sql string;fields int;vect
     {`SELECT sr.record_ordinal::bigint,sr.record_kind,w.warning_ordinal::bigint,w.code,w.detail
       FROM fi.source_record sr JOIN fi.observation_warning w USING(source_record_id)
       WHERE sr.source_batch_id=$1 ORDER BY sr.record_ordinal,w.warning_ordinal`,2,true},
+    {asa1FileReparseSQL,10,false},
+    {asa1FileDACLSQL,11,false},
+    {asa1FileSACLSQL,9,false},
+    {asa1FileAccessACESQL,10,true},
+    {asa1FileAuditACESQL,10,true},
 }
 func verifyASA1FileChildrenSnapshot(ctx context.Context,tx pgx.Tx,batchID int64,receipt string,e asa1FileChildEvidence)error{
     if ctx==nil||tx==nil||batchID<1{return errors.New("ASA-1 B File children: invalid input")}

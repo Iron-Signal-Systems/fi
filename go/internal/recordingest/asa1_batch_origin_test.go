@@ -423,6 +423,15 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if _,err=conn.Exec(ctx,"UPDATE fi.source_record SET scope_id=$1 WHERE source_record_id=$2",backlogFileScope,fileID);err!=nil{t.Fatal(err)}
     fv,err:=backlogFileObservation(10,"2026-12-08T12:00:03.123456000Z")
     if err!=nil{t.Fatal(err)}
+    // Nonempty DACL and SACL with two exact ordered SID ACEs each.
+    daclRaw,err:=hex.DecodeString("0100048000000000000000000000000014000000020030000200000000001400010000000101000000000005120000000100140002000000010100000000000513000000")
+    if err!=nil{t.Fatal(err)}
+    saclRaw,err:=hex.DecodeString("0100108000000000000000001400000000000000020030000200000002401400010000000101000000000005120000000280140002000000010100000000000513000000")
+    if err!=nil{t.Fatal(err)}
+    fv.NTFS.Security,err=records.ParseSecurityDescriptor(daclRaw)
+    if err!=nil{t.Fatal(err)}
+    fv.NTFS.SACL,err=records.ParseSACLDescriptor(saclRaw)
+    if err!=nil{t.Fatal(err)}
     fv.NTFS.ObservationStatus=records.ObservationChangedDuringCollection
     fv.NTFS.Warnings=[]records.ObservationWarning{{Code:"MetadataChangedDuringCollection",Detail:"fixture"}}
     fp,err:=validateSourceFileObservation(fv.NTFS)
@@ -439,7 +448,10 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     pp,mm,err:=prepareFileObservationBulk(ctx,txFile,br)
     preparedFile:=[]fileObservationBulkPrepared{{record:br,parent:pp,metadata:mm}}
     if err==nil{err=copyFileBulkRelationalRows(ctx,txFile,preparedFile,nil)}
-    if err==nil{err=copyFileObservationBulkChildren(ctx,txFile,preparedFile,nil)}
+    aceState:=newACECopyState()
+    childCtx:=context.WithValue(ctx,aceCopyContextKey{},aceState)
+    if err==nil{err=copyFileObservationBulkChildren(childCtx,txFile,preparedFile,nil)}
+    if err==nil{err=aceState.flushAll(childCtx,txFile)}
     if err!=nil{_ =txFile.Rollback(context.Background());t.Fatal(err)}
     if err=txFile.Commit(ctx);err!=nil{t.Fatal(err)}
     proveFile:=func()error{
@@ -484,6 +496,29 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     if _,err=conn.Exec(ctx,"DELETE FROM fi.observation_warning WHERE source_record_id=$1",fileID);err!=nil{t.Fatal(err)}
     if err=proveFileChildren();err==nil{t.Fatal("missing warning passed")}
     if _,err=conn.Exec(ctx,"INSERT INTO fi.observation_warning(source_record_id,warning_ordinal,code,detail) VALUES($1,1,'MetadataChangedDuringCollection','fixture')",fileID);err!=nil{t.Fatal(err)}
+    if err=proveFileChildren();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{table,change,restore,where string}{
+        {"security_observation","control=32768","control=32772",""},
+        {"sacl_observation","control=32768","control=32784",""},
+        {"security_observation","raw_descriptor=set_byte(raw_descriptor,1,1)","raw_descriptor=set_byte(raw_descriptor,1,0)",""},
+        {"sacl_observation","raw_descriptor=set_byte(raw_descriptor,1,1)","raw_descriptor=set_byte(raw_descriptor,1,0)",""},
+        {"security_ace","access_mask=3","access_mask=1"," AND ace_ordinal=0"},
+        {"sacl_ace","access_mask=3","access_mask=1"," AND ace_ordinal=0"},
+        {"security_ace","raw_ace=set_byte(raw_ace,4,3)","raw_ace=set_byte(raw_ace,4,1)"," AND ace_ordinal=0"},
+        {"sacl_ace","ace_ordinal=2","ace_ordinal=1"," AND sid='S-1-5-19'"},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1"+m.where,fileID);err!=nil{t.Fatal(err)}
+        if err=proveFileChildren();err==nil{t.Fatalf("File security corruption passed: %s %s",m.table,m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1"+m.where,fileID);err!=nil{t.Fatal(err)}
+    }
+    if err=proveFileChildren();err!=nil{t.Fatal(err)}
+    if _,err=conn.Exec(ctx,"DELETE FROM fi.reparse_observation WHERE source_record_id=$1",fileID);err!=nil{t.Fatal(err)}
+    if err=proveFileChildren();err==nil{t.Fatal("missing reparse observation passed")}
+    // Restore through the normal projector in a fresh transaction.
+    restoreReparse,err:=conn.Begin(ctx)
+    if err!=nil{t.Fatal(err)}
+    if err=projectReparseObservation(ctx,restoreReparse,fileID,fv.NTFS.Reparse);err!=nil{_ =restoreReparse.Rollback(context.Background());t.Fatal(err)}
+    if err=restoreReparse.Commit(ctx);err!=nil{t.Fatal(err)}
     if err=proveFileChildren();err!=nil{t.Fatal(err)}
     var observationID int64
     err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
