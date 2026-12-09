@@ -28,6 +28,7 @@ type asa1AConfig struct{
     DSN,CustodyRoot string
     Semantic generationrecorder.Config
     MaxSQLWorkers int
+    AllowedSources map[string]bool
 }
 
 type asa1AWork struct{
@@ -51,6 +52,7 @@ var errASA1ExistingBatch=errors.New("ASA-1: existing SQL batch requires explicit
 // remain unaccepted and custody is retained.
 func startASA1BatchA(ctx context.Context,c asa1AConfig,q *generationrecorder.RollingReadyQueue,name string,want generationrecorder.RollingReadyEntry)(*asa1AWork,error){
     if ctx==nil||q==nil||c.DSN==""||c.CustodyRoot==""{return nil,errors.New("ASA-1: incomplete A input")}
+    if len(c.AllowedSources)>0&&!c.AllowedSources[want.Receipt.Original.SourceID]{return nil,errors.New("ASA-1: source outside configured roster")}
     shared,_:=ctx.Value(c1SharedSQLContextKey{}).(*privateC1FiveSQL)
     prep,_:=ctx.Value(c1SharedPrepContextKey{}).(*privateP5Pool)
     owner,_:=ctx.Value(c1ReadyOwnerContextKey{}).(*c1ReadyOwner)

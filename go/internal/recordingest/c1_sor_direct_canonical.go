@@ -26,6 +26,9 @@ import (
 // Fail closed if the dedicated C1 worker has not been intentionally granted
 // insert-only access to canonical fi. No GRANT or schema mutation here.
 func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
+    return c1PreflightCanonicalWorker(ctx,dsn,false)
+}
+func c1PreflightCanonicalWorker(ctx context.Context,dsn string,rolling bool)error{
     conn,release,err:=leaseC1ControlSQL(ctx,dsn,false)
     if err!=nil{return err}
     reusable:=false
@@ -43,6 +46,7 @@ func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
        count(*) FILTER (WHERE c.relkind IN ('r','p') AND NOT c.relispartition)::bigint,
        count(*) FILTER (WHERE c.relkind IN ('r','p') AND NOT c.relispartition
            AND c.relname NOT IN ('ingest_journal','usn_volume_change_rollback','usn_scoped_change_rollback')
+           AND (NOT $1::boolean OR c.relname<>'asa1_batch_acceptance')
            AND NOT (has_table_privilege(current_user,c.oid,'SELECT') AND
                     has_table_privilege(current_user,c.oid,'INSERT')
                     AND NOT has_table_privilege(current_user,c.oid,'UPDATE')
@@ -52,12 +56,14 @@ func c1PreflightDirectCanonicalSQL(ctx context.Context,dsn string)error{
           NOT (has_sequence_privilege(current_user,c.oid,'USAGE')
               AND has_sequence_privilege(current_user,c.oid,'SELECT')))::bigint
        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-       WHERE n.nspname='fi'`).Scan(&role,&tables,&denied,&seqDenied)
+       WHERE n.nspname='fi'`,rolling).Scan(&role,&tables,&denied,&seqDenied)
     if err!=nil{return err}
     err=tx.QueryRow(ctx,`SELECT has_table_privilege(current_user,'fi.ingest_journal','INSERT'),
       has_schema_privilege(current_user,'fi','CREATE')`).Scan(&journalWrite,&schemaCreate)
     if err!=nil{return err}
-    if role!="fi_c1_writer"||tables!=int64(len(c1CanonicalPhysicalTables(normalized)))||denied!=0||seqDenied!=0||journalWrite||schemaCreate {
+    expectedTables:=int64(len(c1CanonicalPhysicalTables(normalized)))
+    if rolling{expectedTables++}
+    if role!="fi_c1_writer"||tables!=expectedTables||denied!=0||seqDenied!=0||journalWrite||schemaCreate {
         return fmt.Errorf("C1 direct: canonical insert-only worker permissions missing/unsafe role=%s tables=%d denied=%d sequences_denied=%d journal_insert=%t schema_create=%t",
             role,tables,denied,seqDenied,journalWrite,schemaCreate)
     }

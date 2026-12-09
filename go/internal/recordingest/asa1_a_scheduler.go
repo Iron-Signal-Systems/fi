@@ -63,6 +63,7 @@ func runASA1ContinuousA(ctx context.Context,c asa1AConfig,q *generationrecorder.
                 ready,err:=q.Read(name)
                 if errors.Is(err,os.ErrNotExist){continue} // receiver completed retirement during enumeration
                 if err!=nil{return nil,err}
+                if len(c.AllowedSources)>0&&!c.AllowedSources[ready.Receipt.Original.SourceID]{return nil,errors.New("ASA-1: READY source outside configured roster")}
                 initialItems=append(initialItems,asa1AItem{name,ready})
             }
             markers,err:=loadASA1RestartMarkers(ctx,c.DSN,initialItems);if err!=nil{return nil,err}

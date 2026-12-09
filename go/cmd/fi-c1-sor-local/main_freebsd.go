@@ -61,9 +61,35 @@ func main() {
     canonical:=f.Uint64("max-canonical-bytes",75161927680,"receiver canonical limit")
     encoded:=f.Uint64("max-encoded-bytes",68719476736,"receiver encoded limit")
     manifest:=f.Uint64("max-manifest-bytes",1048576,"original manifest byte limit")
+    nativeRolling:=f.Bool("asa1-native-rolling",false,"explicit native rolling candidate; mutually exclusive with legacy C1")
+    acceptanceRoot:=f.String("rolling-acceptance-root","","trusted writable receiver retirement handoff")
+    rollingData:=f.Uint64("rolling-max-batch-data-bytes",512<<20,"maximum signed native batch data bytes")
+    rollingPark:=f.Int("rolling-park-limit",8,"maximum deferred native batches")
+    rollingBMin:=f.Int("rolling-b-workers-min",1,"minimum independent B workers")
+    rollingBMax:=f.Int("rolling-b-workers-max",4,"maximum independent B workers")
+    rollingBQueue:=f.Int("rolling-b-queue-depth",8,"bounded A/B handoff and B pending queue depth")
+    rollingCPU:=f.Int("rolling-b-cpu-target-percent",85,"B host CPU growth threshold")
     if err:=f.Parse(os.Args[1:]);err!=nil{fatal(err)}
     if f.NArg()!=0{fatal(errors.New("FI C1 local: positional arguments forbidden"))}
     if os.Geteuid()==0{fatal(errors.New("FI C1 local: refuse root; run as fi-sor service account"))}
+    if *nativeRolling{
+        if *gen!=""||*ready!=""||*staging!=""||*namespaces||*replay||*recoveryAudit||*recoveryAccept||*recoveryBaselineRepair||*recoveryUSNRepair||*cloneRoot!=""||*cloneSystemID!=""||*cacheRoot!=""||*receiverCache!=""||!(*continuous||*preflight){fatal(errors.New("ASA-1: native mode requires continuous or preflight; legacy generation, READY, staging and recovery options forbidden"))}
+        if (*source=="")==(*sources==""){fatal(errors.New("ASA-1: choose source-id or sources roster"))}
+        roster:=[]string{*source};if *sources!=""{roster=strings.Split(*sources,",")}
+        if e:=c1handoff.RequireFreeBSDReadOnlyCustody(*custody);e!=nil{fatal(e)}
+        if e:=c1handoff.RequireFreeBSDReadOnlyCustody(*recorded);e!=nil{fatal(e)}
+        ctx,stop:=signal.NotifyContext(context.Background(),syscall.SIGINT,syscall.SIGTERM);defer stop()
+        cfg:=recordingest.ASA1LocalRuntimeConfig{CustodyRoot:*custody,RecordedRoot:*recorded,AcceptanceRoot:*acceptanceRoot,
+            WorkerDSN:*db,PublisherDSN:*publisher,Sources:roster,MaxSQLWorkers:*max,ActiveLimit:*generations,ParkLimit:*rollingPark,
+            BMinWorkers:*rollingBMin,BMaxWorkers:*rollingBMax,BQueueDepth:*rollingBQueue,BCPUTarget:*rollingCPU,Poll:*poll,
+            MaxCanonicalBytes:*canonical,MaxEncodedBytes:*encoded,MaxDataBytes:*rollingData,MaxManifestBytes:*manifest}
+        if *preflight{if e:=recordingest.PreflightASA1LocalRuntime(ctx,cfg);e!=nil{fatal(e)};fmt.Println("FI ASA1 PREFLIGHT PASS ingestion_performed=false");return}
+        if e:=recordingest.RunASA1LocalRuntime(ctx,cfg);e!=nil&&!(ctx.Err()!=nil&&errors.Is(e,ctx.Err())){fatal(e)}
+        return
+    }
+    invalidRolling:=false
+    f.Visit(func(v *flag.Flag){if strings.HasPrefix(v.Name,"rolling-"){invalidRolling=true}})
+    if invalidRolling{fatal(errors.New("ASA-1: rolling settings require explicit -asa1-native-rolling"))}
     if (*gen=="")==(*ready=="")||*staging==""||
        *custody==""||*recorded==""||*db==""||*publisher==""{
         fatal(errors.New("FI C1 local: one generation OR READY queue, signed custody and both local SQL roles required"))
