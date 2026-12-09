@@ -5,9 +5,13 @@
 // Source Review License, Version 1.0, found in the repository root LICENSE file.
 package recordingest
 
-import "errors"
+import (
+    "errors"
+    "github.com/Iron-Signal-Systems/fi/go/internal/records"
+)
 
 var (
+    c1USNExclusionEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"USNCustodyExclusion","scope_id":`)
     c1USNScopedEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"USNScopedCapture","scope_id":`)
     c1USNHeaderEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"USNVolumeHeader","scope_id":`)
     c1USNChangeEnvelopePrefix=[]byte(`{"version":"fi-spool-record/0.1","record_kind":"USNVolumeChange","scope_id":`)
@@ -35,6 +39,13 @@ func c1DecodeTypedUSN[T any](raw,prefix []byte,kind string)(SourceRecord,T,error
 // decision, or original trigger proof is fabricated in the CPU worker.
 func privateC1PrepareUSNOnce(raw []byte,kind string)(SourceRecord,error){
     switch kind{
+    case "USNCustodyExclusion":
+        source,value,err:=c1DecodeTypedUSN[records.USNCustodyExclusionReceipt](raw,c1USNExclusionEnvelopePrefix,kind)
+        if err!=nil{return SourceRecord{},err}
+        if value.CaptureScopeID!=source.Record.ScopeID{return SourceRecord{},errors.New("FI C1 USN: exclusion scope mismatch")}
+        if err=records.ValidateUSNCustodyExclusionReceipt(value);err!=nil{return SourceRecord{},projectionValidationError(kind,err)}
+        source.privateC1ValidatedUSNExclusion=&value
+        return source,nil
     case "USNScopedCapture":
         source,value,err:=c1DecodeTypedUSN[usnScopedCapturePayload](raw,c1USNScopedEnvelopePrefix,kind)
         if err!=nil{return SourceRecord{},err}

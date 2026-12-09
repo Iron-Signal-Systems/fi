@@ -24,6 +24,10 @@ func projectUSNCustodyExclusion(
         return errors.New("FI USN exclusion scope/source/record identity mismatch")
     }
     if err:=records.ValidateUSNCustodyExclusionReceipt(r);err!=nil{return err}
+    return projectValidatedUSNCustodyExclusion(ctx,tx,sourceID,sourceRecordID,scope,r)
+}
+func projectValidatedUSNCustodyExclusion(ctx context.Context,tx pgx.Tx,sourceID string,sourceRecordID int64,scope string,r records.USNCustodyExclusionReceipt)error{
+    if scope!=r.CaptureScopeID||sourceID==""||sourceRecordID<=0{return errors.New("FI USN prepared exclusion identity mismatch")}
     if ctx==nil||tx==nil{return errors.New("FI USN exclusion requires owning SQL transaction")}
     volumeID,err:=ensureNTFSVolume(ctx,tx,sourceID,r.VolumeIdentity)
     if err!=nil{return err}

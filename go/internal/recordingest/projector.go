@@ -180,6 +180,9 @@ func ProjectSourceRecord(ctx context.Context, tx pgx.Tx, sourceID string, source
 		return projectUSNScopedCapture(ctx, tx, sourceID, sourceRecordID, record.Record.ScopeID, value)
 
     case "USNCustodyExclusion":
+        if p:=record.privateC1ValidatedUSNExclusion;p!=nil{
+            return projectValidatedUSNCustodyExclusion(ctx,tx,sourceID,sourceRecordID,record.Record.ScopeID,*p)
+        }
         var value records.USNCustodyExclusionReceipt
         if err:=decodeStrictPayload(record.Record.Payload,&value);err!=nil{
             return projectionDecodeError(record.Record.RecordKind,err)

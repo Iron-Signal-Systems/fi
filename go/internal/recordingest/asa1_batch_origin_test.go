@@ -44,7 +44,7 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     exec("CREATE ROLE fi_owner; CREATE ROLE fi_ingest; CREATE ROLE fi_c1_writer; CREATE ROLE fi_c1_publisher")
     exec(sorPostgreSQLDatabaseMigration0001Asset)
     // Use actual USN schema rather than mock tables for dependency proof.
-    for _,asset:=range sorPostgreSQLDatabaseMigrationAssets()[1:10]{exec(asset.SQL)}
+    for _,asset:=range sorPostgreSQLDatabaseMigrationAssets()[1:14]{exec(asset.SQL)}
     exec(asa1BatchOriginCandidate)
     // Rollback without native evidence is reversible.
     exec(asa1BatchOriginRollback)
@@ -238,6 +238,54 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     err=conn.QueryRow(ctx,`INSERT INTO fi.ntfs_object(ntfs_volume_id,identity_method_version,file_reference_number,sequence_number)
       VALUES($1,'file-method',42,2) RETURNING ntfs_object_id`,volumeID).Scan(&objectID)
     if err!=nil{t.Fatal(err)}
+    // Structural fixtures exercise every field and relationship independently
+    // of the SQL projector; actual producer validation has separate tests.
+    at:=time.Date(2026,12,8,12,0,4,0,time.UTC)
+    volume:=records.VolumeIdentity{MethodVersion:"volume-method",VolumeGUID:"volume-guid",VolumeSerial:"123"}
+    identity:=records.NTFSObjectIdentity{MethodVersion:"file-method",FileReferenceNumber:"42",SequenceNumber:"2"}
+    exclusionID:=parent(3,"USNCustodyExclusion")
+    scopedID:=parent(4,"USNScopedCapture")
+    // Scoped source_record envelope has governed scope, unlike raw volume.
+    exec("UPDATE fi.source_record SET scope_id='governed-test' WHERE source_record_id="+strconv.FormatInt(scopedID,10))
+    _,err=conn.Exec(ctx,`INSERT INTO fi.usn_custody_exclusion(source_record_id,source_id,observed_at,capture_scope_id,ntfs_volume_id,journal_id,start_usn,next_usn,original_read_sha256,retained_batch_sha256,excluded_records_sha256,original_record_count,retained_record_count,excluded_record_count,policy)
+      VALUES($1,'test.invalid',$2,'volume-test',$3,1,100,200,decode(repeat('c',64),'hex'),decode(repeat('c',64),'hex'),decode(repeat('d',64),'hex'),1,1,0,'None')`,exclusionID,at,volumeID)
+    if err!=nil{t.Fatal(err)}
+    _,err=conn.Exec(ctx,`INSERT INTO fi.usn_scoped_capture(source_record_id,captured_at,collection_method,capture_scope_id,governed_scope_id,ntfs_volume_id,root_ntfs_object_id,journal_id,start_usn,next_usn,source_batch_sha256,source_record_count,included_record_count,governed_record_count,unresolved_record_count,proven_outside_record_count)
+      VALUES($1,$2,'WindowsNTFSUSNJournalV0','volume-test','governed-test',$3,$4,1,100,200,decode(repeat('c',64),'hex'),1,1,1,0,0)`,scopedID,at,volumeID,objectID)
+    if err!=nil{t.Fatal(err)}
+    _,err=conn.Exec(ctx,`INSERT INTO fi.usn_scoped_change(source_record_id,change_ordinal,file_ntfs_object_id,parent_ntfs_object_id,usn,event_timestamp,major_version,minor_version,scope_class,scope_reason,reason_raw,source_info_raw,security_id,file_attributes_raw,file_name_utf16le)
+      VALUES($1,1,$2,$2,104,$3,2,0,'Governed','fixture',0,0,0,0,decode('6100','hex'))`,scopedID,objectID,at)
+    if err!=nil{t.Fatal(err)}
+    var exclusion,scoped SourceRecord
+    exclusion.Record=spool.Record{RecordKind:"USNCustodyExclusion",ScopeID:"volume-test"}
+    exclusion.privateC1ValidatedUSNExclusion=&records.USNCustodyExclusionReceipt{Version:records.USNCustodyExclusionVersion,ObservedAt:at.Format(time.RFC3339Nano),CaptureScopeID:"volume-test",JournalID:"1",VolumeIdentity:volume,StartUSN:"100",NextUSN:"200",OriginalReadSHA256:strings.Repeat("c",64),RetainedBatchSHA256:strings.Repeat("c",64),ExcludedRecordsSHA256:strings.Repeat("d",64),OriginalRecordCount:1,RetainedRecordCount:1,Policy:"None"}
+    scoped.Record=spool.Record{RecordKind:"USNScopedCapture",ScopeID:"governed-test"}
+    scoped.privateC1ValidatedUSNScoped=&usnScopedCapturePayload{CaptureScopeID:"volume-test",GovernedScopeID:"governed-test",RootIdentity:identity,CapturedAt:at.Format(time.RFC3339Nano),CollectionMethod:"WindowsNTFSUSNJournalV0",JournalID:"1",VolumeIdentity:volume,StartUSN:"100",NextUSN:"200",SourceBatchSHA256:strings.Repeat("c",64),SourceRecordCount:1,IncludedRecordCount:1,GovernedRecordCount:1,
+        Included:[]usnScopedChangePayload{{Class:"Governed",Reason:"fixture",Source:records.USNChangeObservation{MajorVersion:"2",MinorVersion:"0",FileIdentity:identity,ParentIdentity:identity,USN:"104",Timestamp:at.Format(time.RFC3339Nano),ReasonRaw:"0",SourceInfoRaw:"0",SecurityID:"0",FileAttributesRaw:"0",FileNameUTF16LEBase64URL:"YQA"}}}}
+    additional:=newASA1USNAdditionalAccumulator(input.Ready.ReceiptSHA256,"test.invalid")
+    if err=additional.add(rollingPreparedRecord{ordinal:3,source:exclusion});err!=nil{t.Fatal(err)}
+    if err=additional.add(rollingPreparedRecord{ordinal:4,source:scoped});err!=nil{t.Fatal(err)}
+    additionalEvidence:=additional.finish()
+    proveAdditional:=func()error{
+        tx,e:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly})
+        if e!=nil{return e}
+        defer tx.Rollback(context.Background())
+        return verifyASA1USNAdditionalSnapshot(ctx,tx,first.SQLBatchID,input.Ready.ReceiptSHA256,"test.invalid",additionalEvidence)
+    }
+    if err=proveAdditional();err!=nil{t.Fatal(err)}
+    for _,m:=range []struct{table,change,restore string;id int64}{
+        {"usn_custody_exclusion","original_read_sha256=decode(repeat('a',64),'hex')","original_read_sha256=decode(repeat('c',64),'hex')",exclusionID},
+        {"usn_custody_exclusion","excluded_records_sha256=decode(repeat('a',64),'hex')","excluded_records_sha256=decode(repeat('d',64),'hex')",exclusionID},
+        {"usn_scoped_capture","next_usn=201","next_usn=200",scopedID},
+        {"usn_scoped_change","scope_reason='wrong'","scope_reason='fixture'",scopedID},
+        {"usn_scoped_change","file_name_utf16le=decode('6200','hex')","file_name_utf16le=decode('6100','hex')",scopedID},
+        {"usn_scoped_change","change_ordinal=2","change_ordinal=1",scopedID},
+    }{
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.change+" WHERE source_record_id=$1",m.id);err!=nil{t.Fatal(err)}
+        if err=proveAdditional();err==nil{t.Fatalf("USN additional corruption passed: %s",m.change)}
+        if _,err=conn.Exec(ctx,"UPDATE fi."+m.table+" SET "+m.restore+" WHERE source_record_id=$1",m.id);err!=nil{t.Fatal(err)}
+    }
+    if err=proveAdditional();err!=nil{t.Fatal(err)}
     var observationID int64
     err=conn.QueryRow(ctx,`INSERT INTO fi.source_record(source_batch_id,record_ordinal,version,record_kind,scope_id,written_at,record_bytes,record_sha256,ingest_version)
       VALUES($1,1,'fi-spool-record/0.1','USNSelectiveObservation','governed-test',now(),10,decode(repeat('f',64),'hex'),'test') RETURNING source_record_id`,childID).Scan(&observationID)

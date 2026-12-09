@@ -134,7 +134,7 @@ func privateC1PrepareFileOnce(raw []byte,kind string,family spoolDispatchFamily)
 ){
     if family==spoolDispatchUSN{
         switch kind{
-        case "USNScopedCapture","USNVolumeHeader","USNVolumeChange","USNSelectiveObservation":
+        case "USNScopedCapture","USNVolumeHeader","USNVolumeChange","USNSelectiveObservation","USNCustodyExclusion":
             source,err:=privateC1PrepareUSNOnce(raw,kind)
             return source,securityBulkRecord{},false,err
         }

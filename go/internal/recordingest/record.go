@@ -58,6 +58,7 @@ type SourceRecord struct {
     privateC1ValidatedBaseline *serverBaselineObservationPayload
     privateC1ValidatedUSNScoped *usnScopedCapturePayload
     privateC1ValidatedUSNHeader *usnVolumeHeaderPayload
+    privateC1ValidatedUSNExclusion *records.USNCustodyExclusionReceipt
     privateC1ValidatedUSNChange *usnVolumeChangeCopyCandidate
     privateC1ValidatedUSNSelective *c1PreparedSelective
     PrivateFamilyP3File *fileObservationPayload
