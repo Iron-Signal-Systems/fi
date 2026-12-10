@@ -204,8 +204,11 @@ ON CONFLICT DO NOTHING`));err!=nil{return err}
 }
 
  
-// Raw origins have a distinct signed source record for each event. Keep
-// indexed point probes for these bounded rows; no scoped-envelope join.
+// Raw origins have one signed source record per event. Keep the indexed
+// ledger probe rather than materializing and rejoining distinct raw IDs:
+// native PG18 run 48454843040 measured 16,773,120 rejected join pairs
+// for 4,096 staged rows, even with fresh stage statistics.
+// Scoped origins retain their separate grouped proof below.
 const normalizedUSNRawOriginProofSQL = `
 SELECT EXISTS(
  SELECT 1 FROM pg_temp.fi_usn_normalized_stage s
