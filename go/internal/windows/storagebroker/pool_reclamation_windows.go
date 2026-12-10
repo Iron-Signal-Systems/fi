@@ -244,7 +244,11 @@ func reclaimNativePoolRequest(ctx context.Context,a *ficustody.StorageAccounting
   if err!=nil{return err}
   err=func()error{
    if _,err:=reclaimNativeClosedOriginals(ctx,a,s,id);err!=nil{return err}
-   _,err:=reclaimNativeAcknowledgedFrames(ctx,a,s,id)
+   // Offline success is distinct from acknowledged frame retirement.
+   // A present but invalid ACK must never be treated as offline.
+   acknowledged,err:=transportsender.NativeClosedAcknowledgementPresent(ctx,s.route,s.pool.Spec.Path,s.source,id)
+   if err!=nil||!acknowledged{return err}
+   _,err=reclaimNativeAcknowledgedFrames(ctx,a,s,id)
    return err
   }()
   return errors.Join(err,guard.Close())

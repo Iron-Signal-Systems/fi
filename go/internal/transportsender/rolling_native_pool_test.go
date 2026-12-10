@@ -147,6 +147,8 @@ func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
  if _,err:=coverage();err==nil{t.Fatal("corrupt offline custody accepted")}
  if err:=os.WriteFile(frame,raw,0600);err!=nil{t.Fatal(err)}
 
+ ackPresent:=func()(bool,error){return NativeClosedAcknowledgementPresent(ctx,lane,pool,sourceID,c.GenerationID)}
+ if got,err:=ackPresent();got||err!=nil{t.Fatal("offline acknowledgement state",got,err)}
  poolReclaim:=func()error{return ReclaimAcknowledgedNativePool(ctx,lane,pool,sourceID,c.GenerationID)}
  if err:=poolReclaim();err==nil{t.Fatal("offline pool reclaimed before ACK")}
  if _,err:=os.Stat(frame);err!=nil{t.Fatal("unacknowledged frame lost",err)}
@@ -159,6 +161,7 @@ func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
  if err:=transportgeneration.WriteRollingBatchReply(&replies,reply);err!=nil{t.Fatal(err)}
  if err:=DeliverClosedRollingNativePool(ctx,lane,pool,sourceID,work,rollingFixtureStream{&replies,&wire},1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal(err)}
  if err:=DeliverClosedRollingNativePool(ctx,lane,pool,sourceID,work,nil,1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal("closed ACK recovery",err)}
+ if got,err:=ackPresent();!got||err!=nil{t.Fatal("complete acknowledgement state",got,err)}
  // Complete ACK still does not authorize unknown or changed artifacts.
  extra:=filepath.Join(filepath.Dir(frame),"unexpected")
  if err:=os.WriteFile(extra,[]byte("unexpected"),0600);err!=nil{t.Fatal(err)}

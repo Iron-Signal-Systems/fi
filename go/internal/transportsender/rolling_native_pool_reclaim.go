@@ -151,3 +151,19 @@ func ReclaimAcknowledgedNativePool(ctx context.Context, lane IndependentPoolLane
 	}
 	return nil
 }
+
+// NativeClosedAcknowledgementPresent distinguishes a valid offline handoff
+// from a complete durable ACK. Only an absent receipt is offline; malformed
+// or inaccessible receipts fail closed. This does not authorize deletion.
+func NativeClosedAcknowledgementPresent(ctx context.Context,lane IndependentPoolLane,pool,sourceID,id string)(bool,error){
+ if ctx==nil{return false,errors.New("FI native acknowledgement context required")}
+ if err:=ctx.Err();err!=nil{return false,err}
+ dir,_,inv,_,err:=loadClosedNativeHandoff(lane,pool,sourceID,IndependentPoolWork{ClaimRoot:lane.ClaimRoot,GenerationID:id},512<<20,1<<20,75<<30,1<<30)
+ if err!=nil{return false,err}
+ info,err:=os.Lstat(filepath.Join(dir,rollingDeliveryName))
+ if errors.Is(err,os.ErrNotExist){return false,nil}
+ if err!=nil{return false,err}
+ if !info.Mode().IsRegular(){return false,errors.New("FI native acknowledgement not regular")}
+ if _,err:=readRollingReceipt(dir,inv.ClaimSHA256,inv.Signed);err!=nil{return false,err}
+ return true,nil
+}
