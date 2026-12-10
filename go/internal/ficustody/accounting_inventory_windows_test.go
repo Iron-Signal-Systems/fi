@@ -106,3 +106,46 @@ func TestStartupOccupancyOmitsOnlyUnusedNamespaceDigest(t *testing.T){
  bad:=w;bad.Identity.FileIndex++
  if _,err:=measureAdmittedBoundedRootMode(ctx,bad,"",100,false,false);err==nil{t.Fatal("changed root admitted")}
 }
+
+func TestNativeFramePoolFootprint(t *testing.T){
+ ctx:=context.Background()
+ w:=nativeAccountingFixture(t)
+ w.Spec.Role=BoundedSenderPool
+ dir:=filepath.Join(w.Spec.Path,"rolling-pool-test")
+ if err:=os.Mkdir(dir,0700);err!=nil{t.Fatal(err)}
+ for name,data:=range map[string]string{"frames.json":"index","frame-00000000.bin":"abc"}{
+  if err:=os.WriteFile(filepath.Join(dir,name),[]byte(data),0600);err!=nil{t.Fatal(err)}
+ }
+ f,err:=MeasureBoundedNativeFramePool(ctx,w,"test",100)
+ if err!=nil||f.Bytes!=8||f.Identity==""{t.Fatal("footprint",f,err)}
+ stage:=filepath.Join(w.Spec.Path,".rolling-pool-stage-test")
+ if err:=os.Mkdir(stage,0700);err!=nil{t.Fatal(err)}
+ if _,err:=MeasureBoundedNativeFramePool(ctx,w,"test",100);err==nil{t.Fatal("uncommitted alias accepted")}
+ if err:=os.Remove(stage);err!=nil{t.Fatal(err)}
+ if err:=os.RemoveAll(dir);err!=nil{t.Fatal(err)}
+ f,err=MeasureBoundedNativeFramePool(ctx,w,"test",100)
+ if err!=nil||f!=(ReclamationFootprint{}){t.Fatal("absent",f,err)}
+}
+
+func TestNativeClosedClaimSeparatesReceiptAndPayload(t *testing.T){
+ ctx:=context.Background()
+ w:=nativeAccountingFixture(t)
+ h,anchor,err:=openIndependentObject(w.Spec.Path,true,false)
+ if err!=nil{t.Fatal(err)}
+ defer windows.CloseHandle(h)
+ for _,name:=range []string{"intent.json","rolling-active-inventory.json","rolling-pool-handoff.json"}{
+  if err:=os.WriteFile(filepath.Join(w.Spec.Path,name),[]byte("proof"),0600);err!=nil{t.Fatal(err)}
+ }
+ dir:=filepath.Join(w.Spec.Path,"retired-source")
+ if err:=os.Mkdir(dir,0700);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(filepath.Join(dir,"batch-1.jsonl"),[]byte("data"),0600);err!=nil{t.Fatal(err)}
+ before,err:=measureNativeClaim(ctx,w.Spec.Path,anchor,100,true)
+ if err!=nil||before.Receipts.Bytes!=15||before.Payload.Bytes!=4{t.Fatal("offline",before,err)}
+ if err:=os.RemoveAll(dir);err!=nil{t.Fatal(err)}
+ after,err:=measureNativeClaim(ctx,w.Spec.Path,anchor,100,true)
+ if err!=nil||after.Receipts!=before.Receipts||after.Payload!=(ReclamationFootprint{}){t.Fatal("retained receipts",after,err)}
+ if err:=os.WriteFile(filepath.Join(w.Spec.Path,"rolling-acknowledgement.json"),[]byte("ack"),0600);err!=nil{t.Fatal(err)}
+ ack,err:=measureNativeClaim(ctx,w.Spec.Path,anchor,100,true)
+ if err!=nil||ack.Receipts.Bytes!=18||ack.Receipts==after.Receipts{t.Fatal("ACK metadata",ack,err)}
+ if _,err:=measureNativeClaim(ctx,w.Spec.Path,anchor,100,false);err==nil{t.Fatal("offline handoff accepted as direct retirement")}
+}

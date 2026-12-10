@@ -71,3 +71,6 @@ Authority-only inspection and exact private retired-original cleanup reuse the o
 
 ## Native acknowledged frame reclamation
 The detached native frame pool now has an authority-only exact ACK reclamation primitive. Validate surviving frame extents and the retained index before removing individual private files; reject unknown or changed files and preserve the closed working receipts. Repeated cleanup is safe after complete ACK. Native handle-based footprint measurement, broker accounting and IPC selection remain outstanding.
+
+## Native measured reclamation policies
+Native handle-based footprint measurement distinguishes the committed frame set from uncommitted staging and separates offline claim receipts from retired originals. Both primary and spillover routes select the installed accounting roots. Authority policies bracket exact custody validation with native measurements, verify unchanged receipts and absence before granting measured credits. IPC selection, runtime activation and signed package gates remain outstanding.

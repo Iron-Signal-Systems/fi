@@ -225,7 +225,7 @@ func withPinnedClosedPoolReceipt(w BoundedRootWitness,lane BoundedProducerLane,s
 }
 
 func withPinnedNamedSenderReceipt(w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,prefix,id string,fn func(string,IndependentObjectWitness)error)error{
- if (prefix!="pool-closed-"&&prefix!="rolling-retired-")||fn==nil||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return ErrReclamationProof}
+ if (prefix!="pool-closed-"&&prefix!="rolling-retired-"&&prefix!="rolling-closed-")||fn==nil||w.Spec.Role!=BoundedWorkingRoot||lane.WorkingRoot!=w.Spec.Path||lane.Drive!=w.Spec.Drive||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return ErrReclamationProof}
  layout,err:=NewFourProducerWindowsLayout(w.Spec.Path)
  if s.GovernedObservation!=""{layout,err=NewFiveProducerWindowsLayout(w.Spec.Path)}
  if err!=nil{return err}
@@ -390,7 +390,7 @@ func withPinnedSpilloverClosedReceipt(p BoundedPlacement,s IndependentWriterSIDs
 }
 
 func withPinnedNamedSpilloverReceipt(p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,prefix,id string,fn func(string,IndependentObjectWitness)error)error{
- if (prefix!="pool-closed-"&&prefix!="rolling-retired-")||fn==nil||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return ErrReclamationProof}
+ if (prefix!="pool-closed-"&&prefix!="rolling-retired-"&&prefix!="rolling-closed-")||fn==nil||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,"."){return ErrReclamationProof}
  return withPinnedSenderSpilloverClaim(p,s,lane,guid,func(w SenderSpilloverWitness)error{
   name:=prefix+id
   path:=filepath.Join(w.ClaimPath,name)
@@ -424,6 +424,10 @@ type NativeRetiredClaimFootprint struct{
 }
 
 func measureNativeRetiredClaim(ctx context.Context,path string,anchor IndependentObjectWitness,maxNodes uint64)(NativeRetiredClaimFootprint,error){
+ return measureNativeClaim(ctx,path,anchor,maxNodes,false)
+}
+
+func measureNativeClaim(ctx context.Context,path string,anchor IndependentObjectWitness,maxNodes uint64,closed bool)(NativeRetiredClaimFootprint,error){
  var zero NativeRetiredClaimFootprint
  if ctx==nil||maxNodes==0{return zero,ErrReclamationProof}
  entries,err:=os.ReadDir(path)
@@ -432,6 +436,8 @@ func measureNativeRetiredClaim(ctx context.Context,path string,anchor Independen
   switch e.Name(){
   case "intent.json","rolling-active-inventory.json","rolling-acknowledgement.json":
    if !e.Type().IsRegular(){return zero,ErrReclamationProof}
+  case "rolling-pool-handoff.json":
+   if !closed||!e.Type().IsRegular(){return zero,ErrReclamationProof}
   case "retired-source":
    if !e.IsDir()||e.Type()&os.ModeSymlink!=0{return zero,ErrReclamationProof}
   default:return zero,ErrReclamationProof
@@ -439,7 +445,12 @@ func measureNativeRetiredClaim(ctx context.Context,path string,anchor Independen
  }
  m:=nativeOccupancy{digest:sha256.New(),maxNodes:maxNodes}
  fmt.Fprintf(m.digest,"native-claim:%d\n",anchor.FileIndex)
- for _,name:=range []string{"intent.json","rolling-active-inventory.json","rolling-acknowledgement.json"}{
+ names:=[]string{"intent.json","rolling-active-inventory.json"}
+ if closed{
+  names=append(names,"rolling-pool-handoff.json")
+  if _,err:=os.Lstat(filepath.Join(path,"rolling-acknowledgement.json"));err==nil{names=append(names,"rolling-acknowledgement.json")}else if !errors.Is(err,os.ErrNotExist){return zero,err}
+ }else{names=append(names,"rolling-acknowledgement.json")}
+ for _,name:=range names{
   if err:=m.measureNativeTree(ctx,filepath.Join(path,name),strings.TrimRight(anchor.FinalPath,"\\")+"\\"+name,anchor,false,0);err!=nil{return zero,err}
  }
  if m.bytes==0{return zero,ErrReclamationProof}
@@ -468,6 +479,40 @@ func MeasureSpilloverNativeRetiredClaim(ctx context.Context,p BoundedPlacement,s
  err:=withPinnedNamedSpilloverReceipt(p,s,lane,guid,"rolling-retired-",id,func(path string,anchor IndependentObjectWitness)error{
   var err error
   out,err=measureNativeRetiredClaim(ctx,path,anchor,maxNodes)
+  return err
+ })
+ return out,err
+}
+
+// MeasureBoundedNativeFramePool measures only the exact committed native
+// generation. An incomplete staging alias prevents any credit.
+func MeasureBoundedNativeFramePool(ctx context.Context,w BoundedRootWitness,id string,maxNodes uint64)(ReclamationFootprint,error){
+ if ctx==nil||w.Spec.Role!=BoundedSenderPool||len(id)>160||!validReclamationObjectID(id)||strings.HasSuffix(id,".")||maxNodes==0{return ReclamationFootprint{},ErrReclamationProof}
+ entries,err:=os.ReadDir(w.Spec.Path)
+ if err!=nil{return ReclamationFootprint{},err}
+ for _,e:=range entries{
+  if strings.EqualFold(e.Name(),".rolling-pool-stage-"+id){return ReclamationFootprint{},ErrReclamationProof}
+ }
+ return measureAdmittedBoundedRootObject(ctx,w,"rolling-pool-"+id,maxNodes,true)
+}
+
+// The closed native namespace separates immutable metadata (including
+// an ACK when present) from retired working originals.
+func MeasureBoundedNativeClosedClaim(ctx context.Context,w BoundedRootWitness,lane BoundedProducerLane,s IndependentWriterSIDs,id string,maxNodes uint64)(NativeRetiredClaimFootprint,error){
+ var out NativeRetiredClaimFootprint
+ err:=withPinnedNamedSenderReceipt(w,lane,s,"rolling-closed-",id,func(path string,anchor IndependentObjectWitness)error{
+  var err error
+  out,err=measureNativeClaim(ctx,path,anchor,maxNodes,true)
+  return err
+ })
+ return out,err
+}
+
+func MeasureSpilloverNativeClosedClaim(ctx context.Context,p BoundedPlacement,s IndependentWriterSIDs,lane BoundedProducerLane,guid,id string,maxNodes uint64)(NativeRetiredClaimFootprint,error){
+ var out NativeRetiredClaimFootprint
+ err:=withPinnedNamedSpilloverReceipt(p,s,lane,guid,"rolling-closed-",id,func(path string,anchor IndependentObjectWitness)error{
+  var err error
+  out,err=measureNativeClaim(ctx,path,anchor,maxNodes,true)
   return err
  })
  return out,err
