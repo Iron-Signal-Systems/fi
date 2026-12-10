@@ -116,50 +116,31 @@ func runBoundedSenderRuntimeReady(ctx context.Context,cfg senderConfig,ready fun
    if !ok||lane.Schedule!=route{return ficustody.ErrAccountingAccess}
    return awaitBoundedLaneProof(ctx,lane,runtime.Pool,cfg.PollInterval)
   },
-  SealBounded:func(ctx context.Context,lane transportsender.IndependentPoolLane,limit uint64)(transportsender.TransportGeneration,error){
+  NativePrepare:func(ctx context.Context,lane transportsender.IndependentPoolLane,a *transportsender.IndependentWorkingAccounting)error{
    identity,err:=certstore.LoadLocalMachineSigningIdentity(cfg.BatchSigningCertificateSHA256)
-   if err!=nil{return transportsender.TransportGeneration{},err}
-   generation,err:=transportsender.SealIndependentClaim(ctx,lane.Spool,lane.ClaimRoot,transportsender.GenerationSealConfig{
+   if err!=nil{return err}
+   _,err=transportsender.PrepareRollingActiveClaimInventory(ctx,lane.Spool,lane.ClaimRoot,transportsender.GenerationSealConfig{
     SourceID:cfg.SourceID,BatchSigner:identity.Signer,BatchSigningCertificate:identity.Certificate,
-    MaxCanonicalBytes:limit,MaxEncodedBytes:limit,
-   })
-   return generation,errors.Join(err,identity.Close())
-  },
-  SealDirect:func(ctx context.Context,lane transportsender.IndependentPoolLane,limit uint64)(transportsender.TransportGeneration,error){
-   identity,err:=certstore.LoadLocalMachineSigningIdentity(cfg.BatchSigningCertificateSHA256)
-   if err!=nil{return transportsender.TransportGeneration{},err}
-   generation,err:=transportsender.SealIndependentClaimDirect(ctx,lane.Spool,lane.ClaimRoot,startup.Placement.SenderPool.Path,transportsender.GenerationSealConfig{
-    SourceID:cfg.SourceID,BatchSigner:identity.Signer,BatchSigningCertificate:identity.Certificate,
-    MaxCanonicalBytes:limit,MaxEncodedBytes:limit,
-   })
-   return generation,errors.Join(err,identity.Close())
+   },512<<20,1<<20,75<<30,a)
+   return errors.Join(err,identity.Close())
   },
   DeliverAccounted:func(ctx context.Context,w transportsender.IndependentPoolWork,a *transportsender.IndependentWorkingAccounting)error{
+   var route transportsender.IndependentPoolLane
+   for _,candidate:=range routes{if candidate.ClaimRoot==w.ClaimRoot{route=candidate;break}}
+   if route.ID==""{return ficustody.ErrAccountingAccess}
    attempt,cancel:=context.WithTimeout(ctx,cfg.GenerationTransferTimeout)
    defer cancel()
    conn,closeTransport,err:=dialAuthenticatedSenderTransport(attempt,cfg)
    if err!=nil{return err}
    defer closeTransport()
-   _,err=transportsender.DeliverClosedPoolGenerationAccounted(attempt,startup.Placement.SenderPool.Path,cfg.SourceID,w,conn,a)
-   return err
+   return transportsender.DeliverClosedRollingNativePool(attempt,route,startup.Placement.SenderPool.Path,cfg.SourceID,w,conn,512<<20,1<<20,75<<30,1<<30,a)
   },
   Retryable:retryableSenderTransportState,
   Progress:diagnostics.progress,
   Report:diagnostics.report,
  }
- // The approved installed configuration is the peer capability
- // contract. Do not probe an older receiver with an unknown magic.
- if installed.BoundedStorage.RecoveryMembers!=0{
-  schedule.RecoveryMembers=installed.BoundedStorage.RecoveryMembers
-  schedule.RecoverAccounted=func(ctx context.Context,works []transportsender.IndependentPoolWork,a *transportsender.IndependentWorkingAccounting)(transportsender.RecoverySessionResult,error){
-   attempt,cancel:=context.WithTimeout(ctx,cfg.GenerationTransferTimeout)
-   defer cancel()
-   conn,closeTransport,err:=dialAuthenticatedSenderTransport(attempt,cfg)
-   if err!=nil{return transportsender.RecoverySessionResult{},err}
-   defer closeTransport()
-   return transportsender.DeliverClosedPoolRecoverySession(attempt,startup.Placement.SenderPool.Path,cfg.SourceID,works,conn,a)
-  }
- }
+ // ASA-1 is the sole wire contract for this development package.
+ // FIGT recovery negotiation is not used, irrespective of old settings.
  err=transportsender.RunIndependentPoolSchedule(ctx,schedule)
  if ctx.Err()!=nil&&err==ctx.Err(){return nil}
  return err

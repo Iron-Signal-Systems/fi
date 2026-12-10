@@ -43,6 +43,9 @@ type IndependentPoolSchedule struct{
  // Working is optional during development. When present, every lane
  // must have its own authority-bound claim/sealing allocation capability.
  Working map[string]*IndependentWorkingAccounting
+ // NativePrepare selects ASA-1 exclusively. No FIGT sealer or recovery
+ // session may be configured alongside it. It persists the signed inventory.
+ NativePrepare func(context.Context,IndependentPoolLane,*IndependentWorkingAccounting)error
  // Seal owns its signing identity for this call only.
  Seal func(context.Context,IndependentPoolLane)(TransportGeneration,error)
  // Bounded runtime must enforce the exact derived ceiling on both
@@ -340,8 +343,12 @@ func poolWorkHasAcknowledgement(w IndependentPoolWork,sourceID string)(bool,erro
 
 func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
  if c.SourceID==""||c.MaxPoolBytes==0||c.MaxGenerationBytes==0||c.RolloverInterval<=0||c.PollInterval<=0||c.RetryBackoff<=0||
-  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||(c.Seal==nil&&c.SealBounded==nil&&c.SealDirect==nil)||(c.Working==nil&&c.Deliver==nil)||(c.Working!=nil&&c.DeliverAccounted==nil)||c.Retryable==nil||c.Report==nil{
+  c.DeliveryWorkers<1||c.DeliveryWorkers>16||len(c.Lanes)==0||(c.NativePrepare==nil&&c.Seal==nil&&c.SealBounded==nil&&c.SealDirect==nil)||(c.Working==nil&&c.Deliver==nil)||(c.Working!=nil&&c.DeliverAccounted==nil)||c.Retryable==nil||c.Report==nil{
   return errors.New("invalid FI independent pool schedule")
+ }
+ if c.NativePrepare!=nil{
+  if c.Working==nil||c.Accounting==nil||c.Accounting.ReclaimGeneration==nil||c.AdmitLane==nil||c.DeliverAccounted==nil||c.Seal!=nil||c.SealBounded!=nil||c.SealDirect!=nil||c.Deliver!=nil||c.RecoveryMembers!=0||c.RecoverAccounted!=nil{return errors.New("FI native schedule requires exclusive native authority and delivery")}
+  if _,err:=nativeClaimCeiling(c.MaxGenerationBytes,c.MaxPoolBytes);err!=nil{return err}
  }
  if c.RecoveryMembers!=0&&(c.RecoveryMembers<2||c.RecoveryMembers>transportgeneration.MaxRecoverySessionMembers||c.RecoverAccounted==nil||c.Working==nil)||c.RecoveryMembers==0&&c.RecoverAccounted!=nil{return errors.New("FI invalid accounted recovery session schedule")}
  if c.Accounting!=nil{
@@ -354,7 +361,9 @@ func validateIndependentPoolSchedule(c IndependentPoolSchedule)error{
   if c.Working!=nil{
    a:=c.Working[l.ID]
    if err:=a.validate();err!=nil{return err}
-   if a.TransactionBudget!=0{
+   if c.NativePrepare!=nil{
+    if !a.DirectPool||a.TransactionBudget<8<<20{return errors.New("FI native schedule requires bounded direct custody")}
+   }else if a.TransactionBudget!=0{
     if c.AdmitLane==nil||a.ReclaimWorking==nil||c.Accounting==nil||c.Accounting.ReclaimGeneration==nil{return errors.New("FI bounded lane requires native admission and authority reclamation")}
     if a.DirectPool{
      if c.SealDirect==nil||a.TransactionBudget<8<<20||c.MaxPoolBytes<=1<<20{return errors.New("FI direct pool lane lacks bounded seal or receipt capacity")}
@@ -427,11 +436,13 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
  start:=time.Now()
  for _,lane:=range c.Lanes{
   lane:=lane
+  var nativeMu sync.Mutex
   var admission sync.Once
   var admissionErr error
   admit:=func()bool{
    admission.Do(func(){
     if c.AdmitLane!=nil{admissionErr=c.AdmitLane(ctx,lane)}
+    if admissionErr==nil&&c.NativePrepare!=nil{admissionErr=recoverNativeLaneWorking(ctx,c,lane)}
     if admissionErr!=nil&&ctx.Err()==nil{report(lane.ID,"native admission",admissionErr)}
    })
    return admissionErr==nil&&ctx.Err()==nil
@@ -445,7 +456,9 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
    for ctx.Err()==nil{
     delay:=time.Until(next)
     if delay>0&&!waitPoolSchedule(ctx,delay){return}
-    err:=rolloverIndependentPoolLaneRetry(ctx,c,lane,p,func(err error){report(lane.ID,"rollover backpressure",err)})
+    var err error
+    backpressure:=func(err error){report(lane.ID,"rollover backpressure",err)}
+    if c.NativePrepare!=nil{err=rolloverNativeLane(ctx,c,lane,&nativeMu,backpressure)}else{err=rolloverIndependentPoolLaneRetry(ctx,c,lane,p,backpressure)}
     if ctx.Err()!=nil{
      if err!=nil&&!onlyIndependentPoolCapacity(err)&&err!=ctx.Err(){
       reportMu.Lock();shutdownErr=errors.Join(shutdownErr,fmt.Errorf("FI lane %s rollover drain: %w",lane.ID,err));reportMu.Unlock()
@@ -471,7 +484,14 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
    for ctx.Err()==nil{
     a:=c.Working[lane.ID]
     compact:=a!=nil&&a.DirectPool&&c.Accounting!=nil&&c.Accounting.ReclaimGeneration!=nil
-    w,found,acked,err:=queue.next(c.Pool,c.SourceID,lane.ClaimRoot,compact)
+    var w IndependentPoolWork
+    var found,acked bool
+    var err error
+    if c.NativePrepare!=nil{
+     nativeMu.Lock()
+     w,found,acked,err=queue.nextNative(ctx,c,lane)
+     nativeMu.Unlock()
+    }else{w,found,acked,err=queue.next(c.Pool,c.SourceID,lane.ClaimRoot,compact)}
     if err!=nil{report(lane.ID,"delivery discovery",err);return}
     if !found{if !waitPoolSchedule(ctx,c.PollInterval){return};continue}
     if !acked&&c.RecoveryMembers>=2{
@@ -522,7 +542,12 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
     }
     if ctx.Err()!=nil{return}
     var reclaimErr error
-    if c.Accounting!=nil{reclaimErr=reclaimAccountedPoolGeneration(ctx,c,w)}else{reclaimErr=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,w)}
+    if c.NativePrepare!=nil{
+     nativeMu.Lock()
+     ok,e:=NativeClosedAcknowledgementPresent(ctx,lane,c.Pool,c.SourceID,w.GenerationID)
+     if e!=nil||!ok{reclaimErr=errors.Join(e,errors.New("FI native delivery lacks complete durable ACK"))}else{reclaimErr=c.Accounting.ReclaimGeneration(ctx,w)}
+     nativeMu.Unlock()
+    }else if c.Accounting!=nil{reclaimErr=reclaimAccountedPoolGeneration(ctx,c,w)}else{reclaimErr=ReclaimClosedPoolGeneration(ctx,c.Pool,c.SourceID,w)}
     if err:=reclaimErr;err!=nil{
      if ctx.Err()!=nil&&err!=ctx.Err(){
       reportMu.Lock();shutdownErr=errors.Join(shutdownErr,fmt.Errorf("FI lane %s reclamation drain: %w",lane.ID,err));reportMu.Unlock()
