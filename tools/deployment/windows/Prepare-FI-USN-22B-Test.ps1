@@ -10,7 +10,7 @@ param(
     [string]$ApprovedPriorPackage = 'C:\FI-USN-install-2e02201',
     [ValidatePattern('^$|^[A-Fa-f0-9]{64}$')][string]$ApprovedReleasePolicySHA256 = '',
     [switch]$BuildOnly,
-    [ValidateSet('windows-usn','windows-usn-storage-simplification')][string]$SourceBranch = 'windows-usn',
+    [ValidateSet('windows-usn','windows-usn-storage-simplification','dev/windows-asa1-rolling-20261209')][string]$SourceBranch = 'windows-usn',
     [ValidatePattern('^$|^[A-Fa-f0-9]{40}$')][string]$ExpectedCommit = '',
     [string]$OutputRoot
 )
@@ -21,10 +21,10 @@ $PSNativeCommandUseErrorActionPreference = $true
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $KeysDirectory = (Resolve-Path -LiteralPath $KeysDirectory).Path
 # The isolated storage candidate is build-only and explicitly pinned.
-if ($SourceBranch -eq 'windows-usn-storage-simplification') {
+if ($SourceBranch -in @('windows-usn-storage-simplification','dev/windows-asa1-rolling-20261209')) {
     if (-not $BuildOnly -or [string]::IsNullOrWhiteSpace($ExpectedCommit) -or
         [string]::IsNullOrWhiteSpace($ApprovedReleasePolicySHA256)) {
-        throw 'Storage simplification requires -BuildOnly, -ExpectedCommit and -ApprovedReleasePolicySHA256.'
+        throw 'Bounded development candidates require -BuildOnly, -ExpectedCommit and -ApprovedReleasePolicySHA256.'
     }
 }
 if ([string]::IsNullOrWhiteSpace($ExpectedCommit)) {
@@ -145,10 +145,14 @@ try {
         Write-Host "SIGNED BUILD-ONLY PACKAGE READY: $packagePath"
         Write-Host "APPROVED COMMIT: $commit"
         Write-Host 'No WinRM transfer, installation, service activation, or 22B mutation occurred.'
-        if ($SourceBranch -eq 'windows-usn-storage-simplification') {
+        if ($SourceBranch -in @('windows-usn-storage-simplification','dev/windows-asa1-rolling-20261209')) {
             Write-Host 'BOUNDED STORAGE CANDIDATE: do not reuse the legacy installed configuration.'
             Write-Host 'Before staging, review docs/deployment/WINDOWS-BOUNDED-STORAGE-ACCEPTANCE.md at the approved commit.'
             Write-Host 'This build is not installed acceptance or release approval.'
+        }
+        if ($SourceBranch -eq 'dev/windows-asa1-rolling-20261209') {
+            Write-Host 'ASA-1 NATIVE CANDIDATE: explicit FI-only custody cutover; no FIGT backlog migration.'
+            Write-Host 'Receiver must remain stopped until operator-reviewed native sender and backend acceptance.'
         }
         Write-Host 'No package transfer has occurred. This package can be staged on existing'
         Write-Host 'ISS-FS-22B for a separate explicitly approved FI-only development replacement.'
