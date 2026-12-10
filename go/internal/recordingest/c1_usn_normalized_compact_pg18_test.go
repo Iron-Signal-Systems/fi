@@ -7,11 +7,90 @@ package recordingest
 
 import (
     "context"
+    "strings"
     "testing"
     "time"
 
     "github.com/jackc/pgx/v5"
 )
+
+// Exact pre-optimization origin proof from deployed base 2750b62387183dfa67526204d064853c7a310a85.
+// Test only: never selected by the runtime writer.
+const normalizedUSNDeployedOriginProofSQL = `SELECT EXISTS(
+ SELECT 1 FROM pg_temp.fi_usn_normalized_stage s
+ JOIN fi_ci_usn_normalized.interval i ON i.id=s.interval_id
+ LEFT JOIN LATERAL (
+  SELECT sr.record_kind,sr.scope_id,g.source_id
+  FROM fi.source_record sr
+  JOIN fi.source_batch b ON b.source_batch_id=sr.source_batch_id
+  JOIN fi.recorded_generation g ON g.recorded_generation_id=b.recorded_generation_id
+  WHERE sr.source_record_id=s.source_record_id OFFSET 0
+ ) ledger ON true
+ LEFT JOIN LATERAL (
+  SELECT c.source_record_id,c.capture_scope_id,c.governed_scope_id,c.journal_id,
+         c.start_usn,c.next_usn,c.source_batch_sha256,c.source_record_count,
+         c.included_record_count
+  FROM fi.usn_scoped_capture c WHERE c.source_record_id=s.source_record_id AND NOT $1
+  OFFSET 0
+ ) c ON true
+ WHERE ledger.source_id IS DISTINCT FROM i.source_id
+ OR ($1 AND (ledger.record_kind IS DISTINCT FROM 'USNVolumeChange'
+          OR ledger.scope_id IS DISTINCT FROM i.capture_scope_id
+          OR s.scope_class IS NOT NULL OR s.scope_reason IS NOT NULL))
+ OR (NOT $1 AND (ledger.record_kind IS DISTINCT FROM 'USNScopedCapture'
+          OR c.source_record_id IS NULL
+          OR ledger.scope_id IS DISTINCT FROM c.governed_scope_id
+          OR ROW(c.capture_scope_id,c.journal_id,c.start_usn,c.next_usn,c.source_batch_sha256,c.source_record_count)
+             IS DISTINCT FROM ROW(i.capture_scope_id,i.journal_id,i.start_usn,i.next_usn,i.digest,i.record_count)
+          OR s.ordinal>=c.included_record_count
+          OR s.scope_class IS NULL OR s.scope_reason IS NULL))
+)`
+
+func checkNormalizedOriginProofParity(t *testing.T,ctx context.Context,tx pgx.Tx,store normalizedUSNStore,raw,want bool){
+ t.Helper()
+ var baseline bool
+ if err:=tx.QueryRow(ctx,store.sql(normalizedUSNDeployedOriginProofSQL),raw).Scan(&baseline);err!=nil||baseline!=want{
+  t.Fatalf("deployed origin proof raw=%t got=%t want=%t err=%v",raw,baseline,want,err)
+ }
+ if candidate,err:=store.originConflict(ctx,tx,raw);err!=nil||candidate!=want{
+  t.Fatalf("candidate origin proof raw=%t got=%t want=%t err=%v",raw,candidate,want,err)
+ }
+}
+
+// Compare identical read-only proofs over the exact same staged rows.
+// Reverse execution order after ANALYZE, and retain actual executor plans,
+// buffers and loop counts. The first pass is un-analyzed, NOT a cold-cache
+// guarantee. Neither these SQL-only times nor their sum is accepted throughput.
+func profileNormalizedOriginProof(t *testing.T,ctx context.Context,tx pgx.Tx,store normalizedUSNStore,raw bool,n int){
+ t.Helper()
+ candidate:=normalizedUSNScopedOriginProofSQL
+ if raw{candidate=normalizedUSNRawOriginProofSQL}
+ type proof struct{name,sql string;args []any}
+ old:=proof{"deployed_2750b623",normalizedUSNDeployedOriginProofSQL,[]any{raw}}
+ next:=proof{"candidate",candidate,nil}
+ for _,analyzed:=range []bool{false,true}{
+  order:=[]proof{old,next}
+  if analyzed{
+   if _,err:=tx.Exec(ctx,"ANALYZE pg_temp.fi_usn_normalized_stage");err!=nil{t.Fatal(err)}
+   order=[]proof{next,old}
+  }
+  for _,p:=range order{
+   started:=time.Now()
+   rows,err:=tx.Query(ctx,"EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, SUMMARY ON) "+store.sql(p.sql),p.args...)
+   if err!=nil{t.Fatal(err)}
+   var plan []string
+   for rows.Next(){
+    var line string
+    if err:=rows.Scan(&line);err!=nil{rows.Close();t.Fatal(err)}
+    plan=append(plan,line)
+   }
+   err=rows.Err();rows.Close()
+   if err!=nil||len(plan)==0{t.Fatalf("missing origin proof plan: %v",err)}
+   t.Logf("FI NORMALIZED ORIGIN PROFILE variant=%s raw=%t staged_rows=%d stage_analyzed=%t sql_calls=1 explain_wall=%s proof_only=true\n%s",p.name,raw,n,analyzed,time.Since(started),strings.Join(plan,"\n"))
+  }
+ }
+ checkNormalizedOriginProofParity(t,ctx,tx,store,raw,false)
+}
 
 // The direct candidate transfers compact SQL interval IDs once resolved
 // from exact native keys. It never materializes a second legacy event row
@@ -116,7 +195,7 @@ func proveCompactNormalizedUSNScale(t *testing.T,ctx context.Context,tx pgx.Tx,s
   if n,err:=tx.CopyFrom(ctx,pgx.Identifier{"pg_temp","fi_usn_normalized_stage"},normalizedUSNColumns,&normalizedUSNCursor{rows:sample});err!=nil||n!=2{t.Fatalf("grouped origin stage: %d %v",n,err)}
   checkGroup:=func(want bool){
    t.Helper()
-   if bad,err:=store.originConflict(ctx,tx,false);err!=nil||bad!=want{t.Fatalf("grouped origin conflict=%t want=%t err=%v",bad,want,err)}
+   checkNormalizedOriginProofParity(t,ctx,tx,store,false,want)
   }
   checkGroup(false)
   exec("SAVEPOINT compact_grouped_bad_ordinal")
@@ -134,6 +213,21 @@ func proveCompactNormalizedUSNScale(t *testing.T,ctx context.Context,tx pgx.Tx,s
   exec("ROLLBACK TO SAVEPOINT compact_grouped_origin_proof")
   exec("RELEASE SAVEPOINT compact_grouped_origin_proof")
   t.Log("FI NORMALIZED GROUPED ORIGIN PROOF PASS exact_origin=true child_ordinal_bound=true child_null_scope_rejected=true")
+  // Use a bounded dense scoped stage rather than the two-row rejection fixture.
+  exec("SAVEPOINT compact_dense_scoped_profile")
+  denseScoped:=make([]normalizedUSNRow,0,4096)
+  for i,f:=range fixtures{
+   for j,e:=range f.value.Included{
+    if len(denseScoped)==cap(denseScoped){break}
+    denseScoped=append(denseScoped,normalizedUSNRow{source:f.sourceRecordID,interval:intervalIDs[i],ordinal:j,event:e.Source,class:e.Class,reason:e.Reason})
+   }
+   if len(denseScoped)==cap(denseScoped){break}
+  }
+  if len(denseScoped)<2{t.Fatal("dense scoped profile fixture too small")}
+  if n,err:=tx.CopyFrom(ctx,pgx.Identifier{"pg_temp","fi_usn_normalized_stage"},normalizedUSNColumns,&normalizedUSNCursor{rows:denseScoped});err!=nil||n!=int64(len(denseScoped)){t.Fatalf("dense scoped profile stage: %d %v",n,err)}
+  profileNormalizedOriginProof(t,ctx,tx,store,false,len(denseScoped))
+  exec("ROLLBACK TO SAVEPOINT compact_dense_scoped_profile")
+  exec("RELEASE SAVEPOINT compact_dense_scoped_profile")
   // Exercise raw ledger grouping with many distinct source parents in
   // the same source batch, including a missing signed origin and a bad
   // per-event scope field. This is proof-only timing, not throughput.
@@ -150,11 +244,9 @@ func proveCompactNormalizedUSNScale(t *testing.T,ctx context.Context,tx pgx.Tx,s
   if n,err:=tx.CopyFrom(ctx,pgx.Identifier{"pg_temp","fi_usn_normalized_stage"},normalizedUSNColumns,&normalizedUSNCursor{rows:rawSample});err!=nil||n!=int64(len(rawSample)){t.Fatalf("raw batch proof stage: %d %v",n,err)}
   checkRaw:=func(want bool){
    t.Helper()
-   if bad,err:=store.originConflict(ctx,tx,true);err!=nil||bad!=want{t.Fatalf("raw batch origin conflict=%t want=%t err=%v",bad,want,err)}
+   checkNormalizedOriginProofParity(t,ctx,tx,store,true,want)
   }
-  rawProofStart:=time.Now()
-  checkRaw(false)
-  t.Logf("FI NORMALIZED RAW BATCH ORIGIN PROOF rows=%d wall=%s proof_only=true",len(rawSample),time.Since(rawProofStart))
+  profileNormalizedOriginProof(t,ctx,tx,store,true,len(rawSample))
   exec("SAVEPOINT compact_raw_missing")
   exec("UPDATE pg_temp.fi_usn_normalized_stage SET source_record_id=-1 WHERE source_record_id=$1",rawSample[0].source)
   checkRaw(true)
