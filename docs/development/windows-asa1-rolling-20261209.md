@@ -68,3 +68,6 @@ Persist the exact encoded frame index as a separate bounded working metadata rec
 
 ## Native offline working reclamation
 Authority-only inspection and exact private retired-original cleanup reuse the offline custody/ACK proof. Reject duplicate active claims, visible source originals and corrupted retained frames. Replay permits absent retired copies; immutable receipts remain. Authority measurement and IPC wiring are still required before runtime use.
+
+## Native acknowledged frame reclamation
+The detached native frame pool now has an authority-only exact ACK reclamation primitive. Validate surviving frame extents and the retained index before removing individual private files; reject unknown or changed files and preserve the closed working receipts. Repeated cleanup is safe after complete ACK. Native handle-based footprint measurement, broker accounting and IPC selection remain outstanding.

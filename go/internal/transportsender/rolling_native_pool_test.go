@@ -147,6 +147,10 @@ func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
  if _,err:=coverage();err==nil{t.Fatal("corrupt offline custody accepted")}
  if err:=os.WriteFile(frame,raw,0600);err!=nil{t.Fatal(err)}
 
+ poolReclaim:=func()error{return ReclaimAcknowledgedNativePool(ctx,lane,pool,sourceID,c.GenerationID)}
+ if err:=poolReclaim();err==nil{t.Fatal("offline pool reclaimed before ACK")}
+ if _,err:=os.Stat(frame);err!=nil{t.Fatal("unacknowledged frame lost",err)}
+
  session,err:=transportgeneration.NewRollingSenderSession(signed)
  if err!=nil{t.Fatal(err)}
  reply,err:=session.Reply(0,transportgeneration.RollingReplyAlreadyRecorded,strings.Repeat("a",64))
@@ -155,8 +159,18 @@ func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
  if err:=transportgeneration.WriteRollingBatchReply(&replies,reply);err!=nil{t.Fatal(err)}
  if err:=DeliverClosedRollingNativePool(ctx,lane,pool,sourceID,work,rollingFixtureStream{&replies,&wire},1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal(err)}
  if err:=DeliverClosedRollingNativePool(ctx,lane,pool,sourceID,work,nil,1<<20,1<<20,1<<20,1<<20,a);err!=nil{t.Fatal("closed ACK recovery",err)}
- // Simulate pool reclamation in the fixture only.
- if err:=os.Remove(frame);err!=nil{t.Fatal(err)}
+ // Complete ACK still does not authorize unknown or changed artifacts.
+ extra:=filepath.Join(filepath.Dir(frame),"unexpected")
+ if err:=os.WriteFile(extra,[]byte("unexpected"),0600);err!=nil{t.Fatal(err)}
+ if err:=poolReclaim();err==nil{t.Fatal("unknown artifact accepted")}
+ if _,err:=os.Stat(frame);err!=nil{t.Fatal("frame removed during failed inspection",err)}
+ if err:=os.Remove(extra);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(frame,changed,0600);err!=nil{t.Fatal(err)}
+ if err:=poolReclaim();err==nil{t.Fatal("changed frame accepted")}
+ if err:=os.WriteFile(frame,raw,0600);err!=nil{t.Fatal(err)}
+ if err:=poolReclaim();err!=nil{t.Fatal("native pool reclaim",err)}
+ if err:=poolReclaim();err!=nil{t.Fatal("native pool reclaim replay",err)}
+ if _,err:=os.Stat(filepath.Dir(frame));!os.IsNotExist(err){t.Fatal("pool remains",err)}
  after,err:=coverage()
  if err!=nil||!after.Complete||after.ProofSHA256!=before.ProofSHA256{t.Fatal("ACK coverage changed",after,err)}
 
