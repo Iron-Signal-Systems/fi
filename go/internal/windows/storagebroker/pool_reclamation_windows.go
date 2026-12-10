@@ -190,9 +190,10 @@ func newPoolReclamationHandler(ctx context.Context,a *ficustody.StorageAccountin
   if principal!=senderSID{return ficustody.ErrAccountingAccess}
   scope,ok:=scopes[lane]
   if !ok||root!=strings.ToLower(scope.pool.Identity.FinalPath){return ficustody.ErrAccountingAccess}
-  _,err:=reclaimAcknowledgedPool(ctx,a,scope,id)
-  if err!=nil||!c.independentCapacity(){return err}
-  return reclaimRedundantClosedHandoff(ctx,a,scope,id)
+  // Native closed originals may be reclaimed before receiver availability.
+  // The separate frame transaction still requires a complete durable ACK.
+  // The sender must exclusively own this generation until the IPC returns.
+  return reclaimNativePoolRequest(ctx,a,scope,id)
  },nil
 }
 
@@ -225,6 +226,25 @@ func reclaimRedundantClosedHandoff(ctx context.Context,a *ficustody.StorageAccou
      return ficustody.DeleteBoundedClosedPoolHandoff(ctx,s.working,s.lane,s.writers,id,sha,size,before)
     },
    })
+   return err
+  }()
+  return errors.Join(err,guard.Close())
+ }
+}
+
+func reclaimNativePoolRequest(ctx context.Context,a *ficustody.StorageAccounting,s poolReclaimScope,id string)error{
+ for{
+  if err:=ctx.Err();err!=nil{return err}
+  guard,err:=ficustody.TryBoundedCleanupGuard(s.working,s.writers,true)
+  if errors.Is(err,ficustody.ErrCleanupBusy){
+   timer:=time.NewTimer(100*time.Millisecond)
+   select{case <-ctx.Done():timer.Stop();return ctx.Err();case <-timer.C:}
+   continue
+  }
+  if err!=nil{return err}
+  err=func()error{
+   if _,err:=reclaimNativeClosedOriginals(ctx,a,s,id);err!=nil{return err}
+   _,err:=reclaimNativeAcknowledgedFrames(ctx,a,s,id)
    return err
   }()
   return errors.Join(err,guard.Close())

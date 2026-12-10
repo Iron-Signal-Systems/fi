@@ -74,3 +74,6 @@ The detached native frame pool now has an authority-only exact ACK reclamation p
 
 ## Native measured reclamation policies
 Native handle-based footprint measurement distinguishes the committed frame set from uncommitted staging and separates offline claim receipts from retired originals. Both primary and spillover routes select the installed accounting roots. Authority policies bracket exact custody validation with native measurements, verify unchanged receipts and absence before granting measured credits. IPC selection, runtime activation and signed package gates remain outstanding.
+
+## Native authority dispatch
+The authenticated pool reclamation handler now selects native closed-original and acknowledged-frame policies under the existing cleanup guard. No legacy fallback is selected. An offline request can reclaim working originals but returns the missing ACK error for the frame transaction; the runtime must distinguish this from completed delivery. Separate offline IPC semantics and runtime activation remain outstanding.
