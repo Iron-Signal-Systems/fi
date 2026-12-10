@@ -65,3 +65,6 @@ The staged frame set can now be sent verbatim through the exact native session h
 
 ## Offline native pool handoff
 Persist the exact encoded frame index as a separate bounded working metadata receipt before manifest-first source namespace retirement. Verify durable pool membership and hashes before admission; resume interrupted moves using the immutable handoff. The final write-through rename releases the active producer claim and admits detached native delivery without a receiver ACK. Retain all moved originals until authority-measured working reclamation. Detached delivery checks the pool index against the retained handoff, and recovers complete ACKs without network I/O. Receipt classification is updated for restart accounting. Offline checkpoint coverage and working/pool reclamation, native IPC and scheduler activation remain outstanding.
+
+## Native offline working reclamation
+Authority-only inspection and exact private retired-original cleanup reuse the offline custody/ACK proof. Reject duplicate active claims, visible source originals and corrupted retained frames. Replay permits absent retired copies; immutable receipts remain. Authority measurement and IPC wiring are still required before runtime use.

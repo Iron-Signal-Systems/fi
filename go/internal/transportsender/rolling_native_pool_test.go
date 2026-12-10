@@ -120,6 +120,20 @@ func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
   }
  }
  if again,err:=handoff();err!=nil||again!=work{t.Fatal("handoff retry",err)}
+ // Offline reclamation must fail closed if the retained frame is corrupt.
+ frame:=filepath.Join(pool,nativeFramePoolPrefix+c.GenerationID,nativeFrameName(0))
+ original,err:=os.ReadFile(frame)
+ if err!=nil{t.Fatal(err)}
+ changed:=append([]byte(nil),original...)
+ changed[len(changed)/2]^=1
+ if err:=os.WriteFile(frame,changed,0600);err!=nil{t.Fatal(err)}
+ reclaim:=func()error{return ReclaimClosedNativeWorkingOriginals(ctx,lane,pool,sourceID,c.GenerationID)}
+ if err:=reclaim();err==nil{t.Fatal("corrupt offline custody authorized working deletion")}
+ if err:=os.WriteFile(frame,original,0600);err!=nil{t.Fatal(err)}
+ if err:=reclaim();err!=nil{t.Fatal("offline working reclaim",err)}
+ if err:=reclaim();err!=nil{t.Fatal("working reclaim replay",err)}
+ if _,err:=os.Stat(filepath.Join(closed,rollingRetiredSource));!os.IsNotExist(err){t.Fatal("retired originals remain",err)}
+
  b:=w.FinalizedBatches()[0]
  member,err:=spool.ReleasedBatchReference(b.ManifestPath,b.ManifestSHA256,b.Manifest.DataSHA256,b.Manifest.RecordCount)
  if err!=nil{t.Fatal(err)}
