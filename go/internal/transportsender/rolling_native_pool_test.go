@@ -140,10 +140,9 @@ func TestNativeOfflineHandoffAndDetachedDelivery(t *testing.T){
  coverage:=func()(PoolCheckpointCoverage,error){return VerifyPoolCheckpointCoverage(ctx,source,claims,pool,sourceID,[]spool.ReleasedBatch{member})}
  before,err:=coverage()
  if err!=nil||!before.Complete||len(before.ProofSHA256)!=64{t.Fatal("offline coverage",before,err)}
- frame:=filepath.Join(pool,nativeFramePoolPrefix+c.GenerationID,nativeFrameName(0))
  raw,err:=os.ReadFile(frame)
  if err!=nil{t.Fatal(err)}
- changed:=append([]byte(nil),raw...);changed[len(changed)/2]^=1
+ changed=append([]byte(nil),raw...);changed[len(changed)/2]^=1
  if err:=os.WriteFile(frame,changed,0600);err!=nil{t.Fatal(err)}
  if _,err:=coverage();err==nil{t.Fatal("corrupt offline custody accepted")}
  if err:=os.WriteFile(frame,raw,0600);err!=nil{t.Fatal(err)}
