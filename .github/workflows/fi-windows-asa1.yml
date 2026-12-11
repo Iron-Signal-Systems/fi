@@ -8,6 +8,9 @@ on:
       - 'go/internal/transportencoding/**'
       - 'go/internal/transportsender/**'
       - 'go/cmd/fi-sender/**'
+      - 'go/cmd/fi-install/**'
+      - 'go/internal/windows/install/**'
+      - 'tools/deployment/windows/**'
       - '.github/workflows/fi-windows-asa1.yml'
   workflow_dispatch:
 permissions:
