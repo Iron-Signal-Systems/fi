@@ -131,3 +131,23 @@ func TestNativeClaimCeilingConservative(t *testing.T){
  if err!=nil{t.Fatal(err)}
  if limit+limit/16+uint64(independentClaimMaxMembers)*(64<<10)+uint64(rollingClosedInventoryMax)>capBytes{t.Fatal("native frame reservation can exceed configured ceiling")}
 }
+
+func TestNativeCutoverRejectsLegacyCustodyBeforeReady(t *testing.T){
+ root:=t.TempDir()
+ pool:=filepath.Join(root,"pool")
+ lane:=IndependentPoolLane{ID:"test",Spool:filepath.Join(root,"producer","spool"),ClaimRoot:filepath.Join(root,"claims")}
+ for _,p:=range []string{pool,lane.Spool,lane.ClaimRoot}{if err:=os.MkdirAll(p,0700);err!=nil{t.Fatal(err)}}
+ c:=IndependentPoolSchedule{Pool:pool,SourceID:"iss-fs-01.iss.local",Lanes:[]IndependentPoolLane{lane}}
+ if err:=validateNativeCutover(c);err!=nil{t.Fatal(err)}
+ for _,name:=range []string{"generation-old",".pool-stage-old-1",poolDeliveredPrefix+"old"}{
+  p:=filepath.Join(pool,name)
+  if err:=os.Mkdir(p,0700);err!=nil{t.Fatal(err)}
+  if err:=validateNativeCutover(c);err==nil{t.Fatal("legacy pool accepted",name)}
+  if _,err:=os.Stat(p);err!=nil{t.Fatal("legacy custody modified",err)}
+  if err:=os.Remove(p);err!=nil{t.Fatal(err)}
+ }
+ p:=filepath.Join(lane.ClaimRoot,poolClosedPrefix+"old")
+ if err:=os.Mkdir(p,0700);err!=nil{t.Fatal(err)}
+ if err:=validateNativeCutover(c);err==nil{t.Fatal("legacy closed custody accepted")}
+ if _,err:=os.Stat(p);err!=nil{t.Fatal("legacy closed custody modified",err)}
+}

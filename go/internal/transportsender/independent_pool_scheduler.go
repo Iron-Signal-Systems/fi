@@ -420,6 +420,9 @@ func RunIndependentPoolSchedule(ctx context.Context,c IndependentPoolSchedule)er
   if err!=nil{return err}
  }
  if err:=ctx.Err();err!=nil{return err}
+ if c.NativePrepare!=nil{
+  if err:=validateNativeCutover(c);err!=nil{return err}
+ }
  if c.Ready!=nil{c.Ready()}
  slots:=make(chan struct{},c.DeliveryWorkers)
  var wg sync.WaitGroup

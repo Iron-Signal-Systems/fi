@@ -130,7 +130,22 @@ func StageRollingNativePool(ctx context.Context,lane IndependentPoolLane,pool,so
  if _,err:=os.Lstat(filepath.Join(dir,rollingDeliveryName));!errors.Is(err,os.ErrNotExist){return errors.New("FI native pool stage requires unacknowledged originals")}
  final:=filepath.Join(pool,nativeFramePoolPrefix+c.GenerationID)
  provisional:=filepath.Join(pool,".rolling-pool-stage-"+c.GenerationID)
- if _,err:=os.Lstat(provisional);!errors.Is(err,os.ErrNotExist){return errors.Join(err,errors.New("FI interrupted native pool staging requires reconciliation"))}
+ // A completed private set may have survived a crash immediately
+ // before its final write-through rename. Its footprint is already
+ // charged by the authority's startup inventory or prior settlement.
+ // Do not reserve it twice, recompress or remove any partial artifact.
+ if _,err:=os.Lstat(provisional);err==nil{
+  if _,err:=os.Lstat(final);!errors.Is(err,os.ErrNotExist){return errors.Join(err,errors.New("FI native provisional and final custody conflict"))}
+  if _,err:=verifyNativeFramePool(ctx,provisional,c,inv,maxWire);err!=nil{return errors.Join(err,errors.New("FI incomplete native staging requires authority reconciliation"))}
+  // Re-sync the complete index and frames before promoting. A crash
+  // could have occurred between the last index write and its Sync.
+  for i:=range inv.Signed.Inventory.Batches{
+   if err:=syncNativeStagedFile(ctx,filepath.Join(provisional,nativeFrameName(i)));err!=nil{return err}
+  }
+  if err:=syncNativeStagedFile(ctx,filepath.Join(provisional,nativeFramePoolReceipt));err!=nil{return err}
+  if err:=ctx.Err();err!=nil{return err}
+  return publishGenerationDirectory(provisional,final)
+ }else if !errors.Is(err,os.ErrNotExist){return err}
  if _,err:=os.Lstat(final);err==nil{_,err=verifyNativeFramePool(ctx,final,c,inv,maxWire);return err}else if !errors.Is(err,os.ErrNotExist){return err}
  limits:=make([]uint64,len(inv.Signed.Inventory.Batches))
  peak:=uint64(rollingClosedInventoryMax)
@@ -175,4 +190,19 @@ func StageRollingNativePool(ctx context.Context,lane IndependentPoolLane,pool,so
  if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
  if err:=ctx.Err();err!=nil{return err}
  return publishGenerationDirectory(provisional,final)
+}
+
+// The caller owns the immutable private staging directory. On Windows
+// FlushFileBuffers requires write access, so open the exact verified file
+// read/write without truncation and compare identity before syncing.
+func syncNativeStagedFile(ctx context.Context,path string)error{
+ if err:=ctx.Err();err!=nil{return err}
+ before,err:=os.Lstat(path)
+ if err!=nil{return err}
+ if !before.Mode().IsRegular(){return errors.New("FI native staging sync requires regular file")}
+ f,err:=os.OpenFile(path,os.O_RDWR,0)
+ if err!=nil{return err}
+ info,err:=f.Stat()
+ if err!=nil||!os.SameFile(before,info)||before.Size()!=info.Size(){return errors.Join(err,f.Close(),errors.New("FI native staging file identity changed"))}
+ return errors.Join(f.Sync(),f.Close())
 }

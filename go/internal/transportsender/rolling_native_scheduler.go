@@ -118,3 +118,38 @@ func(q *pendingPoolQueue) nextNative(ctx context.Context,c IndependentPoolSchedu
  q.works=nil;q.offset=0
  return zero,false,false,nil
 }
+
+// Before reporting shared service readiness, reject the prior generation
+// namespace. This is a structural cutover gate only; per-lane source
+// proof and recovery still run independently. Never remove old custody.
+func validateNativeCutover(c IndependentPoolSchedule)error{
+ entries,err:=os.ReadDir(c.Pool)
+ if err!=nil{return err}
+ for _,e:=range entries{
+  n:=e.Name()
+  if strings.HasPrefix(n,"generation-")||strings.HasPrefix(n,".pool-stage-")||strings.HasPrefix(n,poolDeliveredPrefix){
+   return errors.New("FI native sender requires explicit cutover of prior FIGT pool custody")
+  }
+ }
+ for _,lane:=range c.Lanes{
+  if _,err:=listNativeClosedWork(lane);err!=nil{return err}
+  active:=independentClaimDir(lane.ClaimRoot)
+  if _,err:=os.Lstat(active);errors.Is(err,os.ErrNotExist){continue}else if err!=nil{return err}
+  claim,err:=loadIndependentClaimIntent(active)
+  if err!=nil{return err}
+  if !claim.DirectPool||claim.SourceID!=c.SourceID{return errors.New("FI native sender cannot adopt prior active claim")}
+  if err:=verifyIndependentClaimSource(claim,lane.Spool);err!=nil{return err}
+  children,err:=os.ReadDir(active)
+  if err!=nil{return err}
+  for _,child:=range children{
+   switch child.Name(){
+   case "intent.json",rollingActiveInventoryName,nativeHandoffName:
+    if !child.Type().IsRegular(){return errors.New("FI native active receipt invalid")}
+   case rollingRetiredSource:
+    if !child.IsDir()||child.Type()&os.ModeSymlink!=0{return errors.New("FI native active retirement invalid")}
+   default:return errors.New("FI native sender has legacy or interrupted active claim artifacts")
+   }
+  }
+ }
+ return nil
+}

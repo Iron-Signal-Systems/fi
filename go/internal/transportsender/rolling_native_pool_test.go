@@ -46,6 +46,19 @@ func TestStageRollingNativePool(t *testing.T){
  if err!=nil||actual!=used||used==0||used>reserved{t.Fatal("pool accounting",actual,used,reserved,err)}
  before:=reserved
  if err:=stage(p);err!=nil||reserved!=before{t.Fatal("retry reallocated",err)}
+ // Simulate a crash after the exact index was written but before the
+ // final promotion. Recovery must not allocate or encode a second set.
+ provisional:=filepath.Join(pool,".rolling-pool-stage-"+c.GenerationID)
+ if err:=publishGenerationDirectory(final,provisional);err!=nil{t.Fatal(err)}
+ indexPath:=filepath.Join(provisional,nativeFramePoolReceipt)
+ indexRaw,err:=os.ReadFile(indexPath)
+ if err!=nil{t.Fatal(err)}
+ if err:=os.Remove(indexPath);err!=nil{t.Fatal(err)}
+ if err:=stage(p);err==nil{t.Fatal("incomplete staging promoted")}
+ if _,err:=os.Stat(final);!os.IsNotExist(err){t.Fatal("incomplete stage became visible",err)}
+ if err:=os.WriteFile(indexPath,indexRaw,0600);err!=nil{t.Fatal(err)}
+ if err:=stage(p);err!=nil||reserved!=before{t.Fatal("complete stage recovery reallocated",err)}
+ if _,err:=os.Stat(provisional);!os.IsNotExist(err){t.Fatal("provisional remains after recovery",err)}
  frame:=filepath.Join(final,nativeFrameName(0))
  raw,err:=os.ReadFile(frame)
  if err!=nil||!strings.HasPrefix(string(raw),"FIBAT001"){t.Fatal("not a native wire frame",err)}
