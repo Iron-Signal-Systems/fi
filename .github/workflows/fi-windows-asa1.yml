@@ -2,6 +2,8 @@ name: FI Windows ASA-1 protocol compatibility
 on:
   push:
     paths:
+      - 'go/go.mod'
+      - 'go/go.sum'
       - 'go/internal/transportgeneration/**'
       - 'go/internal/transportencoding/**'
       - 'go/internal/transportsender/**'

@@ -76,7 +76,7 @@ $original = Get-Location
 try {
     Start-Transcript -LiteralPath $log -ErrorAction Stop | Out-Null
     Set-Location -LiteralPath (Join-Path $RepoRoot 'go')
-    $env:GOTOOLCHAIN = 'go1.27.4'
+    $env:GOTOOLCHAIN = 'go1.27.5'
     Write-Host "SOURCE COMMIT: $head"
     Write-Host "DEVELOPMENT SIGNING ROOT SHA256: $actualRootSHA"
     Invoke-Checked 'go' @('version')
