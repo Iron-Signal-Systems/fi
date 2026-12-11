@@ -9,6 +9,12 @@ package install
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"context"
+	"errors"
+	"net"
+	"os"
+
+	"golang.org/x/sys/windows"
 	"math/big"
 	"strings"
 	"testing"
@@ -193,4 +199,23 @@ func TestReceiverPendingPlanConvertsAutomaticStoppedSender(
 			senderRuntime,
 		)
 	}
+}
+
+func TestReceiverActivationOfflineOnlyExplicitDialRefusal(t *testing.T) {
+ t.Parallel()
+ refusal:=&net.OpError{Op:"dial",Net:"tcp",Err:&os.SyscallError{Syscall:"connectex",Err:windows.WSAECONNREFUSED}}
+ if err:=receiverActivationDialError("127.0.0.1:8443",refusal);!errors.Is(err,ErrReceiverActivationOffline)||!errors.Is(err,windows.WSAECONNREFUSED){
+  t.Fatalf("explicit dial refusal did not retain both causes: %v",err)
+ }
+ for _,err:=range []error{
+  &net.OpError{Op:"dial",Net:"tcp",Err:context.DeadlineExceeded},
+  &net.OpError{Op:"dial",Net:"tcp",Err:&net.DNSError{Err:"no such host",Name:"receiver.invalid"}},
+  &net.OpError{Op:"read",Net:"tcp",Err:windows.WSAECONNREFUSED},
+  errors.New("certificate validation failed"),
+  windows.WSAECONNREFUSED,
+ }{
+  if got:=receiverActivationDialError("127.0.0.1:8443",err);errors.Is(got,ErrReceiverActivationOffline)||!errors.Is(got,err){
+   t.Fatalf("non-offline failure was misclassified: %v -> %v",err,got)
+  }
+ }
 }

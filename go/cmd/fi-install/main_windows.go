@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -911,16 +912,13 @@ func executeNewInstall(
         fmt.Fprintf(installOutput,"FI CRL PKI HANDOFF: PASS certificate=%s bind=%s backend=%s\n",inputs.CRLAPI.ServerCertificateSHA256,inputs.CRLAPI.Bind,inputs.CRLAPI.BackendAddress)
     }
 
-	// No second decision prompt. An unreachable receiver stops safely;
-	// the approved sender plan must not change without operator acceptance.
+	// The approved SCM/runtime plan is unchanged when the peer is offline.
+	// Only explicit TCP refusal after local PKI validation can defer the
+	// remote authentication probe. A TLS or trust failure remains fatal.
 	receiverProbe, err := install.ProbeApproval1ReceiverActivation(approval1Result, inputs)
+	receiverPending, err := reportReceiverActivation(receiverProbe,err)
 	if err != nil {
 		return false, fmt.Errorf("receiver mTLS activation failed after PKI: %w", err)
-	}
-	writeReceiverActivationPass(receiverProbe)
-	receiverPending := false
-	if err != nil {
-		return false, err
 	}
 
 	fmt.Fprintln(
@@ -1025,11 +1023,12 @@ func executeLocalApproval2(
 	receiverPending := false
 	if install.RequiresReceiverActivation(plan) {
 		fmt.Fprintln(installOutput, "RECEIVER mTLS ACTIVATION CHECK")
-		probe, err := install.ProbeInstalledReceiverActivation(report)
+		probe, probeErr := install.ProbeInstalledReceiverActivation(report)
+		var err error
+		receiverPending, err = reportReceiverActivation(probe,probeErr)
 		if err != nil {
 			return false, fmt.Errorf("receiver mTLS activation failed: %w", err)
 		}
-		writeReceiverActivationPass(probe)
 	}
 
 	if err := accepted.verifyPostPKIPlan(plan); err != nil {
@@ -1053,6 +1052,17 @@ func executeLocalApproval2(
 		)
 
 	return receiverPending, err
+}
+
+func reportReceiverActivation(result install.ReceiverActivationResult,err error)(bool,error){
+ if err==nil{
+  writeReceiverActivationPass(result)
+  return false,nil
+ }
+ if !errors.Is(err,install.ErrReceiverActivationOffline){return false,err}
+ fmt.Fprintf(installOutput,"RECEIVER mTLS RESULT: PENDING (%v)\n",err)
+ fmt.Fprintln(installOutput,"Local PKI prerequisites passed; remote authentication is not yet verified. FISender remains Automatic/Running in the approved service plan.")
+ return true,nil
 }
 
 func writeReceiverActivationPass(result install.ReceiverActivationResult) {
@@ -1109,17 +1119,16 @@ func writeFinalState(receiverPending bool) {
 func writeAcceptedFinalState(receiverPending bool) {
 	// The desired-state plan can converge while runtime services are lost
 	// immediately afterward. A full installation is not accepted on a prior
-	// discovery snapshot: prove all six real SCM processes are Running,
+	// discovery snapshot: prove every approved SCM process is Running,
 	// Automatic and executing the sealed FI images for the final window.
 	// This gate is read-only and must run AFTER all installer mutations and
 	// AFTER the last post-install discovery, immediately before PASS.
-	if !receiverPending {
-		if err := install.VerifyFinalFIServiceStability(); err != nil {
-			fmt.Fprintf(installError, "\nFI INSTALLER FINAL RUNTIME FAIL: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Fprintln(installOutput, "FI INSTALLER FINAL RUNTIME STABILITY: PASS")
+	// Peer unavailability must never waive the final service stability gate.
+	if err := install.VerifyFinalFIServiceStability(); err != nil {
+		fmt.Fprintf(installError, "\nFI INSTALLER FINAL RUNTIME FAIL: %v\n", err)
+		os.Exit(1)
 	}
+	fmt.Fprintln(installOutput, "FI INSTALLER FINAL RUNTIME STABILITY: PASS")
 
 	if receiverPending {
 		fmt.Fprintln(
@@ -1128,7 +1137,7 @@ func writeAcceptedFinalState(receiverPending bool) {
 		)
 		fmt.Fprintln(
 			installOutput,
-			"FISender is installed but intentionally Manual/Stopped. Correct the receiver, rerun fi-install, and the receiver activation probe must pass before FISender is enabled.",
+			"All required FI services are installed and stable, including FISender Automatic/Running. Remote mTLS and native delivery acceptance are pending; local custody continues within approved limits.",
 		)
 		return
 	}

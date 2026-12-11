@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Iron-Signal-Systems/fi/go/internal/windows/certstore"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -29,6 +30,19 @@ const (
 	receiverPendingPlanMarker                    = "receiver_pending=true"
 	receiverActivationReceiverOrganizationalUnit = "FI Receiver Transport"
 )
+
+// ErrReceiverActivationOffline is emitted only for an explicit TCP
+// connection refusal after all local trust prerequisites have succeeded.
+// It is not a certificate, DNS, TLS handshake or generic network error.
+var ErrReceiverActivationOffline = errors.New("FI receiver TCP connection refused; peer authentication pending")
+
+func receiverActivationDialError(address string, err error) error {
+ var op *net.OpError
+ if errors.As(err,&op) && op.Op=="dial" && errors.Is(op.Err,windows.WSAECONNREFUSED) {
+  return fmt.Errorf("%w: dial FI receiver %s: %w",ErrReceiverActivationOffline,address,err)
+ }
+ return fmt.Errorf("dial FI receiver %s: %w",address,err)
+}
 
 type ReceiverActivationResult struct {
 	CipherSuite           string
@@ -508,11 +522,7 @@ func probeReceiverActivation(
 	dialer := &net.Dialer{}
 	rawConnection, err := dialer.DialContext(ctx, "tcp", receiverAddress)
 	if err != nil {
-		return ReceiverActivationResult{}, fmt.Errorf(
-			"dial FI receiver %s: %w",
-			receiverAddress,
-			err,
-		)
+		return ReceiverActivationResult{}, receiverActivationDialError(receiverAddress, err)
 	}
 	defer rawConnection.Close()
 	if deadline, ok := ctx.Deadline(); ok {
