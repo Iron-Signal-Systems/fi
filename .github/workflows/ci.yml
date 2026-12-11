@@ -44,6 +44,9 @@ on:
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
       - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
       - 'tools/deployment/windows/Prepare-FI-USN-22B-Test.ps1'
+      - 'go/go.mod'
+      - 'go/go.sum'
+      - '.github/workflows/fi-windows-asa1.yml'
       - '.github/workflows/ci.yml'
   pull_request:
     paths:
@@ -86,6 +89,9 @@ on:
       - 'tools/deployment/windows/Build-FI-USN-SignedPackage.ps1'
       - 'tools/deployment/windows/Transfer-FI-USN-To22B.ps1'
       - 'tools/deployment/windows/Prepare-FI-USN-22B-Test.ps1'
+      - 'go/go.mod'
+      - 'go/go.sum'
+      - '.github/workflows/fi-windows-asa1.yml'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -106,7 +112,7 @@ jobs:
         with:
           go-version: '1.27.5'
       - name: Parse AdminBox signed-package build script
-        shell: pwsh
+        shell: powershell
         working-directory: .
         run: |
           $tokens = $null

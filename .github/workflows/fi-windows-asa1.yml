@@ -11,6 +11,7 @@ on:
       - 'go/cmd/fi-install/**'
       - 'go/internal/windows/install/**'
       - 'tools/deployment/windows/**'
+      - '.github/workflows/ci.yml'
       - '.github/workflows/fi-windows-asa1.yml'
   workflow_dispatch:
 permissions:
