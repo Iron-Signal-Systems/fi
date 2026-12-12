@@ -2,6 +2,8 @@ name: FI ASA-1 matched deployment package gates
 on:
   push:
     paths:
+      - 'go/go.mod'
+      - 'go/go.sum'
       - 'tools/deployment/freebsd/build-fi-asa1.sh'
       - 'tools/deployment/freebsd/operations/fi_c1_c220_asa1_schema.sh'
       - 'tools/deployment/freebsd/runtime.d/fi-c1-sor-asa1*'

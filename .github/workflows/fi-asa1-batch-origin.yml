@@ -2,6 +2,8 @@ name: FI ASA-1 batch origin PostgreSQL18 candidate
 on:
   push:
     paths:
+      - 'go/go.mod'
+      - 'go/go.sum'
       - 'go/internal/recordingest/asa1_batch_origin*'
       - 'go/internal/recordingest/asa1_sql_cells*'
       - 'go/internal/recordingest/asa1_accepted_origin*'

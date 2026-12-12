@@ -2,6 +2,8 @@ name: FI C220 C1 Live Ingest and Telemetry Build Gates
 on:
   push:
     paths:
+      - 'go/go.mod'
+      - 'go/go.sum'
       - 'go/internal/recordingest/**'
       - 'go/internal/records/**'
       - 'go/cmd/fi-c1-sor-local/**'
