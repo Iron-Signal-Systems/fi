@@ -258,6 +258,38 @@ func TestASA1BatchRegistrationPostgres18(t *testing.T){
     _,err=conn.Exec(ctx,`INSERT INTO fi.usn_scoped_change(source_record_id,change_ordinal,file_ntfs_object_id,parent_ntfs_object_id,usn,event_timestamp,major_version,minor_version,scope_class,scope_reason,reason_raw,source_info_raw,security_id,file_attributes_raw,file_name_utf16le)
       VALUES($1,1,$2,$2,104,$3,2,0,'Governed','fixture',0,0,0,0,decode('6100','hex'))`,scopedID,objectID,at)
     if err!=nil{t.Fatal(err)}
+    // Exercise the normalized writer's actual origin check on the exact
+    // registered native batch before B acceptance. Legacy SQL must still
+    // reject it, as must a different batch, source or scope. All fixture
+    // relations and mutations below are rolled back.
+    func(){
+        tx,e:=conn.Begin(ctx);if e!=nil{t.Fatal(e)}
+        defer tx.Rollback(context.Background())
+        if _,e=tx.Exec(ctx,`CREATE SCHEMA fi_ci_usn_normalized;
+          CREATE TABLE fi_ci_usn_normalized.interval(id bigint PRIMARY KEY,source_id text,capture_scope_id text,journal_id numeric,start_usn numeric,next_usn numeric,digest bytea,record_count integer);
+          INSERT INTO fi_ci_usn_normalized.interval VALUES(1,'test.invalid','volume-test',1,100,200,decode(repeat('c',64),'hex'),1);
+          CREATE TEMP TABLE fi_usn_normalized_stage(source_record_id bigint,interval_id bigint,ordinal integer,scope_class text,scope_reason text) ON COMMIT DROP;`);e!=nil{t.Fatal(e)}
+        native:=context.WithValue(ctx,asa1ProjectionBatchKey{},first.SQLBatchID)
+        wrong:=context.WithValue(ctx,asa1ProjectionBatchKey{},first.SQLBatchID+1)
+        for _,raw:=range []bool{true,false}{
+            if _,e=tx.Exec(ctx,"TRUNCATE pg_temp.fi_usn_normalized_stage");e!=nil{t.Fatal(e)}
+            if raw{_,e=tx.Exec(ctx,"INSERT INTO pg_temp.fi_usn_normalized_stage VALUES($1,1,0,NULL,NULL)",cID)}else{_,e=tx.Exec(ctx,"INSERT INTO pg_temp.fi_usn_normalized_stage VALUES($1,1,0,'Governed','fixture')",scopedID)}
+            if e!=nil{t.Fatal(e)}
+            check:=func(c context.Context,want bool){
+                t.Helper()
+                bad,e:=normalizedUSNDisposable.originConflict(c,tx,raw)
+                if e!=nil||bad!=want{t.Fatalf("normalized native origin raw=%v conflict=%v want=%v: %v",raw,bad,want,e)}
+            }
+            check(native,false)
+            check(wrong,true)
+            check(ctx,true)
+            if _,e=tx.Exec(ctx,"UPDATE fi_ci_usn_normalized.interval SET source_id='wrong.invalid'");e!=nil{t.Fatal(e)}
+            check(native,true)
+            if _,e=tx.Exec(ctx,"UPDATE fi_ci_usn_normalized.interval SET source_id='test.invalid',capture_scope_id='volume-wrong'");e!=nil{t.Fatal(e)}
+            check(native,true)
+            if _,e=tx.Exec(ctx,"UPDATE fi_ci_usn_normalized.interval SET capture_scope_id='volume-test'");e!=nil{t.Fatal(e)}
+        }
+    }()
     var exclusion,scoped SourceRecord
     exclusion.Record=spool.Record{RecordKind:"USNCustodyExclusion",ScopeID:"volume-test"}
     exclusion.privateC1ValidatedUSNExclusion=&records.USNCustodyExclusionReceipt{Version:records.USNCustodyExclusionVersion,ObservedAt:at.Format(time.RFC3339Nano),CaptureScopeID:"volume-test",JournalID:"1",VolumeIdentity:volume,StartUSN:"100",NextUSN:"200",OriginalReadSHA256:strings.Repeat("c",64),RetainedBatchSHA256:strings.Repeat("c",64),ExcludedRecordsSHA256:strings.Repeat("d",64),OriginalRecordCount:1,RetainedRecordCount:1,Policy:"None"}

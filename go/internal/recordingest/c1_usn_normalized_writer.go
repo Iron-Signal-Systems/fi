@@ -279,11 +279,32 @@ SELECT EXISTS(
  OR s.missing_scope
 )`
 
+// A native ASA1 writer already owns one exact, registered signed batch.
+// Do not fabricate a recorded_generation or use B acceptance as a
+// prerequisite for A's own rows. Preserve every other origin predicate.
+// Keep the legacy queries unchanged for the pre-ASA1 schema.
+func normalizedUSNNativeOriginProofSQL(raw bool) string {
+ if raw {
+  return strings.Replace(normalizedUSNRawOriginProofSQL,
+   "SELECT gen.source_id FROM fi.source_batch b\n  JOIN fi.recorded_generation gen ON gen.recorded_generation_id=b.recorded_generation_id\n  WHERE b.source_batch_id=k.source_batch_id",
+   "SELECT b.rolling_source_id AS source_id FROM fi.source_batch b\n  WHERE b.source_batch_id=k.source_batch_id AND b.source_batch_id=$1 AND b.recorded_generation_id IS NULL AND octet_length(b.rolling_receipt_sha256)=32 AND octet_length(b.rolling_inventory_sha256)=32",1)
+ }
+ return strings.Replace(normalizedUSNScopedOriginProofSQL,
+  "SELECT sr.record_kind,sr.scope_id,g.source_id\n  FROM fi.source_record sr\n  JOIN fi.source_batch b ON b.source_batch_id=sr.source_batch_id\n  JOIN fi.recorded_generation g ON g.recorded_generation_id=b.recorded_generation_id\n  WHERE sr.source_record_id=s.source_record_id",
+  "SELECT sr.record_kind,sr.scope_id,b.rolling_source_id AS source_id\n  FROM fi.source_record sr\n  JOIN fi.source_batch b ON b.source_batch_id=sr.source_batch_id\n  WHERE sr.source_record_id=s.source_record_id AND b.source_batch_id=$1 AND b.recorded_generation_id IS NULL AND octet_length(b.rolling_receipt_sha256)=32 AND octet_length(b.rolling_inventory_sha256)=32",1)
+}
+
 func(s normalizedUSNStore) originConflict(ctx context.Context,tx pgx.Tx,raw bool)(bool,error){
  q:=normalizedUSNScopedOriginProofSQL
  if raw{q=normalizedUSNRawOriginProofSQL}
+ var args []any
+ if id,ok:=ctx.Value(asa1ProjectionBatchKey{}).(int64);ok{
+  if id<=0{return false,errors.New("normalized USN native batch identity required")}
+  q=normalizedUSNNativeOriginProofSQL(raw)
+  args=[]any{id}
+ }
  var bad bool
- err:=tx.QueryRow(ctx,s.sql(q)).Scan(&bad)
+ err:=tx.QueryRow(ctx,s.sql(q),args...).Scan(&bad)
  return bad,err
 }
 
